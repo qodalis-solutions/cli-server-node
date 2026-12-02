@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
+import type { CliPluginDependencyState } from './plugin-dependencies';
 
 /**
  * A server plugin package the host installed (users, admin, jobs, a storage
@@ -20,12 +21,26 @@ export interface CliInstalledPlugin {
     icon?: string;
     /** `marketplace` for a package installed at runtime (`<dataDir>/server-plugins`); absent for the host's own. */
     source?: 'marketplace' | 'code';
-    /** `needs-configuration`: added (in code or from the marketplace) but waiting for required settings. */
-    status?: 'needs-configuration';
+    /**
+     * `needs-configuration`: added (in code or from the marketplace) but waiting for required settings;
+     * `needs-dependencies`: a plugin it requires is missing, incompatible or did not load.
+     */
+    status?: 'needs-configuration' | 'needs-dependencies';
     /** Those settings (`<section>.<key>`) or the reason. */
     missing?: string[];
     /** The id of the plugin's settings provider (`config get <id>`, the dashboard's Config page). */
     settings?: string;
+    /** The plugin's marketplace id (`users`), for a package loaded through its entry. */
+    pluginId?: string;
+    /** Its dependencies on other plugins as declared (normalized: `before:<range>`); absent when none. */
+    requires?: Record<string, string>;
+    optional?: Record<string, string>;
+    requiresCapability?: string[];
+    provides?: string[];
+    /** Its declared dependencies and how each is doing. */
+    dependencies?: CliPluginDependencyState[];
+    /** Ids of the plugins that hard-require it. */
+    dependents?: string[];
 }
 
 /**

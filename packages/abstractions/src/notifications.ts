@@ -99,6 +99,8 @@ export const CliNotificationKeys = {
     PluginFailedPrefix: 'plugin.failed:',
     /** `plugin.needs-configuration:<plugin name>`: required settings without a value. */
     PluginNeedsConfigurationPrefix: 'plugin.needs-configuration:',
+    /** `plugin-dependencies:<plugin name>`: a plugin it requires is missing, incompatible or did not load. */
+    PluginNeedsDependenciesPrefix: 'plugin-dependencies:',
     /** `update:dashboard:<package>`, `update:server:<name>`, `update:code:<kind>:<package>`, `update:core:<package>`. */
     UpdatePrefix: 'update:',
 } as const;

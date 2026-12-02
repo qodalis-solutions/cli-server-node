@@ -47,6 +47,7 @@ import type { ICliEventBus } from './events';
 import type { CliConfigEntryType, CliConfigValidation, CliConfigValue } from './config/config-types';
 import type { ICliServerRestart } from './restart';
 import type { ICliNotifications } from './notifications';
+import type { CliPluginDependencyDeclaration, CliPluginDependencyState } from './plugin-dependencies';
 
 /** The kind of a server plugin package (`qodalis.kind`). */
 export const CLI_SERVER_PLUGIN_KIND = 'server';
@@ -57,8 +58,12 @@ export const CLI_SERVER_PLUGINS_FILE = 'installed.json';
 /** The permission to install, update and remove server plugins. */
 export const CLI_PLUGINS_INSTALL_PERMISSION = 'plugins:install';
 
-/** The `qodalis` block of a server plugin's `package.json`. */
-export interface CliServerPluginManifest {
+/**
+ * The `qodalis` block of a server plugin's `package.json`. Its dependencies on other plugins (`requires`, `optional`,
+ * `requiresCapability`, `provides`; see `plugin-dependencies`) are read by the server and the marketplace; the
+ * entry's `plugin` may declare them too (a field there wins).
+ */
+export interface CliServerPluginManifest extends CliPluginDependencyDeclaration {
     kind: 'server';
     /** The marketplace entry's id (`jobs`); default: the package name without `cli-server-plugin-`. */
     plugin?: string;
@@ -249,11 +254,30 @@ export interface CliPluginContext {
     /** What plugins share (the users plugin, its stores, the public API, ...). */
     readonly services: ICliPluginServices;
     /**
+     * Shares a service (`services.set`) remembering this plugin as its provider: a warning is logged when another
+     * plugin replaces it. By convention a capability's name is the name of the service its provider shares.
+     * Undefined on servers before it.
+     */
+    provide?(name: string, value: unknown): void;
+    /**
+     * A plugin or host package of this start (`{ id, version, status }`), undefined when there is none or it has not
+     * been attempted yet (it loads later): how a plugin checks an optional dependency
+     * (`context.plugin?.('search')?.status === 'loaded'`). Undefined on servers before it.
+     */
+    plugin?(id: string): CliPluginInfo | undefined;
+    /**
      * Marks the plugin `needs-configuration` (shown in installed.json, the API and the installed list) with the
      * settings it still needs (`settings.key`, or a reason) and returns nothing to register: `return
      * context.needsConfiguration(settings.missingRequired())`.
      */
     needsConfiguration(missing: string | string[]): undefined;
+}
+
+/** A plugin as `context.plugin(id)` describes it. */
+export interface CliPluginInfo {
+    id: string;
+    version?: string;
+    status: CliServerPluginStatus;
 }
 
 /**
@@ -271,8 +295,12 @@ export interface CliPluginEntry {
     plugin?: CliPluginEntryInfo;
 }
 
-/** The plugin an entry belongs to (`export const plugin = { id: 'users', package: '@qodalis/cli-server-plugin-users' }`). */
-export interface CliPluginEntryInfo {
+/**
+ * The plugin an entry belongs to (`export const plugin = { id: 'users', package: '@qodalis/cli-server-plugin-users' }`),
+ * with its dependencies on other plugins (`requires: { users: 'before:*' }`; a field here wins over the package's
+ * `qodalis` block).
+ */
+export interface CliPluginEntryInfo extends CliPluginDependencyDeclaration {
     /** The marketplace entry's id (`users`): the default id of its settings provider. */
     id: string;
     /** The npm package. */
@@ -306,19 +334,35 @@ export interface CliServerPluginRecord {
      * `path`: below the plugin's `node_modules` when not hoisted (another version of it is needed there).
      */
     dependencies?: Array<{ id: string; version: string; integrity: string; source: 'pinned' | 'trusted'; path?: string }>;
-    /** `needs-configuration` when the last start found required settings without a value (cleared once it loads). */
-    status?: 'needs-configuration';
+    /**
+     * `needs-configuration` when the last start found required settings without a value, `needs-dependencies` when a
+     * plugin it requires was missing, incompatible or did not load (cleared once it loads).
+     */
+    status?: 'needs-configuration' | 'needs-dependencies';
     /** Those settings (`<section>.<key>`) or the reason. */
     missing?: string[];
+    /**
+     * `needs-dependencies`: its dependencies on other plugins that are not ok (named so: `dependencies` are the npm
+     * packages installed with it).
+     */
+    unmetDependencies?: CliPluginDependencyState[];
     /** The id of its settings provider (`config get <id>`), once it registered one. */
     settings?: string;
+    /** Its dependencies on other plugins, copied from the package at install (normalized: `before:<range>`). */
+    requires?: Record<string, string>;
+    optional?: Record<string, string>;
+    requiresCapability?: string[];
+    provides?: string[];
+    /** Installed as a dependency of another plugin. */
+    auto?: true;
 }
 
 /**
  * How a plugin is doing in this process: `loaded`, `needs-configuration` (required settings without a value: it
- * registered nothing and runs once they are saved and the server restarts), `failed` or `skipped`.
+ * registered nothing and runs once they are saved and the server restarts), `needs-dependencies` (a plugin it
+ * requires is missing, incompatible or did not load: it registered nothing), `failed` or `skipped`.
  */
-export type CliServerPluginStatus = 'loaded' | 'needs-configuration' | 'failed' | 'skipped';
+export type CliServerPluginStatus = 'loaded' | 'needs-configuration' | 'needs-dependencies' | 'failed' | 'skipped';
 
 /** A plugin the server tried to load at startup (installed at runtime or added in code). */
 export interface CliServerPluginState {
@@ -335,6 +379,15 @@ export interface CliServerPluginState {
     settings?: string;
     /** Its load order. */
     order: number;
+    /** Its dependencies on other plugins as declared (normalized: `before:<range>`); absent when none. */
+    requires?: Record<string, string>;
+    optional?: Record<string, string>;
+    requiresCapability?: string[];
+    provides?: string[];
+    /** Its declared dependencies and how each is doing (all of them; `needs-dependencies`: some are not `ok`). */
+    dependencies?: CliPluginDependencyState[];
+    /** Ids of the plugins of this start that hard-require it. */
+    dependents?: string[];
 }
 
 /** The server's runtime-installed plugins (`builder.serverPlugins` of `@qodalis/cli-server-node`). */
