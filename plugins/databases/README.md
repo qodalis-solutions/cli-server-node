@@ -2,7 +2,7 @@
 
 The Qodalis CLI server's relational databases (PostgreSQL, MySQL/MariaDB, SQL Server, SQLite): their size, load and
 largest tables, and their migrations, versioned schema changes applied under a lock, recorded with who ran them, when
-and how long they took, and shown, run and rolled back from the admin dashboard, the web terminal (`databases`), MCP
+and how long they took, and shown, run and rolled back from the Qodalis Console, the web terminal (`databases`), MCP
 and the API.
 
 ```bash
@@ -39,7 +39,7 @@ needs none of the drivers itself.
 - `size`: bytes, with data, indexes and (SQL Server) log
 - `connections`: active, open and the server's maximum
 - `counters`: queries, transactions, commits, rollbacks, rows read and written, cumulative since the server started
-  (`countersScope`: `database`, or `server` on MySQL and for SQL Server's batches); the dashboard turns two samples
+  (`countersScope`: `database`, or `server` on MySQL and for SQL Server's batches); the Console turns two samples
   into rates
 - `cacheHitRatio` (0..1) and `tables`: the 10 largest tables with their rows and bytes
 
@@ -114,14 +114,14 @@ Started             Dir  Status    Count Trigger
 2026-11-25 10:00:00 up   succeeded     2 startup
 ```
 
-## Dashboard page
+## Console page
 
-The admin dashboard shows a Databases page (group Data, `databases:read`): the databases with their size, and for each
+The Qodalis Console shows a Databases page (group Data, `databases:read`): the databases with their size, and for each
 an overview (size, connections, transactions and queries per second over the last minutes, cache hit ratio, largest
 tables), its migrations by status and the runs; with `databases:migrate`, Apply pending / Migrate to here / Roll back
-to here with the SQL each run executes. It is `@qodalis/cli-dashboard-module-databases`, copied into the package at build (`dashboard/`) and served
-at `/qcli/databases`; the plugin registers it as a dashboard extension when mounted, with cards on the dashboard's Overview (`widgets: ["overview"]`). `setDashboardDir(dir)` serves
-another build, `setDashboardDir(false)` leaves the page out.
+to here with the SQL each run executes. It is `@qodalis/console-module-databases`, copied into the package at build (`console/`; the npm package under either name) and served
+at `/qcli/databases`; the plugin registers it as a Console extension when mounted, with cards on the Console's Overview (`widgets: ["overview"]`). `setConsoleDir(dir)` serves
+another build, `setConsoleDir(false)` leaves the page out.
 
 ## Config store
 
@@ -143,7 +143,7 @@ new CliDatabasesBuilder().addDatabase('main', { connection: configStore.connecti
 Options: `connection`, `tablePrefix`, `schema`, `tables: { Config }`, `database` (its name in the description, when
 the connection does not expose it).
 
-`describe()` (the `store` of `GET /api/v1/qcli/config`, the dashboard's Config page and `config list`) names the
+`describe()` (the `store` of `GET /api/v1/qcli/config`, the Console's Config page and `config list`) names the
 dialect, the database and the table: `{ "kind": "database", "title": "Database", "detail": "PostgreSQL database qcli,
 table QcliConfig", "persistent": true }`. The name comes from the driver (`pg`'s `database` or the last segment of its
 `connectionString`, `mysql2`'s and `mssql`'s `database`, a SQLite file's name; `connection.database`,
@@ -154,16 +154,16 @@ table QcliConfig", "persistent": true }`. The name comes from the driver (`pg`'s
 `tableExists`, `columnExists`, `renameTable`, `renameColumn` and `adoptLegacyTable(db, legacy, table, columns)` (renames a
 previous release's table and its columns to the new names, keeping the data) work on every dialect.
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install databases`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install databases`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
-Its entry (`qodalis.entry`, `dist/plugin.js`) brings one database from its settings with its size, load, largest tables and migrations (dashboard, `databases`, MCP, `/api/v1/qcli/databases`). The driver (`pg`, `mysql2`, `mssql`, `better-sqlite3`) comes from the plugin's folder or the server's. Load order: `CORE` (30): before the plugins that keep data in it; shared as the `databases` service.
+Its entry (`qodalis.entry`, `dist/plugin.js`) brings one database from its settings with its size, load, largest tables and migrations (the Console, `databases`, MCP, `/api/v1/qcli/databases`). The driver (`pg`, `mysql2`, `mssql`, `better-sqlite3`) comes from the plugin's folder or the server's. Load order: `CORE` (30): before the plugins that keep data in it; shared as the `databases` service.
 
 | Setting | Type | Default | | |
 |---|---|---|---|---|
-| `name` | string | `main` | required | The database in the API, the terminal and the dashboard |
+| `name` | string | `main` | required | The database in the API, the terminal and the Console |
 | `dialect` | enum | `postgres` |  |  |
 | `connectionString` | secret | — | required | A connection string (postgres://, mysql://, mssql: Server=...), or the SQLite file (relative: the plugin data folder); kept as a secret |
 | `migrationsFolder` | string | — |  | NNNN_name.up.sql / .down.sql files (relative: the plugin data folder); empty: none |

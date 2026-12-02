@@ -78,12 +78,12 @@ Implement `IFileStorageProvider` to create your own storage backend. See the com
 - `@qodalis/cli-server-plugin-filesystem-s3` -- Amazon S3 storage
 - `@qodalis/cli-server-plugin-filesystem-sqlite` -- SQLite database storage
 
-## Dashboard page
+## Console page
 
-The admin dashboard's Filesystem page is `@qodalis/cli-dashboard-module-filesystem`, copied into this package at build
-(`dashboard/`, `npm run copy-dashboard`: the sibling `cli-server-dashboard/modules/filesystem/dist`, else the npm
-package) and served at `/qcli/modules/filesystem` (outside the API, so the dashboard loads it without a token); it shows for
-users with `files:read`. The server registers it when a file storage provider is set (it serves the filesystem API). `builder.setDashboardModuleDir('filesystem', dir)` serves another build, `false` leaves the page out.
+The Qodalis Console's Filesystem page is `@qodalis/console-module-filesystem`, copied into this package at build
+(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/filesystem/dist`, else `cli-server-dashboard/modules/filesystem/dist`,
+else the npm package under its new or old name, `@qodalis/cli-dashboard-module-filesystem`) and served at `/qcli/modules/filesystem` (outside the API, so the Console loads it without a token); it shows for
+users with `files:read`. The server registers it when a file storage provider is set (it serves the filesystem API). `builder.setConsoleModuleDir('filesystem', dir)` serves another build, `false` leaves the page out.
 
 ## Terminal commands
 
@@ -100,9 +100,9 @@ protected server) through [`@qodalis/cli-scp`](https://www.npmjs.com/package/@qo
 The `ls`, `cat`, `cd`, ... commands of `@qodalis/cli-files` work on the browser's own file system, not the server's.
 Allowed paths are a setting too: `config get filesystem` (core `config` command).
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install filesystem`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install filesystem`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
 start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) sets the filesystem API's storage to folders of the server's disk (an `OsFileStorageProvider`), wrapped read-only unless `readOnly` is off.
 

@@ -129,12 +129,12 @@ builder.addDataExplorerProvider(provider, {
 | `@qodalis/cli-server-plugin-data-explorer-elasticsearch` | Elasticsearch |
 | `@qodalis/cli-server-plugin-data-explorer-redis` | Redis |
 
-## Dashboard page
+## Console page
 
-The admin dashboard's Data explorer page is `@qodalis/cli-dashboard-module-data-explorer`, copied into this package at build
-(`dashboard/`, `npm run copy-dashboard`: the sibling `cli-server-dashboard/modules/data-explorer/dist`, else the npm
-package) and served at `/qcli/modules/data-explorer` (outside the API, so the dashboard loads it without a token); it shows for
-users with `data:query`. The server registers it when a data explorer provider is added (it serves the data explorer API). `builder.setDashboardModuleDir('data-explorer', dir)` serves another build, `false` leaves the page out.
+The Qodalis Console's Data explorer page is `@qodalis/console-module-data-explorer`, copied into this package at build
+(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/data-explorer/dist`, else `cli-server-dashboard/modules/data-explorer/dist`,
+else the npm package under its new or old name, `@qodalis/cli-dashboard-module-data-explorer`) and served at `/qcli/modules/data-explorer` (outside the API, so the Console loads it without a token); it shows for
+users with `data:query`. The server registers it when a data explorer provider is added (it serves the data explorer API). `builder.setConsoleModuleDir('data-explorer', dir)` serves another build, `false` leaves the page out.
 
 ## Terminal commands
 
@@ -143,9 +143,9 @@ opens a console on a source (`data-explorer [--server <name>]`, `data:query` on 
 `\templates`, `\use`, `\schema`, `\history`, `\help` and `\quit`. With the MCP endpoint on, AI clients get the `data_*`
 tools.
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install data-explorer`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install data-explorer`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings the rules every source added after it follows (read-only for all, a row cap, a rate limit for sources without their own), as the `data-explorer.policy` service. The data explorer itself is part of the server: its API, page and MCP tools are served once a source is added. Load order: `CORE` (30): before its sources (`SOURCE`, 70).

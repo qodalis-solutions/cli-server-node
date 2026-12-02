@@ -57,7 +57,7 @@ The schema is versioned with `@qodalis/cli-server-plugin-databases` (source `qcl
 `QcliMigrations` of the same database). Opening a database of an earlier release renames its `files` table and
 columns to these names, keeping the data. Options: `tablePrefix` (default `Qcli`), `tables: { Files: 'MyFiles' }`,
 and `legacyTableNames: true` to keep `files` and its snake_case columns. To see and run the table's migrations from
-the dashboard, register the store's database with the databases plugin:
+the Console, register the store's database with the databases plugin:
 `builder.addDatabase('files', { connection: provider.connection }).addSource('files', provider.migrationSource)`.
 
 ## Dependencies
@@ -70,9 +70,9 @@ the dashboard, register the store's database with the databases plugin:
 None of its own: the storage is reached through the [filesystem plugin](../filesystem/README.md#terminal-commands)
 (`scp` in the web CLI).
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install filesystem-sqlite`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install filesystem-sqlite`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings the filesystem API over a file tree in a SQLite file (default `<dataDir>/plugin-data/filesystem-sqlite/files.db`). Refused when the filesystem storage is already set. Load order: `DEFAULT` (50).

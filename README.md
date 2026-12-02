@@ -15,7 +15,7 @@ Express server that runs server-side commands, files, data sources, jobs and a r
 | Node.js server (this repo) | [qodalis-solutions/cli-server-node](https://github.com/qodalis-solutions/cli-server-node) |
 | .NET server (same API) | [qodalis-solutions/cli-server-dotnet](https://github.com/qodalis-solutions/cli-server-dotnet) |
 | Python server (same API) | [qodalis-solutions/cli-server-python](https://github.com/qodalis-solutions/cli-server-python) |
-| Admin dashboard served by the admin plugin | [qodalis-solutions/cli-server-dashboard](https://github.com/qodalis-solutions/cli-server-dashboard) |
+| Qodalis Console (the admin UI) served by the admin plugin | [qodalis-solutions/qodalis-console](https://github.com/qodalis-solutions/cli-server-dashboard) (formerly cli-server-dashboard) |
 | MCP bridge for Claude Code | [qodalis-solutions/mcp-cli](https://github.com/qodalis-solutions/mcp-cli) |
 
 ## Quick start
@@ -65,7 +65,7 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 | `PORT` | `8047` | Listening port |
 | `QCLI_ALLOWED_ORIGINS` | none | Comma-separated origins allowed for CORS and WebSockets |
 | `QCLI_SHELL_TOKEN` | none | Enables the remote shell in token mode |
-| `QCLI_DATA_DIR` | `./qcli-data` | The server's data directory when `createCliServer` gets no `dataDir`: runtime-installed server plugins, dashboard plugins, plugin data and settings. Must be writable |
+| `QCLI_DATA_DIR` | `./qcli-data` | The server's data directory when `createCliServer` gets no `dataDir`: runtime-installed server plugins, Console plugins, plugin data and settings. Must be writable |
 
 Plugin authors who only need the base types can depend on [`@qodalis/cli-server-abstractions`](packages/abstractions/README.md) (zero dependencies).
 
@@ -76,10 +76,10 @@ Plugin authors who only need the base types can depend on [`@qodalis/cli-server-
 - Versioned REST API compatible with the .NET and Python servers
 - File storage API with pluggable backends (memory, OS, JSON, SQLite, S3)
 - Data explorer over SQL, PostgreSQL, MySQL, SQL Server, MongoDB, Redis and Elasticsearch
-- Background jobs, admin dashboard, users, groups, permissions and API tokens as plugins
+- Background jobs, the Qodalis Console (admin UI), users, groups, permissions and API tokens as plugins
 - Remote PTY shell with explicit access modes, limits and process-tree cleanup
 - MCP endpoint that exposes commands, files, data and jobs as tools to AI clients
-- Config providers: the server's, its plugins' and the host's settings, viewed and changed from the dashboard, the `config` command and MCP, validated, audited and kept in memory, a JSON file or a database
+- Config providers: the server's, its plugins' and the host's settings, viewed and changed from the Console, the `config` command and MCP, validated, audited and kept in memory, a JSON file or a database
 - Origin checks, CORS allow-list and trusted-proxy handling
 
 ## Writing commands
@@ -206,7 +206,7 @@ The table output carries the page: `{ "type": "table", "headers": [...], "rows":
 | `auth` | none | Auth provider protecting the whole server (for example `usersPlugin.serverAuth`) |
 | `mcp` | off | `true` or `{ tools, exclude, token, instructions, readOnly, enabled }` (see [MCP](#mcp-endpoint)) |
 | `config` | in memory | `{ store, environment, command }`: the store of writable settings, the environment variables the `host` provider lists (an allowlist: `QCLI_*`, NODE_ENV, PORT, HOST, TZ, LANG; `allow` adds names), the `config` command (default on); see [Config providers](#config-providers) |
-| `cliRoutes` | `true` | `false` serves none of the CLI's routes and sockets (`/api/qcli/*`, `/api/v1/qcli/*`, `/api/cli/*`, `basePath`, MCP, `/ws/*`): for a service that only hosts its own routes (see the users plugin's [guard-only mode](plugins/users/README.md#guard-only-mode)). `mountPlugin` then mounts only plugins with `cliRoutes: false` and logs `[qcli] CLI routes are turned off; <prefix> is not mounted` for the others (the admin dashboard is not served either); a guard-only users plugin is accepted only there (`guard-only needs cliRoutes: false`); the catalog, events and installed plugins stay |
+| `cliRoutes` | `true` | `false` serves none of the CLI's routes and sockets (`/api/qcli/*`, `/api/v1/qcli/*`, `/api/cli/*`, `basePath`, MCP, `/ws/*`): for a service that only hosts its own routes (see the users plugin's [guard-only mode](plugins/users/README.md#guard-only-mode)). `mountPlugin` then mounts only plugins with `cliRoutes: false` and logs `[qcli] CLI routes are turned off; <prefix> is not mounted` for the others (the Qodalis Console is not served either); a guard-only users plugin is accepted only there (`guard-only needs cliRoutes: false`); the catalog, events and installed plugins stay |
 | `maxTableRows` | `200` | Most rows an unpaged table returns; larger tables are cut and marked `truncated` (0 = no limit, see [Paging](#paging)) |
 | `configure` | none | `(builder) => ...` to register processors, modules, storage and data sources |
 
@@ -221,12 +221,12 @@ The table output carries the page: `{ "type": "table", "headers": [...], "rows":
 | `eventSocketManager` | `attach(server)` for the WebSockets, `broadcastMessage`, `broadcastDisconnect` |
 | `eventBus` | The server's event bus: `publish(type, data, audience)`, `subscribe(pattern, handler)` (see [Server events](#server-events)) |
 | `logSocketManager` | Server log stream socket |
-| `mountPlugin(plugin)` | Mounts a plugin's routes (its `publicRoutes` stay public on a protected server: `"METHOD /path"`, or for a plugin with `cliRoutes: false` also `"GET /prefix/*"` for every GET/HEAD under a prefix. A host-route plugin may declare only paths under its own prefix, never a bare `/*` or a non-GET prefix (`invalid public route: <entry>` at mount); its public requests are answered by that plugin alone, never by a host or CLI route; on a protected server they are answered inside the auth gate, before middleware added to the app after `createCliServer`) (and dashboard, MCP providers, server auth); its `prefix` and `dashboardPrefix` then count as CLI routes, where host tokens are refused, unless the plugin serves host routes (`cliRoutes: false`: public-api, docs, portal) |
+| `mountPlugin(plugin)` | Mounts a plugin's routes (its `publicRoutes` stay public on a protected server: `"METHOD /path"`, or for a plugin with `cliRoutes: false` also `"GET /prefix/*"` for every GET/HEAD under a prefix. A host-route plugin may declare only paths under its own prefix, never a bare `/*` or a non-GET prefix (`invalid public route: <entry>` at mount); its public requests are answered by that plugin alone, never by a host or CLI route; on a protected server they are answered inside the auth gate, before middleware added to the app after `createCliServer`) (and its UI at `consolePrefix`, Console pages, MCP providers, server auth; the old member names `dashboardPrefix`, `dashboardRouter`, `dashboardExtensions` and `dashboardPages` are read when the new ones are absent); its `prefix` and `consolePrefix` then count as CLI routes, where host tokens are refused, unless the plugin serves host routes (`cliRoutes: false`: public-api, docs, portal) |
 | `setAuth(auth)` | Installs or removes the server auth provider |
 | `mcp` | `{ enabled, path, addProvider(provider) }` |
 | `config` | The configuration service (`builder.config`): `list`, `get`, `update` and `ready()` (see [Config providers](#config-providers)) |
 
-Same-origin requests (such as the admin dashboard at `/qcli/admin`) always pass the Origin, CORS and CSRF checks. With `trustProxy` set to n hops, the client IP is the `X-Forwarded-For` entry at index `len - n`; set it to the exact number of proxies you run, otherwise clients can spoof their address.
+Same-origin requests (such as the Qodalis Console at `/qcli/admin`) always pass the Origin, CORS and CSRF checks. With `trustProxy` set to n hops, the client IP is the `X-Forwarded-For` entry at index `len - n`; set it to the exact number of proxies you run, otherwise clients can spoof their address.
 
 ## API
 
@@ -259,9 +259,9 @@ Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plu
 | [`@qodalis/cli-server-plugin-users`](plugins/users/README.md) | Users, groups, permissions, sessions, API tokens; protects the whole server and adds the audit plugin |
 | [`@qodalis/cli-server-plugin-users-postgres`](plugins/users-postgres/README.md) | PostgreSQL stores for the users plugin (users, groups, passwords, sessions, API tokens, audit), with versioned migrations |
 | [`@qodalis/cli-server-plugin-config-redis`](plugins/config-redis/README.md) | `CliRedisConfigStore`: a [config provider](#config-providers)'s settings in Redis, one hash per section, versioned writes checked atomically |
-| [`@qodalis/cli-server-plugin-databases`](plugins/databases/README.md) | The server's relational databases (PostgreSQL, MySQL, SQL Server, SQLite): size, load and largest tables, and versioned migrations applied under a lock, run and tracked from the dashboard, the terminal (`databases`), MCP and the API |
+| [`@qodalis/cli-server-plugin-databases`](plugins/databases/README.md) | The server's relational databases (PostgreSQL, MySQL, SQL Server, SQLite): size, load and largest tables, and versioned migrations applied under a lock, run and tracked from the Console, the terminal (`databases`), MCP and the API |
 | [`@qodalis/cli-server-plugin-audit`](plugins/audit/README.md) | The audit log: its entries, in-memory store and `GET/DELETE /api/v1/qcli/audit` |
-| [`@qodalis/cli-server-plugin-admin`](plugins/admin/README.md) | Admin dashboard at `/qcli/admin` (status, configuration through the [config providers](#config-providers), logs) and the `admin` command |
+| [`@qodalis/cli-server-plugin-admin`](plugins/admin/README.md) | Qodalis Console at `/qcli/admin` (status, configuration through the [config providers](#config-providers), logs) and the `admin` command |
 | [`@qodalis/cli-server-plugin-public-api`](plugins/public-api/README.md) | Your public REST API: a host-token guard with per-account daily and per-minute quotas, usage per token, your OpenAPI document and Swagger UI at `/qcli/api` |
 | [`@qodalis/cli-server-plugin-docs`](plugins/docs/README.md) | Markdown guides from folders or code (front matter, variables), served as JSON at `/qcli/docs` and read with `docs` |
 | [`@qodalis/cli-server-plugin-portal`](plugins/portal/README.md) | The documentation portal (guides and API reference with code samples) at `/qcli/portal` |
@@ -292,7 +292,7 @@ receives the server's bus when mounted.
 
 ## Server plugins installed at runtime
 
-A server plugin can be installed while the server runs, from the admin dashboard's Marketplace tab or `admin plugins
+A server plugin can be installed while the server runs, from the Qodalis Console's Marketplace tab or `admin plugins
 install <name>` ([admin plugin](plugins/admin/README.md#server-plugins-from-the-marketplace)): the server unpacks
 its verified package into `<dataDir>/server-plugins` with only the dependencies the marketplace pins (each checked
 against its sha512) or the host trusts (`trustedDependencies`), sharing every package it already has, and loads it at
@@ -308,12 +308,13 @@ await server.serverPlugins.ready(); // the runtime plugins are loaded after the 
 ```
 
 The data directory holds everything the server writes at runtime: `server-plugins/`, the admin plugin's
-`dashboard-plugins/`, `plugin-data/<id>/` and `plugin-settings.json`, so it must be writable. In a container that runs
+`console-plugins/`, `plugin-data/<id>/` and `plugin-settings.json`, so it must be writable. In a container that runs
 as a non-root user, point it at a volume (`dataDir`, or the `QCLI_DATA_DIR` environment variable when the host sets
 none). When the admin marketplace is on and a plugins folder cannot be created or written, the server logs one startup
 WARNING naming it, and installing, updating or removing a plugin answers 500 with `{ "error": "cannot write the plugins
 folder <folder>: permission denied (EACCES). Set dataDir (or QCLI_DATA_DIR) to a writable folder" }` (the `admin
-dashboard|plugins install` commands print the same).
+console|plugins install` commands print the same). An old `dashboard-plugins/` folder is renamed to `console-plugins/`
+on the first start.
 
 At startup the server reads `<dataDir>/server-plugins/installed.json` and, for each plugin, requires its package's
 entry from `<dataDir>/server-plugins/node_modules` and calls `createPlugin(context)`. A plugin that fails (missing
@@ -360,7 +361,7 @@ export const plugin = { id: 'tickets', package: '@acme/cli-server-plugin-tickets
 export const order = 50; // CLI_PLUGIN_LOAD_ORDER.DEFAULT
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    // Its settings: a config provider with defaults (the dashboard's Config page, config set tickets.settings.<key>)
+    // Its settings: a config provider with defaults (the Console's Config page, config set tickets.settings.<key>)
     const settings = await context.settings({
         title: 'Tickets',
         settings: [
@@ -380,7 +381,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
   `mountPlugin`), a module (`name` and `processors`: `addModule`), nothing (it registered everything on
   `context.builder`), or a promise of one of them.
 - **`CliPluginContext`** (`@qodalis/cli-server-abstractions`): `pluginId`, `packageName`, `version`, `builder`
-  (`addProcessor`, `addModule`, `addConfigProvider`, `addDashboardExtension`, `setFileStorageProvider`,
+  (`addProcessor`, `addModule`, `addConfigProvider`, `addConsoleExtension`, `setFileStorageProvider`,
   `addDataExplorerProvider`, `installedPlugins`, ...), `config` (the server's config service), `logger` (prefixed),
   `dataDir` (`<dataDir>/plugin-data/<id>`, created, kept across updates), `serverDataDir`, `eventBus`, `restart`, and
   `settings(options)`: registers a `CliStoredConfigProvider` (id: the plugin's id unless `id` is given; one section
@@ -396,12 +397,12 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
   `GET /server/marketplace/installed` and the installed plugins (`GET /api/v1/qcli/plugins/installed`). It runs once
   they are saved (Config page, `config set`) and the server restarts.
 - **`qodalis.config`**: the settings the entry asks for, for the marketplace before install (same schema as a
-  dashboard plugin's `config`, plus `secret`, `required`, `requiresRestart`, `sensitive`; `needsConfiguration: true`
+  Console plugin's `config`, plus `secret`, `required`, `requiresRestart`, `sensitive`; `needsConfiguration: true`
   when a required setting has no default: "Needs configuration after install"). Generate it with
   `cliPluginConfigManifest(settings)`; the official plugins export `settings` and `npm run sync:plugin-config` writes it.
 - **Code only**: a package that cannot run without the host's code declares `"autoInstall": false` and an
-  `autoInstallReason`: listed, never installed at runtime; the dashboard shows "needs setup in code". Of the official
-  plugins only `admin` (it hosts the dashboard and the marketplace).
+  `autoInstallReason`: listed, never installed at runtime; the Console shows "needs setup in code". Of the official
+  plugins only `admin` (it hosts the Console and the marketplace).
 
 ### Load order
 
@@ -512,7 +513,7 @@ included) is set.
 
 The same entry and settings from code: `builder.addPlugin(entry, options)` (every official package exports its entry:
 `usersPluginEntry`, `databasesPluginEntry`, ...). Options of a setting's key become its default with source and origin
-`code`; a saved setting (dashboard, `config set`) overrides it at the next start (origin `setting`); options that are
+`code`; a saved setting (Console, `config set`) overrides it at the next start (origin `setting`); options that are
 not settings (a pool, a client, a function) are read by the entry only. Secrets from code are never returned either.
 
 ```ts
@@ -542,17 +543,17 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 | config-redis | yes | URL (required secret), key prefix, expiry |
 | databases | yes | name, dialect, connection (required secret), migrations folder, apply on startup |
 | public-api, portal | yes | public-api: path, title, OpenAPI file, server URL, quota, retention (needs the users plugin); portal (`portal-plugin`): path, name, logo (needs docs or public-api) |
-| admin | code only | it hosts the dashboard and the marketplace |
+| admin | code only | it hosts the Console and the marketplace |
 
-## Dashboard extensions
+## Console extensions
 
-A plugin can add its own pages to the admin dashboard. It serves an ES module (built with
-`@qodalis/cli-server-dashboard-kit`, so it looks like the dashboard) and registers it; the dashboard
+A plugin can add its own pages to the Qodalis Console. It serves an ES module (built with
+`@qodalis/console-kit`, so it looks like the Console) and registers it; the Console
 lists the page in its navigation for users holding `permission`, loads the module when the page is
 opened and mounts it. Contract: [cli-server-dashboard `docs/extensions.md`](https://github.com/qodalis-solutions/cli-server-dashboard/blob/develop/docs/extensions.md).
 
 ```ts
-cli.builder.addDashboardExtension({
+cli.builder.addConsoleExtension({
     id: 'billing', // /qcli/admin/x/billing
     title: 'Billing',
     titles: { de: 'Abrechnung' },
@@ -562,38 +563,59 @@ cli.builder.addDashboardExtension({
     entry: '/billing/admin/extension.js', // served by your plugin, same origin
     styles: ['/billing/admin/extension.css'],
 });
-// or from a plugin result: cli.mountPlugin({ ..., dashboardExtensions: [ ... ] })
+// or from a plugin result: cli.mountPlugin({ ..., consoleExtensions: [ ... ] })
 ```
 
-The admin plugin lists them at `GET /api/v1/qcli/dashboard/extensions` (behind the dashboard's
-sign-in). Every page is listed whatever the caller's permissions; the dashboard hides what the user
+The admin plugin lists them at `GET /api/v1/qcli/console/extensions` (behind the Console's
+sign-in). Every page is listed whatever the caller's permissions; the Console hides what the user
 may not see and the plugin's own API enforces access. Invalid entries fail startup
-(`invalid dashboard extension: <reason>`, `dashboard extension already registered: <id>`).
+(`invalid Console extension: <reason>`, `Console extension already registered: <id>`).
 
-Two optional fields: `widgets` (slots the module fills besides its page: `overview`, cards on the dashboard's
+Two optional fields: `widgets` (slots the module fills besides its page: `overview`, cards on the Console's
 Overview; `palette`, entries of its command palette) and `search` (a path below the page ending where search
 text goes, e.g. `/?q=`: the palette offers "Search <title> for …").
 
 ### Pages the plugins bring
 
-The dashboard core holds only the server's own pages; every plugin page is a dashboard module
-(`@qodalis/cli-dashboard-module-<name>`) that the plugin owning its API embeds and serves at
-`/qcli/modules/<id>` (outside the API, so the dashboard loads it without a token):
+The Console core holds only the server's own pages; every plugin page is a Console module
+(`@qodalis/console-module-<name>`) that the plugin owning its API embeds and serves at
+`/qcli/modules/<id>` (outside the API, so the Console loads it without a token):
 
 | Page | Registered by | Permission | Leave it out |
 |---|---|---|---|
-| Jobs (Overview cards, palette entries, search) | jobs plugin | `jobs:read` | `new CliJobsBuilder().setDashboardDir(false)` |
-| Audit (search) | audit plugin (served by the users plugin with the audit plugin it adds) | `audit:read` | `new CliAuditBuilder().setDashboardDir(false)` |
-| API tokens | users plugin (not in guard-only mode) | none: each user sees their own | `new CliUsersBuilder().setDashboardDir(false)` |
-| Filesystem | the server, with a file storage provider | `files:read` | `builder.setDashboardModuleDir('filesystem', false)` |
-| Data explorer | the server, with a data explorer provider | `data:query` | `builder.setDashboardModuleDir('data-explorer', false)` |
-| Databases (Overview cards) | databases plugin (at `/qcli/databases`) | `databases:read` | `new CliDatabasesBuilder().setDashboardDir(false)` |
+| Jobs (Overview cards, palette entries, search) | jobs plugin | `jobs:read` | `new CliJobsBuilder().setConsoleDir(false)` |
+| Audit (search) | audit plugin (served by the users plugin with the audit plugin it adds) | `audit:read` | `new CliAuditBuilder().setConsoleDir(false)` |
+| API tokens | users plugin (not in guard-only mode) | none: each user sees their own | `new CliUsersBuilder().setConsoleDir(false)` |
+| Filesystem | the server, with a file storage provider | `files:read` | `builder.setConsoleModuleDir('filesystem', false)` |
+| Data explorer | the server, with a data explorer provider | `data:query` | `builder.setConsoleModuleDir('data-explorer', false)` |
+| Databases (Overview cards) | databases plugin (at `/qcli/databases`) | `databases:read` | `new CliDatabasesBuilder().setConsoleDir(false)` |
 
-Each package copies its module's build at build/pack time (`npm run copy-dashboard`: the sibling
-`cli-server-dashboard/modules/<name>/dist`, else the npm package); a package without the build shows no page.
-`setDashboardDir(dir)` / `setDashboardModuleDir(id, dir)` serve another build. A plugin of your own does the same
-with `dashboardModulePage(dir, { id, title, ... })` from `@qodalis/cli-server-abstractions` and returns it in its
-result's `dashboardPages`.
+Each package copies its module's build into its `console/` folder at build/pack time (`npm run copy-console`: the
+sibling `qodalis-console/modules/<name>/dist`, else `cli-server-dashboard/modules/<name>/dist`, else the npm package
+`@qodalis/console-module-<name>`, else its old name `@qodalis/cli-dashboard-module-<name>`); a package without the build
+shows no page.
+`setConsoleDir(dir)` / `setConsoleModuleDir(id, dir)` serve another build. A plugin of your own does the same
+with `consoleModulePage(dir, { id, title, ... })` from `@qodalis/cli-server-abstractions` and returns it in its
+result's `consolePages`.
+
+### Renamed from "dashboard"
+
+The admin UI was the "admin dashboard" before it became the **Qodalis Console**; the old names keep working for at
+least one release. Hosts and plugin authors should move to the new ones:
+
+| Old | New |
+|---|---|
+| `builder.addDashboardExtension`, `removeDashboardExtension`, `dashboardExtensions`, `setDashboardModuleDir`, `dashboardModuleDir` | `addConsoleExtension`, `removeConsoleExtension`, `consoleExtensions`, `setConsoleModuleDir`, `consoleModuleDir` |
+| plugin result members `dashboardPrefix`, `dashboardRouter`, `dashboardExtensions`, `dashboardPages` | `consolePrefix`, `consoleRouter`, `consoleExtensions`, `consolePages` |
+| `CliDashboardExtension`, `CliDashboardModulePage`, `CliDashboardModuleInfo`, `dashboardModulePage`, `findDashboardModule`, `resolveDashboardModulePage`, `dashboardModuleIdentity`, `DASHBOARD_MODULES_PREFIX`, `validateDashboardExtension`, `DASHBOARD_EXTENSION_GROUPS` (abstractions) | `CliConsoleExtension`, `CliConsoleModulePage`, `CliConsoleModuleInfo`, `consoleModulePage`, `findConsoleModule`, `resolveConsoleModulePage`, `consoleModuleIdentity`, `CONSOLE_MODULES_PREFIX`, `validateConsoleExtension`, `CONSOLE_EXTENSION_GROUPS` |
+| `CliPluginBuilder.addDashboardExtension` | `addConsoleExtension` (the builder has both) |
+| `setDashboardDir` (admin, jobs, audit, databases, users), `setUsersDashboardDir` | `setConsoleDir`, `setUsersConsoleDir` |
+| `*_DASHBOARD_MODULE`, `*DashboardPage(s)`, `DATABASES_DASHBOARD_PREFIX` | `*_CONSOLE_MODULE`, `*ConsolePage(s)`, `DATABASES_CONSOLE_PREFIX` |
+| permission `dashboard:install`, `CliServerPermissions.DashboardInstall` | `console:install`, `CliServerPermissions.ConsoleInstall` (equivalent: stored grants need no change) |
+| routes `/api/v1/qcli/dashboard/...`, event `dashboard:extensions-changed`, provider `dashboard-plugins`, `admin dashboard` | `/api/v1/qcli/console/...`, `console:extensions-changed`, `console-plugins`, `admin console` (the old ones still served, published, found and run) |
+
+The wire compatibility (routes, permission, events, provider, data folder, package names) is described in the
+[admin plugin's README](plugins/admin/README.md#renamed-from-dashboard).
 
 ## Server events
 
@@ -709,7 +731,7 @@ When the users plugin is mounted (`mountPlugin(usersPlugin)`, or passed as `auth
 | data explorer | `data:query` plus the source's `requiredPermissions` |
 | jobs read / manage | `jobs:read` / `jobs:manage` |
 | events / logs / shell WebSocket | authenticated / `logs:read` / `shell:execute` |
-| admin dashboard | `admin:access` |
+| the Qodalis Console (admin API) | `admin:access` |
 
 WebSockets authenticate with a single-use ticket from `POST /api/v1/qcli/sessions/ws-ticket` (`?ticket=<ticket>`). Sockets bound to a session close with 4401 `session ended` on logout, expiry, kick, or when the user is disabled or deleted. Details: [users plugin README](plugins/users/README.md).
 
@@ -720,11 +742,11 @@ On a server no auth provider protects (no users plugin, or `protectServer` off),
 | Permission | Commands and tools |
 |---|---|
 | `plugins:install` | `admin plugins install|update|remove` |
-| `dashboard:install` | `admin dashboard install|update|remove` (with `--config`) |
+| `console:install` | `admin console install|update|remove` (with `--config`) |
 | `config:write` | `config set|reset`, the `config_set` MCP tool |
 | `server:restart` | `admin restart`, `POST /api/v1/qcli/server/restart` |
 
-The answer is `sign-in required: protect the server (users plugin) or set allowAnonymousAdmin: true (<permissions>)`. Reads stay open (`config list|get`, `config_list`, `config_get`, `admin plugins search|installed`, `admin dashboard search|info`), secrets stay masked. A server nobody else can reach (local development) may opt in with `createCliServer({ allowAnonymousAdmin: true })`; it logs a startup WARNING. `restart.allowAnonymous` still allows restarting alone. The admin plugin's own routes are not affected: its dashboard signs in.
+The answer is `sign-in required: protect the server (users plugin) or set allowAnonymousAdmin: true (<permissions>)`. Reads stay open (`config list|get`, `config_list`, `config_get`, `admin plugins search|installed`, `admin console search|info`), secrets stay masked. A server nobody else can reach (local development) may opt in with `createCliServer({ allowAnonymousAdmin: true })`; it logs a startup WARNING. `restart.allowAnonymous` still allows restarting alone. The admin plugin's own routes are not affected: its Console signs in.
 
 ### Remote shell
 
@@ -773,7 +795,7 @@ createCliServer({
 
 ## Use with your app's sign-in
 
-When your application already signs users in (cookies, JWT, an identity provider), the users plugin can take its users from your app instead of its own logins. The browser terminal, the MCP endpoint and the admin dashboard then all use your session.
+When your application already signs users in (cookies, JWT, an identity provider), the users plugin can take its users from your app instead of its own logins. The browser terminal, the MCP endpoint and the Qodalis Console then all use your session.
 
 ```typescript
 import express from 'express';
@@ -782,7 +804,7 @@ import { createCliServer } from '@qodalis/cli-server-node';
 import { CliUsersBuilder } from '@qodalis/cli-server-plugin-users';
 import { CliAdminBuilder } from '@qodalis/cli-server-plugin-admin';
 
-// Your app's origin: the browser terminal and the dashboard call the API and open sockets from it
+// Your app's origin: the browser terminal and the Console call the API and open sockets from it
 const cli = createCliServer({ allowedOrigins: ['https://app.example.com'] });
 const { registry, builder, eventSocketManager, logSocketManager, eventBus } = cli;
 
@@ -815,7 +837,7 @@ cli.mountPlugin(usersPlugin); // protects every CLI route and socket
 const app = express();
 app.use(cookieParser());
 app.use(authenticate);   // your sign-in: sets req.user, and lets anonymous requests through
-app.use(cli.app);        // after your authentication: the CLI routes, its auth gate and the dashboard
+app.use(cli.app);        // after your authentication: the CLI routes, its auth gate and the Console
 
 const server = http.createServer(app);
 eventSocketManager.attach(server);
@@ -829,7 +851,7 @@ The order matters: `createCliServer()` installs its auth gate inside `cli.app`, 
 - **Permissions:** a command's `requiredPermissions` are checked against the user's permissions: those in the result's `permissions`, those of the groups the user is in (`user.groups`, from the group store), and every permission when `isAdmin` is set. Running commands needs `commands:execute`, the logs stream needs `logs:read`.
 - **WebSockets:** the browser cannot send headers on a WebSocket, so clients first get a single-use ticket (`POST /api/v1/qcli/sessions/ws-ticket` with your session) and connect with `?ticket=`; the web CLI does this by itself. Open sockets are checked again through the adapter, on the ticket request (so `req.user` is set as above), every `shell.sessionCheckIntervalMs` (30 s by default, at most 60 s) and closed with `4401` when the user is gone, disabled, or lost the socket's permission.
 - **Read-only stores:** with `setReadOnlyUsers()` / `setReadOnlyGroups()` the CLI's create, update and delete endpoints answer `501` instead of writing; the session response carries `usersReadOnly` / `groupsReadOnly` so clients can hide those commands.
-- **Admin dashboard:** with `setAuthProvider(usersPlugin.serverAuth)` and an external adapter the dashboard signs in through your app: `GET /api/v1/qcli/auth/mode` answers `external` with the `setSignInUrl` URL, its own username/password form is off, and your app opens it as `/qcli/admin/#token=<your bearer token>` (a URL fragment, never sent to servers or logs). See [plugins/admin/README.md](plugins/admin/README.md#sign-in-with-the-host-apps-session).
+- **Qodalis Console:** with `setAuthProvider(usersPlugin.serverAuth)` and an external adapter the Console signs in through your app: `GET /api/v1/qcli/auth/mode` answers `external` with the `setSignInUrl` URL, its own username/password form is off, and your app opens it as `/qcli/admin/#token=<your bearer token>` (a URL fragment, never sent to servers or logs). See [plugins/admin/README.md](plugins/admin/README.md#sign-in-with-the-host-apps-session).
 
 Details: [plugins/users/README.md](plugins/users/README.md#external-auth-adapter).
 
@@ -868,7 +890,7 @@ const cli = createCliServer({
 ```
 
 - Names are concrete `resource:action` permissions (lower case, one `:`, no `*`), descriptions one line of 1-200 characters, groups 1-64 characters. An invalid entry throws `invalid permission entry: <name>`; a name already registered (case-insensitive, including one the users plugin owns) throws `permission already registered: <name>` and fails startup. Register at startup only.
-- `builder.permissions.all()` lists every `cli` entry in registration order (core, then plugins), then every `host` entry. The users plugin serves it at `GET /api/v1/qcli/permissions`: the entries the caller holds, or all of them with `?all=true` and `users:read`. The dashboard and the web CLI's `token` command build their permission pickers from it.
+- `builder.permissions.all()` lists every `cli` entry in registration order (core, then plugins), then every `host` entry. The users plugin serves it at `GET /api/v1/qcli/permissions`: the entries the caller holds, or all of them with `?all=true` and `users:read`. The Console and the web CLI's `token` command build their permission pickers from it.
 - The catalog is for choosing, not for validation: CLI tokens, groups and commands keep accepting any permission string.
 
 **Host tokens.** API tokens have an `audience`: `cli` (the default, as before) or `host`. Only your code creates `host` tokens, through `usersPlugin.apiTokens.create(userId, { name, audience: 'host', permissions: ['rates:read'] })`, with `host` catalog entries the user holds. A host token is refused with `403 { "error": "forbidden: host tokens cannot use CLI routes" }` on every CLI route (core's, the MCP endpoint, and every plugin mounted with `mountPlugin`; public routes such as version discovery, capabilities, sign-in and the terminal link are not checked), whether or not the server is protected, and on the sockets: the events and logs sockets answer 403 at the upgrade, the shell closes with 4403 and the same text. It is accepted only by `usersPlugin.requireAuth()`, `usersPlugin.requirePermission(...)` and `usersPlugin.requireHostToken(...)` (which refuses everything but host tokens) on your routes, under `/api` too, and by the [public-api plugin](plugins/public-api/README.md)'s guard, which adds per-account quotas and usage. A host route under `/api` without a guard is reached without an identity and with `req.qcliHostToken === true`, so guard the routes that serve host tokens. Details, the manager's rules and error texts: [users plugin README](plugins/users/README.md#host-tokens-userspluginapitokens).
@@ -932,9 +954,9 @@ claude mcp add qcli -e QCLI_URL=http://localhost:8047 -e QCLI_TOKEN=<token> -- n
 ## Config providers
 
 The server's configuration is read and changed through **config providers** that the server, its plugins and the
-host application register: the admin dashboard's Config page, the `config` command and the `config_*` MCP tools all
+host application register: the Qodalis Console's Config page, the `config` command and the `config_*` MCP tools all
 show what they return. The .NET and Python servers implement the same contract and JSON
-(cli-server-dashboard#61).
+(cli-server-dashboard#61, now qodalis-console).
 
 A provider has sections; a section has entries (settings). A provider is read-only unless it also implements the
 writer; each entry says whether it can change (`mutable`) and whether a change needs a restart. Writable settings are
@@ -1103,7 +1125,7 @@ the server only.
 
 Every store says where it keeps the settings with `describe()`: `{ kind, title, detail, persistent }` (`kind`:
 `memory`, `file`, `database`, `redis` or `custom`), shown as each stored provider's `store` and as `defaultStore` by
-`GET /api/v1/qcli/config`, on the dashboard's Config page and by `config list`. `detail` names the file (relative to
+`GET /api/v1/qcli/config`, on the Console's Config page and by `config list`. `detail` names the file (relative to
 the working directory, or its name only outside it) and its section, the dialect, database name and table
 (`PostgreSQL database qcli, table QcliConfig`), or the Redis host, port, database and key prefix, never credentials or
 a connection string. A custom store without `describe()` is shown as
@@ -1155,7 +1177,7 @@ its optional `storage` property):
 
 ### API
 
-Served by the admin plugin (`/api/v1/qcli/config`, behind the dashboard's sign-in; on a protected server the route
+Served by the admin plugin (`/api/v1/qcli/config`, behind the Console's sign-in; on a protected server the route
 also needs `config:read` for GET and `config:write` for PATCH). It replaces the former `GET/PUT /api/v1/qcli/config`.
 
 | Method | Path | Answer |
@@ -1225,14 +1247,14 @@ validation messages (`must be a number`, `must be at least 1`, `must be one of: 
 
 - **Permissions** (core's catalog, group `Config`): `config:read` to see the providers (secrets stay hidden),
   `config:write` to change them, plus a provider's own `requiredPermission` for both. On a server without
-  authentication everything is allowed (the API still needs the dashboard's sign-in).
+  authentication everything is allowed (the API still needs the Console's sign-in).
 - **Audit**: every change writes `config.update` to the auth provider's audit log (the users plugin's), or to
   `builder.setConfigAuditStore(store)`: `username`/`actor` the caller (`anonymous` without one), `target`
   `config:<provider>.<section>`, `details` `<provider>.<section>: key1, key2`, `properties`
   `{ provider, section, version, store, via, changes: [{ key, old, new }] }` with secrets as `***` (`null` when unset);
   `store` is the kind of store written (`file`, `database`, `redis`, ...), never its detail.
 - **Event**: `config:changed` `{ provider, section, keys, version, requiresRestart, store, user }` (`store`: the
-  kind written), audience `config:read`, never values: open dashboards reload the provider.
+  kind written), audience `config:read`, never values: open Consoles reload the provider.
 - **MCP** (when `mcp` is on): `config_list` (the default store, providers with their `storage` and `store`, and section summaries) and `config_get` (`provider`,
   `section?`, `key?`), read-only, need `config:read`; `config_set` (`provider`, `section`, `changes`, `version?`)
   needs `config:write` and is not read-only, so the MCP client's `QCLI_READ_ONLY` and the endpoint's own
@@ -1241,7 +1263,7 @@ validation messages (`must be a number`, `must be at least 1`, `must be one of: 
 ## Restart
 
 Some changes take effect only after a restart: a setting with `requiresRestart`, a plugin installed later. The server
-keeps the list of them and can restart itself, from the dashboard, `admin restart --yes` (admin plugin) or the API.
+keeps the list of them and can restart itself, from the Console, `admin restart --yes` (admin plugin) or the API.
 
 ```ts
 const server = createCliServer({
@@ -1384,7 +1406,7 @@ The example commands `echo`, `status`, `time`, `hello`, `math`, `system`, `hash`
 ([demo/src/demo-module.ts](demo/src/demo-module.ts)), registered as the `demo` module.
 
 A command added with `addModule` is listed by `GET /api/v1/qcli/commands` under the module's name (`module`) unless it
-names a module itself, so the dashboard's Plugins page groups it with its module.
+names a module itself, so the Console's Plugins page groups it with its module.
 
 Each command, and each sub-command in `processors`, lists the permissions it declares itself as `requiredPermissions`;
 the field is left out when it declares none. Running a command also needs the permissions of the commands above it and,

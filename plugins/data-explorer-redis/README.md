@@ -82,9 +82,9 @@ Schema discovery scans keys (up to 10 iterations of `SCAN`) and groups them by R
 None of its own: the provider is queried through the [data explorer plugin](../data-explorer/README.md#terminal-commands)
 (`data-explorer` in the web CLI).
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install data-explorer-redis`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install data-explorer-redis`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
 start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) adds one Redis source to the data explorer from its settings.
 

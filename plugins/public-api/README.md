@@ -151,9 +151,9 @@ A window is a UTC day (`2026-11-19`) or minute (`2026-11-19T23:59`). The guard i
 
 The users plugin checks token names and the 20-token limit in the process that creates the token. Several services may validate tokens over shared stores (a second service with `createCliServer({ cliRoutes: false })` and the users plugin's `setGuardOnly()`), but create and revoke tokens from one service only.
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install public-api`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install public-api`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings the host's public API: host tokens, one quota for every account, usage, the OpenAPI document and Swagger UI. The host's routes take the guard from the `public-api` service (`builder.pluginServices.get('public-api').guard('rates:read')`). Load order: `DEFAULT` (50), after the users plugin it builds on (the `users` service: added in code, mounted, or installed).

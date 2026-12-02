@@ -1,7 +1,7 @@
 # System notifications and updates: the contract
 
 The Node server is the reference. The Python and .NET servers implement the same routes, JSON, keys, events and
-sources, so the dashboard (bell, Notifications page, Plugins → Updates) works against any of them. Names in
+sources, so the Console (bell, Notifications page, Plugins → Updates) works against any of them. Names in
 `snake_case` (Python) or `PascalCase` (.NET) follow each platform; everything on the wire is as written here.
 
 ## 1. The notifications service (core)
@@ -17,7 +17,7 @@ notify(input: {
   severity: 'info' | 'warning' | 'error';
   title: string;            // 1-200 characters, trimmed
   message: string;          // 0-2000 characters, trimmed
-  link?: string;            // a dashboard path starting with one "/" or an absolute http(s) URL
+  link?: string;            // a Console path starting with one "/" or an absolute http(s) URL
   requiredPermission?: string; // resource:action
   data?: object;            // at most 8 KB of JSON
 }): Notification
@@ -113,7 +113,7 @@ Published on the event bus on every change and delivered on `/ws/v1/qcli/events`
   subscribers of the bus get the event without them. (.NET/Python: a per-type hook in the events socket manager,
   like Node's `setPersonalizer(type, (message, auth) => message)`.)
 
-The dashboard refetches its list on any `notification:changed` and takes `unreadCount` from the event.
+The Console refetches its list on any `notification:changed` and takes `unreadCount` from the event.
 
 ## 4. Terminal command and MCP
 
@@ -143,7 +143,7 @@ Every source uses a stable key and resolves it when the condition ends. The serv
 | `security.anonymous-admin` | `security` / `warning` | `allowAnonymousAdmin` is on (at startup). Title `Anyone can administer this server`; link `/config`. | At startup when off. |
 | `plugin.failed:<name>` | `plugin` / `error` | A plugin (code or marketplace) failed to load at this start. Title `Plugin <name> failed to load`; message `<package>@<version>: <error>`; link `/plugins/<url-encoded package>`; `data`: plugin, package, version, source, error. | At the next start when it loads (`resolveMissing` over the states of this start). |
 | `plugin.needs-configuration:<name>` | `plugin` / `warning` | Required settings without a value. Title `Plugin <name> needs configuration`; message `Set <a, b>, then restart the server.`; link `/config?provider=<settings provider id>`; `data.missing`. | Same as above. |
-| `update:dashboard:<name>` | `update` / `info` | A dashboard plugin installed from the marketplace has a newer version. Title `Update available: <title> <latest>`. | When the check no longer finds it, or right after it is updated or removed. |
+| `update:dashboard:<name>` | `update` / `info` | A Console plugin installed from the marketplace has a newer version. Title `Update available: <title> <latest>`. | When the check no longer finds it, or right after it is updated or removed. |
 | `update:server:<name>` | `update` / `info` | A server plugin installed from the marketplace has a newer compatible version. | Same. |
 | `update:code:dashboard:<package>`, `update:code:server:<package>` | `update` / `info` | A plugin the host adds in code has a newer version in the marketplace. Title `Update in code: <title> <latest>`; the message names the install command. | When the check no longer finds it. |
 | `update:core:<package>` | `update` / `info` | The server package has a newer version. Title `Server update available: <latest>`. | When the check finds none. |
@@ -161,9 +161,9 @@ Lives in the admin plugin (it owns the marketplace clients); only when the marke
   when the last result becomes 6 hours old if that is later. `setUpdateChecks({ enabled, intervalMs, initialDelayMs })`
   (`false`: no periodic checks; Check now still works). A check already running is joined, never run twice.
 - **What it checks:**
-  - Dashboard plugins: the marketplace's `kind=dashboard` list (pages of 100, at most 10), as annotated by the
-    dashboard marketplace (`installed`, `updateAvailable`, `allowed`, `blockedReason`). `installed.source` `marketplace`
-    → `dashboardPlugins`; `code` → `codePlugins` with `install.node: npm install <name>@<latest>`.
+  - Console plugins: the marketplace's `kind=dashboard` list (pages of 100, at most 10), as annotated by the
+    Console marketplace (`installed`, `updateAvailable`, `allowed`, `blockedReason`). `installed.source` `marketplace`
+    → `consolePlugins` (also sent as `dashboardPlugins`, the same list); `code` → `codePlugins` with `install.node: npm install <name>@<latest>`.
   - Server plugins: `kind=server&platform=<this>` with `serverVersion` (the newest compatible version), annotated the
     same way. Marketplace installs → `serverPlugins`, `canUpdate` = `allowed`, `reason` = `blockedReason`. Code-added →
     `codePlugins` with `install` per platform: this platform's command first (`npm install <pkg>@<latest>`,
@@ -174,8 +174,8 @@ Lives in the admin plugin (it owns the marketplace clients); only when the marke
     `https://api.nuget.org/v3-flatcontainer/qodalis.cli/index.json` → the newest version) compared with the running
     version (prereleases compare as semver).
 - **Failures:** a category that does not answer keeps its last items and notifications; `error` lists what failed,
-  e.g. `dashboard plugins: marketplace unreachable; server package: npm registry unreachable`.
-- **After an install, update or removal** (the marketplaces' `server:plugins-changed` / `dashboard:extensions-changed`),
+  e.g. `Console plugins: marketplace unreachable; server package: npm registry unreachable`.
+- **After an install, update or removal** (the marketplaces' `server:plugins-changed` / `console:extensions-changed`),
   updates whose installed version caught up, or that were removed, are dropped and their notifications resolved
   without asking the marketplace.
 - **Persistence:** the last result in `<dataDir>/updates.json` (without `checking`); on load the server item's
@@ -191,17 +191,18 @@ Behind the admin sign-in; on a protected server `updates:read` or `plugins:insta
 {
   "checkedAt": "2026-11-26T10:00:00.000Z",
   "checking": false,
-  "error": "dashboard plugins: marketplace unreachable",
+  "error": "Console plugins: marketplace unreachable",
   "server": {
     "kind": "core", "name": "@qodalis/cli-server-node", "package": "@qodalis/cli-server-node", "title": "Server",
     "current": "1.0.0-beta.33", "latest": "1.0.0-beta.34", "source": "npm", "updateAvailable": true, "canUpdate": false,
     "reason": "update the server packages in code (every @qodalis/cli-server-* package shares the version)",
     "install": { "node": "npm install @qodalis/cli-server-node@1.0.0-beta.34" }
   },
-  "dashboardPlugins": [
+  "consolePlugins": [
     { "kind": "dashboard", "name": "@acme/cli-dashboard-tickets", "package": "@acme/cli-dashboard-tickets", "title": "Tickets", "icon": null,
       "current": "1.0.0", "latest": "1.1.0", "source": "marketplace", "updateAvailable": true, "canUpdate": true }
   ],
+  "dashboardPlugins": [ /* the same list as consolePlugins, for Consoles before the rename */ ],
   "serverPlugins": [
     { "kind": "server", "name": "weather", "package": "@qodalis/cli-server-plugin-weather", "title": "Weather", "icon": "🌤️",
       "current": "1.0.0", "latest": "1.2.0", "source": "marketplace", "updateAvailable": true, "canUpdate": false, "reason": "unverified publisher" }
@@ -218,9 +219,9 @@ Behind the admin sign-in; on a protected server `updates:read` or `plugins:insta
 
 - Before the first check: `checkedAt: null`, `server: null`, empty lists, `count: 0`.
 - Lists hold only packages with a newer version; `server` is always present once checked (`updateAvailable` false when
-  current). `count` = the three lists plus 1 when the server has an update (the dashboard's Updates badge).
+  current). `count` = the three lists plus 1 when the server has an update (the Console's Updates badge).
 - `name` is the marketplace name (the key of the update routes), `package` this platform's package.
-- Updating a marketplace item uses the existing routes (`PUT /dashboard/marketplace/installed/{name}`,
+- Updating a marketplace item uses the existing routes (`PUT /console/marketplace/installed/{name}`,
   `PUT /server/marketplace/installed/{name}`) with their confirmation and restart flow.
 
 ## 7. Tests a port should have

@@ -58,7 +58,7 @@ One store may serve several providers: their data never mixes (one key per provi
   changed from their defaults, as JSON), `version` (grows by one on every write) and `updatedAt` (ISO 8601).
 - **Atomic, versioned writes**: a write reads the section, applies the changes (`null` removes a key) and stores them
   with a Lua script (`REDIS_CONFIG_WRITE_SCRIPT`) that first checks the version is still the one read. A change made
-  with an expected version (the dashboard, `config set --expected-version`, `PATCH` with `version`) that is stale, or
+  with an expected version (the Console, `config set --expected-version`, `PATCH` with `version`) that is stale, or
   that loses the race to another server, is refused with `CliConfigConflictError` (HTTP 409 with the current version);
   one without is retried on the new values, so concurrent writers never lose a change.
 - **Source** `database`, **persistent**: the settings survive server restarts (as long as Redis keeps its data).
@@ -83,9 +83,9 @@ removed afterwards.
 None of its own: the settings are read and changed with the server's [`config` command](../../README.md#terminal-commands)
 (`config list`, `config get`, `config set`, `config reset`).
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install config-redis`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install config-redis`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings Redis as the server's default config store. Its own settings are kept in `<dataDir>/plugin-settings.json`, never in Redis. Load order: `CONFIG_STORE` (20): the providers registered before it (the host's, the users plugin's) move to Redis, those after it start there.
