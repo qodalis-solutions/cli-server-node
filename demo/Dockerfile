@@ -35,16 +35,16 @@ COPY packages/abstractions/ packages/abstractions/
 RUN cd packages/abstractions && npx tsc
 
 COPY plugins/ plugins/
-RUN cd plugins/filesystem && node scripts/copy-dashboard.js && npx tsc \
+RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../filesystem-json && npx tsc \
     && cd ../filesystem-sqlite && (npx tsc || true) \
     && cd ../filesystem-s3 && (npx tsc || true) \
     && cd ../weather && npx tsc \
-    && cd ../jobs && node scripts/copy-dashboard.js && npx tsc \
-    && cd ../audit && node scripts/copy-dashboard.js && npx tsc \
-    && cd ../users && node scripts/copy-dashboard.js && npx tsc \
-    && cd ../databases && node scripts/copy-dashboard.js && npx tsc \
-    && cd ../data-explorer && node scripts/copy-dashboard.js && npx tsc \
+    && cd ../jobs && node scripts/copy-console.js && npx tsc \
+    && cd ../audit && node scripts/copy-console.js && npx tsc \
+    && cd ../users && node scripts/copy-console.js && npx tsc \
+    && cd ../databases && node scripts/copy-console.js && npx tsc \
+    && cd ../data-explorer && node scripts/copy-console.js && npx tsc \
     && cd ../data-explorer-sql && npx tsc \
     && cd ../data-explorer-mongo && npx tsc \
     && cd ../data-explorer-postgres && npx tsc \
@@ -56,7 +56,7 @@ RUN cd plugins/filesystem && node scripts/copy-dashboard.js && npx tsc \
     && cd ../docs && npx tsc \
     && cd ../portal && node scripts/copy-portal.js && npx tsc \
     && cd ../aws && npm install && npx tsc \
-    && cd ../admin && npm install && node scripts/copy-dashboard.js && npx tsc
+    && cd ../admin && npm install && node scripts/copy-console.js && npx tsc
 
 COPY src/ src/
 RUN npm run build
