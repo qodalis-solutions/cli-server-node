@@ -12,7 +12,19 @@ import {
     JsonFileConfigStore,
     installedPluginName,
     installedPluginOf,
+    normalizePluginDependencies,
+    pluginDependenciesAtLoad,
+    pluginDependencyFields,
+    pluginDependencyProblems,
+    pluginIdOfPackage,
     readInstalledPlugin,
+    resolvePluginDependencies,
+    type CliPluginDependencies,
+    type CliPluginDependencyState,
+    type CliPluginGraphHost,
+    type CliPluginGraphNode,
+    type CliPluginInfo,
+    type CliPluginResolved,
     type CliInstalledPlugin,
     type CliPluginContext,
     type CliPluginEntryResult,
@@ -211,6 +223,36 @@ export function codePluginPackageInfo(pkg: string): { version?: string; descript
     return undefined;
 }
 
+/**
+ * The `qodalis` block of a package the host added in code (its package.json, found as {@link codePluginPackageInfo}
+ * finds it); undefined when it cannot be found or declares no server plugin.
+ */
+export function codePluginManifest(pkg: string): CliServerPluginManifest | undefined {
+    for (const req of [hostRequire, createRequire(join(process.cwd(), 'package.json'))]) {
+        for (const request of [`${pkg}/package.json`, pkg]) {
+            let file: string;
+            try {
+                file = req.resolve(request);
+            } catch {
+                continue;
+            }
+            for (let dir = dirname(file); ; dir = dirname(dir)) {
+                const json = join(dir, 'package.json');
+                if (existsSync(json)) {
+                    try {
+                        const found = JSON.parse(readFileSync(json, 'utf8')) as { name?: string };
+                        if (found.name === pkg) return serverPluginManifestOf(found);
+                    } catch {
+                        // unreadable: keep looking further up
+                    }
+                }
+                if (dirname(dir) === dir) break;
+            }
+        }
+    }
+    return undefined;
+}
+
 /** A load order: a finite number, else `DEFAULT`. */
 function orderOf(...values: unknown[]): number {
     for (const v of values) if (typeof v === 'number' && Number.isFinite(v)) return v;
@@ -257,6 +299,8 @@ interface Candidate {
     options: Readonly<Record<string, unknown>>;
     createPlugin: (c: CliPluginContext) => CliPluginEntryResult | Promise<CliPluginEntryResult>;
     record?: CliServerPluginRecord;
+    /** Its dependencies on other plugins (the package's `qodalis` block, the entry's `plugin` winning). */
+    dependencies: CliPluginDependencies;
 }
 
 /**
@@ -281,6 +325,10 @@ export class CliServerPlugins implements ICliServerPlugins {
     /** Settings providers registered while a config store was pending (moved to the file store if none came). */
     private parked: string[] = [];
     private authWaiters: Array<() => void> = [];
+    /** The host's packages (installed without an entry) at this start: loaded plugins for the dependencies. */
+    private hostPackages: CliPluginGraphHost[] = [];
+    /** Which plugin shared a service (`context.provide`). */
+    private readonly providers = new Map<string, string>();
     private readonly logger = createLogger('ServerPlugins');
 
     constructor(dataDir: string, options: CliServerPluginsOptions | false = {}) {
@@ -377,6 +425,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             const pkg = text(info.version) && text(info.description) ? undefined : codePluginPackageInfo(info.package);
             const version = text(info.version) ?? pkg?.version;
             const description = text(info.description) ?? pkg?.description;
+            const dependencies = normalizePluginDependencies(codePluginManifest(info.package), info);
             candidates.push({
                 name: info.id,
                 package: info.package,
@@ -389,25 +438,60 @@ export class CliServerPlugins implements ICliServerPlugins {
                 ...(description ? { description } : {}),
                 options,
                 createPlugin: entry.createPlugin.bind(entry),
+                dependencies,
             });
         }
         const records = this.enabled ? this.records() : [];
         if (records.length > 0) shareHostPackages(join(this.dir, 'node_modules'));
+        // Installed packages that cannot be prepared are still installed: a plugin requiring one is `not-loaded`
+        const unprepared: CliPluginGraphNode[] = [];
         for (const record of records) {
             try {
                 candidates.push(this.prepare(host, record, candidates));
             } catch (err) {
                 this.fail(record.name, record.package, record.version, 'marketplace', CLI_PLUGIN_LOAD_ORDER.DEFAULT, err);
+                if (!(err instanceof SkippedError)) unprepared.push({ id: record.name, version: record.version, source: 'marketplace' });
             }
         }
-        // Stable: code plugins first on a tie
-        const sorted = candidates.map((c, i) => ({ c, i })).sort((a, b) => a.c.order - b.c.order || a.i - b.i).map((x) => x.c);
-        this.configStorePending = sorted.some((c) => c.order === CLI_PLUGIN_LOAD_ORDER.CONFIG_STORE);
-        for (const candidate of sorted) {
-            if (candidate.order > CLI_PLUGIN_LOAD_ORDER.AUTH) this.releaseAuth();
-            if (candidate.order > CLI_PLUGIN_LOAD_ORDER.CONFIG_STORE) this.settleConfigStore(host);
+        // The host's own packages (mountPlugin, addModule) count as loaded plugins
+        const entryPackages = new Set([...candidates.map((c) => c.package), ...records.map((r) => r.package)]);
+        this.hostPackages = host.builder.installedPlugins
+            .filter((p) => p.source !== 'marketplace' && !entryPackages.has(p.id))
+            .map((p) => ({ id: pluginIdOfPackage(p.id), ...(p.version ? { version: p.version } : {}) }));
+        // The load order: by `order` (code first on a tie), dependencies first; without declarations, by `order` alone
+        const resolution = resolvePluginDependencies(
+            [
+                ...candidates.map((c): CliPluginGraphNode => ({
+                    id: c.name,
+                    ...(c.versionUnknown ? {} : { version: c.version }),
+                    order: c.order,
+                    source: c.source,
+                    ...c.dependencies,
+                })),
+                ...unprepared,
+            ],
+            this.hostPackages,
+        );
+        candidates.forEach((c, i) => {
+            if (resolution.plugins[i].blocked) this.needsDependencies(host, c, resolution.plugins[i], resolution.plugins[i].dependencies);
+        });
+        const sorted = resolution.indexes.filter((i) => i < candidates.length);
+        const effective = (i: number) => resolution.plugins[i].effectiveOrder;
+        this.configStorePending = sorted.some((i) => effective(i) === CLI_PLUGIN_LOAD_ORDER.CONFIG_STORE);
+        const hostIds = new Set(this.hostPackages.map((h) => h.id));
+        for (const i of sorted) {
+            const candidate = candidates[i];
+            const resolved = resolution.plugins[i];
+            if (effective(i) > CLI_PLUGIN_LOAD_ORDER.AUTH) this.releaseAuth();
+            if (effective(i) > CLI_PLUGIN_LOAD_ORDER.CONFIG_STORE) this.settleConfigStore(host);
+            // Every hard dependency must be loaded by now
+            const atLoad = pluginDependenciesAtLoad(resolved.dependencies, (id) => this._states.some((s) => s.name === id && s.status === 'loaded'), (id) => hostIds.has(id));
+            if (atLoad.some((d) => d.status === 'not-loaded')) {
+                this.needsDependencies(host, candidate, resolved, atLoad);
+                continue;
+            }
             try {
-                await this.loadOne(host, candidate);
+                await this.loadOne(host, candidate, resolved);
             } catch (err) {
                 this.fail(candidate.name, candidate.package, candidate.version, candidate.source, candidate.order, err);
             }
@@ -442,6 +526,52 @@ export class CliServerPlugins implements ICliServerPlugins {
         return (this.settingsFileStore ??= new JsonFileConfigStore(join(this.dataDir, CLI_PLUGIN_SETTINGS_FILE)));
     }
 
+    /**
+     * A plugin whose hard dependencies are not all `ok` (statically, or not loaded at its turn): it registers nothing,
+     * is listed `needs-dependencies` with them, and runs once they are there and the server restarts.
+     */
+    private needsDependencies(host: CliServerPluginsHost, candidate: Candidate, resolved: CliPluginResolved, dependencies: CliPluginDependencyState[]): void {
+        const fields = this.dependencyFields(candidate, resolved, dependencies);
+        this._states.push({
+            name: candidate.name,
+            package: candidate.package,
+            version: candidate.version,
+            status: 'needs-dependencies',
+            source: candidate.source,
+            order: candidate.order,
+            ...fields,
+        });
+        host.builder.addInstalledPlugin({
+            id: candidate.package,
+            name: candidate.title ?? installedPluginName(candidate.package),
+            version: candidate.version,
+            ...(candidate.description ? { description: candidate.description } : {}),
+            ...(candidate.icon ? { icon: candidate.icon } : {}),
+            source: candidate.source,
+            status: 'needs-dependencies',
+            pluginId: candidate.name,
+            ...fields,
+        });
+        this.logger.warn(`${candidate.name} needs dependencies: ${pluginDependencyProblems(dependencies)}`);
+    }
+
+    /** The dependency fields of a state and its listing (absent when the plugin declares none and nothing needs it). */
+    private dependencyFields(candidate: Candidate, resolved: CliPluginResolved | undefined, dependencies: CliPluginDependencyState[]) {
+        return {
+            ...pluginDependencyFields(candidate.dependencies),
+            ...(dependencies.length ? { dependencies: dependencies.map((d) => ({ ...d, ...(d.providedBy ? { providedBy: [...d.providedBy] } : {}) })) } : {}),
+            ...(resolved?.dependents.length ? { dependents: [...resolved.dependents] } : {}),
+        };
+    }
+
+    /** `context.plugin(id)`: a plugin of this start (attempted already) or a host package. */
+    private pluginInfo(id: string): CliPluginInfo | undefined {
+        const state = [...this._states].reverse().find((s) => s.name === id);
+        if (state) return { id, version: state.version, status: state.status };
+        const pkg = this.hostPackages.find((h) => h.id === id);
+        return pkg ? { id, ...(pkg.version ? { version: pkg.version } : {}), status: 'loaded' } : undefined;
+    }
+
     private fail(name: string, pkg: string, version: string, source: 'code' | 'marketplace', order: number, err: unknown): void {
         const message = String((err as Error)?.message ?? err).split('\n')[0].slice(0, 500);
         const skipped = err instanceof SkippedError;
@@ -455,18 +585,22 @@ export class CliServerPlugins implements ICliServerPlugins {
         const apply = (r: CliServerPluginRecord): boolean => {
             const s = this._states.find((x) => x.source === 'marketplace' && x.name === r.name && x.version === r.version);
             if (!s) return false;
-            const before = JSON.stringify([r.error, r.status, r.missing, r.settings]);
+            const before = JSON.stringify([r.error, r.status, r.missing, r.unmetDependencies, r.settings]);
             if (s.error) r.error = s.error;
             else delete r.error;
+            delete r.missing;
+            delete r.unmetDependencies;
             if (s.status === 'needs-configuration') {
                 r.status = 'needs-configuration';
                 r.missing = [...(s.missing ?? [])];
+            } else if (s.status === 'needs-dependencies') {
+                r.status = 'needs-dependencies';
+                r.unmetDependencies = (s.dependencies ?? []).filter((d) => d.status !== 'ok');
             } else {
                 delete r.status;
-                delete r.missing;
             }
             if (s.settings) r.settings = s.settings;
-            return before !== JSON.stringify([r.error, r.status, r.missing, r.settings]);
+            return before !== JSON.stringify([r.error, r.status, r.missing, r.unmetDependencies, r.settings]);
         };
         if (!records.map(apply).some(Boolean)) return;
         try {
@@ -503,6 +637,7 @@ export class CliServerPlugins implements ICliServerPlugins {
         const entry = typeof required?.createPlugin === 'function' ? required : required?.default;
         if (typeof entry?.createPlugin !== 'function') throw new Error('the entry exports no createPlugin(context)');
         const description = record.description ?? pkg.description;
+        const info = (entry as Partial<CliPluginEntry>).plugin;
         return {
             name: record.name,
             package: record.package,
@@ -515,10 +650,12 @@ export class CliServerPlugins implements ICliServerPlugins {
             options: {},
             createPlugin: entry.createPlugin.bind(entry) as Candidate['createPlugin'],
             record,
+            dependencies: normalizePluginDependencies(manifest, info && typeof info === 'object' ? info : undefined),
         };
     }
 
-    private async loadOne(host: CliServerPluginsHost, candidate: Candidate): Promise<void> {
+    private async loadOne(host: CliServerPluginsHost, candidate: Candidate, resolved?: CliPluginResolved): Promise<void> {
+        const fields = this.dependencyFields(candidate, resolved, resolved?.dependencies ?? []);
         const state: CliServerPluginState = {
             name: candidate.name,
             package: candidate.package,
@@ -526,6 +663,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             status: 'loaded',
             source: candidate.source,
             order: candidate.order,
+            ...fields,
         };
         // Listed first (the plugin's own listing of the package is then ignored)
         host.builder.addInstalledPlugin({
@@ -535,6 +673,8 @@ export class CliServerPlugins implements ICliServerPlugins {
             ...(candidate.description ? { description: candidate.description } : {}),
             ...(candidate.icon ? { icon: candidate.icon } : {}),
             source: candidate.source,
+            pluginId: candidate.name,
+            ...fields,
         });
         const dataDir = join(this.dataDir, 'plugin-data', candidate.name.replace(/[/@]/g, (c) => (c === '/' ? '+' : '')));
         mkdirSync(dataDir, { recursive: true });
@@ -556,6 +696,13 @@ export class CliServerPlugins implements ICliServerPlugins {
             source: candidate.source,
             options: Object.freeze({ ...candidate.options }),
             services: host.builder.pluginServices,
+            provide: (name: string, value: unknown) => {
+                const previous = this.providers.get(name);
+                if (previous !== undefined && previous !== candidate.name) logger.warn(`replaces the service ${name} provided by ${previous}`);
+                host.builder.pluginServices.set(name, value);
+                this.providers.set(name, candidate.name);
+            },
+            plugin: (id: string) => this.pluginInfo(id),
             settings: async (options: CliPluginSettingsOptions) => {
                 const id = options.id ?? candidate.name;
                 const sections = options.sections ?? [{ id: 'settings', title: 'Settings', settings: options.settings ?? [] }];
