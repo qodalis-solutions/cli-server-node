@@ -39,6 +39,9 @@
         "plugin": "data-explorer-elasticsearch",
         "entry": "./dist/plugin.js",
         "order": 70,
+        "optional": {
+            "data-explorer": "*"
+        },
         "title": "Data explorer: Elasticsearch",
         "icon": "🔎",
         "config": {

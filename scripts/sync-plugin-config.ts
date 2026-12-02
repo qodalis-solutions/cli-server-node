@@ -1,23 +1,39 @@
 /**
  * Writes the `qodalis` block of every plugin with an entry point from the entry itself: `entry`, `order` (when the
- * entry exports one) and `config` (its `settings` as `cliPluginConfigManifest` makes them: what the marketplace shows
+ * entry exports one), its dependencies on other plugins (`requires`, `optional`, `requiresCapability`, `provides` of
+ * the entry's `plugin`: what the marketplace indexes) and `config` (its `settings` as `cliPluginConfigManifest` makes them: what the marketplace shows
  * before install, `needsConfiguration` for a required setting without a default). `npm run sync:plugin-config`;
  * `src/__tests__/plugin-config-manifest.test.ts` fails when a package.json is behind its entry.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { cliPluginConfigManifest, type CliConfigSettingDefinition } from '@qodalis/cli-server-abstractions';
+import {
+    cliPluginConfigManifest,
+    normalizePluginDependencies,
+    pluginDependencyFields,
+    type CliConfigSettingDefinition,
+    type CliPluginEntryInfo,
+} from '@qodalis/cli-server-abstractions';
 
 const root = join(__dirname, '..', 'plugins');
-const KEY_ORDER = ['kind', 'plugin', 'entry', 'order', 'autoInstall', 'autoInstallReason', 'title', 'icon', 'platforms', 'config'];
+const DEPENDENCY_KEYS = ['requires', 'optional', 'requiresCapability', 'provides'] as const;
+const KEY_ORDER = ['kind', 'plugin', 'entry', 'order', ...DEPENDENCY_KEYS, 'autoInstall', 'autoInstallReason', 'title', 'icon', 'platforms', 'config'];
 
 /** The `qodalis` block a package should have, from its entry module. */
-export function expectedQodalisBlock(current: Record<string, unknown>, entry: { settings?: CliConfigSettingDefinition[]; order?: number }): Record<string, unknown> {
+export function expectedQodalisBlock(
+    current: Record<string, unknown>,
+    entry: { settings?: CliConfigSettingDefinition[]; order?: number; plugin?: CliPluginEntryInfo },
+): Record<string, unknown> {
     const next: Record<string, unknown> = { ...current };
     delete next.autoInstall;
     delete next.autoInstallReason;
     if (typeof entry.order === 'number') next.order = entry.order;
     else delete next.order;
+    const declared = pluginDependencyFields(normalizePluginDependencies(entry.plugin));
+    for (const key of DEPENDENCY_KEYS) {
+        if (declared[key]) next[key] = declared[key];
+        else delete next[key];
+    }
     const config = cliPluginConfigManifest(entry.settings ?? []);
     if (config.entries.length > 0) next.config = config;
     else delete next.config;

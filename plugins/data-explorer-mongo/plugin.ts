@@ -7,8 +7,11 @@
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
 import { MongoDataExplorerProvider } from './mongo-data-explorer-provider';
 
-/** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'data-explorer-mongo', package: '@qodalis/cli-server-plugin-data-explorer-mongo', title: 'Data explorer: MongoDB', icon: '🍃' };
+/**
+ * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). The data
+ * explorer's own plugin is optional (a source works without it; with it, its rules apply): loaded first when present.
+ */
+export const plugin: CliPluginEntryInfo = { id: 'data-explorer-mongo', package: '@qodalis/cli-server-plugin-data-explorer-mongo', title: 'Data explorer: MongoDB', icon: '🍃', optional: { 'data-explorer': '*' } };
 
 /** Loads after the data explorer's own entry (`CLI_PLUGIN_LOAD_ORDER.SOURCE`). */
 export const order = 70;

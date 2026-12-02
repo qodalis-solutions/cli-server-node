@@ -41,6 +41,9 @@
         "plugin": "data-explorer-sql",
         "entry": "./dist/plugin.js",
         "order": 70,
+        "optional": {
+            "data-explorer": "*"
+        },
         "title": "Data explorer: SQL (SQLite, PostgreSQL, MySQL)",
         "icon": "🧮",
         "config": {

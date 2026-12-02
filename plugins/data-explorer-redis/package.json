@@ -40,6 +40,9 @@
         "plugin": "data-explorer-redis",
         "entry": "./dist/plugin.js",
         "order": 70,
+        "optional": {
+            "data-explorer": "*"
+        },
         "title": "Data explorer: Redis",
         "icon": "🟥",
         "config": {

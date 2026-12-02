@@ -314,7 +314,8 @@ describe('needs-configuration, then the setting saved and a restart', () => {
             installedBy: 'admin',
         };
         writeFileSync(join(dir, 'server-plugins', 'installed.json'), JSON.stringify({ plugins: [record] }));
-        const cli = await start(dir);
+        // With the users plugin it requires (alone it is needs-dependencies)
+        const cli = await start(dir, { configure: (b) => b.addPlugin(usersEntry, { defaultAdminPassword: ROOT_PASS }) });
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'users-postgres', status: 'needs-configuration', source: 'marketplace', order: 5, missing: ['settings.connectionString'] });
         const listed = JSON.parse(readFileSync(join(dir, 'server-plugins', 'installed.json'), 'utf8')).plugins[0];
         expect(listed).toMatchObject({ status: 'needs-configuration', missing: ['settings.connectionString'], settings: 'users-postgres' });

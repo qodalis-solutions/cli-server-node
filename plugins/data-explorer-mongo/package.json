@@ -39,6 +39,9 @@
         "plugin": "data-explorer-mongo",
         "entry": "./dist/plugin.js",
         "order": 70,
+        "optional": {
+            "data-explorer": "*"
+        },
         "title": "Data explorer: MongoDB",
         "icon": "🍃",
         "config": {

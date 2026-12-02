@@ -43,6 +43,9 @@
         "kind": "server",
         "plugin": "public-api",
         "entry": "./dist/plugin.js",
+        "optional": {
+            "users": "*"
+        },
         "title": "Public API",
         "icon": "🌐",
         "config": {
