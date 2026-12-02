@@ -6,15 +6,15 @@
     "types": "dist/index.d.ts",
     "files": [
         "dist",
-        "dashboard",
+        "console",
         "LICENSE",
         "README.md"
     ],
     "scripts": {
-        "copy-dashboard": "node scripts/copy-dashboard.js",
-        "prebuild": "npm run copy-dashboard",
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
         "build": "tsc",
-        "prepublishOnly": "npm run copy-dashboard"
+        "prepublishOnly": "npm run copy-console"
     },
     "keywords": [
         "cli",

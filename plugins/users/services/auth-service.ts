@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'http';
 import type { Request } from 'express';
-import type { CliEventAudience, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { withCliPermissionAliases, type CliEventAudience, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { randomBytes, randomUUID } from 'crypto';
 import {
     ICliUserStore,
@@ -488,7 +488,8 @@ export class AuthService {
                 lists.push(group.permissions ?? []);
             }
         }
-        return mergePermissions(...lists);
+        // A permission granted under its old name is listed under the new one too (`dashboard:install` -> `console:install`)
+        return withCliPermissionAliases(mergePermissions(...lists));
     }
 
     // -------------------------------------------------------------- sessions
@@ -608,7 +609,7 @@ export class AuthService {
     /** Effective permissions of a token: the user's, narrowed to the scope entries the user still holds. */
     static scopePermissions(userPermissions: string[], scope: string[] | undefined): string[] {
         if (!scope) return userPermissions;
-        return scope.filter((p) => hasPermission(userPermissions, p));
+        return withCliPermissionAliases(scope.filter((p) => hasPermission(userPermissions, p)));
     }
 
     /** True once the token's `expiresAt` passed (null: never expires). */

@@ -3,7 +3,7 @@
  * theme colours, footer links and the mount path.
  */
 
-/** Colour tokens of the portal, the dashboard's (the same names on every server). */
+/** Colour tokens of the portal, the Console's (the same names on every server). */
 export const PORTAL_THEME_TOKENS = [
     'primary',
     'primaryHover',

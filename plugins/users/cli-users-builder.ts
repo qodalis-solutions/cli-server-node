@@ -1,5 +1,5 @@
 import { Router, json, Request, Response, NextFunction, RequestHandler } from 'express';
-import type { CliDashboardModulePage, ICliConfigProvider, ICliConfigStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import type { CliConsoleModulePage, ICliConfigProvider, ICliConfigStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { createUsersConfigProvider } from './users-config-provider';
 import { CliAuditBuilder, CliAuditGuard, CliAuditPluginResult, ICliAuditStore } from '@qodalis/cli-server-plugin-audit';
 import { AuthAdapter, TokenUsageProvider, User, UsersBroadcastFn, UsersModuleOptions } from './models';
@@ -33,7 +33,7 @@ import { DEFAULT_LINK_APPROVAL_URL, LinkService } from './services/link-service'
 import { errorHandler, HttpError } from './errors';
 import { ADMIN_GROUP, USERS_GROUP, USERS_PERMISSION_ENTRIES } from './permissions';
 import { CliInstalledPlugin, usersInstalledPlugin } from './package-info';
-import { tokensDashboardPage, usersDashboardPages } from './dashboard-page';
+import { tokensConsolePage, usersConsolePages } from './console-page';
 
 const DEFAULT_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -59,11 +59,13 @@ export interface UsersPluginResult {
     /** Packages listed among the server's installed plugins with this one (the audit plugin). */
     installedPlugins: CliInstalledPlugin[];
     /**
-     * The admin dashboard's Users and Account pages (`/qcli/modules/users`, `/qcli/modules/account`), API tokens page
+     * The Qodalis Console's Users and Account pages (`/qcli/modules/users`, `/qcli/modules/account`), API tokens page
      * (`/qcli/modules/tokens`) and the Audit page of the audit plugin this plugin serves, when the packages carry their
      * builds; none in guard-only mode.
      */
-    dashboardPages: CliDashboardModulePage[];
+    consolePages: CliConsoleModulePage[];
+    /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
+    dashboardPages: CliConsoleModulePage[];
     /** The `users` config provider (sessions, lockout, passwords), registered by `mountPlugin`. */
     configProviders: ICliConfigProvider[];
     apiTokenStore: ICliApiTokenStore;
@@ -73,7 +75,7 @@ export interface UsersPluginResult {
      */
     apiTokens: ApiTokenManager;
     /**
-     * Auth provider for the CLI server and the admin dashboard. Installed by
+     * Auth provider for the CLI server and the Qodalis Console. Installed by
      * `mountPlugin(usersPlugin)` or `createCliServer({ auth: usersPlugin.serverAuth })`.
      */
     serverAuth: UsersServerAuth;
@@ -122,8 +124,8 @@ export interface UsersPluginResult {
  */
 export class CliUsersBuilder {
     private options: UsersModuleOptions = {};
-    private dashboardDir?: string | false;
-    private usersDashboardDir?: string | false;
+    private consoleDir?: string | false;
+    private usersConsoleDir?: string | false;
     private configStore?: ICliConfigStore;
 
     /** Merge raw options (`UsersModuleOptions`). */
@@ -155,7 +157,7 @@ export class CliUsersBuilder {
     /**
      * The page where users approve a terminal's link request (`server add` in the web CLI):
      * absolute or root-relative, `{code}` replaced by the code (otherwise `?code=` is appended).
-     * Defaults to the admin dashboard's `/qcli/admin/link`.
+     * Defaults to the Console's `/qcli/admin/link`.
      */
     setLinkApprovalUrl(url: string): this {
         if (!/^(https?:\/\/[^\s]+|\/(?![\/\\])[^\s]*)$/.test(url)) {
@@ -166,23 +168,33 @@ export class CliUsersBuilder {
     }
 
     /**
-     * Where the dashboard's API tokens page is (`@qodalis/cli-dashboard-module-tokens`'s build); by default the copy
+     * Where the Console's API tokens page is (`@qodalis/console-module-tokens`'s build); by default the copy
      * next to the plugin, else the installed package. `false` leaves the page out. (The Audit page belongs to the
-     * audit plugin: `new CliAuditBuilder().setDashboardDir(...)` with `setAuditPlugin`.)
+     * audit plugin: `new CliAuditBuilder().setConsoleDir(...)` with `setAuditPlugin`.)
      */
-    setDashboardDir(dir: string | false): this {
-        this.dashboardDir = dir;
+    setConsoleDir(dir: string | false): this {
+        this.consoleDir = dir;
         return this;
     }
 
+    /** @deprecated Use {@link setConsoleDir}. */
+    setDashboardDir(dir: string | false): this {
+        return this.setConsoleDir(dir);
+    }
+
     /**
-     * Where the dashboard's Users and Account pages are (`@qodalis/cli-dashboard-module-users`'s build, served at
+     * Where the Console's Users and Account pages are (`@qodalis/console-module-users`'s build, served at
      * `/qcli/modules/users` and `/qcli/modules/account`); by default the copy next to the plugin, else the installed
      * package. `false` leaves both pages out.
      */
-    setUsersDashboardDir(dir: string | false): this {
-        this.usersDashboardDir = dir;
+    setUsersConsoleDir(dir: string | false): this {
+        this.usersConsoleDir = dir;
         return this;
+    }
+
+    /** @deprecated Use {@link setUsersConsoleDir}. */
+    setUsersDashboardDir(dir: string | false): this {
+        return this.setUsersConsoleDir(dir);
     }
 
     /** Keeps the audit log in `store`: the same as setting the store of the audit plugin this plugin adds. */
@@ -446,7 +458,7 @@ export class CliUsersBuilder {
             if (!eventBus && server.eventBus) {
                 auditPlugin.setEventBus?.(server.eventBus);
             }
-            // The host application signs users in (admin dashboard: GET /api/v1/qcli/auth/mode).
+            // The host application signs users in (the Console: GET /api/v1/qcli/auth/mode).
             if (server.serverOptions) {
                 server.serverOptions.externalAuthentication = externalAuth;
             }
@@ -463,8 +475,11 @@ export class CliUsersBuilder {
         }, guardOnly);
 
         const router = Router();
-        const tokensPage = guardOnly ? undefined : tokensDashboardPage(this.dashboardDir);
-        const usersPages = guardOnly ? [] : usersDashboardPages(this.usersDashboardDir);
+        const tokensPage = guardOnly ? undefined : tokensConsolePage(this.consoleDir);
+        const usersPages = guardOnly ? [] : usersConsolePages(this.usersConsoleDir);
+        // The audit plugin's page under its new name, else the old one (an audit package built before the rename)
+        const auditPages = auditPlugin.consolePages ?? (auditPlugin as { dashboardPages?: CliConsoleModulePage[] }).dashboardPages ?? [];
+        const consolePages: CliConsoleModulePage[] = guardOnly ? [] : [...usersPages, ...(tokensPage ? [tokensPage] : []), ...auditPages];
         const linkService = new LinkService(authService, options.linkApprovalUrl ?? DEFAULT_LINK_APPROVAL_URL);
         const linkLimiter = new RateLimiter(LINK_CREATE_RATE_LIMIT, 60_000);
         // Guard-only: the router serves nothing (the managing service serves these routes)
@@ -538,7 +553,8 @@ export class CliUsersBuilder {
             dispose: () => clearInterval(cleanupInterval),
             installedPlugin: usersInstalledPlugin,
             installedPlugins: [auditPlugin.installedPlugin],
-            dashboardPages: guardOnly ? [] : [...usersPages, ...(tokensPage ? [tokensPage] : []), ...(auditPlugin.dashboardPages ?? [])],
+            consolePages,
+            dashboardPages: consolePages,
             configProviders: [
                 createUsersConfigProvider(authService, {
                     protectServer,

@@ -170,7 +170,7 @@ export function requestOrigin(req: OriginCheckRequest, trustProxy?: boolean | nu
 
 /**
  * True when `origin` is the request's own origin (e.g. the bundled admin
- * dashboard served by this server). Same-origin requests are not cross-site
+ * Console served by this server). Same-origin requests are not cross-site
  * and always pass Origin/CSRF checks. Case-insensitive; default ports normalized.
  */
 export function isSameOrigin(origin: string | undefined, req: OriginCheckRequest, trustProxy?: boolean | number): boolean {

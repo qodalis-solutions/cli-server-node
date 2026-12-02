@@ -48,7 +48,7 @@ export type PortalSiteSource = 'siteDir' | 'package' | 'checkout' | 'bundled';
 export const PORTAL_SITE_SOURCES: Readonly<Record<PortalSiteSource, string>> = {
     siteDir: 'setSiteDir',
     package: '@qodalis/cli-server-portal',
-    checkout: 'cli-server-dashboard/portal/dist',
+    checkout: 'qodalis-console/portal/dist (or cli-server-dashboard/portal/dist)',
     bundled: 'bundled with the plugin',
 };
 
@@ -56,7 +56,7 @@ export const PORTAL_SITE_SOURCES: Readonly<Record<PortalSiteSource, string>> = {
  * Resolve the portal site's directory (the one holding `index.html`) and where it was found,
  * in the .NET server's order. An explicit directory is the only candidate when given; otherwise:
  * 1. The installed `@qodalis/cli-server-portal` package (`dist/`)
- * 2. The sibling cli-server-dashboard repo's `portal/dist`, only in a development checkout
+ * 2. The sibling qodalis-console repo's `portal/dist` (else its old name cli-server-dashboard), only in a development checkout
  * 3. The site bundled into this package (`site/`, copied by `npm run build` / `prepublishOnly`)
  */
 export function resolvePortalSite(
@@ -71,6 +71,7 @@ export function resolvePortalSite(
     const checkout = developmentCheckout(root);
     const candidates: Array<[string | null, PortalSiteSource]> = [
         [npmDir(), 'package'],
+        [checkout ? resolve(checkout, '..', 'qodalis-console', 'portal', 'dist') : null, 'checkout'],
         [checkout ? resolve(checkout, '..', 'cli-server-dashboard', 'portal', 'dist') : null, 'checkout'],
         [join(root, 'site'), 'bundled'],
     ];

@@ -10,7 +10,7 @@ export type CliMigrationStep = string | Partial<Record<CliSqlDialect, string>> |
 export interface CliMigration {
     /** Unique within its source, sortable: `0001`, `2`, `20261120111649`. */
     id: string;
-    /** Shown in the dashboard: `create users`. */
+    /** Shown in the Console: `create users`. */
     name: string;
     up: CliMigrationStep;
     /** Undoes `up`; without it the migration cannot be rolled back. */

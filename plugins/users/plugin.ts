@@ -25,7 +25,7 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'defaultAdminPassword', label: 'root password', description: "The seeded root user's password; empty: a random one, logged once", type: 'secret', requiresRestart: true },
     { key: 'protectServer', label: 'Protect the server', description: 'Every route and socket needs a sign-in', type: 'boolean', default: true, requiresRestart: true },
     { key: 'allowNonExpiringTokens', label: 'Tokens without expiry', description: 'API tokens may be created without an expiry date', type: 'boolean', default: false, requiresRestart: true },
-    { key: 'linkApprovalUrl', label: 'Link approval page', description: "Where users approve a terminal's link request; empty: the dashboard's", type: 'string', default: '', requiresRestart: true, validation: { pattern: '^(|https?://\\S+|/(?![/\\\\])\\S*)$' } },
+    { key: 'linkApprovalUrl', label: 'Link approval page', description: "Where users approve a terminal's link request; empty: the Console's", type: 'string', default: '', requiresRestart: true, validation: { pattern: '^(|https?://\\S+|/(?![/\\\\])\\S*)$' } },
 ];
 
 const SETTING_KEYS = new Set(settings.map((s) => s.key));

@@ -102,7 +102,7 @@ export class OsFileStorageProvider implements IFileStorageProvider {
 
     /**
      * The folders leading to the allowed roots below `path` (a folder above them, which is not served itself): `/`
-     * lists `srv` for the root `/srv/files`, so a client starting at `/` (the dashboard's Filesystem page) can walk to
+     * lists `srv` for the root `/srv/files`, so a client starting at `/` (the Console's Filesystem page) can walk to
      * the roots. Empty when `path` is above none.
      */
     private async towardRoots(path: string): Promise<FileEntry[]> {

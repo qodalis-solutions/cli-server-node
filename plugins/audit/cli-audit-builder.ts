@@ -1,10 +1,10 @@
 import { Router } from 'express';
-import { CliDashboardModulePage, CliInstalledPlugin, ICliAuditStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { CliConsoleModulePage, CliInstalledPlugin, ICliAuditStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { InMemoryAuditStore } from './in-memory-audit-store';
 import { publishAuditEntries } from './cli-audit-event-store';
 import { CliAuditGuard, createAuditController } from './cli-audit-controller';
 import { auditInstalledPlugin } from './package-info';
-import { auditDashboardPage } from './dashboard-page';
+import { auditConsolePage } from './console-page';
 
 export interface CliAuditPluginResult {
     /** Mount prefix (`/api/v1/qcli/audit`). */
@@ -19,10 +19,12 @@ export interface CliAuditPluginResult {
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
     /**
-     * The admin dashboard's Audit page (`/qcli/modules/audit`), when the package carries its build; served by
+     * The Qodalis Console's Audit page (`/qcli/modules/audit`), when the package carries its build; served by
      * `mountPlugin`, or by the users plugin with the audit plugin it serves.
      */
-    dashboardPages: CliDashboardModulePage[];
+    consolePages: CliConsoleModulePage[];
+    /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
+    dashboardPages: CliConsoleModulePage[];
     /**
      * Protects the routes with `guard` (replacing any earlier one). The users plugin
      * protects the audit plugin it serves with its own sign-in and permissions.
@@ -38,7 +40,7 @@ export interface CliAuditPluginResult {
 /**
  * Fluent builder for the audit plugin: the audit log, its store (in memory, the
  * latest 1000 entries, unless one is set) and its API at `/api/v1/qcli/audit`,
- * shown as the admin dashboard's Audit page. The users plugin adds it and records
+ * shown as the Console's Audit page. The users plugin adds it and records
  * sign-ins, user, group and token changes there; a host records its own changes
  * through `store`.
  *
@@ -53,7 +55,7 @@ export interface CliAuditPluginResult {
 export class CliAuditBuilder {
     private _store?: ICliAuditStore;
     private _guard?: CliAuditGuard;
-    private _dashboardDir?: string | false;
+    private _consoleDir?: string | false;
 
     /** Keeps the log in `store` (default: an `InMemoryAuditStore`). */
     setStore(store: ICliAuditStore): this {
@@ -68,12 +70,17 @@ export class CliAuditBuilder {
     }
 
     /**
-     * Where the dashboard's Audit page is (`@qodalis/cli-dashboard-module-audit`'s build); by default the copy next
+     * Where the Console's Audit page is (`@qodalis/console-module-audit`'s build); by default the copy next
      * to the plugin, else the installed package. `false` leaves the page out.
      */
-    setDashboardDir(dir: string | false): this {
-        this._dashboardDir = dir;
+    setConsoleDir(dir: string | false): this {
+        this._consoleDir = dir;
         return this;
+    }
+
+    /** @deprecated Use {@link setConsoleDir}. */
+    setDashboardDir(dir: string | false): this {
+        return this.setConsoleDir(dir);
     }
 
     build(): CliAuditPluginResult {
@@ -81,12 +88,13 @@ export class CliAuditBuilder {
         const setEventBus = publishAuditEntries(store);
         let guard = this._guard;
         const router = createAuditController(store, () => guard);
-        const page = auditDashboardPage(this._dashboardDir);
+        const page = auditConsolePage(this._consoleDir);
         return {
             prefix: '/api/v1/qcli/audit',
             router,
             store,
             installedPlugin: auditInstalledPlugin,
+            consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             protect: (next) => {
                 guard = next;

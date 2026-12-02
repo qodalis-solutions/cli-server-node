@@ -6,7 +6,7 @@ import {
     ICliJobStorageProvider,
     CliInstalledPlugin,
     CliEventBroadcastFn,
-    CliDashboardModulePage,
+    CliConsoleModulePage,
     ICliEventBus,
     resolveCliEventBus,
 } from '@qodalis/cli-server-abstractions';
@@ -15,7 +15,7 @@ import { CliJobScheduler, CliJobsOptions } from './cli-job-scheduler';
 import { InMemoryJobStorageProvider } from './in-memory-job-storage-provider';
 import { createCliJobsController } from './cli-jobs-controller';
 import { jobsInstalledPlugin } from './package-info';
-import { jobsDashboardPage } from './dashboard-page';
+import { jobsConsolePage } from './console-page';
 import { createJobsConfigProvider } from './jobs-config-provider';
 
 export interface CliJobsPluginResult {
@@ -27,8 +27,10 @@ export interface CliJobsPluginResult {
     scheduler: CliJobScheduler;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
-    /** The admin dashboard's Jobs page and Overview cards (`/qcli/modules/jobs`), when the package carries its build. */
-    dashboardPages: CliDashboardModulePage[];
+    /** The Qodalis Console's Jobs page and Overview cards (`/qcli/modules/jobs`), when the package carries its build. */
+    consolePages: CliConsoleModulePage[];
+    /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
+    dashboardPages: CliConsoleModulePage[];
     /** The `jobs` config provider (history retention defaults), registered by `mountPlugin`. */
     configProviders: ICliConfigProvider[];
     /**
@@ -57,7 +59,7 @@ export class CliJobsBuilder {
     private readonly _jobs: Array<{ job: ICliJob; options: CliJobOptions }> = [];
     private _storageProvider?: ICliJobStorageProvider;
     private readonly _options: CliJobsOptions;
-    private _dashboardDir?: string | false;
+    private _consoleDir?: string | false;
     private _configStore?: ICliConfigStore;
 
     /**
@@ -105,12 +107,17 @@ export class CliJobsBuilder {
     }
 
     /**
-     * Where the dashboard's Jobs page is (`@qodalis/cli-dashboard-module-jobs`'s build); by default the copy next to
+     * Where the Console's Jobs page is (`@qodalis/console-module-jobs`'s build); by default the copy next to
      * the plugin, else the installed package. `false` leaves the page out.
      */
-    setDashboardDir(dir: string | false): CliJobsBuilder {
-        this._dashboardDir = dir;
+    setConsoleDir(dir: string | false): CliJobsBuilder {
+        this._consoleDir = dir;
         return this;
+    }
+
+    /** @deprecated Use {@link setConsoleDir}. */
+    setDashboardDir(dir: string | false): CliJobsBuilder {
+        return this.setConsoleDir(dir);
     }
 
     /**
@@ -133,13 +140,14 @@ export class CliJobsBuilder {
         scheduler.setEventBus(explicitBus);
 
         const router = createCliJobsController(scheduler, storage);
-        const page = jobsDashboardPage(this._dashboardDir);
+        const page = jobsConsolePage(this._consoleDir);
 
         return {
             prefix: '/api/v1/qcli/jobs',
             router,
             scheduler,
             installedPlugin: jobsInstalledPlugin,
+            consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             configProviders: [createJobsConfigProvider(scheduler).setStore(this._configStore)],
             setEventBus: (eventBus) => {

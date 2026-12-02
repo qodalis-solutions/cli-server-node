@@ -63,7 +63,7 @@ const OWN_ROUTES = /^\/api\/v1\/qcli\/(sessions|users|groups|tokens|link|permiss
 
 /**
  * The users plugin as the CLI server's auth provider (implements
- * `ICliServerAuth` structurally) and as the admin dashboard's auth provider.
+ * `ICliServerAuth` structurally) and as the Qodalis Console's auth provider.
  */
 export class UsersServerAuth {
     constructor(
@@ -234,7 +234,7 @@ export class UsersServerAuth {
         return this.authService.onSessionEvent(listener);
     }
 
-    // ------------------------------------------------ admin dashboard provider
+    // ------------------------------------------------ Qodalis Console provider
 
     /** Logs in through the users plugin (lockout, audit, disabled checks apply). */
     async login(

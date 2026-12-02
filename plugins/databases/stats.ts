@@ -2,7 +2,7 @@ import type { CliSqlConnection, CliSqlDialect, CliSqlSession } from './connectio
 
 /**
  * A database's size, connections, load counters and largest tables (`GET /api/v1/qcli/databases/:db/stats`).
- * Counters are cumulative since the server started: the dashboard turns two samples into rates. A metric the
+ * Counters are cumulative since the server started: the Console turns two samples into rates. A metric the
  * database would not give (no permission, unsupported) is left out and listed in `unavailable`.
  */
 export interface CliDatabaseStats {

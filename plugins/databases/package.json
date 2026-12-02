@@ -1,20 +1,20 @@
 {
     "name": "@qodalis/cli-server-plugin-databases",
     "version": "1.0.0-beta.35",
-    "description": "Databases for the Qodalis CLI server: size, load and largest tables of PostgreSQL, MySQL, SQL Server and SQLite databases, and their migrations, applied under a lock, tracked and run from the dashboard, the terminal and the API",
+    "description": "Databases for the Qodalis CLI server: size, load and largest tables of PostgreSQL, MySQL, SQL Server and SQLite databases, and their migrations, applied under a lock, tracked and run from the Console, the terminal and the API",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
         "dist",
-        "dashboard",
+        "console",
         "LICENSE",
         "README.md"
     ],
     "scripts": {
-        "copy-dashboard": "node scripts/copy-dashboard.js",
-        "prebuild": "npm run copy-dashboard",
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
         "build": "tsc",
-        "prepublishOnly": "npm run copy-dashboard"
+        "prepublishOnly": "npm run copy-console"
     },
     "keywords": [
         "cli",
@@ -58,7 +58,7 @@
                 {
                     "key": "name",
                     "label": "Name",
-                    "description": "The database in the API, the terminal and the dashboard",
+                    "description": "The database in the API, the terminal and the Console",
                     "type": "string",
                     "default": "main",
                     "validation": {

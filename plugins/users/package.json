@@ -6,16 +6,16 @@
     "types": "dist/index.d.ts",
     "files": [
         "dist",
-        "dashboard",
-        "dashboard-users",
+        "console",
+        "console-users",
         "LICENSE",
         "README.md"
     ],
     "scripts": {
-        "copy-dashboard": "node scripts/copy-dashboard.js",
-        "prebuild": "npm run copy-dashboard",
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
         "build": "tsc",
-        "prepublishOnly": "npm run copy-dashboard"
+        "prepublishOnly": "npm run copy-console"
     },
     "keywords": [
         "cli",
@@ -81,7 +81,7 @@
                 {
                     "key": "linkApprovalUrl",
                     "label": "Link approval page",
-                    "description": "Where users approve a terminal's link request; empty: the dashboard's",
+                    "description": "Where users approve a terminal's link request; empty: the Console's",
                     "type": "string",
                     "default": "",
                     "validation": {
