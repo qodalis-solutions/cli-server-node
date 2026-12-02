@@ -1,10 +1,11 @@
 /**
  * Config providers: the server's configuration, read and changed through providers that the
  * server, its plugins and the host application register. The same contract and JSON in the
- * Node, .NET and Python servers (cli-server-dashboard#61).
+ * Node, .NET and Python servers (cli-server-dashboard#61, now qodalis-console).
  */
+import { canonicalCliPermission } from '../permission-aliases';
 
-/** The type of a setting; it decides the input the dashboard shows and how a value is validated. */
+/** The type of a setting; it decides the input the Console shows and how a value is validated. */
 export type CliConfigEntryType = 'string' | 'number' | 'boolean' | 'string[]' | 'enum' | 'secret' | 'json' | 'duration' | 'url';
 
 /** Every entry type, in the order of {@link CliConfigEntryType}. */
@@ -18,8 +19,8 @@ export const CLI_CONFIG_ENTRY_TYPES: readonly CliConfigEntryType[] = ['string', 
 export type CliConfigSource = 'default' | 'file' | 'environment' | 'database' | 'runtime' | 'code';
 
 /**
- * Who decided a setting's current value, for the dashboard: the host's `code` (a plugin's code options, an
- * environment variable), a saved `setting` (config API, `config set`, the dashboard), or the `default`. A saved
+ * Who decided a setting's current value, for the Console: the host's `code` (a plugin's code options, an
+ * environment variable), a saved `setting` (config API, `config set`, the Console), or the `default`. A saved
  * setting wins over the code's value, which wins over the default.
  */
 export type CliConfigOrigin = 'code' | 'setting' | 'default';
@@ -374,10 +375,11 @@ export interface ICliConfigService {
 /**
  * `resource:action` permission matching: a `*` as the last segment matches that level and
  * everything below (`*`, `config:*`); a `*` elsewhere matches one segment. Case-insensitive.
+ * Renamed permissions match under either name (`dashboard:install` is `console:install`).
  */
 export function cliPermissionMatches(granted: string, required: string): boolean {
-    const g = granted.trim().toLowerCase().split(':');
-    const r = required.trim().toLowerCase().split(':');
+    const g = canonicalCliPermission(granted).split(':');
+    const r = canonicalCliPermission(required).split(':');
     for (let i = 0; i < g.length; i++) {
         if (g[i] === '*' && i === g.length - 1) return true;
         if (i >= r.length || (g[i] !== '*' && g[i] !== r[i])) return false;

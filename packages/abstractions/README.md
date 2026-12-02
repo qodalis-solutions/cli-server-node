@@ -64,6 +64,8 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `CliPluginDependencyDeclaration`, `CliPluginDependencies` | A server plugin's dependencies on other plugins (`requires`, `optional`, `requiresCapability`, `provides`; on `CliServerPluginManifest` and `CliPluginEntryInfo`), as declared and normalized |
 | `CliPluginDependencyState` | One dependency and how it is doing: `{ kind, id, range?, order?, status, version?, providedBy?, message? }` (`status`: `ok`, `missing`, `incompatible`, `not-loaded`, `cycle`, `invalid`) |
 | `CliPluginGraphNode`, `CliPluginGraphHost`, `CliPluginResolution` | The input and output of `resolvePluginDependencies` |
+| `CliConsoleExtension` | A page a plugin adds to the Qodalis Console (`id`, `title`, `entry`, `group`, `permission`, `widgets`, ...) |
+| `CliConsoleModulePage`, `CliConsoleModuleInfo` | A Console module a plugin serves (files at `prefix`, its extension) and the fields the plugin gives |
 
 ### Classes
 
@@ -88,6 +90,9 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `CliEventPermissions` | The read permissions of the server events' audiences (`jobs:read`, `users:read`, ...) |
 | `CliConfigPermissions` | `config:read`, `config:write` |
 | `CLI_CONFIG_CHANGED_EVENT`, `CLI_CONFIG_AUDIT_EVENT` | `config:changed` (event, audience `config:read`), `config.update` (audit) |
+| `CONSOLE_INSTALL_PERMISSION` | `console:install`: install Console plugins from the marketplace (`dashboard:install`, its old name, is equivalent) |
+| `CONSOLE_EXTENSION_GROUPS`, `CONSOLE_MODULES_PREFIX` | The navigation groups of a Console page; `/qcli/modules`, where module files are served |
+| `CONSOLE_MODULE_PACKAGE_PREFIX`, `LEGACY_CONSOLE_MODULE_PACKAGE_PREFIX` | `@qodalis/console-module-` and the old `@qodalis/cli-dashboard-module-` |
 
 ### Functions
 
@@ -103,9 +108,22 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `createCustomConfigProvider(options?)` | The `custom` provider: one free key/value section (`store` option: its own store) |
 | `cliConfigContext(caller?, via?)`, `hasCliPermission(granted, required)` | A context from a caller's permissions (no caller: everything allowed); wildcard permission matching |
 | `normalizePluginVersion(v)`, `parsePluginVersion(v)`, `comparePluginVersions(a, b)` | Plugin versions on every platform (`1.0.0b35` -> `1.0.0-beta.35`), semver precedence |
+| `validateConsoleExtension(ext)` | A checked copy of a Console extension (throws `invalid Console extension: <reason>`) |
+| `findConsoleModule(dir, pkg, require?)`, `consoleModulePage(dir, info)`, `resolveConsoleModulePage(dir, found, info)`, `consoleModuleIdentity(dir)` | A plugin's Console page: its build (the `console/` copy next to the plugin, else the npm package under either name), served with cache-busting URLs |
+| `officialConsoleModuleId(name)`, `consoleModulePackageNames(id)` | `jobs` from `@qodalis/console-module-jobs` or `@qodalis/cli-dashboard-module-jobs`; both names of an official module, the new one first |
+| `canonicalCliPermission(p)`, `equivalentCliPermissions(p)`, `withCliPermissionAliases(list)` | Renamed permissions: `dashboard:install` is `console:install` (also `dashboard:*` / `console:*`); every name of a permission; a list with the new names added |
 | `parsePluginVersionRange(r)`, `satisfiesPluginVersionRange(v, r)` | The plugin range grammar (`*`, `>=1.2 <2`, `^1.2`, `~1.2`, `1.2.3`, `1.2`); a comparator without a prerelease tag compares the release only |
 | `normalizePluginDependencies(...sources)`, `pluginIdOfPackage(pkg)` | Declarations merged field by field (the entry's `plugin` over the package's `qodalis`), a host package's plugin id |
 | `resolvePluginDependencies(plugins, host)`, `pluginDependenciesAtLoad(deps, isLoaded, isHost)` | The load order with dependencies (static check, cycles, effective order, stable topological sort) and the check before a plugin loads; pure, the same on the Python and .NET servers |
+
+### Deprecated names
+
+The admin UI was the "dashboard" before it became the **Qodalis Console**. The old names stay exported as deprecated
+aliases of the new ones and work as before: `CliDashboardExtension`, `DASHBOARD_EXTENSION_GROUPS`,
+`validateDashboardExtension`, `CliDashboardModulePage`, `CliDashboardModuleInfo`, `DASHBOARD_MODULES_PREFIX`,
+`dashboardModuleIdentity`, `dashboardModulePage`, `resolveDashboardModulePage`, `DASHBOARD_INSTALL_PERMISSION`, and
+`findDashboardModule` (which still looks for the copy in a `dashboard/` folder next to the plugin).
+`CliPluginBuilder` has both `addConsoleExtension` and `addDashboardExtension`.
 
 ### `CliCommandProcessor` Members
 
@@ -123,7 +141,7 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 
 ## Config providers
 
-The server's configuration is read and changed through providers (the admin dashboard's Config page, the server's
+The server's configuration is read and changed through providers (the Qodalis Console's Config page, the server's
 `config` command and the `config_*` MCP tools). A plugin brings its settings like this:
 
 ```typescript

@@ -29,7 +29,7 @@ export interface CliNotificationInput {
     title: string;
     /** Details (at most 2000 characters). */
     message: string;
-    /** A dashboard path (`/plugins?tab=updates`) or an absolute http(s) URL the notification opens. */
+    /** A Console path (`/plugins?tab=updates`) or an absolute http(s) URL the notification opens. */
     link?: string;
     /** Only users holding this permission see it (on a server without sign-in everyone sees everything). */
     requiredPermission?: string;
@@ -165,9 +165,9 @@ export type CliUpdateSource = 'marketplace' | 'code' | 'npm';
 
 /** One package with a newer version (`GET /api/v1/qcli/updates`). */
 export interface CliUpdateItem {
-    /** `dashboard` plugin, `server` plugin, or the server's `core` package. */
+    /** Console plugin (`dashboard` on the wire, unchanged; the Console also accepts `console`), `server` plugin, or the server's `core` package. */
     kind: 'dashboard' | 'server' | 'core';
-    /** The marketplace name (`weather`, `@qodalis/cli-dashboard-module-tickets`) or the package. */
+    /** The marketplace name (`weather`, `@qodalis/console-module-tickets`) or the package. */
     name: string;
     /** The package of this server's platform. */
     package: string;
@@ -181,7 +181,7 @@ export interface CliUpdateItem {
     source: CliUpdateSource;
     /** A newer version exists. */
     updateAvailable: boolean;
-    /** It can be updated from the dashboard or `admin ... update` (marketplace installs the policy allows). */
+    /** It can be updated from the Console or `admin ... update` (marketplace installs the policy allows). */
     canUpdate: boolean;
     /** Why it cannot be updated here (`update in code`, `unverified publisher`, ...). */
     reason?: string;
@@ -199,11 +199,11 @@ export interface CliUpdatesResult {
     error?: string;
     /** The server package: always listed once checked, `updateAvailable` false when current. */
     server: CliUpdateItem | null;
-    /** Dashboard plugins installed from the marketplace with a newer version. */
+    /** Console plugins installed from the marketplace with a newer version. */
     dashboardPlugins: CliUpdateItem[];
     /** Server plugins installed from the marketplace with a newer version. */
     serverPlugins: CliUpdateItem[];
-    /** Plugins (dashboard and server) the host adds in code whose package has a newer version: update them in code. */
+    /** Plugins (Console and server) the host adds in code whose package has a newer version: update them in code. */
     codePlugins: CliUpdateItem[];
     /** The updates available, all lists and the server together (the badge). */
     count: number;
