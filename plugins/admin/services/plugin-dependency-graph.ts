@@ -75,3 +75,22 @@ export function pluginDependencyGraph(states: readonly CliServerPluginState[], i
     }
     return { nodes: [...nodes.values()], edges };
 }
+
+/**
+ * The installed plugins as `GET /api/v1/qcli/plugins/installed` serves them: every package with its `pluginId` (a host
+ * package's derived from its name) and, for a host package, the plugins of this start that hard-require it.
+ */
+export function installedPluginsWithIds(installed: ReadonlyArray<CliInstalledPlugin>, states: readonly CliServerPluginState[]): CliInstalledPlugin[] {
+    return installed.map((p) => {
+        const pluginId = p.pluginId ?? pluginIdOfPackage(p.id);
+        if (p.dependents) return { ...p, pluginId };
+        const dependents = [
+            ...new Set(
+                states
+                    .filter((s) => (s.dependencies ?? []).some((d) => d.kind !== 'optional' && (d.kind === 'capability' ? (d.providedBy ?? []).includes(pluginId) : d.id === pluginId)))
+                    .map((s) => s.name),
+            ),
+        ].filter((id) => id !== pluginId);
+        return { ...p, pluginId, ...(dependents.length ? { dependents } : {}) };
+    });
+}

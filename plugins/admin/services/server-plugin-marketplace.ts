@@ -343,7 +343,7 @@ export interface ServerPluginPlan {
     capabilities: Array<{ capability: string; providedBy: string[] }>;
     conflicts: ServerPluginPlanConflict[];
     /** Installed or loaded plugins that hard-require it (remove, update). */
-    dependents: Array<{ name: string; version: string | null; range: string }>;
+    dependents: Array<{ name: string; version?: string; range: string }>;
 }
 
 /** A plugin present on this server for the plan: installed from the marketplace, added in code, or a host package. */
@@ -1044,21 +1044,22 @@ export class ServerPluginMarketplace {
      * The installed or loaded plugins that hard-require `name`: by id, or through a capability no other plugin
      * present provides.
      */
-    dependentsOf(name: string, present = this.present()): Array<{ name: string; version: string | null; range: string }> {
-        const out: Array<{ name: string; version: string | null; range: string }> = [];
+    dependentsOf(name: string, present = this.present()): Array<{ name: string; version?: string; range: string }> {
+        const out: Array<{ name: string; version?: string; range: string }> = [];
+        const version = (p: PresentPlugin) => (p.version ? { version: p.version } : {});
         const providers = (cap: string) => [...present.values()].filter((p) => p.name === cap || p.dependencies.provides.includes(cap)).map((p) => p.name);
         for (const p of present.values()) {
             if (p.name === name) continue;
             const required = p.dependencies.requires[name];
             if (required !== undefined) {
-                out.push({ name: p.name, version: p.version, range: rangeOf(required) });
+                out.push({ name: p.name, ...version(p), range: rangeOf(required) });
                 continue;
             }
             const only = p.dependencies.requiresCapability.find((cap) => {
                 const by = providers(cap).filter((id) => id !== p.name);
                 return by.length === 1 && by[0] === name;
             });
-            if (only) out.push({ name: p.name, version: p.version, range: '*' });
+            if (only) out.push({ name: p.name, ...version(p), range: '*' });
         }
         return out;
     }
