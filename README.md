@@ -469,7 +469,7 @@ plugins (`GET /api/v1/qcli/plugins/installed`, with `pluginId`) carry `requires`
 `provides`, `dependencies` (each `{ kind, id, range, order?, status, version?, providedBy?, message? }`) and
 `dependents`; `installed.json` keeps `status: "needs-dependencies"` with `unmetDependencies`. The log says
 `store needs dependencies: contacts (missing), messaging >=1.2 (found 1.1.0)`, and the notification
-`plugin-dependencies:<id>` ("Plugin store needs other plugins") is resolved once it loads.
+`plugin.needs-dependencies:<id>` ("Plugin store needs other plugins") is resolved once it loads.
 
 **Services between plugins.** `context.services` stays; `context.provide(name, value)` shares a service remembering
 its provider (a warning when another plugin replaces it), and `context.plugin(id)` describes a plugin or host package
