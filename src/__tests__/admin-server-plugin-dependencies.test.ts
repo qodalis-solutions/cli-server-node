@@ -1,0 +1,253 @@
+/**
+ * Plugin dependencies in the server marketplace (admin plugin): the plan of install, update and remove, installing a
+ * plugin with what it requires (dependencies first, each package's integrity checked), `dependencies: false`,
+ * conflicts (409 `dependency-conflict`), uninstall and update protection (`has-dependents`, `breaks-dependents`,
+ * `force`), the installed list's fields, the dependency graph and `admin plugins deps`.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { runCommand } from './command-test-helpers';
+import { FakeServerNet, SBASE, bearer, cleanupServerHosts, pluginPackage, startServer, type FakePlatformVersion } from './server-marketplace-test-helpers';
+
+afterEach(cleanupServerHosts);
+
+const installedJson = (dataDir: string) => JSON.parse(readFileSync(join(dataDir, 'server-plugins', 'installed.json'), 'utf8')).plugins as Array<Record<string, unknown>>;
+
+type Declared = NonNullable<FakePlatformVersion['plugin']>;
+
+/** Publishes a plugin whose versions declare dependencies (in the marketplace's record and the package's qodalis block). */
+function publish(net: FakeServerNet, name: string, versions: Array<{ version: string } & Declared & { tampered?: boolean; autoInstall?: false }>): void {
+    const pkg = `@qodalis/cli-server-plugin-${name}`;
+    net.publish(name, {
+        versions: versions.map(({ version, tampered, autoInstall, ...declared }) => ({
+            version,
+            ...(tampered ? { tampered } : {}),
+            plugin: declared,
+            files: pluginPackage(pkg, version, { command: name.replace(/[^a-z]/g, ''), qodalis: { ...declared, ...(autoInstall === false ? { autoInstall: false } : {}) } }),
+            ...(autoInstall === false ? { npmQodalis: { kind: 'server', autoInstall: false, autoInstallReason: 'set up in code' } } : {}),
+        })),
+    });
+    if (versions.some((v) => v.autoInstall === false)) {
+        // The marketplace's own flag on the versions that need the host's code
+        const item = net.plugins.get(name)!;
+        for (const v of item.versions as Array<Record<string, unknown>>) {
+            if (versions.find((x) => x.version === v.version)?.autoInstall === false) v.autoInstall = false;
+        }
+    }
+}
+
+function shop(): FakeServerNet {
+    const net = new FakeServerNet();
+    publish(net, 'contacts', [{ version: '1.1.0' }, { version: '1.3.0' }]);
+    publish(net, 'media', [{ version: '1.0.0' }]);
+    publish(net, 'smtp', [{ version: '1.0.0', provides: ['messaging.email'] }]);
+    publish(net, 'store', [{ version: '1.0.0', requires: { contacts: '>=1.2', media: '*' }, optional: { search: '*' } }, { version: '2.0.0', requires: { contacts: '>=1.2' } }]);
+    publish(net, 'site', [{ version: '1.0.0', requires: { store: '^1.0' } }]);
+    publish(net, 'mailer', [{ version: '1.0.0', requiresCapability: ['messaging.email'] }]);
+    publish(net, 'orphan', [{ version: '1.0.0', requires: { nowhere: '*' } }]);
+    publish(net, 'secure', [{ version: '1.0.0', requires: { vault: '*' } }]);
+    publish(net, 'vault', [{ version: '1.0.0', autoInstall: false }]);
+    publish(net, 'gallery', [{ version: '1.0.0', requires: { media: '*', broken: '*' } }]);
+    publish(net, 'broken', [{ version: '1.0.0', tampered: true }]);
+    return net;
+}
+
+describe('server marketplace: the plan', () => {
+    it('install: what is installed with it (newest in range), optional and capability needs, conflicts', async () => {
+        const h = await startServer({ net: shop() });
+        const plan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'store' }).set(bearer(h.token))).body;
+        expect(plan).toEqual({
+            action: 'install',
+            ok: true,
+            plugin: { name: 'store', version: '2.0.0' },
+            install: [{ name: 'contacts', package: '@qodalis/cli-server-plugin-contacts', version: '1.3.0', range: '>=1.2', requiredBy: ['store'] }],
+            update: [],
+            satisfied: [],
+            optional: [],
+            capabilities: [],
+            conflicts: [],
+            dependents: [],
+        });
+        const v1 = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'store', version: '1.0.0' }).set(bearer(h.token))).body;
+        expect(v1.install.map((i: { name: string }) => i.name)).toEqual(['contacts', 'media']);
+        expect(v1.optional).toEqual([{ name: 'search', range: '*', installed: false }]);
+
+        const mailer = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'mailer' }).set(bearer(h.token))).body;
+        expect(mailer).toMatchObject({
+            ok: false,
+            conflicts: [{ id: 'messaging.email', kind: 'capability', reason: 'capability', message: 'mailer needs a plugin that provides messaging.email: none is installed (the marketplace has: smtp)', requiredBy: ['mailer'] }],
+        });
+        const orphan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'orphan' }).set(bearer(h.token))).body;
+        expect(orphan.conflicts).toEqual([{ id: 'nowhere', kind: 'requires', reason: 'missing', range: '*', message: 'orphan needs nowhere *: the marketplace has no such plugin', requiredBy: ['orphan'] }]);
+        const secure = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'secure' }).set(bearer(h.token))).body;
+        expect(secure.conflicts).toMatchObject([{ id: 'vault', reason: 'needs-setup' }]);
+
+        expect((await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'nope', name: 'store' }).set(bearer(h.token))).status).toBe(400);
+        expect((await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'remove', name: 'store' }).set(bearer(h.token))).status).toBe(404);
+    });
+
+    it('a plugin the host has satisfies a requirement; out of range it is a conflict (updated in code)', async () => {
+        const net = shop();
+        publish(net, 'portal', [{ version: '1.0.0', requires: { users: '>=1.0' } }]);
+        publish(net, 'newer', [{ version: '1.0.0', requires: { users: '>=2' } }]);
+        const h = await startServer({ net, configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/cli-server-plugin-users', name: 'Users', version: '1.0.0-beta.35' }) });
+        const portal = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'portal' }).set(bearer(h.token))).body;
+        expect(portal).toMatchObject({ ok: true, satisfied: [{ name: 'users', version: '1.0.0-beta.35', range: '>=1.0', source: 'host' }] });
+        const newer = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'newer' }).set(bearer(h.token))).body;
+        expect(newer.conflicts).toEqual([
+            { id: 'users', kind: 'requires', reason: 'incompatible', range: '>=2', found: '1.0.0-beta.35', message: 'newer needs users >=2: the host has 1.0.0-beta.35 (update it in code)', requiredBy: ['newer'] },
+        ]);
+    });
+});
+
+describe('server marketplace: installing with dependencies', () => {
+    it('installs what it requires first (auto), each tarball checked; loaded in that order at the next start', async () => {
+        const net = shop();
+        const h = await startServer({ net });
+        const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'store', version: '1.0.0' });
+        expect(res.status).toBe(202);
+        expect(res.body).toMatchObject({ name: 'store', version: '1.0.0', requires: { contacts: '>=1.2', media: '*' }, optional: { search: '*' } });
+        expect(res.body.installed).toEqual([
+            { name: 'contacts', version: '1.3.0' },
+            { name: 'media', version: '1.0.0' },
+            { name: 'store', version: '1.0.0' },
+        ]);
+        expect(installedJson(h.dataDir).map((r) => [r.name, r.version, r.auto ?? false])).toEqual([
+            ['contacts', '1.3.0', true],
+            ['media', '1.0.0', true],
+            ['store', '1.0.0', false],
+        ]);
+        expect(installedJson(h.dataDir)[2]).toMatchObject({ requires: { contacts: '>=1.2', media: '*' }, optional: { search: '*' } });
+        expect(h.cli.restart.pending().map((p) => p.description)).toEqual(['Install contacts 1.3.0 (required by store)', 'Install media 1.0.0 (required by store)', 'Install store 1.0.0']);
+        expect(h.audit.map((a) => a.details)).toEqual(['@qodalis/cli-server-plugin-contacts@1.3.0', '@qodalis/cli-server-plugin-media@1.0.0', '@qodalis/cli-server-plugin-store@1.0.0']);
+
+        const next = await startServer({ net, dataDir: h.dataDir });
+        const states = next.cli.serverPlugins.states().map((s) => [s.name, s.status]);
+        expect(states).toEqual([
+            ['contacts', 'loaded'],
+            ['media', 'loaded'],
+            ['store', 'loaded'],
+        ]);
+        const installed = (await request(next.cli.app).get(`${SBASE}/installed`).set(bearer(next.token))).body;
+        expect(installed.find((p: { name: string }) => p.name === 'contacts')).toMatchObject({ auto: true, dependents: ['store'] });
+        expect(installed.find((p: { name: string }) => p.name === 'store')).toMatchObject({
+            dependencies: [
+                { kind: 'requires', id: 'contacts', status: 'ok', version: '1.3.0' },
+                { kind: 'requires', id: 'media', status: 'ok' },
+                { kind: 'optional', id: 'search', status: 'missing' },
+            ],
+        });
+    });
+
+    it('dependencies: false installs the plugin alone: it needs its dependencies at the next start', async () => {
+        const net = shop();
+        const h = await startServer({ net });
+        const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'store', dependencies: false });
+        expect(res.status).toBe(202);
+        expect(res.body.installed).toEqual([{ name: 'store', version: '2.0.0' }]);
+        expect(installedJson(h.dataDir).map((r) => r.name)).toEqual(['store']);
+        const next = await startServer({ net, dataDir: h.dataDir });
+        const installed = (await request(next.cli.app).get(`${SBASE}/installed`).set(bearer(next.token))).body;
+        expect(installed).toEqual([expect.objectContaining({ name: 'store', status: 'needs-dependencies', dependencies: [expect.objectContaining({ id: 'contacts', status: 'missing' })] })]);
+        expect(installedJson(h.dataDir)[0]).toMatchObject({ status: 'needs-dependencies', unmetDependencies: [{ id: 'contacts', status: 'missing' }] });
+        expect((await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'x', dependencies: 'no' })).status).toBe(400);
+    });
+
+    it('a conflict refuses the install (409 dependency-conflict with the plan): nothing is installed', async () => {
+        const h = await startServer({ net: shop() });
+        const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'orphan' });
+        expect(res.status).toBe(409);
+        expect(res.body).toMatchObject({ error: 'dependency conflict: orphan needs nowhere *: the marketplace has no such plugin', code: 'dependency-conflict', plan: { ok: false, conflicts: [{ id: 'nowhere', reason: 'missing' }] } });
+        expect(h.cli.restart.pending()).toEqual([]);
+    });
+
+    it('a dependency that fails its integrity check stops the install, saying what was installed before it', async () => {
+        const h = await startServer({ net: shop() });
+        const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'gallery' });
+        expect(res.status).toBe(502);
+        expect(res.body).toEqual({
+            error: 'broken (required by gallery): integrity mismatch: @qodalis/cli-server-plugin-broken@1.0.0; installed before it: media@1.0.0',
+            code: 'dependency-failed',
+            failed: 'broken',
+            installed: [{ name: 'media', version: '1.0.0' }],
+        });
+        expect(installedJson(h.dataDir).map((r) => r.name)).toEqual(['media']);
+    });
+
+    it('updates an installed dependency out of range to the newest version in range', async () => {
+        const net = shop();
+        const h = await startServer({ net });
+        await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'contacts', version: '1.1.0' }).expect(202);
+        const plan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'store' }).set(bearer(h.token))).body;
+        expect(plan.update).toEqual([{ name: 'contacts', package: '@qodalis/cli-server-plugin-contacts', from: '1.1.0', version: '1.3.0', range: '>=1.2', requiredBy: ['store'] }]);
+        const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'store' });
+        expect(res.body.installed).toEqual([
+            { name: 'contacts', version: '1.3.0' },
+            { name: 'store', version: '2.0.0' },
+        ]);
+        // Installed by hand first: not marked as a dependency
+        expect(installedJson(h.dataDir).map((r) => [r.name, r.version, r.auto ?? false])).toEqual([
+            ['contacts', '1.3.0', false],
+            ['store', '2.0.0', false],
+        ]);
+    });
+});
+
+describe('server marketplace: protecting dependents', () => {
+    it('remove: refused while a plugin requires it (409 has-dependents), unless force', async () => {
+        const h = await startServer({ net: shop() });
+        await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'store' }).expect(202);
+        const plan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'remove', name: 'contacts' }).set(bearer(h.token))).body;
+        expect(plan).toMatchObject({ action: 'remove', ok: false, plugin: { name: 'contacts', version: '1.3.0' }, dependents: [{ name: 'store', version: '2.0.0', range: '>=1.2' }] });
+        const refused = await request(h.cli.app).delete(`${SBASE}/installed/contacts`).set(bearer(h.token));
+        expect(refused.status).toBe(409);
+        expect(refused.body).toEqual({
+            error: 'has dependents: store require contacts (force to remove it anyway)',
+            code: 'has-dependents',
+            dependents: [{ name: 'store', version: '2.0.0', range: '>=1.2' }],
+        });
+        expect((await request(h.cli.app).delete(`${SBASE}/installed/contacts?force=nope`).set(bearer(h.token))).status).toBe(400);
+        expect((await request(h.cli.app).delete(`${SBASE}/installed/contacts?force=true`).set(bearer(h.token))).status).toBe(202);
+        expect(installedJson(h.dataDir).map((r) => r.name)).toEqual(['store']);
+        // Nothing requires store
+        expect((await request(h.cli.app).delete(`${SBASE}/installed/store`).set(bearer(h.token))).status).toBe(202);
+    });
+
+    it('a capability only it provides protects it too', async () => {
+        const h = await startServer({ net: shop() });
+        await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'smtp' }).expect(202);
+        await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'mailer' }).expect(202);
+        const res = await request(h.cli.app).delete(`${SBASE}/installed/smtp`).set(bearer(h.token));
+        expect(res.status).toBe(409);
+        expect(res.body.dependents).toEqual([{ name: 'mailer', version: '1.0.0', range: '*' }]);
+    });
+
+    it('update: refused when it leaves a dependent\'s range (409 breaks-dependents with the plan), unless force', async () => {
+        const h = await startServer({ net: shop() });
+        await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'site' }).expect(202);
+        expect(installedJson(h.dataDir).map((r) => [r.name, r.version])).toEqual([
+            ['contacts', '1.3.0'],
+            ['media', '1.0.0'],
+            ['store', '1.0.0'],
+            ['site', '1.0.0'],
+        ]);
+        const plan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'update', name: 'store' }).set(bearer(h.token))).body;
+        expect(plan).toMatchObject({
+            action: 'update',
+            ok: false,
+            plugin: { name: 'store', version: '2.0.0' },
+            satisfied: [{ name: 'contacts', version: '1.3.0', range: '>=1.2', source: 'marketplace' }],
+            dependents: [{ name: 'site', version: '1.0.0', range: '^1.0' }],
+            conflicts: [{ id: 'site', kind: 'dependent', reason: 'breaks-dependent', range: '^1.0', found: '2.0.0', message: 'site needs store ^1.0, not 2.0.0' }],
+        });
+        const refused = await request(h.cli.app).put(`${SBASE}/installed/store`).set(bearer(h.token)).send({});
+        expect(refused.status).toBe(409);
+        expect(refused.body).toMatchObject({ code: 'breaks-dependents', plan: { ok: false } });
+        expect((await request(h.cli.app).put(`${SBASE}/installed/store`).set(bearer(h.token)).send({ force: 'yes' })).status).toBe(400);
+        const forced = await request(h.cli.app).put(`${SBASE}/installed/store`).set(bearer(h.token)).send({ force: true });
+        expect(forced.status).toBe(202);
+        expect(forced.body).toMatchObject({ version: '2.0.0', previousVersion: '1.0.0', auto: true, installed: [{ name: 'store', version: '2.0.0' }] });
+    });
+});

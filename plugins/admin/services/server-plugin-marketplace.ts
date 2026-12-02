@@ -4,7 +4,20 @@ import { mkdir, rename, rm, writeFile } from 'fs/promises';
 import { createRequire } from 'module';
 import { dirname, join, resolve, sep } from 'path';
 import { gunzipSync } from 'zlib';
-import type { CliInstalledPlugin, CliServerPluginRecord, CliServerPluginState, ICliServerPlugins, ICliServerRestart } from '@qodalis/cli-server-abstractions';
+import {
+    normalizePluginDependencies,
+    pluginDependencyEntries,
+    pluginDependencyFields,
+    pluginIdOfPackage,
+    satisfiesPluginVersionRange,
+    type CliInstalledPlugin,
+    type CliPluginDependencies,
+    type CliPluginDependencyState,
+    type CliServerPluginRecord,
+    type CliServerPluginState,
+    type ICliServerPlugins,
+    type ICliServerRestart,
+} from '@qodalis/cli-server-abstractions';
 import {
     DEFAULT_MARKETPLACE_URL,
     DashboardMarketplaceActor,
@@ -165,6 +178,14 @@ export interface MarketplaceServerVersion {
      * each checked against its sha512; a dependency without a pin is refused. Absent: the server's `trustedDependencies`.
      */
     dependencies?: MarketplaceDependencyPin[];
+    /** The plugins it needs (`{ users: 'before:*', contacts: '>=1.2' }`), from its Node package's `qodalis` block. */
+    requires?: Record<string, string>;
+    /** The plugins it uses when present. */
+    optional?: Record<string, string>;
+    /** The capabilities it needs (any plugin that provides one). */
+    requiresCapability?: string[];
+    /** The capabilities it provides. */
+    provides?: string[];
     [key: string]: unknown;
 }
 
@@ -239,9 +260,10 @@ export interface InstalledServerPlugin {
      * `loaded`: running this version; `pending`: installed or updated, running after a restart; `failed`: the last
      * start could not load it (`error`); `needs-configuration`: loaded without registering anything, its required
      * settings (`missing`) have no value (save them, then restart); `skipped`: the host installed the same package;
+     * `needs-dependencies`: a plugin it requires is missing, incompatible or did not load (`dependencies`);
      * `removed`: removed, still running until a restart.
      */
-    status: 'loaded' | 'pending' | 'needs-configuration' | 'failed' | 'skipped' | 'removed';
+    status: 'loaded' | 'pending' | 'needs-configuration' | 'needs-dependencies' | 'failed' | 'skipped' | 'removed';
     /** The version this process runs, null when none. */
     loadedVersion: string | null;
     error?: string;
@@ -250,10 +272,94 @@ export interface InstalledServerPlugin {
     /** Its settings provider (`GET /api/v1/qcli/config/<id>`, `config get <id>`), once it registered one. */
     settings?: string;
     updateAvailable?: boolean;
+    /** Its dependencies on other plugins, as the package declares them (normalized: `before:<range>`). */
+    requires?: Record<string, string>;
+    optional?: Record<string, string>;
+    requiresCapability?: string[];
+    provides?: string[];
+    /** How its dependencies are doing (this start's, else the unmet ones the last start kept). */
+    dependencies?: CliPluginDependencyState[];
+    /** The installed and loaded plugins that hard-require it. */
+    dependents?: string[];
+    /** Installed as a dependency of another plugin. */
+    auto?: true;
 }
 
-/** What an install, update or removal answers (202). */
-export type ServerPluginChangeResult = InstalledServerPlugin & { restartRequired: boolean; changed?: boolean; previousVersion?: string };
+/** What an install, update or removal answers (202); `installed`: every package the call installed or updated, in order. */
+export type ServerPluginChangeResult = InstalledServerPlugin & {
+    restartRequired: boolean;
+    changed?: boolean;
+    previousVersion?: string;
+    installed?: Array<{ name: string; version: string }>;
+};
+
+/** A plugin the plan installs or updates with the one asked for. */
+export interface ServerPluginPlanItem {
+    name: string;
+    package: string;
+    /** The version installed. */
+    version: string;
+    /** `update`: the installed version. */
+    from?: string;
+    /** The range asked for (several dependents: the first one's). */
+    range: string;
+    /** The plugins that require it. */
+    requiredBy: string[];
+}
+
+/** Why a plan cannot be carried out. */
+export interface ServerPluginPlanConflict {
+    /** The plugin, capability or dependent concerned. */
+    id: string;
+    kind: 'requires' | 'capability' | 'dependent';
+    /**
+     * `missing` (the marketplace has no such plugin), `incompatible` (no version in the range, or the host's own is
+     * out of it), `invalid` (a declaration that cannot be read), `needs-setup` (only `autoInstall: false` versions),
+     * `blocked` (the install policy refuses it: unverified publisher, install off, no Node package), `capability`
+     * (nobody present provides it: never installed automatically), `breaks-dependent` (an update leaves the range of
+     * an installed plugin that requires it).
+     */
+    reason: 'missing' | 'incompatible' | 'invalid' | 'needs-setup' | 'blocked' | 'capability' | 'breaks-dependent';
+    range?: string;
+    /** The version found. */
+    found?: string;
+    message: string;
+    requiredBy?: string[];
+}
+
+/** `GET /plan`: what installing, updating or removing a plugin does to the others. */
+export interface ServerPluginPlan {
+    action: 'install' | 'update' | 'remove';
+    /** False when there are conflicts (install, update) or dependents (remove). */
+    ok: boolean;
+    plugin: { name: string; version: string | null };
+    install: ServerPluginPlanItem[];
+    update: ServerPluginPlanItem[];
+    /** Required plugins already there in range (`source`: `marketplace`, `code` or `host`). */
+    satisfied: Array<{ name: string; version: string | null; range: string; source: 'marketplace' | 'code' | 'host' }>;
+    /** Optional plugins: listed, never installed. */
+    optional: Array<{ name: string; range: string; installed: boolean; version?: string }>;
+    /** Required capabilities and who provides them. */
+    capabilities: Array<{ capability: string; providedBy: string[] }>;
+    conflicts: ServerPluginPlanConflict[];
+    /** Installed or loaded plugins that hard-require it (remove, update). */
+    dependents: Array<{ name: string; version: string | null; range: string }>;
+}
+
+/** A plugin present on this server for the plan: installed from the marketplace, added in code, or a host package. */
+interface PresentPlugin {
+    name: string;
+    package: string;
+    version: string | null;
+    source: 'marketplace' | 'code' | 'host';
+    dependencies: CliPluginDependencies;
+}
+
+/** One install or update the plan carries out, dependencies first. */
+interface PlanStep {
+    action: 'install' | 'update';
+    item: ServerPluginPlanItem;
+}
 
 const NPM_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -444,6 +550,11 @@ export async function unpackTarball(tgz: Uint8Array, dir: string): Promise<void>
 
 // ------------------------------------------------------------------------ the service
 
+/** A plan with nothing in it. */
+function emptyPlan(action: ServerPluginPlan['action'], name: string, version: string | null): ServerPluginPlan {
+    return { action, ok: true, plugin: { name, version }, install: [], update: [], satisfied: [], optional: [], capabilities: [], conflicts: [], dependents: [] };
+}
+
 /** The platforms of an item: `{ node: {...}, python: {...} }` from either form. */
 function platformsOf(item: MarketplaceServerItem): Record<string, MarketplaceServerPlatform> {
     const out: Record<string, MarketplaceServerPlatform> = {};
@@ -476,6 +587,14 @@ function withoutPlatformView(item: MarketplaceServerItem): MarketplaceServerItem
     const { latest: _l, version: _v, compatible: _c, reason: _r, autoInstall: _a, autoInstallReason: _ar, autoInstallDerived: _ad, needsConfiguration: _n, ...rest } = item;
     return rest as MarketplaceServerItem;
 }
+
+/** Loaded in this process (registered, or waiting for its settings or its dependencies). */
+function isRunning(s: CliServerPluginState): boolean {
+    return s.status === 'loaded' || s.status === 'needs-configuration' || s.status === 'needs-dependencies';
+}
+
+/** `before:*` -> `*`. */
+const rangeOf = (value: string) => (value.startsWith('before:') ? value.slice('before:'.length) : value).trim() || '*';
 
 /** Whether the plugin runs without the host's code: the version's, else the platform's, else the item's `autoInstall`. */
 function autoInstallOf(item: MarketplaceServerItem, p: MarketplaceServerPlatform | undefined, v?: MarketplaceServerVersion): { autoInstall: boolean; reason?: string } {
@@ -725,25 +844,30 @@ export class ServerPluginMarketplace {
     }
 
     private loadedOf(name: string): CliServerPluginState | undefined {
-        return this.deps.plugins.states().find((s) => s.source !== 'code' && s.name === name && (s.status === 'loaded' || s.status === 'needs-configuration'));
+        return this.deps.plugins.states().find((s) => s.source !== 'code' && s.name === name && isRunning(s));
     }
 
     /** One installed plugin with how it runs in this process. */
     view(record: CliServerPluginRecord): InstalledServerPlugin {
         const state = this.deps.plugins.states().find((s) => s.source !== 'code' && s.name === record.name);
-        const running = state?.status === 'loaded' || state?.status === 'needs-configuration';
+        const running = !!state && isRunning(state);
         const loaded = running ? state!.version : null;
         let status: InstalledServerPlugin['status'];
         let error = record.error;
         let missing: string[] | undefined;
+        let dependencies: CliPluginDependencyState[] | undefined;
         if (loaded === record.version) {
-            status = state!.status as 'loaded' | 'needs-configuration';
+            status = state!.status as 'loaded' | 'needs-configuration' | 'needs-dependencies';
             if (status === 'needs-configuration') missing = state!.missing ?? record.missing ?? [];
+            dependencies = state!.dependencies;
         } else if (state && state.version === record.version) {
             status = state.status as InstalledServerPlugin['status'];
             error = state.error ?? error;
         } else status = 'pending';
         const settings = (state?.version === record.version ? state.settings : undefined) ?? record.settings;
+        if (!dependencies && record.unmetDependencies?.length) dependencies = record.unmetDependencies;
+        const declared = pluginDependencyFields(normalizePluginDependencies(record));
+        const dependents = this.dependentsOf(record.name).map((d) => d.name);
         return {
             name: record.name,
             package: record.package,
@@ -758,6 +882,10 @@ export class ServerPluginMarketplace {
             ...(error && status !== 'loaded' && status !== 'pending' && status !== 'needs-configuration' ? { error } : {}),
             ...(missing ? { missing: [...missing] } : {}),
             ...(settings ? { settings } : {}),
+            ...declared,
+            ...(dependencies?.length ? { dependencies: dependencies.map((d) => ({ ...d })) } : {}),
+            ...(dependents.length ? { dependents } : {}),
+            ...(record.auto ? { auto: true as const } : {}),
         };
     }
 
@@ -766,7 +894,7 @@ export class ServerPluginMarketplace {
         const records = this.deps.plugins.records();
         const views = records.map((r) => this.view(r));
         for (const s of this.deps.plugins.states()) {
-            if (s.source === 'code' || (s.status !== 'loaded' && s.status !== 'needs-configuration') || records.some((r) => r.name === s.name)) continue;
+            if (s.source === 'code' || !isRunning(s) || records.some((r) => r.name === s.name)) continue;
             views.push({ name: s.name, package: s.package, version: s.version, title: s.name, icon: null, description: null, installedAt: '', installedBy: '', status: 'removed', loadedVersion: s.version });
         }
         if (!options.checkUpdates) return views;
@@ -785,23 +913,39 @@ export class ServerPluginMarketplace {
 
     // ---------------------------------------------------------------- changes
 
-    /** `POST /installed`: installs this platform's package of `name` (the newest compatible version, or `version`). */
-    installPlugin(name: unknown, version: unknown, actor: DashboardMarketplaceActor): Promise<ServerPluginChangeResult> {
+    /**
+     * `POST /installed`: installs this platform's package of `name` (the newest compatible version, or `version`), with
+     * the plugins it requires first (the plan's `install` and `update`, dependencies before dependents; `dependencies:
+     * false` installs it alone, it then shows `needs-dependencies`). A conflict refuses everything (409
+     * `dependency-conflict` with the plan); a failure stops there and says what was installed (`installed`).
+     */
+    installPlugin(name: unknown, version: unknown, actor: DashboardMarketplaceActor, options: { dependencies?: boolean } = {}): Promise<ServerPluginChangeResult> {
         return this.exclusive(async () => {
             const { plugin, own, target } = await this.prepare(name, version);
             const existing = this.recordOf(plugin.name);
             if (existing) throw new DashboardMarketplaceError(409, `already installed: ${plugin.name}@${existing.version}`);
+            const installed: Array<{ name: string; version: string }> = [];
+            if (options.dependencies !== false) {
+                const { plan, steps } = await this.planChange('install', plugin, own, target);
+                if (!plan.ok) throw new DashboardMarketplaceError(409, `dependency conflict: ${plan.conflicts.map((c) => c.message).join('; ')}`, undefined, { code: 'dependency-conflict', plan });
+                await this.runSteps(steps, actor, installed);
+            }
             const record = await this.installPackage(plugin, own, target, actor);
             const records = this.deps.plugins.records().filter((r) => r.name !== record.name);
             await this.deps.plugins.save([...records, record]);
             const restartRequired = this.syncRestart(record.name, `Install ${record.name} ${record.version}`);
             await this.changed('install', record, actor);
-            return { ...this.view(record), restartRequired };
+            installed.push({ name: record.name, version: record.version });
+            return { ...this.view(record), restartRequired, installed };
         });
     }
 
-    /** `PUT /installed/{name}`: updates to `version` (default: the newest compatible one); `changed: false` when it already is. */
-    updatePlugin(name: unknown, version: unknown, actor: DashboardMarketplaceActor): Promise<ServerPluginChangeResult> {
+    /**
+     * `PUT /installed/{name}`: updates to `version` (default: the newest compatible one), with what the new version
+     * requires first; `changed: false` when it already is. Refused (409 `breaks-dependents` with the plan) when an
+     * installed plugin requires a range the new version leaves, unless `force`.
+     */
+    updatePlugin(name: unknown, version: unknown, actor: DashboardMarketplaceActor, options: { force?: boolean } = {}): Promise<ServerPluginChangeResult> {
         return this.exclusive(async () => {
             if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
             const current = this.recordOf(name);
@@ -811,22 +955,43 @@ export class ServerPluginMarketplace {
             if (target.version === current.version) {
                 return { ...this.view(current), restartRequired: this.restartPending(current.name), changed: false, previousVersion: current.version };
             }
+            const { plan, steps } = await this.planChange('update', plugin, own, target);
+            const breaks = plan.conflicts.filter((c) => c.reason === 'breaks-dependent');
+            const others = plan.conflicts.filter((c) => c.reason !== 'breaks-dependent');
+            if (others.length) throw new DashboardMarketplaceError(409, `dependency conflict: ${others.map((c) => c.message).join('; ')}`, undefined, { code: 'dependency-conflict', plan });
+            if (breaks.length && !options.force) {
+                throw new DashboardMarketplaceError(409, `breaks dependents: ${breaks.map((c) => c.message).join('; ')} (force to update anyway)`, undefined, { code: 'breaks-dependents', plan });
+            }
+            const installed: Array<{ name: string; version: string }> = [];
+            await this.runSteps(steps, actor, installed);
             const record = await this.installPackage(plugin, own, target, actor);
+            if (current.auto) record.auto = true;
             await rm(this.tarballPath(current.package, current.version), { force: true });
             await this.deps.plugins.save(this.deps.plugins.records().map((r) => (r.name === record.name ? record : r)));
             const restartRequired = this.syncRestart(record.name, `Update ${record.name} ${current.version} -> ${record.version}`);
             await this.changed('update', record, actor, current.version);
-            return { ...this.view(record), restartRequired, changed: true, previousVersion: current.version };
+            installed.push({ name: record.name, version: record.version });
+            return { ...this.view(record), restartRequired, changed: true, previousVersion: current.version, installed };
         });
     }
 
-    /** `DELETE /installed/{name}`: uninstalls the package; it keeps running until a restart. */
-    removePlugin(name: unknown, actor: DashboardMarketplaceActor): Promise<ServerPluginChangeResult> {
+    /**
+     * `DELETE /installed/{name}`: uninstalls the package; it keeps running until a restart. Refused (409
+     * `has-dependents` with them) while installed or loaded plugins require it, unless `force`.
+     */
+    removePlugin(name: unknown, actor: DashboardMarketplaceActor, options: { force?: boolean } = {}): Promise<ServerPluginChangeResult> {
         return this.exclusive(async () => {
             if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
             if (!this.deps.plugins.enabled) throw new DashboardMarketplaceError(403, 'server plugins disabled');
             const current = this.recordOf(name);
             if (!current) throw new DashboardMarketplaceError(404, `not installed: ${name}`);
+            const dependents = this.dependentsOf(current.name);
+            if (dependents.length && !options.force) {
+                throw new DashboardMarketplaceError(409, `has dependents: ${dependents.map((d) => d.name).join(', ')} require ${current.name} (force to remove it anyway)`, undefined, {
+                    code: 'has-dependents',
+                    dependents,
+                });
+            }
             await rm(this.packageDir(current.package), { recursive: true, force: true });
             await rm(this.tarballPath(current.package, current.version), { force: true });
             await this.deps.plugins.save(this.deps.plugins.records().filter((r) => r.name !== current.name));
@@ -836,6 +1001,263 @@ export class ServerPluginMarketplace {
             const loaded = this.loadedOf(current.name);
             return { ...view, status: loaded ? 'removed' : view.status, restartRequired };
         });
+    }
+
+    // ---------------------------------------------------------------- dependencies
+
+    /**
+     * `GET /plan`: what installing (`install`), updating (`update`) or removing (`remove`) a plugin does to the others:
+     * the plugins installed or updated with it, those already there, the conflicts, its dependents.
+     */
+    async plan(action: unknown, name: unknown, version?: unknown): Promise<ServerPluginPlan> {
+        if (action !== 'install' && action !== 'update' && action !== 'remove') throw new DashboardMarketplaceError(400, 'invalid action (install, update, remove)');
+        if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
+        if (action === 'remove') {
+            const current = this.recordOf(name);
+            if (!current) throw new DashboardMarketplaceError(404, `not installed: ${name}`);
+            const dependents = this.dependentsOf(current.name);
+            return { ...emptyPlan('remove', current.name, current.version), ok: dependents.length === 0, dependents };
+        }
+        if (action === 'update' && !this.recordOf(name)) throw new DashboardMarketplaceError(404, `not installed: ${name}`);
+        const { plugin, own, target } = await this.prepare(name, version === '' ? undefined : version);
+        return (await this.planChange(action, plugin, own, target)).plan;
+    }
+
+    /** What is on this server for the dependencies: the installed records, the plugins added in code, the host's packages. */
+    private present(): Map<string, PresentPlugin> {
+        const present = new Map<string, PresentPlugin>();
+        const add = (p: PresentPlugin) => {
+            if (!present.has(p.name)) present.set(p.name, p);
+        };
+        for (const r of this.deps.plugins.records()) add({ name: r.name, package: r.package, version: r.version, source: 'marketplace', dependencies: normalizePluginDependencies(r) });
+        const states = this.deps.plugins.states();
+        for (const s of states) if (s.source === 'code') add({ name: s.name, package: s.package, version: s.version, source: 'code', dependencies: normalizePluginDependencies(s) });
+        const entryPackages = new Set(states.map((s) => s.package));
+        for (const p of this.deps.installedPlugins()) {
+            if (p.source === 'marketplace' || entryPackages.has(p.id)) continue;
+            add({ name: pluginIdOfPackage(p.id), package: p.id, version: p.version ?? null, source: 'host', dependencies: normalizePluginDependencies({}) });
+        }
+        return present;
+    }
+
+    /**
+     * The installed or loaded plugins that hard-require `name`: by id, or through a capability no other plugin
+     * present provides.
+     */
+    dependentsOf(name: string, present = this.present()): Array<{ name: string; version: string | null; range: string }> {
+        const out: Array<{ name: string; version: string | null; range: string }> = [];
+        const providers = (cap: string) => [...present.values()].filter((p) => p.name === cap || p.dependencies.provides.includes(cap)).map((p) => p.name);
+        for (const p of present.values()) {
+            if (p.name === name) continue;
+            const required = p.dependencies.requires[name];
+            if (required !== undefined) {
+                out.push({ name: p.name, version: p.version, range: rangeOf(required) });
+                continue;
+            }
+            const only = p.dependencies.requiresCapability.find((cap) => {
+                const by = providers(cap).filter((id) => id !== p.name);
+                return by.length === 1 && by[0] === name;
+            });
+            if (only) out.push({ name: p.name, version: p.version, range: '*' });
+        }
+        return out;
+    }
+
+    /**
+     * The plan of installing or updating `plugin` at `target`: depth first through what it requires (a plugin present
+     * and in range is satisfied; one installed from the marketplace and out of range is updated to the newest version
+     * in the range and its dependents' ranges; an absent one is installed at the newest version in range the server can
+     * install; the host's own out of range, an unknown plugin, a capability nobody present provides are conflicts).
+     * `steps`: the installs and updates in order, dependencies first.
+     */
+    private async planChange(
+        action: 'install' | 'update',
+        plugin: MarketplaceServerItem,
+        own: MarketplaceServerPlatform,
+        target: MarketplaceServerVersion,
+    ): Promise<{ plan: ServerPluginPlan; steps: PlanStep[] }> {
+        const plan = emptyPlan(action, plugin.name, target.version);
+        const steps: PlanStep[] = [];
+        const present = this.present();
+        // What will be there once the plan is carried out: id -> version and dependencies
+        const planned = new Map<string, { version: string; dependencies: CliPluginDependencies; step?: PlanStep }>();
+        planned.set(plugin.name, { version: target.version, dependencies: normalizePluginDependencies(target) });
+        const conflict = (c: ServerPluginPlanConflict) => {
+            if (!plan.conflicts.some((x) => x.id === c.id && x.reason === c.reason && x.kind === c.kind)) plan.conflicts.push(c);
+            else if (c.requiredBy) {
+                const x = plan.conflicts.find((y) => y.id === c.id && y.reason === c.reason && y.kind === c.kind)!;
+                x.requiredBy = [...new Set([...(x.requiredBy ?? []), ...c.requiredBy])];
+            }
+        };
+        const versionOf = (id: string) => planned.get(id)?.version ?? present.get(id)?.version ?? undefined;
+        const provides = (id: string, cap: string) => id === cap || (planned.get(id)?.dependencies ?? present.get(id)?.dependencies)?.provides.includes(cap) === true;
+
+        const visit = async (from: string, dependencies: CliPluginDependencies): Promise<void> => {
+            for (const entry of pluginDependencyEntries(from, dependencies)) {
+                if (entry.kind === 'optional') {
+                    if (!plan.optional.some((o) => o.name === entry.id)) {
+                        const version = versionOf(entry.id);
+                        plan.optional.push({ name: entry.id, range: entry.range, installed: version !== undefined, ...(version ? { version } : {}) });
+                    }
+                    continue;
+                }
+                if (entry.invalid) {
+                    conflict({ id: entry.id, kind: entry.kind === 'capability' ? 'capability' : 'requires', reason: 'invalid', message: `${from}: ${entry.invalid}`, requiredBy: [from] });
+                    continue;
+                }
+                if (entry.kind === 'capability') {
+                    const by = [...new Set([...present.keys(), ...planned.keys()])].filter((id) => id !== from && provides(id, entry.id));
+                    if (by.length) {
+                        const known = plan.capabilities.find((c) => c.capability === entry.id);
+                        if (known) known.providedBy = [...new Set([...known.providedBy, ...by])];
+                        else plan.capabilities.push({ capability: entry.id, providedBy: by });
+                        continue;
+                    }
+                    const offered = await this.capabilityProviders(entry.id);
+                    conflict({
+                        id: entry.id,
+                        kind: 'capability',
+                        reason: 'capability',
+                        message: `${from} needs a plugin that provides ${entry.id}: none is installed${offered.length ? ` (the marketplace has: ${offered.join(', ')})` : ''}`,
+                        requiredBy: [from],
+                    });
+                    continue;
+                }
+                const id = entry.id;
+                const range = entry.range;
+                const already = planned.get(id);
+                if (already) {
+                    if (!satisfiesPluginVersionRange(already.version, range)) {
+                        conflict({ id, kind: 'requires', reason: 'incompatible', range, found: already.version, message: `${from} needs ${id} ${range}: ${already.version} is planned`, requiredBy: [from] });
+                    } else if (already.step && !already.step.item.requiredBy.includes(from)) already.step.item.requiredBy.push(from);
+                    continue;
+                }
+                const current = present.get(id);
+                if (current && current.version !== null && satisfiesPluginVersionRange(current.version, range)) {
+                    if (!plan.satisfied.some((x) => x.name === id)) plan.satisfied.push({ name: id, version: current.version, range, source: current.source });
+                    continue;
+                }
+                if (current && current.source !== 'marketplace') {
+                    conflict({
+                        id,
+                        kind: 'requires',
+                        reason: 'incompatible',
+                        range,
+                        ...(current.version ? { found: current.version } : {}),
+                        message: `${from} needs ${id} ${range}: the host has ${current.version ?? 'an unknown version'} (update it in code)`,
+                        requiredBy: [from],
+                    });
+                    continue;
+                }
+                // From the marketplace: the newest version in the range (and in the ranges of what already requires it)
+                const ranges = [range, ...(current ? this.dependentsOf(id, present).filter((d) => d.name !== plugin.name && !planned.has(d.name)).map((d) => d.range) : [])];
+                const picked = await this.pickVersion(id, ranges);
+                if ('reason' in picked) {
+                    conflict({ id, kind: 'requires', reason: picked.reason, range, ...(current?.version ? { found: current.version } : {}), message: `${from} needs ${id} ${range}: ${picked.message}`, requiredBy: [from] });
+                    continue;
+                }
+                const item: ServerPluginPlanItem = { name: id, package: picked.package, version: picked.version.version, ...(current?.version ? { from: current.version } : {}), range, requiredBy: [from] };
+                const step: PlanStep = { action: current ? 'update' : 'install', item };
+                const deps = normalizePluginDependencies(picked.version);
+                planned.set(id, { version: item.version, dependencies: deps, step });
+                await visit(id, deps);
+                // Its own dependencies first
+                steps.push(step);
+                (current ? plan.update : plan.install).push(item);
+            }
+        };
+        await visit(plugin.name, planned.get(plugin.name)!.dependencies);
+
+        if (action === 'update') {
+            plan.dependents = this.dependentsOf(plugin.name, present);
+            for (const d of plan.dependents) {
+                if (!satisfiesPluginVersionRange(target.version, d.range)) {
+                    conflict({ id: d.name, kind: 'dependent', reason: 'breaks-dependent', range: d.range, found: target.version, message: `${d.name} needs ${plugin.name} ${d.range}, not ${target.version}` });
+                }
+            }
+        }
+        plan.ok = plan.conflicts.length === 0;
+        return { plan, steps };
+    }
+
+    /**
+     * The newest listed version of a marketplace plugin in every range, that this server can install (its server range,
+     * `autoInstall`, the install policy); else why not.
+     */
+    private async pickVersion(
+        name: string,
+        ranges: string[],
+    ): Promise<{ package: string; version: MarketplaceServerVersion } | { reason: 'missing' | 'incompatible' | 'needs-setup' | 'blocked'; message: string }> {
+        let plugin: MarketplaceServerItem;
+        try {
+            plugin = await this.fetchPlugin(name);
+        } catch (err) {
+            if (err instanceof DashboardMarketplaceError && err.status === 404) return { reason: 'missing', message: 'the marketplace has no such plugin' };
+            throw err;
+        }
+        const own = platformsOf(plugin)[SERVER_PLUGIN_PLATFORM];
+        if (plugin.kind !== 'server' || !own || !isPackage(own.package)) return { reason: 'blocked', message: `not available for ${SERVER_PLUGIN_PLATFORM}` };
+        if (this.install === 'off') return { reason: 'blocked', message: 'install disabled' };
+        if (this.install === 'verified' && plugin.publisher?.verified !== true) return { reason: 'blocked', message: 'publisher not verified' };
+        if (this.addedInCode(own.package)) return { reason: 'incompatible', message: `added in code: ${own.package}` };
+        const server = this.serverVersion;
+        const fitting = listedVersions(plugin, own).filter(
+            (v) => ranges.every((r) => satisfiesPluginVersionRange(v.version, r)) && (!server || satisfiesServerRange(server, v.serverRange ?? own.serverRange)),
+        );
+        const installable = fitting.find((v) => autoInstallOf(plugin, own, v).autoInstall);
+        if (installable) return { package: own.package, version: installable };
+        if (fitting.length) {
+            const auto = autoInstallOf(plugin, own, fitting[0]);
+            return { reason: 'needs-setup', message: `needs setup in code${auto.reason ? `: ${auto.reason}` : ''}` };
+        }
+        return { reason: 'incompatible', message: `no version of it in ${ranges.join(' and ')} runs on this server` };
+    }
+
+    /** The marketplace's plugins that provide a capability (`GET /plugins?kind=server&provides=`); none when it cannot say. */
+    private async capabilityProviders(capability: string): Promise<string[]> {
+        try {
+            const qs = this.platformQuery();
+            qs.set('provides', capability);
+            const body = (await this.getJson(`${this.url}${MARKETPLACE_API_PATH}/plugins?${qs}`)) as { items?: Array<{ name?: unknown; versions?: unknown; provides?: unknown }> } | undefined;
+            return (body?.items ?? []).map((i) => i?.name).filter((n): n is string => typeof n === 'string' && isValidServerPluginName(n));
+        } catch {
+            return [];
+        }
+    }
+
+    /** Carries out the plan's installs and updates in order; a failure stops there, naming what was installed. */
+    private async runSteps(steps: PlanStep[], actor: DashboardMarketplaceActor, installed: Array<{ name: string; version: string }>): Promise<void> {
+        for (const step of steps) {
+            try {
+                const { plugin, own, target } = await this.prepare(step.item.name, step.item.version);
+                const current = this.recordOf(plugin.name);
+                const record = await this.installPackage(plugin, own, target, actor);
+                if (step.action === 'install' || current?.auto) record.auto = true;
+                if (current) {
+                    await rm(this.tarballPath(current.package, current.version), { force: true });
+                    await this.deps.plugins.save(this.deps.plugins.records().map((r) => (r.name === record.name ? record : r)));
+                    this.syncRestart(record.name, `Update ${record.name} ${current.version} -> ${record.version}`);
+                    await this.changed('update', record, actor, current.version);
+                } else {
+                    await this.deps.plugins.save([...this.deps.plugins.records().filter((r) => r.name !== record.name), record]);
+                    this.syncRestart(record.name, `Install ${record.name} ${record.version} (required by ${step.item.requiredBy.join(', ')})`);
+                    await this.changed('install', record, actor);
+                }
+                installed.push({ name: record.name, version: record.version });
+            } catch (err) {
+                const status = err instanceof DashboardMarketplaceError ? err.status : 500;
+                const message =
+                    err instanceof DashboardMarketplaceError
+                        ? err.message
+                        : (pluginsFolderError(err, this.deps.plugins.dir, this.deps.folderHint ?? DATA_DIR_HINT) ?? `install failed: ${(err as Error)?.message ?? err}`);
+                const done = installed.length ? `; installed before it: ${installed.map((i) => `${i.name}@${i.version}`).join(', ')}` : '';
+                throw new DashboardMarketplaceError(status, `${step.item.name} (required by ${step.item.requiredBy.join(', ')}): ${message}${done}`, undefined, {
+                    code: 'dependency-failed',
+                    failed: step.item.name,
+                    installed: [...installed],
+                });
+            }
+        }
     }
 
     /** Runs changes one at a time; a file system error on the plugins folder becomes a 500 naming the folder. */
@@ -912,7 +1334,7 @@ export class ServerPluginMarketplace {
         // The package itself must say it is a server plugin for this server
         const pkg = tarballPackageJson(bytes);
         if (pkg.name !== pkgName || pkg.version !== target.version) throw new DashboardMarketplaceError(502, `the tarball is ${String(pkg.name)}@${String(pkg.version)}, not ${pkgName}@${target.version}`);
-        const q = pkg.qodalis as { kind?: unknown; entry?: unknown; autoInstall?: unknown; autoInstallReason?: unknown } | undefined;
+        const q = pkg.qodalis as { kind?: unknown; entry?: unknown; autoInstall?: unknown; autoInstallReason?: unknown; [key: string]: unknown } | undefined;
         if (!q || q.kind !== 'server') throw new DashboardMarketplaceError(400, `not a server plugin package: ${pkgName} (no qodalis.kind "server")`);
         if (q.autoInstall === false) throw new DashboardMarketplaceError(400, `needs setup in code${typeof q.autoInstallReason === 'string' ? `: ${q.autoInstallReason}` : ''}`);
         if (typeof q.entry !== 'string' || !q.entry.trim()) throw new DashboardMarketplaceError(400, `${pkgName} declares no qodalis.entry`);
@@ -952,6 +1374,8 @@ export class ServerPluginMarketplace {
             ...(typeof plugin.description === 'string' ? { description: plugin.description.slice(0, 500) } : {}),
             installedAt: new Date().toISOString(),
             installedBy: actor.userName,
+            // Its dependencies on other plugins, from the package: its dependents are known without loading it
+            ...pluginDependencyFields(normalizePluginDependencies(q)),
             ...(dependencies.length
                 ? { dependencies: dependencies.map(({ id, version, integrity, source, path }) => ({ id, version, integrity, source, ...(path !== id ? { path } : {}) })) }
                 : {}),

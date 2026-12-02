@@ -26,7 +26,7 @@ export function callerOf(req: Request): DashboardMarketplaceActor & { permission
 
 export function sendError(res: Response, err: unknown): void {
     if (err instanceof DashboardMarketplaceError) {
-        res.status(err.status).json({ error: err.message, ...(err.errors ? { errors: err.errors } : {}) });
+        res.status(err.status).json({ error: err.message, ...(err.errors ? { errors: err.errors } : {}), ...(err.details ?? {}) });
         return;
     }
     console.error('[qcli-admin] dashboard marketplace request failed:', (err as Error)?.message ?? err);
