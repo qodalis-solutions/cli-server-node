@@ -139,6 +139,9 @@ describe('plugin dependencies module', () => {
     it('describes the problems in one line', () => {
         const r = resolvePluginDependencies([{ id: 'store', requires: { contacts: '*', messaging: '>=1.2' } }, { id: 'messaging', version: '1.1.0' }]);
         expect(pluginDependencyProblems(r.blocked.store)).toBe('contacts (missing), messaging >=1.2 (found 1.1.0)');
+        // never an optional dependency, present or not
+        const withOptional = resolvePluginDependencies([{ id: 'store', requires: { contacts: '*' }, optional: { search: '*' } }]);
+        expect(pluginDependencyProblems(withOptional.plugins[0].dependencies)).toBe('contacts (missing)');
         expect(r.blocked.store.map((d) => d.message)).toEqual(['needs contacts: not installed', 'needs messaging >=1.2: 1.1.0 is installed']);
     });
 

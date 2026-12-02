@@ -163,6 +163,7 @@ export {
     CliPluginResolution,
     pluginDependencyMessage,
     pluginDependencyProblems,
+    blockingPluginDependencies,
     resolvePluginDependencies,
     pluginDependenciesAtLoad,
 } from './plugin-dependencies';

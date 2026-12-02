@@ -1,4 +1,4 @@
-import { CliNotificationKeys, pluginDependencyMessage, type CliRestartRequirement, type CliServerPluginState, type ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { CliNotificationKeys, blockingPluginDependencies, pluginDependencyMessage, type CliRestartRequirement, type CliServerPluginState, type ICliNotifications } from '@qodalis/cli-server-abstractions';
 
 /** The permission the server's own notifications need (the dashboard's audience). */
 export const SYSTEM_NOTIFICATION_PERMISSION = 'admin:access';
@@ -79,7 +79,8 @@ export function syncPluginNotifications(notifications: ICliNotifications, states
         } else if (s.status === 'needs-dependencies') {
             const key = `${CliNotificationKeys.PluginNeedsDependenciesPrefix}${s.name}`;
             dependencies.push(key);
-            const problems = (s.dependencies ?? []).filter((d) => d.status !== 'ok');
+            // Only what blocks it: an optional plugin that is absent is no problem
+            const problems = blockingPluginDependencies(s.dependencies ?? []);
             notifications.notify({
                 key,
                 kind: 'plugin',

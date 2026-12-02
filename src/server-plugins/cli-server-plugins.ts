@@ -12,6 +12,7 @@ import {
     JsonFileConfigStore,
     installedPluginName,
     installedPluginOf,
+    blockingPluginDependencies,
     normalizePluginDependencies,
     pluginDependenciesAtLoad,
     pluginDependencyFields,
@@ -595,7 +596,7 @@ export class CliServerPlugins implements ICliServerPlugins {
                 r.missing = [...(s.missing ?? [])];
             } else if (s.status === 'needs-dependencies') {
                 r.status = 'needs-dependencies';
-                r.unmetDependencies = (s.dependencies ?? []).filter((d) => d.status !== 'ok');
+                r.unmetDependencies = blockingPluginDependencies(s.dependencies ?? []);
             } else {
                 delete r.status;
             }
