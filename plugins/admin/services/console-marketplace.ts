@@ -699,7 +699,7 @@ export class ConsoleMarketplace {
             if (version !== undefined && version !== null && !isValidConsolePluginVersion(version)) throw new ConsoleMarketplaceError(400, 'invalid version');
             const values = configValuesOf(config);
             const existing = this.recordOf(name);
-            if (existing) throw new ConsoleMarketplaceError(409, `already installed: ${name}@${existing.version}`);
+            if (existing) throw new ConsoleMarketplaceError(409, `already installed: ${existing.name}@${existing.version}`);
             const code = this.addedInCode(name);
             if (code) throw new ConsoleMarketplaceError(409, `already added in code: ${name}${code.version ? `@${code.version}` : ''}`);
             const { plugin, target } = await this.resolve(name, (version as string | null | undefined) ?? undefined);
