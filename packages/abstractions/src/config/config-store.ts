@@ -29,7 +29,7 @@ export interface ICliConfigStore {
     readonly source: CliConfigSource;
     /**
      * Where it keeps the settings, shown by `GET /config` (each stored provider's `store`, and
-     * `defaultStore`), the dashboard's Config page and `config list`: the file name, the database
+     * `defaultStore`), the Console's Config page and `config list`: the file name, the database
      * and table or the Redis host, never credentials. A store without it is shown as a `custom`
      * store ({@link describeCliConfigStore}).
      */

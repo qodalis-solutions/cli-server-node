@@ -21,7 +21,7 @@ export interface ICliModule {
     /** Command processors provided by this module. */
     processors: ICliCommandProcessor[];
 
-    /** One emoji or an image URL shown for the module (the admin dashboard's plugins page); undefined = none. */
+    /** One emoji or an image URL shown for the module (the Qodalis Console's plugins page); undefined = none. */
     icon?: string;
 
     /** Config providers the module brings (its settings), registered with the module (`builder.addModule`). */

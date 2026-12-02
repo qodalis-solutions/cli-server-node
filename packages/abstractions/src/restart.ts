@@ -1,5 +1,5 @@
 /**
- * Restarting the server from the dashboard, the `admin restart` command or the API
+ * Restarting the server from the Console, the `admin restart` command or the API
  * (`/api/v1/qcli/server/restart`), and the list of changes waiting for a restart.
  * The server implements {@link ICliServerRestart} (`builder.restart`); plugins mark
  * their own pending changes with `markRequired`.
@@ -48,7 +48,7 @@ export interface CliRestartRequirement extends CliRestartRequirementInput {
 
 /** `GET /api/v1/qcli/server/restart`. */
 export interface CliServerRestartStatus {
-    /** The server can restart itself (from the dashboard, the command or the API). */
+    /** The server can restart itself (from the Console, the command or the API). */
     supported: boolean;
     /** The mode in effect (`auto` resolves to `exit`); null when not supported. */
     mode: Exclude<CliServerRestartMode, 'auto'> | null;
