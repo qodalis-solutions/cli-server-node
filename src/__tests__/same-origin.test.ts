@@ -1,5 +1,5 @@
 /**
- * Same-origin requests (e.g. the admin dashboard SPA served by the server at
+ * Same-origin requests (e.g. the Qodalis Console served by the server at
  * /qcli/admin) always pass the Origin / CSRF checks, even when
  * `allowedOrigins` does not list the server's own origin.
  */
@@ -87,7 +87,7 @@ it('requestOrigin builds scheme://host:port', () => {
 });
 
 // ---------------------------------------------------------------------------
-// HTTP: dashboard login, CORS, users-plugin CSRF
+// HTTP: Console login, CORS, users-plugin CSRF
 // ---------------------------------------------------------------------------
 
 describe('HTTP same-origin requests', () => {
@@ -117,7 +117,7 @@ describe('HTTP same-origin requests', () => {
         cli.logSocketManager.dispose();
     });
 
-    it('dashboard login with Origin = server origin passes (not in allowedOrigins)', async () => {
+    it('Console login with Origin = server origin passes (not in allowedOrigins)', async () => {
         const res = await request(cli.app)
             .post(`${V1}/auth/login`)
             .set('Host', SERVER_HOST)
@@ -125,7 +125,7 @@ describe('HTTP same-origin requests', () => {
             .send({ username: 'root', password: ROOT_PASS });
         expect(res.status).toBe(200);
         expect(res.body.token).toBeTruthy();
-        // the dashboard then calls admin routes from the same origin
+        // the Console then calls admin routes from the same origin
         const status = await request(cli.app)
             .get(`${V1}/status`)
             .set('Host', SERVER_HOST)

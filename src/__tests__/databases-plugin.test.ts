@@ -188,7 +188,7 @@ describe('databases plugin', () => {
         expect(unknown).toMatchObject({ isError: true, content: [{ text: 'unknown database: nope' }] });
     });
 
-    it("serves the dashboard's databases page to anyone and registers it, or leaves it out", async () => {
+    it("serves the Console's databases page to anyone and registers it, or leaves it out", async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-databases-page-'));
         fs.writeFileSync(path.join(dir, 'extension.js'), 'export default {};');
         fs.writeFileSync(path.join(dir, 'extension.css'), '.x{}');
@@ -204,11 +204,11 @@ describe('databases plugin', () => {
             cli.logSocketManager.dispose();
             db.close();
         });
-        const plugin = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setDashboardDir(dir).build();
+        const plugin = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(dir).build();
         cli.mountPlugin(plugin);
 
         // The users plugin's pages (tokens, audit) are there too when their builds are present
-        const extension = cli.builder.dashboardExtensions.find((e) => e.id === 'databases')!;
+        const extension = cli.builder.consoleExtensions.find((e) => e.id === 'databases')!;
         expect(extension).toMatchObject({ id: 'databases', group: 'data', order: 20, permission: 'databases:read', icon: '🗄️', widgets: ['overview'] });
         expect(extension.titles?.ro).toBe('Baze de date');
         expect(extension.entry).toMatch(/^\/qcli\/databases\/extension\.js\?v=[0-9a-f]{12}$/);
@@ -217,6 +217,6 @@ describe('databases plugin', () => {
         expect(js.text).toBe('export default {};');
         expect((await request(cli.app).get(API)).status).toBe(401);
 
-        expect(new CliDatabasesBuilder().setDashboardDir(false).build()).toMatchObject({ dashboardPages: [] });
+        expect(new CliDatabasesBuilder().setConsoleDir(false).build()).toMatchObject({ consolePages: [] });
     });
 });

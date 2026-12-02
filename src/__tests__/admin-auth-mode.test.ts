@@ -1,5 +1,5 @@
 /**
- * Admin dashboard sign-in through the host application's session
+ * The Qodalis Console sign-in through the host application's session
  * (mirrors qodalis-solutions/cli-server-dotnet#29): `GET /api/v1/qcli/auth/mode`,
  * the `signInUrl` option and `POST /auth/login` in external mode.
  */

@@ -136,7 +136,7 @@ describe('host tokens', () => {
         expect((await request(h.cli.app).get('/host/me').set(auth(root.token))).status).toBe(200);
     });
 
-    it('the admin dashboard provider and socket re-checks refuse host tokens', async () => {
+    it('the Console provider and socket re-checks refuse host tokens', async () => {
         const h = await start();
         const { token, apiToken } = await h.plugin.apiTokens.create(h.userId, { name: 'api', audience: 'host', permissions: ['rates:read'] });
         await expect(h.plugin.serverAuth.authenticateToken(token)).rejects.toMatchObject({ status: 403, message: HOST_TEXT });

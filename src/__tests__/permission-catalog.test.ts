@@ -18,7 +18,7 @@ const CORE_NAMES = [
     'jobs:manage',
     'logs:read',
     'admin:access',
-    'dashboard:install',
+    'console:install',
     'plugins:install',
     'server:restart',
     'updates:read',

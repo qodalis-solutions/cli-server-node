@@ -32,7 +32,7 @@ describe('demo', () => {
         const pages = (await request(cli.app).get('/qcli/docs/pages')).body as Array<{ slug: string }>;
         expect(pages.map((p) => p.slug)).toContain('index');
 
-        // the site is served only when one is found (the sibling dashboard repo or the npm package)
+        // the site is served only when one is found (the sibling Console repo or the npm package)
         const json = await request(cli.app).get('/qcli/portal/portal.json');
         if (json.status === 200) {
             expect(json.body.docs).toEqual({ title: 'Guides', pages: '/qcli/docs/pages' });

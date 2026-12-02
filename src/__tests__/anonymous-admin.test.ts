@@ -1,6 +1,6 @@
 /**
  * On a server without sign-in, anonymous callers are refused what installs code or changes the
- * configuration (plugins:install, dashboard:install, config:write, server:restart) through
+ * configuration (plugins:install, console:install, config:write, server:restart) through
  * /execute, /execute/stream and the MCP endpoint, unless the host sets allowAnonymousAdmin
  * (a startup WARNING). Reads stay open, secrets stay masked.
  */
@@ -11,7 +11,7 @@ import { createCliServer, CliServerResult } from '../create-cli-server';
 import { anonymousAdminRefusal, ANONYMOUS_ADMIN_PERMISSIONS } from '../auth/anonymous-admin';
 import { runCommand } from './command-test-helpers';
 import { FakeServerNet, cleanupServerHosts, startServer } from './server-marketplace-test-helpers';
-import { FakeNet, TICKETS, cleanupMarketplaceHosts, start as startDashboardHost } from './dashboard-marketplace-test-helpers';
+import { FakeNet, TICKETS, cleanupMarketplaceHosts, start as startConsoleHost } from './console-marketplace-test-helpers';
 
 const V1 = '/api/v1/qcli';
 const MCP = '/api/qcli/mcp';
@@ -72,7 +72,7 @@ async function mcpCall(cli: CliServerResult, name: string, args: Record<string, 
 
 describe('anonymousAdminRefusal', () => {
     it('names the refused permissions, nothing for the others', () => {
-        expect(ANONYMOUS_ADMIN_PERMISSIONS).toEqual(['plugins:install', 'dashboard:install', 'config:write', 'server:restart']);
+        expect(ANONYMOUS_ADMIN_PERMISSIONS).toEqual(['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart']);
         expect(anonymousAdminRefusal(['commands:execute', 'config:read'])).toBeUndefined();
         expect(anonymousAdminRefusal([])).toBeUndefined();
         expect(anonymousAdminRefusal(['admin:access', 'PLUGINS:INSTALL', 'config:write'])).toBe(
@@ -98,19 +98,19 @@ describe('anonymous callers on a server without sign-in', () => {
         expect(net.calls.filter((u) => u.endsWith('.tgz'))).toEqual([]);
     });
 
-    it('admin dashboard install|update|remove refused, search allowed', async () => {
+    it('admin console install|update|remove refused, search allowed', async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }] });
-        const h = await startDashboardHost({ net, allowAnonymousAdmin: false });
+        const h = await startConsoleHost({ net, allowAnonymousAdmin: false });
         const run = (line: string) => runCommand(h.cli, line);
 
-        for (const line of [`admin dashboard install ${TICKETS}`, `admin dashboard update ${TICKETS}`, `admin dashboard remove ${TICKETS}`]) {
+        for (const line of [`admin console install ${TICKETS}`, `admin console update ${TICKETS}`, `admin console remove ${TICKETS}`]) {
             const res = await run(line);
             expect(res.text).toMatch(REFUSAL);
-            expect(res.text).toContain('(dashboard:install)');
+            expect(res.text).toContain('(console:install)');
         }
-        expect((await run('admin dashboard search')).text).toContain(TICKETS);
-        expect((await run('admin dashboard')).text).toMatch(/^No dashboard plugins installed/);
+        expect((await run('admin console search')).text).toContain(TICKETS);
+        expect((await run('admin console')).text).toMatch(/^No Console plugins installed/);
     });
 
     it('config set|reset refused; config get and list allowed, secrets masked', async () => {

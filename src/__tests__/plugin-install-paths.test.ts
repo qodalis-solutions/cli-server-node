@@ -1,5 +1,5 @@
 /**
- * Plugins installed from code or the dashboard with the same settings: every official entry point loads with its
+ * Plugins installed from code or the Console with the same settings: every official entry point loads with its
  * settings (builder.addPlugin, or a package installed at runtime), a missing required setting gives
  * needs-configuration without stopping startup and the plugin runs once it is saved and the server restarts, the load
  * order (AUTH, CONFIG_STORE, CORE, DEFAULT, SOURCE; code and installed plugins together), requests held until the
@@ -62,7 +62,7 @@ async function start(dir: string, options: CliServerOptions = {}): Promise<CliSe
 const login = async (cli: CliServerResult, password = ROOT_PASS) =>
     (await request(cli.app).post(`${V1}/sessions`).send({ username: 'root', password })).body.token as string;
 
-/** The config service as the API and the dashboard read it (an admin caller). */
+/** The config service as the API and the Console read it (an admin caller). */
 const ADMIN = { hasPermission: () => true, via: 'api' as const };
 const providerView = (cli: CliServerResult, provider: string) => cli.config.get(provider, ADMIN);
 const entryOf = async (cli: CliServerResult, provider: string, key: string) =>
@@ -225,7 +225,7 @@ describe('every official plugin installs from its entry point with settings', ()
         const sources = await request(cli.app).get('/api/qcli/data-explorer/sources');
         expect(sources.status).toBe(200);
         expect(sources.body).toEqual([]);
-        // The page's extension is listed too (served by the server when the dashboard plugin is not installed)
+        // The page's extension is listed too (served by the server when the Console plugin is not installed)
         expect(cli.builder.dataExplorerBuilder).toBeDefined();
     });
 
@@ -237,10 +237,10 @@ describe('every official plugin installs from its entry point with settings', ()
         const cli = await start(dataDir(), {
             configure: (b) =>
                 b
-                    .setDashboardModuleDir('data-explorer', moduleDir)
-                    .setDashboardModuleDir('filesystem', moduleDir)
-                    .addDashboardExtension(marketplacePage('data-explorer'))
-                    .addDashboardExtension(marketplacePage('filesystem'))
+                    .setConsoleModuleDir('data-explorer', moduleDir)
+                    .setConsoleModuleDir('filesystem', moduleDir)
+                    .addConsoleExtension(marketplacePage('data-explorer'))
+                    .addConsoleExtension(marketplacePage('filesystem'))
                     .addPlugin(dataExplorerEntry)
                     .addPlugin(filesystemSqliteEntry, { path: join(dataDir(), 'files.db') }),
         });
@@ -248,7 +248,7 @@ describe('every official plugin installs from its entry point with settings', ()
             ['data-explorer', 'loaded'],
             ['filesystem-sqlite', 'loaded'],
         ]);
-        expect(cli.builder.dashboardExtensions.filter((e) => e.id === 'data-explorer' || e.id === 'filesystem').map((e) => e.entry)).toEqual([
+        expect(cli.builder.consoleExtensions.filter((e) => e.id === 'data-explorer' || e.id === 'filesystem').map((e) => e.entry)).toEqual([
             '/qcli/admin/marketplace/data-explorer/extension.js',
             '/qcli/admin/marketplace/filesystem/extension.js',
         ]);
@@ -256,7 +256,7 @@ describe('every official plugin installs from its entry point with settings', ()
         expect((await request(cli.app).get('/api/qcli/fs/ls?path=/')).status).not.toBe(404);
     });
 
-    it('without the data explorer plugin or a source, its API is missing (the dashboard page says so)', async () => {
+    it('without the data explorer plugin or a source, its API is missing (the Console page says so)', async () => {
         const cli = await start(dataDir());
         expect((await request(cli.app).get('/api/qcli/data-explorer/sources')).status).toBe(404);
     });
@@ -427,7 +427,7 @@ describe('load order', () => {
     });
 });
 
-describe('a code-added plugin: the same settings as from the dashboard', () => {
+describe('a code-added plugin: the same settings as from the Console', () => {
     it('shown and editable; code options are the defaults, a saved setting wins after the restart; origin and source reported; secrets hidden', async () => {
         const dir = dataDir();
         const store = new InMemoryConfigStore();
@@ -444,7 +444,7 @@ describe('a code-added plugin: the same settings as from the dashboard', () => {
         // open server: the code said so
         expect((await request(cli.app).get(`${V1}/commands`)).status).toBe(200);
 
-        // edited like any setting (API, config set, the dashboard): restart required (the dashboard's banner)
+        // edited like any setting (API, config set, the Console): restart required (the Console's banner)
         const update = await cli.config.update('users-plugin', 'settings', { changes: { protectServer: true } }, ADMIN);
         expect(update.requiresRestart).toBe(true);
         expect(cli.restart.status().pending.map((p) => p.id)).toContain('config:users-plugin.settings.protectServer');
@@ -480,7 +480,7 @@ describe('package.json qodalis blocks', () => {
             const pkg = JSON.parse(readFileSync(join(ROOT, 'plugins', name, 'package.json'), 'utf8'));
             if (name === 'admin') {
                 expect(pkg.qodalis).toMatchObject({ kind: 'server', autoInstall: false });
-                expect(pkg.qodalis.autoInstallReason).toContain('dashboard');
+                expect(pkg.qodalis.autoInstallReason).toContain('Console');
                 continue;
             }
             const file = ['plugin.ts', 'src/plugin.ts'].map((f) => join(ROOT, 'plugins', name, f)).find(existsSync);
