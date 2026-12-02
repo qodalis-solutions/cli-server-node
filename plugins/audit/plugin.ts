@@ -1,6 +1,6 @@
 /**
  * The entry point of the audit plugin installed at runtime (`qodalis.entry`): the audit log (`/api/v1/qcli/audit`)
- * and the dashboard's Audit page, kept in memory (its size a setting). On a server protected by the users plugin the
+ * and the Console's Audit page, kept in memory (its size a setting). On a server protected by the users plugin the
  * host already has it (the users plugin brings it): the installed copy is then skipped.
  */
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';

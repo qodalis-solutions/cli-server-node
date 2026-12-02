@@ -1,3 +1,4 @@
+import { canonicalCliPermission } from '@qodalis/cli-server-abstractions';
 import type { CliPermission, UsersPermissionCatalog } from './models';
 
 /**
@@ -5,11 +6,12 @@ import type { CliPermission, UsersPermissionCatalog } from './models';
  * that level and everything below it (`*`, `users:*`); a `*` in any other
  * segment matches exactly one segment (`*:read` matches `users:read`, not
  * `users:delete`). Matching is case-insensitive.
- * Same semantics as `cliPermissionMatches` in `@qodalis/cli-core`.
+ * Same semantics as `cliPermissionMatches` in `@qodalis/cli-core`. A renamed permission matches under
+ * either name: `dashboard:install` is `console:install` (`canonicalCliPermission`).
  */
 export function permissionMatches(granted: string, required: string): boolean {
-    const g = granted.trim().toLowerCase().split(':');
-    const r = required.trim().toLowerCase().split(':');
+    const g = canonicalCliPermission(granted).split(':');
+    const r = canonicalCliPermission(required).split(':');
     for (let i = 0; i < g.length; i++) {
         if (g[i] === '*' && i === g.length - 1) return true;
         if (i >= r.length || (g[i] !== '*' && g[i] !== r[i])) return false;

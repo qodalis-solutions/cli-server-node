@@ -1,6 +1,6 @@
 /**
  * The entry point of the jobs plugin installed at runtime (`qodalis.entry`): the job scheduler, its API
- * (`/api/v1/qcli/jobs`), the `jobs_*` MCP tools and the dashboard's Jobs page. Its settings are its own `jobs` config
+ * (`/api/v1/qcli/jobs`), the `jobs_*` MCP tools and the Console's Jobs page. Its settings are its own `jobs` config
  * provider (run history retention). Jobs come from other plugins and the host's code; in memory (runs are lost on a
  * restart: a storage provider needs the host's code).
  */

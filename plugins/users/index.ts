@@ -79,7 +79,18 @@ export {
 } from './permissions';
 export { createPermissionsController } from './controllers/permissions-controller';
 export { HttpError } from './errors';
-export { ACCOUNT_DASHBOARD_MODULE, TOKENS_DASHBOARD_MODULE, USERS_DASHBOARD_MODULE, tokensDashboardPage, usersDashboardPages } from './dashboard-page';
+export {
+    ACCOUNT_CONSOLE_MODULE,
+    TOKENS_CONSOLE_MODULE,
+    USERS_CONSOLE_MODULE,
+    tokensConsolePage,
+    usersConsolePages,
+    USERS_DASHBOARD_MODULE,
+    TOKENS_DASHBOARD_MODULE,
+    ACCOUNT_DASHBOARD_MODULE,
+    tokensDashboardPage,
+    usersDashboardPages,
+} from './console-page';
 export { createUsersConfigProvider, UsersConfigFacts } from './users-config-provider';
 /** The plugin's entry point (`builder.addPlugin(usersPluginEntry, options)`; what the marketplace loads). */
 export * as usersPluginEntry from './plugin';

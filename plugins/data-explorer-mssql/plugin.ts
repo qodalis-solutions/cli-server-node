@@ -1,6 +1,6 @@
 /**
  * The entry point of the SQL Server data explorer source installed at runtime (`qodalis.entry`): one source of the
- * data explorer (`/api/qcli/data-explorer`, the dashboard's Data explorer page, the `data_*` MCP tools), its
+ * data explorer (`/api/qcli/data-explorer`, the Console's Data explorer page, the `data_*` MCP tools), its
  * connection as settings (the connection string a `secret` setting: kept server-side, never returned). Read-only
  * by default. Nothing is added until it is configured (then a restart).
  */

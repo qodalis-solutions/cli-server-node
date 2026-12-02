@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import type { CliDashboardModulePage, CliInstalledPlugin, ICliAuditStore, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
+import type { CliConsoleModulePage, CliInstalledPlugin, ICliAuditStore, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
 import { CliMigrationRunner, type CliMigrationDatabaseOptions, type CliMigrationRun } from './runner';
 import { codeSource, sqlFolderSource, type CliMigration, type CliMigrationSource } from './sources';
 import { CliDatabases } from './databases';
@@ -7,7 +7,7 @@ import { createDatabasesController, DatabasesPermissions } from './controller';
 import { CliDatabasesCommandProcessor } from './commands';
 import { databasesInstalledPlugin } from './package-info';
 import { DatabasesMcpToolProvider } from './mcp';
-import { databasesDashboardPage } from './dashboard-page';
+import { databasesConsolePage } from './console-page';
 
 export const DATABASES_PREFIX = '/api/v1/qcli/databases';
 
@@ -27,8 +27,10 @@ export interface CliDatabasesPluginResult {
     /** `databases:read` and `databases:migrate`, added to the server's permission catalog by `mountPlugin`. */
     permissions: Array<{ name: string; description: string; group: string }>;
     installedPlugin: CliInstalledPlugin;
-    /** The databases page of the admin dashboard and its Overview cards (`/qcli/databases`), when its build is there. */
-    dashboardPages: CliDashboardModulePage[];
+    /** The databases page of the Qodalis Console and its Overview cards (`/qcli/databases`), when its build is there. */
+    consolePages: CliConsoleModulePage[];
+    /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
+    dashboardPages: CliConsoleModulePage[];
     /** The `databases_*` and `migrations_*` MCP tools, served when the server's MCP endpoint is on. */
     mcpProviders: DatabasesMcpToolProvider[];
     /** The registered databases: stats, migration runs, status and history from code. */
@@ -44,7 +46,7 @@ export interface CliDatabasesPluginResult {
 /**
  * The databases plugin: the server's relational databases (PostgreSQL, MySQL, SQL Server, SQLite) with their size,
  * load and largest tables, and their migrations: versioned schema changes applied under a lock, recorded in
- * `QcliMigrations` / `QcliMigrationRuns`, and shown, run and rolled back from the dashboard, the terminal
+ * `QcliMigrations` / `QcliMigrationRuns`, and shown, run and rolled back from the Console, the terminal
  * (`databases`), MCP and the API at `/api/v1/qcli/databases`.
  *
  * @example
@@ -60,9 +62,9 @@ export interface CliDatabasesPluginResult {
 export class CliDatabasesBuilder {
     private readonly databases: Array<{ name: string; options: CliMigrationDatabaseOptions; sources: CliMigrationSource[] }> = [];
     private auditStore?: ICliAuditStore;
-    private dashboardDir?: string | false;
+    private consoleDir?: string | false;
 
-    /** Registers a database (its name is used in the API, the terminal and the dashboard). */
+    /** Registers a database (its name is used in the API, the terminal and the Console). */
     addDatabase(name: string, options: CliMigrationDatabaseOptions): this {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)) throw new Error(`invalid database name: ${name}`);
         if (this.databases.some((d) => d.name === name)) throw new Error(`database already added: ${name}`);
@@ -95,12 +97,17 @@ export class CliDatabasesBuilder {
     }
 
     /**
-     * Where the dashboard's databases page is (`@qodalis/cli-dashboard-module-databases`'s build); by default the
+     * Where the Console's databases page is (`@qodalis/console-module-databases`'s build); by default the
      * copy next to the plugin, else the installed package. `false` leaves the page out.
      */
-    setDashboardDir(dir: string | false): this {
-        this.dashboardDir = dir;
+    setConsoleDir(dir: string | false): this {
+        this.consoleDir = dir;
         return this;
+    }
+
+    /** @deprecated Use {@link setConsoleDir}. */
+    setDashboardDir(dir: string | false): this {
+        return this.setConsoleDir(dir);
     }
 
     build(): CliDatabasesPluginResult {
@@ -112,7 +119,7 @@ export class CliDatabasesBuilder {
         }
         databases.setAuditStore(this.auditStore);
         const processor = new CliDatabasesCommandProcessor(databases);
-        const page = databasesDashboardPage(this.dashboardDir);
+        const page = databasesConsolePage(this.consoleDir);
         return {
             prefix: DATABASES_PREFIX,
             router: createDatabasesController(databases),
@@ -127,6 +134,7 @@ export class CliDatabasesBuilder {
             },
             permissions: DATABASES_PERMISSION_ENTRIES,
             installedPlugin: databasesInstalledPlugin,
+            consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             mcpProviders: [new DatabasesMcpToolProvider(databases)],
             databases,

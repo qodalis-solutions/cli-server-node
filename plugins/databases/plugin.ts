@@ -1,7 +1,7 @@
 /**
  * The entry point of the databases plugin (`qodalis.entry`, `builder.addPlugin`): one database from its settings
  * (dialect, connection a secret, migrations folder, apply on startup), shown with its size, load, largest tables and
- * migrations on the dashboard, in the terminal (`databases`), over MCP and at `/api/v1/qcli/databases`. It loads
+ * migrations on the Console, in the terminal (`databases`), over MCP and at `/api/v1/qcli/databases`. It loads
  * before the plugins that use it (`CLI_PLUGIN_LOAD_ORDER.CORE`) and is shared as the `databases` service
  * (`CliDatabases`: filesystem-sqlite and others add theirs). In code, `configure(builder)` adds the host's own
  * databases (pools, migration sources) to the same plugin. The driver (`pg`, `mysql2`, `mssql`, `better-sqlite3`)
@@ -21,7 +21,7 @@ export const order = 30;
 
 /** Its settings (code options of the same keys are their defaults; `configure` and `auditStore` are read from code only). */
 export const settings: CliConfigSettingDefinition[] = [
-    { key: 'name', label: 'Name', description: 'The database in the API, the terminal and the dashboard', type: 'string', default: 'main', requiresRestart: true, validation: { required: true, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' } },
+    { key: 'name', label: 'Name', description: 'The database in the API, the terminal and the Console', type: 'string', default: 'main', requiresRestart: true, validation: { required: true, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' } },
     { key: 'dialect', label: 'Dialect', type: 'enum', default: 'postgres', requiresRestart: true, validation: { options: ['postgres', 'mysql', 'mssql', 'sqlite'] } },
     { key: 'connectionString', label: 'Connection', description: 'A connection string (postgres://, mysql://, mssql: Server=...), or the SQLite file (relative: the plugin data folder); kept as a secret', type: 'secret', required: true, requiresRestart: true },
     { key: 'migrationsFolder', label: 'Migrations folder', description: 'NNNN_name.up.sql / .down.sql files (relative: the plugin data folder); empty: none', type: 'string', default: '', requiresRestart: true, validation: { max: 500 } },

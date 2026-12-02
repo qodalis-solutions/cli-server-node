@@ -111,7 +111,7 @@ export class CliPortalBuilder {
         return this;
     }
 
-    /** Mode (default `system`) and colours, with the admin dashboard's tokens. */
+    /** Mode (default `system`) and colours, with the Console's tokens. */
     setTheme(theme: PortalTheme): this {
         this.theme = theme;
         return this;

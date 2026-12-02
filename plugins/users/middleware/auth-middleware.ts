@@ -35,7 +35,7 @@ export function getBearerToken(req: Request): string | undefined {
  * first with `apiTokensWithExternalAuth`).
  * Enforces the CSRF rule: a state-changing request without a bearer token
  * (adapter/cookie mode) must come from an allowed `Origin` or from the
- * server's own origin (same-origin, e.g. the bundled admin dashboard).
+ * server's own origin (same-origin, e.g. the bundled Qodalis Console).
  */
 export class RequestAuthenticator {
     constructor(
