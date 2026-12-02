@@ -152,6 +152,12 @@ export interface CliConfigContext {
 export interface ICliConfigProvider {
     /** Unique: lower-case letters, digits, `_` and `-` (`cors`, `my-app`). */
     readonly id: string;
+    /**
+     * Other ids that find the provider, e.g. its old id after a rename (`dashboard-plugins` for `console-plugins`):
+     * config requests, `config get|set|reset`, MCP and the host's store set for an old id resolve to it. Views and
+     * events carry `id`.
+     */
+    readonly aliases?: readonly string[];
     readonly title: string;
     readonly description?: string;
     /** Sort order of the providers (ascending, then by id); default 100. */
