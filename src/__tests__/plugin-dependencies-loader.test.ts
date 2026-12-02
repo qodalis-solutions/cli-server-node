@@ -92,7 +92,7 @@ describe('plugin dependencies: loading', () => {
             ],
         });
         expect(cli.builder.installedPlugins.find((p) => p.id === '@acme/cli-server-plugin-store')).toMatchObject({ status: 'needs-dependencies', pluginId: 'store' });
-        expect(cli.notifications.get('plugin-dependencies:store')).toMatchObject({
+        expect(cli.notifications.get('plugin.needs-dependencies:store')).toMatchObject({
             kind: 'plugin',
             severity: 'warning',
             title: 'Plugin store needs other plugins',
@@ -230,7 +230,7 @@ describe('plugin dependencies: installed.json', () => {
             status: 'needs-dependencies',
             unmetDependencies: [{ kind: 'requires', id: 'contacts', range: '>=1.2', status: 'missing', message: 'needs contacts >=1.2: not installed' }],
         });
-        expect(first.notifications.get('plugin-dependencies:store')).toBeDefined();
+        expect(first.notifications.get('plugin.needs-dependencies:store')).toBeDefined();
 
         // contacts installed: both load, contacts first; the status and the notification go
         writePackage(dir, 'contacts', '1.3.0', {});
@@ -239,7 +239,7 @@ describe('plugin dependencies: installed.json', () => {
         expect(g.__depsLog).toEqual(['contacts', 'store']);
         expect(listed(dir)[0]).not.toHaveProperty('status');
         expect(listed(dir)[0]).not.toHaveProperty('unmetDependencies');
-        expect(second.notifications.get('plugin-dependencies:store')).toBeUndefined();
+        expect(second.notifications.get('plugin.needs-dependencies:store')).toBeUndefined();
         delete g.__depsLog;
     });
 
