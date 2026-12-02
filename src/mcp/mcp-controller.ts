@@ -1,6 +1,6 @@
 import express, { NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import { createHash, timingSafeEqual } from 'crypto';
-import { CliServerAuthContext, ICliServerAuth, isOriginAllowed, isSameOrigin } from '../auth/cli-server-auth';
+import { authHasPermission, CliServerAuthContext, ICliServerAuth, isOriginAllowed, isSameOrigin } from '../auth/cli-server-auth';
 import { createLogger } from '../utils/logger';
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { McpTool, McpToolProvider, McpToolResult, MCP_TOOL_NAME_RE } from './mcp-types';
@@ -272,7 +272,7 @@ export function createMcpController(options: McpControllerOptions): Router {
             if (mcp.readOnly && tool.annotations?.readOnlyHint !== true) return false;
             if (!auth?.protectServer) return true;
             if (!ctx) return false;
-            return (tool.requiredPermissions ?? []).every((p) => auth.hasPermission(ctx, p));
+            return (tool.requiredPermissions ?? []).every((p) => authHasPermission(auth, ctx, p));
         });
     };
 

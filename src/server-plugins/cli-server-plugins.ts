@@ -581,7 +581,7 @@ export class CliServerPlugins implements ICliServerPlugins {
         else this.logger.error(`${name} (${pkg}@${version}) not loaded: ${message}`);
     }
 
-    /** The status of the installed plugins in installed.json (error, needs-configuration and its settings), for the dashboard. */
+    /** The status of the installed plugins in installed.json (error, needs-configuration and its settings), for the Console. */
     private async saveStates(records: CliServerPluginRecord[]): Promise<void> {
         const apply = (r: CliServerPluginRecord): boolean => {
             const s = this._states.find((x) => x.source === 'marketplace' && x.name === r.name && x.version === r.version);

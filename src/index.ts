@@ -82,6 +82,7 @@ export {
     CliServerRuntimeOptions,
     ICliServerAuth,
     CliServerPermissions,
+    authHasPermission,
     HOST_TOKENS_CANNOT_USE_CLI_ROUTES,
     isOriginAllowed,
     isSameOrigin,

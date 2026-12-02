@@ -4,7 +4,7 @@ import { URL } from 'url';
 import { CliShellSessionManager } from './cli-shell-session-manager';
 import { CliShellAuthMode, CliShellOptions } from './cli-shell-options';
 import { createLogger } from '../utils/logger';
-import { CliServerAuthContext, ICliServerAuth } from '../auth/cli-server-auth';
+import { authHasPermission, CliServerAuthContext, ICliServerAuth } from '../auth/cli-server-auth';
 import { authorizeWsUpgrade, rejectUpgrade } from '../auth/ws-upgrade-auth';
 import { SessionBoundSockets } from './session-bound-sockets';
 import { CliEvent, CliEventAudience, CliEventPermissions, toCliEventMessage } from '@qodalis/cli-server-abstractions';
@@ -337,7 +337,7 @@ export class CliEventSocketManager {
         if (!audience.permission && !audience.userId) return true;
         if (!auth) return false;
         if (audience.userId && auth.userId === audience.userId) return true;
-        return !!audience.permission && this._auth.hasPermission(auth, audience.permission);
+        return !!audience.permission && authHasPermission(this._auth, auth, audience.permission);
     }
 
     /**

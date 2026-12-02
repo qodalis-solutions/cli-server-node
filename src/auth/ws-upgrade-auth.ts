@@ -7,6 +7,7 @@ import {
     ICliServerAuth,
     isOriginAllowed,
     isSameOrigin,
+    authHasPermission,
 } from './cli-server-auth';
 import { createLogger } from '../utils/logger';
 
@@ -52,7 +53,7 @@ export type WsUpgradeAuthResult =
 /**
  * Authorizes a WebSocket upgrade:
  * - when `allowedOrigins` is set, a present `Origin` header must be allowed or
- *   be the server's own origin (same-origin, e.g. the bundled dashboard) (403);
+ *   be the server's own origin (same-origin, e.g. the bundled Console) (403);
  * - with a protecting auth provider, a valid single-use `?ticket=` is required
  *   (401) and the optional permission is checked (403);
  * - otherwise a ticket, when present, only attaches an identity.
@@ -93,7 +94,7 @@ export async function authorizeWsUpgrade(
     if (!ctx) {
         return { ok: false, status: 401 };
     }
-    if (options.permission && !auth.hasPermission(ctx, options.permission)) {
+    if (options.permission && !authHasPermission(auth, ctx, options.permission)) {
         return { ok: false, status: 403 };
     }
     return { ok: true, ctx };

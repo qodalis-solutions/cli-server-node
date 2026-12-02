@@ -6,7 +6,7 @@ import {
     type CliConfigValue,
     type ICliConfigService,
 } from '@qodalis/cli-server-abstractions';
-import type { CliServerAuthContext, ICliServerAuth } from '../../auth/cli-server-auth';
+import { authHasPermission, type CliServerAuthContext, type ICliServerAuth } from '../../auth/cli-server-auth';
 import { McpTool, McpToolProvider, mcpError, mcpJson, mcpObjectSchema } from '../mcp-types';
 
 /**
@@ -36,7 +36,7 @@ export class ConfigMcpToolProvider implements McpToolProvider {
         }
         return {
             caller: { userId: auth.userId, userName: auth.userName, permissions: auth.permissions },
-            hasPermission: (p) => server.hasPermission(auth, p),
+            hasPermission: (p) => authHasPermission(server, auth, p),
             via: 'mcp',
         };
     }

@@ -1,6 +1,6 @@
 import { CliNotificationKeys, blockingPluginDependencies, pluginDependencyMessage, type CliRestartRequirement, type CliServerPluginState, type ICliNotifications } from '@qodalis/cli-server-abstractions';
 
-/** The permission the server's own notifications need (the dashboard's audience). */
+/** The permission the server's own notifications need (the Console's audience). */
 export const SYSTEM_NOTIFICATION_PERMISSION = 'admin:access';
 
 /** "Restart required" while changes wait for a restart; resolved once none do (after every start). */
