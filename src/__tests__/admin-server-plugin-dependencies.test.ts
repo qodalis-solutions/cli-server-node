@@ -292,6 +292,10 @@ describe('the dependency graph and the commands', () => {
         const installed = (await request(h.cli.app).get('/api/v1/qcli/plugins/installed').set(bearer(h.token))).body;
         expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-users')).toMatchObject({ pluginId: 'users', provides: ['auth'], dependents: ['users-postgres'] });
         expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-mailer')).toMatchObject({ status: 'needs-dependencies', requiresCapability: ['messaging.email'] });
+        // every item has its pluginId; a host package its dependents
+        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-contacts')).toMatchObject({ pluginId: 'contacts', dependents: ['store'] });
+        expect(installed.find((p: { id: string }) => p.id === '@qodalis/cli-server-node')).toMatchObject({ pluginId: 'cli-server-node' });
+        expect(installed.every((p: { pluginId?: string }) => typeof p.pluginId === 'string')).toBe(true);
 
         // admin plugins deps
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);

@@ -5,7 +5,7 @@ import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
 import { createStatusController, StatusDeps } from './controllers/status-controller';
 import { createPluginsController } from './controllers/plugins-controller';
-import { pluginDependencyGraph } from './services/plugin-dependency-graph';
+import { installedPluginsWithIds, pluginDependencyGraph } from './services/plugin-dependency-graph';
 import type { CliInstalledPlugin as AbstractionsInstalledPlugin } from '@qodalis/cli-server-abstractions';
 import { createConfigController } from './controllers/config-controller';
 import { createLogsController } from './controllers/logs-controller';
@@ -466,7 +466,8 @@ export class CliAdminBuilder {
 
         // Plugins
         const dependencyGraph = () => pluginDependencyGraph(builder.serverPlugins?.states() ?? [], (builder.installedPlugins ?? []) as ReadonlyArray<AbstractionsInstalledPlugin>);
-        router.use('/plugins', authMiddleware, createPluginsController(moduleRegistry, () => builder.installedPlugins ?? [], dependencyGraph));
+        const installedWithIds = () => installedPluginsWithIds((builder.installedPlugins ?? []) as ReadonlyArray<AbstractionsInstalledPlugin>, builder.serverPlugins?.states() ?? []);
+        router.use('/plugins', authMiddleware, createPluginsController(moduleRegistry, installedWithIds, dependencyGraph));
 
         // Config: the server's config providers (builder.config), with the plugin's own
         const authMode = () => (this._authProvider ? (isExternal() ? 'external' : 'users') : 'password') as 'password' | 'users' | 'external';

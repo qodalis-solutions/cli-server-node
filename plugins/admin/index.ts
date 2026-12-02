@@ -141,7 +141,7 @@ export {
     SERVER_PLUGIN_PLATFORMS,
     SERVER_PLUGINS_CHANGED_EVENT,
 } from './services/server-plugin-marketplace';
-export { pluginDependencyGraph, PluginDependencyGraph, PluginDependencyGraphNode, PluginDependencyGraphEdge } from './services/plugin-dependency-graph';
+export { pluginDependencyGraph, installedPluginsWithIds, PluginDependencyGraph, PluginDependencyGraphNode, PluginDependencyGraphEdge } from './services/plugin-dependency-graph';
 export { createServerMarketplaceController } from './controllers/server-marketplace-controller';
 export {
     UpdateChecker,
