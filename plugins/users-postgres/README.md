@@ -87,7 +87,7 @@ commands (`adduser`, `token`, `audit`, ...). Its migrations show in `databases r
 Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install users-postgres`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
-Its entry (`qodalis.entry`, `dist/plugin.js`) brings the users plugin's stores in PostgreSQL; the schema migrations run at load. Load order: 5 (`AUTH - 5`): before the users plugin, which takes its stores (the `users.stores` service).
+Its entry (`qodalis.entry`, `dist/plugin.js`) brings the users plugin's stores in PostgreSQL; the schema migrations run at load. Load order: 5 (`AUTH - 5`): before the users plugin, which takes its stores (the `users.stores` service). It requires the users plugin (`requires: { users: "before:*" }`, [plugin dependencies](../../README.md#plugin-dependencies)): without it, it is `needs-dependencies`, and the marketplace installs users with it.
 
 | Setting | Type | Default | | |
 |---|---|---|---|---|

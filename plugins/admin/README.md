@@ -90,7 +90,8 @@ The plugin samples the status every 15 seconds (the first at build) and keeps 24
 |---|---|---|
 | GET | `/plugins` | List all registered modules, and the commands added on their own grouped by their `module` (see [Command modules](#command-modules)) |
 | GET | `/plugins/:id` | One module (case-insensitive id); 404 when unknown |
-| GET | `/plugins/installed` | The installed server plugin packages (`id`, `name`, `version`, `description`), the server (`Core`) first |
+| GET | `/plugins/installed` | The installed server plugin packages (`id`, `name`, `version`, `description`), the server (`Core`) first; a plugin loaded through its entry adds `pluginId` and its dependencies (`requires`, `dependencies`, `dependents`, ...) |
+| GET | `/plugins/dependencies` | The plugins' dependency graph: `{ nodes, edges }` ([plugin dependencies](../../README.md#plugin-dependencies)) |
 | POST | `/plugins/:id/toggle` | Enable or disable a module (its commands answer as unknown while disabled) |
 
 The built-in plugins list themselves when added (`mountPlugin` for users, admin and jobs; `addModule`, `setFileStorageProvider`/`addFileSystem` and `addDataExplorerProvider` for modules and providers). A plugin of your own calls `builder.addInstalledPlugin(__dirname)` (reads the nearest `package.json`) or `builder.addInstalledPlugin({ id, name, version, description })`; modules and providers can instead carry the description under `CLI_INSTALLED_PLUGIN` (`@qodalis/cli-server-abstractions`).
@@ -476,10 +477,11 @@ Mounted at `/api/v1/qcli/server/marketplace`. Reading needs `admin:access`; `POS
 | GET | `/` | `{ "marketplaceUrl": "https://plugins.qodalis.com", "install": "verified", "platform": "node", "serverVersion": "1.0.0-beta.31", "enabled": true }` (`enabled`: false with `createCliServer({ serverPlugins: false })`) |
 | GET | `/plugins?query=&page=&pageSize=&platform=` | The marketplace's server plugins, annotated (below); 502 `marketplace unreachable`. `platform`: `this` (default: `kind=server&platform=node&serverVersion=<this>`), `all` (`kind=server`, every server plugin), `node`, `python` or `dotnet` (passed on as `platform=`); 400 for anything else. A plugin without a Node package is listed with `platform: null`, `allowed: false`, `blockedReason: "not available for node"`; outside `this` and `node`, whether a version fits this server is checked by the details and the install |
 | GET | `/plugins/{name}` | One plugin: every platform's versions (`versions`, each with `platform`), the Node ones with `allowed` and `blockedReason`; `autoInstall` from the newest Node package's npm record |
-| GET | `/installed` | The installed plugins and how they run (below) |
-| POST | `/installed` | `{ name, version? }`: **202** with the installed plugin and `restartRequired` |
-| PUT | `/installed/{name}` | `{ version? }`: 202 (`changed`, `previousVersion`), 200 with `changed: false` when it already is that version |
-| DELETE | `/installed/{name}` | 202; the plugin keeps running until the restart (`status: "removed"`) |
+| GET | `/installed` | The installed plugins and how they run (below), with their plugin dependencies (`requires`, `optional`, `requiresCapability`, `provides`, `dependencies`, `dependents`, `auto` for one installed as a dependency) |
+| GET | `/plan?action=install\|update\|remove&name=&version=` | What the change does to the other plugins: `install`, `update`, `satisfied`, `optional`, `capabilities`, `conflicts`, `dependents`, `ok` ([plugin dependencies](../../README.md#plugin-dependencies)) |
+| POST | `/installed` | `{ name, version?, dependencies? }`: **202** with the installed plugin, `restartRequired` and `installed` (the plugins it requires first, then it); `dependencies: false` installs it alone; 409 `{ code: "dependency-conflict", plan }` |
+| PUT | `/installed/{name}` | `{ version?, force? }`: 202 (`changed`, `previousVersion`, `installed`), 200 with `changed: false` when it already is that version; 409 `{ code: "breaks-dependents", plan }` unless `force` |
+| DELETE | `/installed/{name}?force=true` | 202; the plugin keeps running until the restart (`status: "removed"`); 409 `{ code: "has-dependents", dependents }` while installed plugins require it, unless `force` |
 
 A `GET /plugins` item is the marketplace's item plus:
 
@@ -692,9 +694,10 @@ the core [`config`](../../README.md#terminal-commands) command; a dashboard plug
 | `admin plugins enable <id>`, `admin plugins disable <id>` | `admin:access` | Turns a module's commands on or off, like `POST /plugins/{id}/toggle` but idempotent (`... is already enabled.`); the `admin` module itself cannot be disabled from the terminal |
 | `admin plugins search [<query>] [--platform this\|all\|node\|python\|dotnet] [--json]` | `admin:access` | The marketplace's server plugins: plugin, this server's package, version, platforms, publisher, installed / installable / blocked and why (`GET /server/marketplace/plugins`) |
 | `admin plugins installed [--json]` | `admin:access` | The server plugins installed from the marketplace: package, version (update available), status (loaded, pending restart, failed with its error, removed), when and by whom |
-| `admin plugins install <name>[@version]` | `admin:access`, `plugins:install` | Installs this server's package of a server plugin with the API's checks; it runs after a restart (`POST /server/marketplace/installed`) |
-| `admin plugins update <name>[@version]` | `admin:access`, `plugins:install` | Updates to the newest compatible version or the one given (`PUT /server/marketplace/installed/{name}`) |
-| `admin plugins remove <name>` | `admin:access`, `plugins:install` | Uninstalls it; it runs until a restart (`DELETE /server/marketplace/installed/{name}`) |
+| `admin plugins deps [<id>] [--json]` | `admin:access` | Plugin dependencies: what a plugin requires (a status per line) and what requires it; without an id, every plugin with dependencies and the problems (`GET /plugins/dependencies`) |
+| `admin plugins install <name>[@version] [--no-deps]` | `admin:access`, `plugins:install` | Installs this server's package of a server plugin with the API's checks, and the plugins it requires first (`--no-deps`: alone); it runs after a restart (`POST /server/marketplace/installed`) |
+| `admin plugins update <name>[@version] [--force]` | `admin:access`, `plugins:install` | Updates to the newest compatible version or the one given, with what it requires; refused when installed plugins need the current version, unless `--force` (`PUT /server/marketplace/installed/{name}`) |
+| `admin plugins remove <name> [--force]` | `admin:access`, `plugins:install` | Uninstalls it; refused while installed plugins require it, unless `--force`; it runs until a restart (`DELETE /server/marketplace/installed/{name}`) |
 | `admin clients [--json]` | `admin:access` | Connected WebSocket clients: id, type, connected since, address (`GET /ws/clients`) |
 | `admin logs [--level warn,error] [--search <text>] [--service <source>] [--since 5m\|1h\|7d\|<ISO date>] [-n 50] [--json]` | `admin:access`, `logs:read` | The newest matching log entries (1-1000), oldest first, from the log buffer (`GET /logs`) |
 | `admin dashboard`, `admin dashboard list [--json]` | `admin:access` | The dashboard plugins installed from the marketplace: page id, package, version (and whether an update is available), when and by whom (`GET /dashboard/marketplace/installed`) |
