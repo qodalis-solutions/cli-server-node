@@ -82,8 +82,26 @@ export {
     cliEventBusFromBroadcast,
     resolveCliEventBus,
 } from './events';
-export { CliDashboardExtension, DASHBOARD_EXTENSION_GROUPS, validateDashboardExtension } from './dashboard-extension';
 export {
+    CliConsoleExtension,
+    CONSOLE_EXTENSION_GROUPS,
+    validateConsoleExtension,
+    CliDashboardExtension,
+    DASHBOARD_EXTENSION_GROUPS,
+    validateDashboardExtension,
+} from './console-extension';
+export {
+    CliConsoleModulePage,
+    CliConsoleModuleInfo,
+    CONSOLE_MODULES_PREFIX,
+    CONSOLE_MODULE_PACKAGE_PREFIX,
+    LEGACY_CONSOLE_MODULE_PACKAGE_PREFIX,
+    consoleModuleIdentity,
+    consoleModulePackageNames,
+    consoleModulePage,
+    findConsoleModule,
+    officialConsoleModuleId,
+    resolveConsoleModulePage,
     CliDashboardModulePage,
     CliDashboardModuleInfo,
     DASHBOARD_MODULES_PREFIX,
@@ -91,7 +109,14 @@ export {
     dashboardModulePage,
     findDashboardModule,
     resolveDashboardModulePage,
-} from './dashboard-module';
+} from './console-module';
+export {
+    CONSOLE_INSTALL_PERMISSION,
+    DASHBOARD_INSTALL_PERMISSION,
+    canonicalCliPermission,
+    equivalentCliPermissions,
+    withCliPermissionAliases,
+} from './permission-aliases';
 export * from './table-names';
 export { CliCaller, getCliCaller, runAsCliCaller } from './cli-caller';
 export * from './config';

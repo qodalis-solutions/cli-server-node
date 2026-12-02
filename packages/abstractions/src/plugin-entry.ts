@@ -25,18 +25,18 @@
  *
  * The same entry serves a plugin added in code: `builder.addPlugin(entry, options)` calls `createPlugin` with
  * `context.options` (the code's values: the defaults of its settings, a saved setting overrides them) and
- * `context.source` `code`. Both install paths show the same settings on the dashboard's Config page.
+ * `context.source` `code`. Both install paths show the same settings on the Console's Config page.
  *
  * A plugin whose required settings (`required: true`) have no value returns `context.needsConfiguration(missing)`:
  * it registers nothing, its state is `needs-configuration`, and it runs once they are saved and the server restarts.
  * The entry may export `order` ({@link CLI_PLUGIN_LOAD_ORDER}) to load before or after the others.
  *
- * A package that needs the host's code (the admin plugin, which hosts the dashboard) declares `"autoInstall": false`
- * with an `autoInstallReason`: the marketplace and the dashboard show "needs setup in code".
+ * A package that needs the host's code (the admin plugin, which hosts the Console) declares `"autoInstall": false`
+ * with an `autoInstallReason`: the marketplace and the Console show "needs setup in code".
  */
 import type { ICliCommandProcessor } from './cli-command-processor';
 import type { ICliModule } from './cli-module';
-import type { CliDashboardExtension } from './dashboard-extension';
+import type { CliConsoleExtension } from './console-extension';
 import type { IDataExplorerProvider } from './data-explorer-provider';
 import type { DataExplorerProviderOptions } from './data-explorer-types';
 import type { CliInstalledPlugin } from './installed-plugin';
@@ -73,15 +73,15 @@ export interface CliServerPluginManifest extends CliPluginDependencyDeclaration 
     platforms?: Record<string, string>;
     /** False when the plugin needs the host's code to run: it is listed, never installed at runtime. Default true. */
     autoInstall?: boolean;
-    /** Why `autoInstall` is false, shown by the marketplace and the dashboard. */
+    /** Why `autoInstall` is false, shown by the marketplace and the Console. */
     autoInstallReason?: string;
     title?: string;
     icon?: string;
     /** When the entry loads among the others ({@link CLI_PLUGIN_LOAD_ORDER}; the entry's own `order` export wins). Default 50. */
     order?: number;
     /**
-     * The settings the entry asks for (`context.settings`), for the marketplace and the dashboard before the package
-     * is installed: same schema as a dashboard plugin's `config`, plus `secret` and `requiresRestart`. A required
+     * The settings the entry asks for (`context.settings`), for the marketplace and the Console before the package
+     * is installed: same schema as a Console plugin's `config`, plus `secret` and `requiresRestart`. A required
      * setting without a default makes the marketplace show "Needs configuration after install". Written from the
      * entry's own settings with {@link cliPluginConfigManifest}.
      */
@@ -167,7 +167,10 @@ export interface CliPluginBuilder {
     addProcessor(processor: ICliCommandProcessor): unknown;
     addModule(module: ICliModule): unknown;
     addConfigProvider(provider: ICliConfigProvider): unknown;
-    addDashboardExtension(extension: CliDashboardExtension): unknown;
+    /** Adds a page to the Qodalis Console (`CliBuilder.addConsoleExtension`). */
+    addConsoleExtension(extension: CliConsoleExtension): unknown;
+    /** @deprecated Use `addConsoleExtension`; the same method under its old name. */
+    addDashboardExtension(extension: CliConsoleExtension): unknown;
     addInstalledPlugin(plugin: CliInstalledPlugin | string): unknown;
     /** Sets the filesystem API's storage (an `IFileStorageProvider` of `@qodalis/cli-server-plugin-filesystem`). */
     setFileStorageProvider(provider: unknown, options?: { maxUploadBytes?: number }): unknown;
@@ -231,14 +234,14 @@ export interface CliPluginContext {
     /** The server's restart service (a setting that needs a restart marks it). */
     readonly restart: ICliServerRestart;
     /**
-     * The server's notifications: `notify({ key, kind, severity, title, message })` tells the dashboard's users,
+     * The server's notifications: `notify({ key, kind, severity, title, message })` tells the Console's users,
      * `resolve(key)` removes it once the condition ended. Undefined on servers before it.
      */
     readonly notifications?: ICliNotifications;
     /**
      * Registers the plugin's settings as a config provider (a {@link CliStoredConfigProvider}: defaults, validation,
      * values kept in the config store) and resolves once its stored values are loaded: read them with
-     * `provider.value(section, key)`. Edited from the dashboard's Config page and `config set <id>.<section>.<key>`.
+     * `provider.value(section, key)`. Edited from the Console's Config page and `config set <id>.<section>.<key>`.
      */
     settings(options: CliPluginSettingsOptions): Promise<CliStoredConfigProvider>;
     /**
