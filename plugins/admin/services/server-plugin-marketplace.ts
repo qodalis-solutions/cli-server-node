@@ -20,15 +20,15 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import {
     DEFAULT_MARKETPLACE_URL,
-    DashboardMarketplaceActor,
-    DashboardMarketplaceAuditEntry,
-    DashboardMarketplaceError,
-    DashboardInstallPolicy,
+    ConsoleMarketplaceActor,
+    ConsoleMarketplaceAuditEntry,
+    ConsoleMarketplaceError,
+    ConsoleInstallPolicy,
     MARKETPLACE_API_PATH,
     MarketplaceFetch,
     MarketplaceFetchResponse,
-    compareDashboardPluginVersions,
-} from './dashboard-marketplace';
+    compareConsolePluginVersions,
+} from './console-marketplace';
 import { DATA_DIR_HINT, pluginsFolderError } from './plugins-folder';
 
 /** This server's platform in the marketplace (`platforms.node`). */
@@ -53,10 +53,10 @@ export const SERVER_CORE_PACKAGES: readonly string[] = ['@qodalis/cli-server-nod
 /** Published when a server plugin is installed, updated or removed (audience `admin:access`). */
 export const SERVER_PLUGINS_CHANGED_EVENT = 'server:plugins-changed';
 
-/** The server marketplace's options (the admin plugin's `setMarketplace`, shared with dashboard plugins). */
+/** The server marketplace's options (the admin plugin's `setMarketplace`, shared with Console plugins). */
 export interface ServerPluginMarketplaceOptions {
     url?: string;
-    install?: DashboardInstallPolicy;
+    install?: ConsoleInstallPolicy;
     fetch?: MarketplaceFetch;
     timeoutMs?: number;
     /** The npm registry (default `https://registry.npmjs.org`). */
@@ -150,7 +150,7 @@ export interface ServerPluginMarketplaceDeps {
     installedPlugins: () => ReadonlyArray<CliInstalledPlugin>;
     /** The server's restart service: every change is marked as needing a restart. */
     restart?: ICliServerRestart;
-    audit?: () => ((entry: DashboardMarketplaceAuditEntry) => Promise<void>) | undefined;
+    audit?: () => ((entry: ConsoleMarketplaceAuditEntry) => Promise<void>) | undefined;
     publish?: (type: string, data: Record<string, unknown>) => void;
     /** What to do when the plugins folder cannot be written (default: set `dataDir` or `QCLI_DATA_DIR`). */
     folderHint?: string;
@@ -396,7 +396,7 @@ const versionOf = (p: { major: number; minor?: number; patch?: number; pre?: str
 /** One comparator set (`>=1.2.0 <2.0.0-0`) as tests on a version. */
 function comparators(set: string): Array<(v: string) => boolean> | undefined {
     const tests: Array<(v: string) => boolean> = [];
-    const cmp = compareDashboardPluginVersions;
+    const cmp = compareConsolePluginVersions;
     for (const token of set.split(/\s+/).filter(Boolean)) {
         if (token === '*' || token === 'x' || token === 'X') continue;
         const m = /^(\^|~|>=|<=|>|<|=)?(.+)$/.exec(token)!;
@@ -504,13 +504,13 @@ function tarballPackageFiles(tgz: Uint8Array): { files: Map<string, Buffer>; roo
     try {
         files = readTarballFiles(tgz);
     } catch {
-        throw new DashboardMarketplaceError(502, 'invalid tarball');
+        throw new ConsoleMarketplaceError(502, 'invalid tarball');
     }
     const first = files.keys().next().value as string | undefined;
     const slash = first?.indexOf('/') ?? -1;
     const root = first && slash > 0 ? first.slice(0, slash + 1) : 'package/';
     for (const name of files.keys()) {
-        if (!name.startsWith(root)) throw new DashboardMarketplaceError(502, `invalid tarball: ${name.slice(0, 200)} is outside ${root.slice(0, 200)}`);
+        if (!name.startsWith(root)) throw new ConsoleMarketplaceError(502, `invalid tarball: ${name.slice(0, 200)} is outside ${root.slice(0, 200)}`);
     }
     return { files, root };
 }
@@ -519,11 +519,11 @@ function tarballPackageFiles(tgz: Uint8Array): { files: Map<string, Buffer>; roo
 export function tarballPackageJson(tgz: Uint8Array): Record<string, unknown> {
     const { files, root } = tarballPackageFiles(tgz);
     const raw = files.get(`${root}package.json`);
-    if (!raw) throw new DashboardMarketplaceError(502, `invalid tarball: no ${root.slice(0, 200)}package.json`);
+    if (!raw) throw new ConsoleMarketplaceError(502, `invalid tarball: no ${root.slice(0, 200)}package.json`);
     try {
         return JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
     } catch {
-        throw new DashboardMarketplaceError(502, 'invalid tarball: package.json is not JSON');
+        throw new ConsoleMarketplaceError(502, 'invalid tarball: package.json is not JSON');
     }
 }
 
@@ -539,7 +539,7 @@ export async function unpackTarball(tgz: Uint8Array, dir: string): Promise<void>
         const relative = name.slice(top.length);
         if (!relative) continue;
         const path = resolve(root, relative);
-        if (!path.startsWith(root + sep)) throw new DashboardMarketplaceError(502, `invalid tarball: ${name}`);
+        if (!path.startsWith(root + sep)) throw new ConsoleMarketplaceError(502, `invalid tarball: ${name}`);
         targets.push([path, content]);
     }
     for (const [path, content] of targets) {
@@ -576,7 +576,7 @@ function platformVersions(item: MarketplaceServerItem, p: MarketplaceServerPlatf
 /** The listed versions of this platform, newest first (its `latest` alone when no versions are given: a list item). */
 function listedVersions(item: MarketplaceServerItem, p: MarketplaceServerPlatform): MarketplaceServerVersion[] {
     const versions = platformVersions(item, p) ?? (p.latest ? [{ version: p.latest, status: 'listed', serverRange: p.serverRange }] : []);
-    return versions.filter((v) => v && isVersion(v.version) && (v.status ?? 'listed') === 'listed').sort((a, b) => compareDashboardPluginVersions(b.version, a.version));
+    return versions.filter((v) => v && isVersion(v.version) && (v.status ?? 'listed') === 'listed').sort((a, b) => compareConsolePluginVersions(b.version, a.version));
 }
 
 /**
@@ -615,7 +615,7 @@ function autoInstallOf(item: MarketplaceServerItem, p: MarketplaceServerPlatform
  */
 export class ServerPluginMarketplace {
     readonly url: string;
-    readonly install: DashboardInstallPolicy;
+    readonly install: ConsoleInstallPolicy;
     readonly npmRegistry: string;
     private readonly fetchFn: MarketplaceFetch;
     private readonly timeoutMs: number;
@@ -650,7 +650,7 @@ export class ServerPluginMarketplace {
     }
 
     /** `GET /`: the marketplace, the policy, this platform and the server's version. */
-    info(): { marketplaceUrl: string; install: DashboardInstallPolicy; platform: string; serverVersion: string | null; enabled: boolean } {
+    info(): { marketplaceUrl: string; install: ConsoleInstallPolicy; platform: string; serverVersion: string | null; enabled: boolean } {
         return { marketplaceUrl: this.url, install: this.install, platform: SERVER_PLUGIN_PLATFORM, serverVersion: this.serverVersion, enabled: this.deps.plugins.enabled };
     }
 
@@ -664,7 +664,7 @@ export class ServerPluginMarketplace {
      */
     async search(params: { query?: string; page?: number; pageSize?: number; platform?: string } = {}): Promise<{ items: Array<MarketplaceServerItem & ServerPluginAnnotations>; total: number; page: number; pageSize: number }> {
         const filter = params.platform === undefined || params.platform === '' ? 'this' : params.platform;
-        if (!SERVER_PLUGIN_PLATFORM_FILTERS.includes(filter)) throw new DashboardMarketplaceError(400, `invalid platform: ${filter} (${SERVER_PLUGIN_PLATFORM_FILTERS.join(', ')})`);
+        if (!SERVER_PLUGIN_PLATFORM_FILTERS.includes(filter)) throw new ConsoleMarketplaceError(400, `invalid platform: ${filter} (${SERVER_PLUGIN_PLATFORM_FILTERS.join(', ')})`);
         const platform = filter === 'this' ? SERVER_PLUGIN_PLATFORM : filter === 'all' ? null : filter;
         // The marketplace's view of an item (latest, compatible, reason, autoInstall) is this server's only when it was asked for this platform
         const ownView = platform === SERVER_PLUGIN_PLATFORM;
@@ -673,7 +673,7 @@ export class ServerPluginMarketplace {
         if (params.page !== undefined) qs.set('page', String(params.page));
         if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
         const body = (await this.getJson(`${this.url}${MARKETPLACE_API_PATH}/plugins?${qs}`)) as { items?: unknown; total?: unknown; page?: unknown; pageSize?: unknown } | undefined;
-        if (!body || !Array.isArray(body.items)) throw new DashboardMarketplaceError(502, 'marketplace unreachable');
+        if (!body || !Array.isArray(body.items)) throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
         const all = body.items as MarketplaceServerItem[];
         const items = all.filter((i) => i && isValidServerPluginName(i.name) && i.kind === 'server');
         const filtered = items.length === all.length;
@@ -776,7 +776,7 @@ export class ServerPluginMarketplace {
             autoInstall: auto.autoInstall,
             ...(auto.reason ? { autoInstallReason: auto.reason } : {}),
             installed,
-            updateAvailable: !!installed?.version && !!platform?.latest && isVersion(platform.latest) && compareDashboardPluginVersions(platform.latest, installed.version) > 0,
+            updateAvailable: !!installed?.version && !!platform?.latest && isVersion(platform.latest) && compareConsolePluginVersions(platform.latest, installed.version) > 0,
             allowed: !blockedReason,
             ...(blockedReason ? { blockedReason } : {}),
         };
@@ -813,22 +813,22 @@ export class ServerPluginMarketplace {
         try {
             res = await this.fetchFn(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(this.timeoutMs) });
         } catch {
-            throw new DashboardMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
+            throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
         }
         if (res.status === 404) return undefined;
-        if (!res.ok) throw new DashboardMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
+        if (!res.ok) throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
         try {
             return await res.json();
         } catch {
-            throw new DashboardMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
+            throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
         }
     }
 
     private async fetchPlugin(name: string): Promise<MarketplaceServerItem> {
-        if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
+        if (!isValidServerPluginName(name)) throw new ConsoleMarketplaceError(400, 'invalid plugin name');
         const plugin = (await this.getJson(`${this.url}${MARKETPLACE_API_PATH}/plugins/${encodeURIComponent(name)}?${this.platformQuery()}`)) as MarketplaceServerItem | undefined;
-        if (!plugin || typeof plugin !== 'object') throw new DashboardMarketplaceError(404, `plugin not found: ${name}`);
-        if (plugin.name !== name) throw new DashboardMarketplaceError(502, 'marketplace unreachable');
+        if (!plugin || typeof plugin !== 'object') throw new ConsoleMarketplaceError(404, `plugin not found: ${name}`);
+        if (plugin.name !== name) throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
         return plugin;
     }
 
@@ -903,7 +903,7 @@ export class ServerPluginMarketplace {
                 if (v.status === 'removed') return v;
                 try {
                     const latest = this.annotate(await this.fetchPlugin(v.name)).platform?.latest;
-                    return { ...v, updateAvailable: !!latest && isVersion(latest) && compareDashboardPluginVersions(latest, v.version) > 0 };
+                    return { ...v, updateAvailable: !!latest && isVersion(latest) && compareConsolePluginVersions(latest, v.version) > 0 };
                 } catch {
                     return v;
                 }
@@ -919,15 +919,15 @@ export class ServerPluginMarketplace {
      * false` installs it alone, it then shows `needs-dependencies`). A conflict refuses everything (409
      * `dependency-conflict` with the plan); a failure stops there and says what was installed (`installed`).
      */
-    installPlugin(name: unknown, version: unknown, actor: DashboardMarketplaceActor, options: { dependencies?: boolean } = {}): Promise<ServerPluginChangeResult> {
+    installPlugin(name: unknown, version: unknown, actor: ConsoleMarketplaceActor, options: { dependencies?: boolean } = {}): Promise<ServerPluginChangeResult> {
         return this.exclusive(async () => {
             const { plugin, own, target } = await this.prepare(name, version);
             const existing = this.recordOf(plugin.name);
-            if (existing) throw new DashboardMarketplaceError(409, `already installed: ${plugin.name}@${existing.version}`);
+            if (existing) throw new ConsoleMarketplaceError(409, `already installed: ${plugin.name}@${existing.version}`);
             const installed: Array<{ name: string; version: string }> = [];
             if (options.dependencies !== false) {
                 const { plan, steps } = await this.planChange('install', plugin, own, target);
-                if (!plan.ok) throw new DashboardMarketplaceError(409, `dependency conflict: ${plan.conflicts.map((c) => c.message).join('; ')}`, undefined, { code: 'dependency-conflict', plan });
+                if (!plan.ok) throw new ConsoleMarketplaceError(409, `dependency conflict: ${plan.conflicts.map((c) => c.message).join('; ')}`, undefined, { code: 'dependency-conflict', plan });
                 await this.runSteps(steps, actor, installed);
             }
             const record = await this.installPackage(plugin, own, target, actor);
@@ -945,22 +945,22 @@ export class ServerPluginMarketplace {
      * requires first; `changed: false` when it already is. Refused (409 `breaks-dependents` with the plan) when an
      * installed plugin requires a range the new version leaves, unless `force`.
      */
-    updatePlugin(name: unknown, version: unknown, actor: DashboardMarketplaceActor, options: { force?: boolean } = {}): Promise<ServerPluginChangeResult> {
+    updatePlugin(name: unknown, version: unknown, actor: ConsoleMarketplaceActor, options: { force?: boolean } = {}): Promise<ServerPluginChangeResult> {
         return this.exclusive(async () => {
-            if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
+            if (!isValidServerPluginName(name)) throw new ConsoleMarketplaceError(400, 'invalid plugin name');
             const current = this.recordOf(name);
-            if (!current) throw new DashboardMarketplaceError(404, `not installed: ${name}`);
+            if (!current) throw new ConsoleMarketplaceError(404, `not installed: ${name}`);
             const { plugin, own, target } = await this.prepare(name, version);
-            if (own.package !== current.package) throw new DashboardMarketplaceError(409, `the marketplace's package is ${own.package}, ${current.package} is installed: remove it first`);
+            if (own.package !== current.package) throw new ConsoleMarketplaceError(409, `the marketplace's package is ${own.package}, ${current.package} is installed: remove it first`);
             if (target.version === current.version) {
                 return { ...this.view(current), restartRequired: this.restartPending(current.name), changed: false, previousVersion: current.version };
             }
             const { plan, steps } = await this.planChange('update', plugin, own, target);
             const breaks = plan.conflicts.filter((c) => c.reason === 'breaks-dependent');
             const others = plan.conflicts.filter((c) => c.reason !== 'breaks-dependent');
-            if (others.length) throw new DashboardMarketplaceError(409, `dependency conflict: ${others.map((c) => c.message).join('; ')}`, undefined, { code: 'dependency-conflict', plan });
+            if (others.length) throw new ConsoleMarketplaceError(409, `dependency conflict: ${others.map((c) => c.message).join('; ')}`, undefined, { code: 'dependency-conflict', plan });
             if (breaks.length && !options.force) {
-                throw new DashboardMarketplaceError(409, `breaks dependents: ${breaks.map((c) => c.message).join('; ')} (force to update anyway)`, undefined, { code: 'breaks-dependents', plan });
+                throw new ConsoleMarketplaceError(409, `breaks dependents: ${breaks.map((c) => c.message).join('; ')} (force to update anyway)`, undefined, { code: 'breaks-dependents', plan });
             }
             const installed: Array<{ name: string; version: string }> = [];
             await this.runSteps(steps, actor, installed);
@@ -979,15 +979,15 @@ export class ServerPluginMarketplace {
      * `DELETE /installed/{name}`: uninstalls the package; it keeps running until a restart. Refused (409
      * `has-dependents` with them) while installed or loaded plugins require it, unless `force`.
      */
-    removePlugin(name: unknown, actor: DashboardMarketplaceActor, options: { force?: boolean } = {}): Promise<ServerPluginChangeResult> {
+    removePlugin(name: unknown, actor: ConsoleMarketplaceActor, options: { force?: boolean } = {}): Promise<ServerPluginChangeResult> {
         return this.exclusive(async () => {
-            if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
-            if (!this.deps.plugins.enabled) throw new DashboardMarketplaceError(403, 'server plugins disabled');
+            if (!isValidServerPluginName(name)) throw new ConsoleMarketplaceError(400, 'invalid plugin name');
+            if (!this.deps.plugins.enabled) throw new ConsoleMarketplaceError(403, 'server plugins disabled');
             const current = this.recordOf(name);
-            if (!current) throw new DashboardMarketplaceError(404, `not installed: ${name}`);
+            if (!current) throw new ConsoleMarketplaceError(404, `not installed: ${name}`);
             const dependents = this.dependentsOf(current.name);
             if (dependents.length && !options.force) {
-                throw new DashboardMarketplaceError(409, `has dependents: ${dependents.map((d) => d.name).join(', ')} require ${current.name} (force to remove it anyway)`, undefined, {
+                throw new ConsoleMarketplaceError(409, `has dependents: ${dependents.map((d) => d.name).join(', ')} require ${current.name} (force to remove it anyway)`, undefined, {
                     code: 'has-dependents',
                     dependents,
                 });
@@ -1010,15 +1010,15 @@ export class ServerPluginMarketplace {
      * the plugins installed or updated with it, those already there, the conflicts, its dependents.
      */
     async plan(action: unknown, name: unknown, version?: unknown): Promise<ServerPluginPlan> {
-        if (action !== 'install' && action !== 'update' && action !== 'remove') throw new DashboardMarketplaceError(400, 'invalid action (install, update, remove)');
-        if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
+        if (action !== 'install' && action !== 'update' && action !== 'remove') throw new ConsoleMarketplaceError(400, 'invalid action (install, update, remove)');
+        if (!isValidServerPluginName(name)) throw new ConsoleMarketplaceError(400, 'invalid plugin name');
         if (action === 'remove') {
             const current = this.recordOf(name);
-            if (!current) throw new DashboardMarketplaceError(404, `not installed: ${name}`);
+            if (!current) throw new ConsoleMarketplaceError(404, `not installed: ${name}`);
             const dependents = this.dependentsOf(current.name);
             return { ...emptyPlan('remove', current.name, current.version), ok: dependents.length === 0, dependents };
         }
-        if (action === 'update' && !this.recordOf(name)) throw new DashboardMarketplaceError(404, `not installed: ${name}`);
+        if (action === 'update' && !this.recordOf(name)) throw new ConsoleMarketplaceError(404, `not installed: ${name}`);
         const { plugin, own, target } = await this.prepare(name, version === '' ? undefined : version);
         return (await this.planChange(action, plugin, own, target)).plan;
     }
@@ -1193,7 +1193,7 @@ export class ServerPluginMarketplace {
         try {
             plugin = await this.fetchPlugin(name);
         } catch (err) {
-            if (err instanceof DashboardMarketplaceError && err.status === 404) return { reason: 'missing', message: 'the marketplace has no such plugin' };
+            if (err instanceof ConsoleMarketplaceError && err.status === 404) return { reason: 'missing', message: 'the marketplace has no such plugin' };
             throw err;
         }
         const own = platformsOf(plugin)[SERVER_PLUGIN_PLATFORM];
@@ -1227,7 +1227,7 @@ export class ServerPluginMarketplace {
     }
 
     /** Carries out the plan's installs and updates in order; a failure stops there, naming what was installed. */
-    private async runSteps(steps: PlanStep[], actor: DashboardMarketplaceActor, installed: Array<{ name: string; version: string }>): Promise<void> {
+    private async runSteps(steps: PlanStep[], actor: ConsoleMarketplaceActor, installed: Array<{ name: string; version: string }>): Promise<void> {
         for (const step of steps) {
             try {
                 const { plugin, own, target } = await this.prepare(step.item.name, step.item.version);
@@ -1246,13 +1246,13 @@ export class ServerPluginMarketplace {
                 }
                 installed.push({ name: record.name, version: record.version });
             } catch (err) {
-                const status = err instanceof DashboardMarketplaceError ? err.status : 500;
+                const status = err instanceof ConsoleMarketplaceError ? err.status : 500;
                 const message =
-                    err instanceof DashboardMarketplaceError
+                    err instanceof ConsoleMarketplaceError
                         ? err.message
                         : (pluginsFolderError(err, this.deps.plugins.dir, this.deps.folderHint ?? DATA_DIR_HINT) ?? `install failed: ${(err as Error)?.message ?? err}`);
                 const done = installed.length ? `; installed before it: ${installed.map((i) => `${i.name}@${i.version}`).join(', ')}` : '';
-                throw new DashboardMarketplaceError(status, `${step.item.name} (required by ${step.item.requiredBy.join(', ')}): ${message}${done}`, undefined, {
+                throw new ConsoleMarketplaceError(status, `${step.item.name} (required by ${step.item.requiredBy.join(', ')}): ${message}${done}`, undefined, {
                     code: 'dependency-failed',
                     failed: step.item.name,
                     installed: [...installed],
@@ -1266,7 +1266,7 @@ export class ServerPluginMarketplace {
         const guarded = () =>
             fn().catch((err: unknown) => {
                 const message = pluginsFolderError(err, this.deps.plugins.dir, this.deps.folderHint ?? DATA_DIR_HINT);
-                if (message) throw new DashboardMarketplaceError(500, message);
+                if (message) throw new ConsoleMarketplaceError(500, message);
                 throw err;
             });
         const run = this.queue.then(guarded, guarded);
@@ -1276,34 +1276,34 @@ export class ServerPluginMarketplace {
 
     /** The plugin, this platform's package and the version to install, after the policy, platform, setup and range checks. */
     private async prepare(name: unknown, version: unknown): Promise<{ plugin: MarketplaceServerItem; own: MarketplaceServerPlatform; target: MarketplaceServerVersion }> {
-        if (!isValidServerPluginName(name)) throw new DashboardMarketplaceError(400, 'invalid plugin name');
-        if (version !== undefined && version !== null && !isVersion(version)) throw new DashboardMarketplaceError(400, 'invalid version');
-        if (!this.deps.plugins.enabled) throw new DashboardMarketplaceError(403, 'server plugins disabled');
+        if (!isValidServerPluginName(name)) throw new ConsoleMarketplaceError(400, 'invalid plugin name');
+        if (version !== undefined && version !== null && !isVersion(version)) throw new ConsoleMarketplaceError(400, 'invalid version');
+        if (!this.deps.plugins.enabled) throw new ConsoleMarketplaceError(403, 'server plugins disabled');
         const plugin = await this.fetchPlugin(name);
-        if (plugin.kind !== 'server') throw new DashboardMarketplaceError(400, `not a server plugin: ${name}`);
-        if (this.install === 'off') throw new DashboardMarketplaceError(403, 'install disabled');
-        if (this.install === 'verified' && plugin.publisher?.verified !== true) throw new DashboardMarketplaceError(403, 'publisher not verified');
+        if (plugin.kind !== 'server') throw new ConsoleMarketplaceError(400, `not a server plugin: ${name}`);
+        if (this.install === 'off') throw new ConsoleMarketplaceError(403, 'install disabled');
+        if (this.install === 'verified' && plugin.publisher?.verified !== true) throw new ConsoleMarketplaceError(403, 'publisher not verified');
         const own = platformsOf(plugin)[SERVER_PLUGIN_PLATFORM];
-        if (!own) throw new DashboardMarketplaceError(400, `not available for ${SERVER_PLUGIN_PLATFORM}: ${name}`);
-        if (!isPackage(own.package)) throw new DashboardMarketplaceError(502, 'invalid marketplace record: package');
+        if (!own) throw new ConsoleMarketplaceError(400, `not available for ${SERVER_PLUGIN_PLATFORM}: ${name}`);
+        if (!isPackage(own.package)) throw new ConsoleMarketplaceError(502, 'invalid marketplace record: package');
         const listed = listedVersions(plugin, own);
         const server = this.serverVersion;
         let target: MarketplaceServerVersion | undefined;
         if (version) {
             target = listed.find((v) => v.version === version);
-            if (!target) throw new DashboardMarketplaceError(404, `version not found: ${name}@${version}`);
+            if (!target) throw new ConsoleMarketplaceError(404, `version not found: ${name}@${version}`);
         } else {
             target = listed.find((v) => !server || satisfiesServerRange(server, v.serverRange ?? own.serverRange)) ?? listed[0];
-            if (!target) throw new DashboardMarketplaceError(404, `no installable version: ${name}`);
+            if (!target) throw new ConsoleMarketplaceError(404, `no installable version: ${name}`);
         }
         const auto = autoInstallOf(plugin, own, target);
-        if (!auto.autoInstall) throw new DashboardMarketplaceError(400, `needs setup in code${auto.reason ? `: ${auto.reason}` : ''}`);
+        if (!auto.autoInstall) throw new ConsoleMarketplaceError(400, `needs setup in code${auto.reason ? `: ${auto.reason}` : ''}`);
         const range = target.serverRange ?? own.serverRange;
         if (server && !satisfiesServerRange(server, range)) {
-            throw new DashboardMarketplaceError(400, `incompatible: ${own.package}@${target.version} needs server ${range} (this server has ${server})`);
+            throw new ConsoleMarketplaceError(400, `incompatible: ${own.package}@${target.version} needs server ${range} (this server has ${server})`);
         }
         const host = this.addedInCode(own.package);
-        if (host) throw new DashboardMarketplaceError(409, `already added in code: ${own.package}${host.version ? `@${host.version}` : ''}`);
+        if (host) throw new ConsoleMarketplaceError(409, `already added in code: ${own.package}${host.version ? `@${host.version}` : ''}`);
         return { plugin, own, target };
     }
 
@@ -1312,39 +1312,39 @@ export class ServerPluginMarketplace {
         plugin: MarketplaceServerItem,
         own: MarketplaceServerPlatform,
         target: MarketplaceServerVersion,
-        actor: DashboardMarketplaceActor,
+        actor: ConsoleMarketplaceActor,
     ): Promise<CliServerPluginRecord> {
         const pkgName = own.package;
         const npmRecord = await this.npmManifest(pkgName, target.version);
-        if (!npmRecord) throw new DashboardMarketplaceError(404, `not on the npm registry: ${pkgName}@${target.version}`);
+        if (!npmRecord) throw new ConsoleMarketplaceError(404, `not on the npm registry: ${pkgName}@${target.version}`);
         // The package's own word on runtime install, before anything is downloaded (the tarball's is checked again)
         const declared = npmRecord.qodalis as { autoInstall?: unknown; autoInstallReason?: unknown } | undefined;
         if (declared?.autoInstall === false) {
-            throw new DashboardMarketplaceError(400, `needs setup in code${typeof declared.autoInstallReason === 'string' ? `: ${declared.autoInstallReason}` : ''}`);
+            throw new ConsoleMarketplaceError(400, `needs setup in code${typeof declared.autoInstallReason === 'string' ? `: ${declared.autoInstallReason}` : ''}`);
         }
         const integrity = npmRecord.dist?.integrity;
         const tarballUrl = npmRecord.dist?.tarball;
-        if (typeof integrity !== 'string' || !SHA512.test(integrity)) throw new DashboardMarketplaceError(502, 'the npm record has no sha512 integrity');
-        if (typeof tarballUrl !== 'string' || !/^https?:\/\//i.test(tarballUrl)) throw new DashboardMarketplaceError(502, 'the npm record has no tarball');
+        if (typeof integrity !== 'string' || !SHA512.test(integrity)) throw new ConsoleMarketplaceError(502, 'the npm record has no sha512 integrity');
+        if (typeof tarballUrl !== 'string' || !/^https?:\/\//i.test(tarballUrl)) throw new ConsoleMarketplaceError(502, 'the npm record has no tarball');
         if (typeof target.integrity === 'string' && target.integrity && target.integrity !== integrity) {
-            throw new DashboardMarketplaceError(502, 'integrity mismatch: the marketplace and the npm registry disagree');
+            throw new ConsoleMarketplaceError(502, 'integrity mismatch: the marketplace and the npm registry disagree');
         }
         const bytes = await this.download(tarballUrl);
-        if (sha512Integrity(bytes) !== integrity) throw new DashboardMarketplaceError(502, `integrity mismatch: ${pkgName}@${target.version}`);
+        if (sha512Integrity(bytes) !== integrity) throw new ConsoleMarketplaceError(502, `integrity mismatch: ${pkgName}@${target.version}`);
 
         // The package itself must say it is a server plugin for this server
         const pkg = tarballPackageJson(bytes);
-        if (pkg.name !== pkgName || pkg.version !== target.version) throw new DashboardMarketplaceError(502, `the tarball is ${String(pkg.name)}@${String(pkg.version)}, not ${pkgName}@${target.version}`);
+        if (pkg.name !== pkgName || pkg.version !== target.version) throw new ConsoleMarketplaceError(502, `the tarball is ${String(pkg.name)}@${String(pkg.version)}, not ${pkgName}@${target.version}`);
         const q = pkg.qodalis as { kind?: unknown; entry?: unknown; autoInstall?: unknown; autoInstallReason?: unknown; [key: string]: unknown } | undefined;
-        if (!q || q.kind !== 'server') throw new DashboardMarketplaceError(400, `not a server plugin package: ${pkgName} (no qodalis.kind "server")`);
-        if (q.autoInstall === false) throw new DashboardMarketplaceError(400, `needs setup in code${typeof q.autoInstallReason === 'string' ? `: ${q.autoInstallReason}` : ''}`);
-        if (typeof q.entry !== 'string' || !q.entry.trim()) throw new DashboardMarketplaceError(400, `${pkgName} declares no qodalis.entry`);
+        if (!q || q.kind !== 'server') throw new ConsoleMarketplaceError(400, `not a server plugin package: ${pkgName} (no qodalis.kind "server")`);
+        if (q.autoInstall === false) throw new ConsoleMarketplaceError(400, `needs setup in code${typeof q.autoInstallReason === 'string' ? `: ${q.autoInstallReason}` : ''}`);
+        if (typeof q.entry !== 'string' || !q.entry.trim()) throw new ConsoleMarketplaceError(400, `${pkgName} declares no qodalis.entry`);
         const server = this.serverVersion;
         for (const field of ['peerDependencies', 'dependencies'] as const) {
             for (const core of SERVER_CORE_PACKAGES) {
                 const range = (pkg[field] as Record<string, unknown> | undefined)?.[core];
                 if (server && typeof range === 'string' && !satisfiesServerRange(server, range)) {
-                    throw new DashboardMarketplaceError(400, `incompatible: ${pkgName}@${target.version} needs server ${range} (this server has ${server})`);
+                    throw new ConsoleMarketplaceError(400, `incompatible: ${pkgName}@${target.version} needs server ${range} (this server has ${server})`);
                 }
             }
         }
@@ -1362,7 +1362,7 @@ export class ServerPluginMarketplace {
             await this.unpackAll(pkgName, bytes, dependencies);
         } catch (err) {
             await rm(tarball, { force: true });
-            throw err instanceof DashboardMarketplaceError ? err : new DashboardMarketplaceError(502, `install failed: ${(err as Error).message}`);
+            throw err instanceof ConsoleMarketplaceError ? err : new ConsoleMarketplaceError(502, `install failed: ${(err as Error).message}`);
         }
         const title = [plugin.title, plugin.name].find((t) => typeof t === 'string' && t.trim()) as string;
         return {
@@ -1401,7 +1401,7 @@ export class ServerPluginMarketplace {
         const pins = new Map<string, MarketplaceDependencyPin[]>();
         for (const pin of pinned ? rawPins : []) {
             if (!pin || !isPackage(pin.id) || !isVersion(pin.version) || typeof pin.integrity !== 'string' || !SHA512.test(pin.integrity)) {
-                throw new DashboardMarketplaceError(502, `invalid marketplace record: dependency ${String((pin as { id?: unknown })?.id)}`);
+                throw new ConsoleMarketplaceError(502, `invalid marketplace record: dependency ${String((pin as { id?: unknown })?.id)}`);
             }
             pins.set(pin.id, [...(pins.get(pin.id) ?? []), pin]);
         }
@@ -1422,15 +1422,15 @@ export class ServerPluginMarketplace {
         while (queue.length) {
             const { id, range, optional, parent } = queue.shift()!;
             try {
-                if (!isPackage(id)) throw new DashboardMarketplaceError(400, `invalid dependency: ${id}`);
+                if (!isPackage(id)) throw new ConsoleMarketplaceError(400, `invalid dependency: ${id}`);
                 if (/^(?:file|link|git|git\+\w+|https?|github):/.test(range) || range.includes('/')) {
-                    throw new DashboardMarketplaceError(400, `untrusted dependency: ${id} (${range} is not a registry version)`);
+                    throw new ConsoleMarketplaceError(400, `untrusted dependency: ${id} (${range} is not a registry version)`);
                 }
                 // The server's packages (@qodalis/*) are always the server's copies
                 const host = this.hostPackageVersion(id);
                 if (id.startsWith('@qodalis/')) {
-                    if (host === undefined) throw new DashboardMarketplaceError(400, `incompatible dependency: ${id}@${range} (a server package the host does not have)`);
-                    if (!satisfiesServerRange(host, range)) throw new DashboardMarketplaceError(400, `incompatible dependency: ${id}@${range} (the server has ${host})`);
+                    if (host === undefined) throw new ConsoleMarketplaceError(400, `incompatible dependency: ${id}@${range} (a server package the host does not have)`);
+                    if (!satisfiesServerRange(host, range)) throw new ConsoleMarketplaceError(400, `incompatible dependency: ${id}@${range} (the server has ${host})`);
                     continue;
                 }
                 // The copy Node finds from the dependent: its own node_modules, then each one above it, then the server's
@@ -1443,7 +1443,7 @@ export class ServerPluginMarketplace {
                 let chain = [id];
                 if (found || host !== undefined) {
                     if (parent.length === 0) {
-                        throw new DashboardMarketplaceError(
+                        throw new ConsoleMarketplaceError(
                             400,
                             found
                                 ? `incompatible dependency: ${id}@${range} (${found.version} is installed for another dependency)`
@@ -1453,18 +1453,18 @@ export class ServerPluginMarketplace {
                     chain = [...parent, id];
                 }
                 if (found && found.path === pathOf(chain)) {
-                    throw new DashboardMarketplaceError(400, `incompatible dependency: ${id}@${range} (${found.version} is installed for another dependency)`);
+                    throw new ConsoleMarketplaceError(400, `incompatible dependency: ${id}@${range} (${found.version} is installed for another dependency)`);
                 }
                 const path = pathOf(chain);
                 const dep = pinned ? await this.pinnedDependency(id, range, pins.get(id), path) : await this.trustedDependency(id, range, path);
                 resolved.set(path, dep);
                 const manifest = tarballPackageJson(dep.bytes);
                 if (manifest.name !== id || manifest.version !== dep.version) {
-                    throw new DashboardMarketplaceError(502, `the tarball is ${String(manifest.name)}@${String(manifest.version)}, not ${id}@${dep.version}`);
+                    throw new ConsoleMarketplaceError(502, `the tarball is ${String(manifest.name)}@${String(manifest.version)}, not ${id}@${dep.version}`);
                 }
                 enqueue(manifest, chain);
             } catch (err) {
-                if (optional && err instanceof DashboardMarketplaceError && err.status === 400) continue;
+                if (optional && err instanceof ConsoleMarketplaceError && err.status === 400) continue;
                 throw err;
             }
         }
@@ -1473,27 +1473,27 @@ export class ServerPluginMarketplace {
 
     /** A pinned dependency: the newest of its pins in the range, its npm tarball matching the pin's sha512. */
     private async pinnedDependency(id: string, range: string, pinsOf: MarketplaceDependencyPin[] | undefined, path: string): Promise<ResolvedDependency> {
-        if (!pinsOf?.length) throw new DashboardMarketplaceError(400, `untrusted dependency: ${id} (not pinned by the marketplace)`);
+        if (!pinsOf?.length) throw new ConsoleMarketplaceError(400, `untrusted dependency: ${id} (not pinned by the marketplace)`);
         const pin = pinsOf
             .filter((p) => satisfiesServerRange(p.version, range))
-            .sort((a, b) => compareDashboardPluginVersions(a.version, b.version))
+            .sort((a, b) => compareConsolePluginVersions(a.version, b.version))
             .pop();
-        if (!pin) throw new DashboardMarketplaceError(400, `incompatible dependency: ${id}@${range} (the marketplace pins ${pinsOf.map((p) => p.version).join(', ')})`);
+        if (!pin) throw new ConsoleMarketplaceError(400, `incompatible dependency: ${id}@${range} (the marketplace pins ${pinsOf.map((p) => p.version).join(', ')})`);
         const record = await this.npmManifest(id, pin.version);
         const tarballUrl = record?.dist?.tarball;
-        if (typeof tarballUrl !== 'string' || !/^https?:\/\//i.test(tarballUrl)) throw new DashboardMarketplaceError(502, `not on the npm registry: ${id}@${pin.version}`);
+        if (typeof tarballUrl !== 'string' || !/^https?:\/\//i.test(tarballUrl)) throw new ConsoleMarketplaceError(502, `not on the npm registry: ${id}@${pin.version}`);
         if (record?.dist?.integrity !== undefined && record.dist.integrity !== pin.integrity) {
-            throw new DashboardMarketplaceError(502, `integrity mismatch: the marketplace and the npm registry disagree on ${id}@${pin.version}`);
+            throw new ConsoleMarketplaceError(502, `integrity mismatch: the marketplace and the npm registry disagree on ${id}@${pin.version}`);
         }
         const bytes = await this.download(tarballUrl);
-        if (sha512Integrity(bytes) !== pin.integrity) throw new DashboardMarketplaceError(502, `integrity mismatch: ${id}@${pin.version}`);
+        if (sha512Integrity(bytes) !== pin.integrity) throw new ConsoleMarketplaceError(502, `integrity mismatch: ${id}@${pin.version}`);
         return { id, version: pin.version, path, integrity: pin.integrity, source: 'pinned', bytes };
     }
 
     /** A dependency the host trusts: the newest registry version in the range, its tarball matching the registry's sha512. */
     private async trustedDependency(id: string, range: string, path: string): Promise<ResolvedDependency> {
         if (!isTrustedDependency(id, this.trustedDependencies)) {
-            throw new DashboardMarketplaceError(400, `untrusted dependency: ${id} (the marketplace pins none and the server does not trust it)`);
+            throw new ConsoleMarketplaceError(400, `untrusted dependency: ${id} (the marketplace pins none and the server does not trust it)`);
         }
         const doc = (await this.getJson(`${this.npmRegistry}/${id.replace('/', '%2f')}`)) as
             | { versions?: Record<string, { dist?: { tarball?: unknown; integrity?: unknown }; deprecated?: unknown }>; 'dist-tags'?: Record<string, string> }
@@ -1504,22 +1504,22 @@ export class ServerPluginMarketplace {
         const version =
             latest && candidates.includes(latest)
                 ? latest
-                : candidates.filter((v) => !/-/.test(v) || /-/.test(range)).sort(compareDashboardPluginVersions).pop() ?? candidates.sort(compareDashboardPluginVersions).pop();
-        if (!version) throw new DashboardMarketplaceError(400, `incompatible dependency: ${id}@${range} (no version on the npm registry)`);
+                : candidates.filter((v) => !/-/.test(v) || /-/.test(range)).sort(compareConsolePluginVersions).pop() ?? candidates.sort(compareConsolePluginVersions).pop();
+        if (!version) throw new ConsoleMarketplaceError(400, `incompatible dependency: ${id}@${range} (no version on the npm registry)`);
         const dist = versions[version].dist;
-        if (typeof dist?.integrity !== 'string' || !SHA512.test(dist.integrity)) throw new DashboardMarketplaceError(502, `the npm record of ${id}@${version} has no sha512 integrity`);
-        if (typeof dist.tarball !== 'string' || !/^https?:\/\//i.test(dist.tarball)) throw new DashboardMarketplaceError(502, `the npm record of ${id}@${version} has no tarball`);
+        if (typeof dist?.integrity !== 'string' || !SHA512.test(dist.integrity)) throw new ConsoleMarketplaceError(502, `the npm record of ${id}@${version} has no sha512 integrity`);
+        if (typeof dist.tarball !== 'string' || !/^https?:\/\//i.test(dist.tarball)) throw new ConsoleMarketplaceError(502, `the npm record of ${id}@${version} has no tarball`);
         const bytes = await this.download(dist.tarball);
-        if (sha512Integrity(bytes) !== dist.integrity) throw new DashboardMarketplaceError(502, `integrity mismatch: ${id}@${version}`);
+        if (sha512Integrity(bytes) !== dist.integrity) throw new ConsoleMarketplaceError(502, `integrity mismatch: ${id}@${version}`);
         return { id, version, path, integrity: dist.integrity, source: 'trusted', bytes };
     }
 
     /** `<dir>/node_modules/<package>`, inside the directory. */
     private packageDir(pkgName: string): string {
-        if (!isPackage(pkgName)) throw new DashboardMarketplaceError(400, 'invalid package');
+        if (!isPackage(pkgName)) throw new ConsoleMarketplaceError(400, 'invalid package');
         const base = resolve(this.deps.plugins.dir, 'node_modules');
         const path = resolve(base, pkgName);
-        if (!path.startsWith(base + sep)) throw new DashboardMarketplaceError(400, 'invalid package');
+        if (!path.startsWith(base + sep)) throw new ConsoleMarketplaceError(400, 'invalid package');
         return path;
     }
 
@@ -1532,7 +1532,7 @@ export class ServerPluginMarketplace {
             await unpackTarball(bytes, staging);
             for (const dep of dependencies) {
                 const depDir = resolve(staging, 'node_modules', dep.path);
-                if (!depDir.startsWith(resolve(staging, 'node_modules') + sep)) throw new DashboardMarketplaceError(400, `invalid dependency: ${dep.id}`);
+                if (!depDir.startsWith(resolve(staging, 'node_modules') + sep)) throw new ConsoleMarketplaceError(400, `invalid dependency: ${dep.id}`);
                 await unpackTarball(dep.bytes, depDir);
             }
             await rm(target, { recursive: true, force: true });
@@ -1546,10 +1546,10 @@ export class ServerPluginMarketplace {
 
     /** `<dir>/tarballs/<name, scope's / as +>-<version>.tgz`, inside the directory. */
     private tarballPath(pkgName: string, version: string): string {
-        if (!isPackage(pkgName) || !isVersion(version)) throw new DashboardMarketplaceError(400, 'invalid package');
+        if (!isPackage(pkgName) || !isVersion(version)) throw new ConsoleMarketplaceError(400, 'invalid package');
         const base = resolve(this.deps.plugins.dir, 'tarballs');
         const path = resolve(base, `${pkgName.replace('/', '+')}-${version}.tgz`);
-        if (!path.startsWith(base + sep)) throw new DashboardMarketplaceError(400, 'invalid package');
+        if (!path.startsWith(base + sep)) throw new ConsoleMarketplaceError(400, 'invalid package');
         return path;
     }
 
@@ -1558,13 +1558,13 @@ export class ServerPluginMarketplace {
         try {
             res = await this.fetchFn(url, { signal: AbortSignal.timeout(Math.max(this.timeoutMs, 60_000)) });
         } catch {
-            throw new DashboardMarketplaceError(502, 'download failed: tarball');
+            throw new ConsoleMarketplaceError(502, 'download failed: tarball');
         }
-        if (!res.ok) throw new DashboardMarketplaceError(502, `download failed: tarball (${res.status})`);
+        if (!res.ok) throw new ConsoleMarketplaceError(502, `download failed: tarball (${res.status})`);
         const length = Number(res.headers.get('content-length'));
-        if (Number.isFinite(length) && length > SERVER_PLUGIN_MAX_TARBALL_BYTES) throw new DashboardMarketplaceError(502, 'tarball too large');
+        if (Number.isFinite(length) && length > SERVER_PLUGIN_MAX_TARBALL_BYTES) throw new ConsoleMarketplaceError(502, 'tarball too large');
         const bytes = new Uint8Array(await res.arrayBuffer());
-        if (bytes.byteLength > SERVER_PLUGIN_MAX_TARBALL_BYTES) throw new DashboardMarketplaceError(502, 'tarball too large');
+        if (bytes.byteLength > SERVER_PLUGIN_MAX_TARBALL_BYTES) throw new ConsoleMarketplaceError(502, 'tarball too large');
         return bytes;
     }
 
@@ -1587,7 +1587,7 @@ export class ServerPluginMarketplace {
         return pending;
     }
 
-    private async changed(action: 'install' | 'update' | 'remove', record: CliServerPluginRecord, actor: DashboardMarketplaceActor, previousVersion?: string): Promise<void> {
+    private async changed(action: 'install' | 'update' | 'remove', record: CliServerPluginRecord, actor: ConsoleMarketplaceActor, previousVersion?: string): Promise<void> {
         const sink = this.deps.audit?.();
         if (sink) {
             try {

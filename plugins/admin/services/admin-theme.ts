@@ -1,10 +1,10 @@
 /**
- * Color scheme of the admin dashboard. The dashboard reads it from
+ * Color scheme of the Qodalis Console. The Console reads it from
  * `GET /qcli/admin/theme.json` before its first render; every token left out
- * keeps the dashboard's default (see the README for the list and defaults).
+ * keeps the Console's default (see the README for the list and defaults).
  */
 
-/** Color tokens of the dashboard, the same names on every server. */
+/** Color tokens of the Console, the same names on every server. */
 export const ADMIN_THEME_TOKENS = [
     'primary',
     'primaryHover',
@@ -65,7 +65,7 @@ const COLOR_PATTERNS = [
     /^[a-z]{3,30}$/i,
 ];
 
-/** True when `value` is a color the dashboard accepts. */
+/** True when `value` is a color the Console accepts. */
 export function isThemeColor(value: unknown): value is string {
     if (typeof value !== 'string') return false;
     const v = value.trim();

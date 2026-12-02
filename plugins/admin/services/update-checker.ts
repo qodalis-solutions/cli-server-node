@@ -9,7 +9,7 @@ import {
     type ICliJob,
     type ICliNotifications,
 } from '@qodalis/cli-server-abstractions';
-import { compareDashboardPluginVersions, type DashboardMarketplace, type MarketplaceFetch, type MarketplaceFetchResponse } from './dashboard-marketplace';
+import { compareConsolePluginVersions, type ConsoleMarketplace, type MarketplaceFetch, type MarketplaceFetchResponse } from './console-marketplace';
 import { SERVER_CORE_PACKAGE, SERVER_PLUGIN_PLATFORM, type ServerPluginMarketplace } from './server-plugin-marketplace';
 
 /** How often the server checks for updates. */
@@ -20,7 +20,7 @@ export const UPDATE_CHECK_INITIAL_DELAY_MS = 60_000;
 export const UPDATE_CHECK_JOB_ID = 'updates:check';
 /** The file the last result is kept in, below the data directory. */
 export const UPDATES_FILE = 'updates.json';
-/** The dashboard tab the update notifications open. */
+/** The Console tab the update notifications open. */
 export const UPDATES_LINK = '/plugins?tab=updates';
 /** Most marketplace pages read per kind (100 plugins each). */
 const MAX_PAGES = 10;
@@ -43,7 +43,9 @@ export interface UpdateCheckScheduler {
 }
 
 export interface UpdateCheckerDeps {
-    dashboard?: DashboardMarketplace;
+    console?: ConsoleMarketplace;
+    /** @deprecated Use `console`. */
+    dashboard?: ConsoleMarketplace;
     server?: ServerPluginMarketplace;
     /** The running server's version (`@qodalis/cli-server-node`). */
     serverVersion: () => string | null;
@@ -59,7 +61,11 @@ export interface UpdateCheckerDeps {
     now?: () => Date;
 }
 
-const emptyResult = (): CliUpdatesResult => ({ checkedAt: null, checking: false, server: null, dashboardPlugins: [], serverPlugins: [], codePlugins: [], count: 0 });
+/** `consolePlugins` and its old name `dashboardPlugins` hold the same list (one array). */
+const withConsolePlugins = <T extends CliUpdatesResult>(r: T, list: CliUpdateItem[]): T => Object.assign(r, { consolePlugins: list, dashboardPlugins: list });
+
+const emptyResult = (): CliUpdatesResult =>
+    withConsolePlugins({ checkedAt: null, checking: false, server: null, consolePlugins: [], dashboardPlugins: [], serverPlugins: [], codePlugins: [], count: 0 }, []);
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 
@@ -95,7 +101,7 @@ function installCommands(platforms: unknown, own: { package: string; latest: str
 }
 
 /**
- * Checks the marketplace (and npm for the server package) for newer versions: dashboard and server plugins installed
+ * Checks the marketplace (and npm for the server package) for newer versions: Console and server plugins installed
  * from the marketplace (updated here), plugins the host adds in code (updated in code), and the server package. Every
  * update becomes a notification (`update:…`, permission `updates:read`) resolved once it no longer applies. Runs every
  * 6 hours (a job of the jobs plugin when one is mounted, else a timer) and on demand (`POST /updates/check`); the last
@@ -184,18 +190,25 @@ export class UpdateChecker {
      * were removed) and resolves their notifications, without asking the marketplace again.
      */
     refreshInstalled(): void {
-        const installedDashboard = new Map((this.deps.dashboard?.records() ?? []).map((r) => [r.name, r.version]));
+        const consoleMarketplace = this.consoleMarketplace;
         const installedServer = new Map((this.deps.server ? this.deps.server.installedRecords() : []).map((r) => [r.name, r.version]));
         const stale = (item: CliUpdateItem, versions: Map<string, string>) => {
             const current = versions.get(item.name);
-            return !current || !item.latest || compareDashboardPluginVersions(item.latest, current) <= 0;
+            return !current || !item.latest || compareConsolePluginVersions(item.latest, current) <= 0;
         };
-        const gone = [
-            ...this.last.dashboardPlugins.filter((i) => stale(i, installedDashboard)),
-            ...this.last.serverPlugins.filter((i) => stale(i, installedServer)),
-        ];
+        // An official module installed under its old name stays an update until it is installed under the new one
+        const staleConsole = (item: CliUpdateItem) => {
+            const record = consoleMarketplace?.recordOf(item.name);
+            if (!record || !item.latest) return true;
+            const order = compareConsolePluginVersions(item.latest, record.version);
+            return record.name === item.name ? order <= 0 : order < 0;
+        };
+        const gone = [...this.last.consolePlugins.filter(staleConsole), ...this.last.serverPlugins.filter((i) => stale(i, installedServer))];
         if (gone.length === 0) return;
-        this.last.dashboardPlugins = this.last.dashboardPlugins.filter((i) => !gone.includes(i));
+        withConsolePlugins(
+            this.last,
+            this.last.consolePlugins.filter((i) => !gone.includes(i)),
+        );
         this.last.serverPlugins = this.last.serverPlugins.filter((i) => !gone.includes(i));
         this.last.count = countOf(this.last);
         const notifications = this.deps.notifications?.();
@@ -210,12 +223,13 @@ export class UpdateChecker {
         const next: CliUpdatesResult = { ...emptyResult(), checkedAt: null };
         const prefix = CliNotificationKeys.UpdatePrefix;
 
-        if (this.deps.dashboard) {
+        if (this.consoleMarketplace) {
             try {
-                for (const item of await this.dashboardItems()) {
+                for (const item of await this.consoleItems()) {
                     if (!item.installed || !item.updateAvailable) continue;
                     const latest = text(item.version) ?? text(item.latest) ?? null;
                     const base = {
+                        // The wire value of a Console plugin's kind stays `dashboard` (the Console also accepts `console`)
                         kind: 'dashboard' as const,
                         name: item.name,
                         package: item.name,
@@ -226,14 +240,14 @@ export class UpdateChecker {
                         updateAvailable: true,
                     };
                     if (item.installed.source === 'marketplace') {
-                        next.dashboardPlugins.push({ ...base, source: 'marketplace', canUpdate: item.allowed, ...(item.blockedReason ? { reason: item.blockedReason } : {}) });
+                        next.consolePlugins.push({ ...base, source: 'marketplace', canUpdate: item.allowed, ...(item.blockedReason ? { reason: item.blockedReason } : {}) });
                     } else {
                         next.codePlugins.push({ ...base, source: 'code', canUpdate: false, reason: 'update in code', install: { [SERVER_PLUGIN_PLATFORM]: `npm install ${item.name}${latest ? `@${latest}` : ''}` } });
                     }
                 }
                 answered.push(`${prefix}dashboard:`, `${prefix}code:dashboard:`);
             } catch (err) {
-                errors.push(`dashboard plugins: ${(err as Error).message}`);
+                errors.push(`Console plugins: ${(err as Error).message}`);
             }
         }
 
@@ -272,7 +286,7 @@ export class UpdateChecker {
         const current = this.deps.serverVersion();
         try {
             const latest = await this.npmLatest(SERVER_CORE_PACKAGE);
-            const updateAvailable = !!current && !!latest && compareDashboardPluginVersions(latest, current) > 0;
+            const updateAvailable = !!current && !!latest && compareConsolePluginVersions(latest, current) > 0;
             next.server = {
                 kind: 'core',
                 name: SERVER_CORE_PACKAGE,
@@ -294,7 +308,7 @@ export class UpdateChecker {
 
         // A category that did not answer keeps its last items
         if (!answered.includes(`${prefix}dashboard:`)) {
-            next.dashboardPlugins = this.last.dashboardPlugins;
+            withConsolePlugins(next, this.last.consolePlugins);
             next.codePlugins.push(...this.last.codePlugins.filter((i) => i.kind === 'dashboard'));
         }
         if (!answered.includes(`${prefix}server:`)) {
@@ -314,7 +328,7 @@ export class UpdateChecker {
     private publish(result: CliUpdatesResult, answered: string[]): void {
         const notifications = this.deps.notifications?.();
         if (!notifications) return;
-        const items = [...result.dashboardPlugins, ...result.serverPlugins, ...result.codePlugins, ...(result.server?.updateAvailable ? [result.server] : [])];
+        const items = [...result.consolePlugins, ...result.serverPlugins, ...result.codePlugins, ...(result.server?.updateAvailable ? [result.server] : [])];
         const keys: string[] = [];
         for (const item of items) {
             const key = updateNotificationKey(item);
@@ -350,10 +364,15 @@ export class UpdateChecker {
         for (const p of answered) notifications.resolveMissing(p, keys);
     }
 
-    private async dashboardItems() {
+    /** The Console plugins' marketplace (`deps.console`, else its old name `deps.dashboard`). */
+    private get consoleMarketplace(): ConsoleMarketplace | undefined {
+        return this.deps.console ?? this.deps.dashboard;
+    }
+
+    private async consoleItems() {
         const all = [];
         for (let page = 1; page <= MAX_PAGES; page++) {
-            const res = await this.deps.dashboard!.search({ page, pageSize: PAGE_SIZE });
+            const res = await this.consoleMarketplace!.search({ page, pageSize: PAGE_SIZE });
             all.push(...res.items);
             if (res.items.length === 0 || all.length >= res.total) break;
         }
@@ -392,12 +411,15 @@ export class UpdateChecker {
             const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<CliUpdatesResult>;
             if (!parsed || typeof parsed !== 'object') return undefined;
             const list = (v: unknown) => (Array.isArray(v) ? (v as CliUpdateItem[]) : []);
+            // A file written before the rename has only `dashboardPlugins`
+            const consolePlugins = list(parsed.consolePlugins ?? parsed.dashboardPlugins);
             const result: CliUpdatesResult = {
                 checkedAt: typeof parsed.checkedAt === 'string' ? parsed.checkedAt : null,
                 checking: false,
                 ...(typeof parsed.error === 'string' ? { error: parsed.error } : {}),
                 server: parsed.server && typeof parsed.server === 'object' ? parsed.server : null,
-                dashboardPlugins: list(parsed.dashboardPlugins),
+                consolePlugins,
+                dashboardPlugins: consolePlugins,
                 serverPlugins: list(parsed.serverPlugins),
                 codePlugins: list(parsed.codePlugins),
                 count: 0,
@@ -408,7 +430,7 @@ export class UpdateChecker {
                 result.server = {
                     ...result.server,
                     current,
-                    updateAvailable: !!current && !!result.server.latest && compareDashboardPluginVersions(result.server.latest, current) > 0,
+                    updateAvailable: !!current && !!result.server.latest && compareConsolePluginVersions(result.server.latest, current) > 0,
                 };
             }
             result.count = countOf(result);
@@ -434,5 +456,5 @@ export class UpdateChecker {
 }
 
 function countOf(r: CliUpdatesResult): number {
-    return r.dashboardPlugins.length + r.serverPlugins.length + r.codePlugins.length + (r.server?.updateAvailable ? 1 : 0);
+    return r.consolePlugins.length + r.serverPlugins.length + r.codePlugins.length + (r.server?.updateAvailable ? 1 : 0);
 }

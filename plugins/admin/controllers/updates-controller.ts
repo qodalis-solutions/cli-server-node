@@ -10,7 +10,7 @@ export function canReadUpdates(permissions: readonly string[] | undefined | null
 
 /**
  * `/api/v1/qcli/updates` (`updates:read` or `plugins:install` on a protected server):
- * - `GET /` → the last check's result (`checkedAt`, `checking`, `server`, `dashboardPlugins`, `serverPlugins`,
+ * - `GET /` → the last check's result (`checkedAt`, `checking`, `server`, `consolePlugins` (also as `dashboardPlugins`), `serverPlugins`,
  *   `codePlugins`, `count`, `error?`);
  * - `POST /check` → checks now and answers the new result.
  */

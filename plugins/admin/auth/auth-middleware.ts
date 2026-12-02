@@ -20,7 +20,7 @@ export function createAuthMiddleware(secret: string, provider?: AdminAuthProvide
     if (provider) {
         const sessions = createProviderAuthMiddleware(provider);
         const host = provider.authenticateRequest ? createHostSessionMiddleware(provider) : undefined;
-        // External sign-in mode: the dashboard sends the host application's own bearer token.
+        // External sign-in mode: the Console sends the host application's own bearer token.
         return (req, res, next) => (host && isExternal?.() ? host : sessions)(req, res, next);
     }
     return (req: Request, res: Response, next: NextFunction): void => {

@@ -19,33 +19,38 @@ import {
     type ICliConfigWriter,
 } from '@qodalis/cli-server-abstractions';
 
-/** The config provider of the dashboard plugins' settings: one section per installed plugin with settings. */
-export const DASHBOARD_PLUGINS_CONFIG_PROVIDER_ID = 'dashboard-plugins';
-/** The most settings a dashboard plugin may declare. */
-export const DASHBOARD_PLUGIN_CONFIG_MAX_ENTRIES = 50;
-/** The most bytes a dashboard plugin's `config` may have as JSON. */
-export const DASHBOARD_PLUGIN_CONFIG_MAX_BYTES = 32 * 1024;
+/** The config provider of the Console plugins' settings: one section per installed plugin with settings. */
+export const CONSOLE_PLUGINS_CONFIG_PROVIDER_ID = 'console-plugins';
+/**
+ * The provider's old id: an alias (config requests, `config get|set|reset`, MCP and a host's store set for it find the
+ * provider), and the id values saved before the rename are copied from (see {@link ConsolePluginsConfigProvider}).
+ */
+export const LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID = 'dashboard-plugins';
+/** The most settings a Console plugin may declare. */
+export const CONSOLE_PLUGIN_CONFIG_MAX_ENTRIES = 50;
+/** The most bytes a Console plugin's `config` may have as JSON. */
+export const CONSOLE_PLUGIN_CONFIG_MAX_BYTES = 32 * 1024;
 /** A setting's key: a letter, then letters, digits, `_`, `.` and `-` (at most 64). */
-export const DASHBOARD_PLUGIN_CONFIG_KEY = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
+export const CONSOLE_PLUGIN_CONFIG_KEY = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
 
-/** The types a dashboard plugin's setting may have: every config entry type but `secret` (a plugin runs in the browser). */
-export type DashboardPluginConfigEntryType = Exclude<CliConfigEntryType, 'secret'>;
-export const DASHBOARD_PLUGIN_CONFIG_TYPES: readonly DashboardPluginConfigEntryType[] = ['string', 'number', 'boolean', 'string[]', 'enum', 'json', 'duration', 'url'];
+/** The types a Console plugin's setting may have: every config entry type but `secret` (a plugin runs in the browser). */
+export type ConsolePluginConfigEntryType = Exclude<CliConfigEntryType, 'secret'>;
+export const CONSOLE_PLUGIN_CONFIG_TYPES: readonly ConsolePluginConfigEntryType[] = ['string', 'number', 'boolean', 'string[]', 'enum', 'json', 'duration', 'url'];
 
-/** A setting of a dashboard plugin (`qodalis.config.entries` of its package.json, `config.entries` of its version record). */
-export interface DashboardPluginConfigEntry {
+/** A setting of a Console plugin (`qodalis.config.entries` of its package.json, `config.entries` of its version record). */
+export interface ConsolePluginConfigEntry {
     key: string;
     label?: string;
     description?: string;
-    type: DashboardPluginConfigEntryType;
+    type: ConsolePluginConfigEntryType;
     /** `null` when none. */
     default: CliConfigValue;
     validation?: CliConfigValidation;
 }
 
-/** A dashboard plugin's settings. */
-export interface DashboardPluginConfig {
-    entries: DashboardPluginConfigEntry[];
+/** A Console plugin's settings. */
+export interface ConsolePluginConfig {
+    entries: ConsolePluginConfigEntry[];
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -88,13 +93,13 @@ function parseValidation(raw: unknown, key: string): CliConfigValidation | undef
 }
 
 /**
- * A dashboard plugin's `config` as the marketplace publishes it (`{ entries: [...] }`), checked as strictly as the
+ * A Console plugin's `config` as the marketplace publishes it (`{ entries: [...] }`), checked as strictly as the
  * marketplace does: at most 50 entries with unique keys (`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`), the types of the config
- * providers but `secret` (a dashboard plugin runs in the browser: it cannot keep one), an `enum` with its options,
+ * providers but `secret` (a Console plugin runs in the browser: it cannot keep one), an `enum` with its options,
  * defaults that pass their own validation, at most 32 KB of JSON. Undefined for no settings (`undefined`, `null` or
  * no entries); throws with the reason for a bad one. Unknown fields are dropped.
  */
-export function parseDashboardPluginConfig(raw: unknown): DashboardPluginConfig | undefined {
+export function parseConsolePluginConfig(raw: unknown): ConsolePluginConfig | undefined {
     if (raw === undefined || raw === null) return undefined;
     if (!isObject(raw)) throw new Error('config must be an object');
     let size: number;
@@ -103,29 +108,29 @@ export function parseDashboardPluginConfig(raw: unknown): DashboardPluginConfig 
     } catch {
         throw new Error('config must be JSON');
     }
-    if (size > DASHBOARD_PLUGIN_CONFIG_MAX_BYTES) throw new Error('config is larger than 32 KB');
+    if (size > CONSOLE_PLUGIN_CONFIG_MAX_BYTES) throw new Error('config is larger than 32 KB');
     const rawEntries = raw.entries ?? [];
     if (!Array.isArray(rawEntries)) throw new Error('config.entries must be a list');
-    if (rawEntries.length > DASHBOARD_PLUGIN_CONFIG_MAX_ENTRIES) throw new Error(`config has more than ${DASHBOARD_PLUGIN_CONFIG_MAX_ENTRIES} entries`);
+    if (rawEntries.length > CONSOLE_PLUGIN_CONFIG_MAX_ENTRIES) throw new Error(`config has more than ${CONSOLE_PLUGIN_CONFIG_MAX_ENTRIES} entries`);
     const keys = new Set<string>();
-    const entries: DashboardPluginConfigEntry[] = [];
+    const entries: ConsolePluginConfigEntry[] = [];
     for (const e of rawEntries as unknown[]) {
         if (!isObject(e)) throw new Error('every config entry must be an object');
         const key = e.key;
-        if (typeof key !== 'string' || !DASHBOARD_PLUGIN_CONFIG_KEY.test(key)) throw new Error(`invalid config key: ${String(key)}`);
+        if (typeof key !== 'string' || !CONSOLE_PLUGIN_CONFIG_KEY.test(key)) throw new Error(`invalid config key: ${String(key)}`);
         if (keys.has(key)) throw new Error(`duplicate config key: ${key}`);
         keys.add(key);
-        if (e.type === 'secret') throw new Error(`${key}: secret settings are not allowed (a dashboard plugin runs in the browser)`);
-        if (typeof e.type !== 'string' || !DASHBOARD_PLUGIN_CONFIG_TYPES.includes(e.type as DashboardPluginConfigEntryType)) {
+        if (e.type === 'secret') throw new Error(`${key}: secret settings are not allowed (a Console plugin runs in the browser)`);
+        if (typeof e.type !== 'string' || !CONSOLE_PLUGIN_CONFIG_TYPES.includes(e.type as ConsolePluginConfigEntryType)) {
             throw new Error(`${key}: unknown type ${String(e.type)}`);
         }
-        const type = e.type as DashboardPluginConfigEntryType;
+        const type = e.type as ConsolePluginConfigEntryType;
         for (const field of ['label', 'description'] as const) {
             if (e[field] !== undefined && typeof e[field] !== 'string') throw new Error(`${key}: ${field} must be a string`);
         }
         const validation = parseValidation(e.validation, key);
         if (type === 'enum' && !validation?.options?.length) throw new Error(`${key}: an enum needs validation.options`);
-        const entry: DashboardPluginConfigEntry = {
+        const entry: ConsolePluginConfigEntry = {
             key,
             ...(typeof e.label === 'string' ? { label: e.label } : {}),
             ...(typeof e.description === 'string' ? { description: e.description } : {}),
@@ -144,7 +149,7 @@ export function parseDashboardPluginConfig(raw: unknown): DashboardPluginConfig 
  * Values given for a plugin's settings (`config` of an install or update): per-key errors, the config providers'
  * validation (`unknown setting`, the type and rules); empty when valid. `null` keeps a setting at its default.
  */
-export function validateDashboardPluginConfigValues(config: DashboardPluginConfig | undefined, values: Record<string, unknown>): CliConfigErrors {
+export function validateConsolePluginConfigValues(config: ConsolePluginConfig | undefined, values: Record<string, unknown>): CliConfigErrors {
     const errors: CliConfigErrors = {};
     for (const [key, value] of Object.entries(values)) {
         const entry = config?.entries.find((e) => e.key === key);
@@ -162,25 +167,33 @@ interface PluginSection {
     id: string;
     title: string;
     description?: string;
-    config: DashboardPluginConfig;
+    config: ConsolePluginConfig;
 }
 
 /**
- * `dashboard-plugins`: the settings of the dashboard plugins installed from the marketplace, one section per plugin
- * with settings (its page id, its title), the entries of the installed version with their defaults. Writable through
- * the config API, the `config` command and MCP like any provider (validation, versions, audit, `config:changed`).
- * Its store is resolved the usual way: the host's store for `dashboard-plugins`, else the server's default store.
+ * `console-plugins` (alias `dashboard-plugins`, its id before the rename): the settings of the Console plugins
+ * installed from the marketplace, one section per plugin with settings (its page id, its title), the entries of the
+ * installed version with their defaults. Writable through the config API, the `config` command and MCP like any
+ * provider (validation, versions, audit, `config:changed`). Its store is resolved the usual way: the host's store for
+ * `console-plugins` (else for `dashboard-plugins`), else the server's default store.
+ *
+ * Values saved under the old id are copied: when a section was never written under `console-plugins` (version 0, no
+ * values) and its store has values under `dashboard-plugins`, they are written under the new id (once, at start for
+ * the plugins installed then, else when the section is first read); the old values are left in place for a rollback.
  */
-export class DashboardPluginsConfigProvider implements ICliConfigProvider, ICliConfigWriter {
-    readonly id = DASHBOARD_PLUGINS_CONFIG_PROVIDER_ID;
-    readonly title = 'Dashboard plugins';
-    readonly description = 'Settings of the dashboard plugins installed from the marketplace';
+export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliConfigWriter {
+    readonly id = CONSOLE_PLUGINS_CONFIG_PROVIDER_ID;
+    readonly aliases: readonly string[] = [LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID];
+    readonly title = 'Console plugins';
+    readonly description = 'Settings of the Console plugins installed from the marketplace';
     readonly order = 85;
     readonly storage: CliConfigProviderStorage = { ...CLI_CONFIG_STORE_STORAGE };
     private readonly sections = new Map<string, PluginSection>();
     private readonly cache = new Map<string, CliConfigStoredSection>();
     private _attached?: ICliConfigStore;
     private _fallback?: ICliConfigStore;
+    /** Sections whose values saved under the old id were looked for (in this store). */
+    private readonly legacyChecked = new Set<string>();
 
     /** The store the server attached; undefined before the provider is registered. */
     get store(): ICliConfigStore | undefined {
@@ -191,7 +204,9 @@ export class DashboardPluginsConfigProvider implements ICliConfigProvider, ICliC
     attachStore(store: ICliConfigStore): Promise<void> {
         this._attached = store;
         this.cache.clear();
-        return Promise.resolve();
+        this.legacyChecked.clear();
+        // The values the installed plugins saved under the old id, copied at start
+        return Promise.all([...this.sections.keys()].map((id) => this.stored(id))).then(() => undefined);
     }
 
     private ensureStore(): ICliConfigStore {
@@ -201,13 +216,34 @@ export class DashboardPluginsConfigProvider implements ICliConfigProvider, ICliC
     private async stored(sectionId: string): Promise<CliConfigStoredSection> {
         const cached = this.cache.get(sectionId);
         if (cached) return cached;
-        const stored = await this.ensureStore().read(this.id, sectionId);
+        const store = this.ensureStore();
+        let stored = await store.read(this.id, sectionId);
+        if (stored.version === 0 && Object.keys(stored.values).length === 0 && !this.legacyChecked.has(sectionId)) {
+            this.legacyChecked.add(sectionId);
+            stored = (await this.copyLegacy(store, sectionId)) ?? stored;
+        }
         this.cache.set(sectionId, stored);
         return stored;
     }
 
+    /** Writes the values a section has under the old id under the new one; undefined when it has none there. */
+    private async copyLegacy(store: ICliConfigStore, sectionId: string): Promise<CliConfigStoredSection | undefined> {
+        try {
+            const legacy = await store.read(LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID, sectionId);
+            if (Object.keys(legacy.values).length === 0) return undefined;
+            const copied = await store.write(this.id, sectionId, legacy.values, 0);
+            console.log(`[qcli-admin] copied the settings of Console plugin ${sectionId} from ${LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID} to ${this.id}`);
+            return copied;
+        } catch (err) {
+            // Tried again at the next read (the store may be back, or a concurrent write already filled the section)
+            this.legacyChecked.delete(sectionId);
+            console.warn(`[qcli-admin] could not copy the settings of Console plugin ${sectionId} from ${LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID}: ${(err as Error)?.message ?? err}`);
+            return undefined;
+        }
+    }
+
     /** Adds or replaces a plugin's section. */
-    setSection(id: string, title: string, config: DashboardPluginConfig, description?: string): void {
+    setSection(id: string, title: string, config: ConsolePluginConfig, description?: string): void {
         this.sections.set(id, { id, title, config, ...(description ? { description } : {}) });
     }
 
@@ -221,7 +257,7 @@ export class DashboardPluginsConfigProvider implements ICliConfigProvider, ICliC
     }
 
     /** A plugin's settings, as its section declares them. */
-    configOf(id: string): DashboardPluginConfig | undefined {
+    configOf(id: string): ConsolePluginConfig | undefined {
         return this.sections.get(id)?.config;
     }
 
@@ -314,3 +350,30 @@ export class DashboardPluginsConfigProvider implements ICliConfigProvider, ICliC
         return { applied: Object.keys(changes), requiresRestart: false, version: String(stored.version) };
     }
 }
+
+// Deprecated names (the admin UI was the "dashboard" before it became the Qodalis Console)
+
+/** @deprecated Use {@link ConsolePluginsConfigProvider}. */
+export const DashboardPluginsConfigProvider = ConsolePluginsConfigProvider;
+/** @deprecated Use {@link ConsolePluginsConfigProvider}. */
+export type DashboardPluginsConfigProvider = ConsolePluginsConfigProvider;
+/** @deprecated Use {@link ConsolePluginConfig}. */
+export type DashboardPluginConfig = ConsolePluginConfig;
+/** @deprecated Use {@link ConsolePluginConfigEntry}. */
+export type DashboardPluginConfigEntry = ConsolePluginConfigEntry;
+/** @deprecated Use {@link ConsolePluginConfigEntryType}. */
+export type DashboardPluginConfigEntryType = ConsolePluginConfigEntryType;
+/** @deprecated The provider's old id, an alias of {@link CONSOLE_PLUGINS_CONFIG_PROVIDER_ID}; use that one. */
+export const DASHBOARD_PLUGINS_CONFIG_PROVIDER_ID = LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID;
+/** @deprecated Use {@link CONSOLE_PLUGIN_CONFIG_KEY}. */
+export const DASHBOARD_PLUGIN_CONFIG_KEY = CONSOLE_PLUGIN_CONFIG_KEY;
+/** @deprecated Use {@link CONSOLE_PLUGIN_CONFIG_MAX_BYTES}. */
+export const DASHBOARD_PLUGIN_CONFIG_MAX_BYTES = CONSOLE_PLUGIN_CONFIG_MAX_BYTES;
+/** @deprecated Use {@link CONSOLE_PLUGIN_CONFIG_MAX_ENTRIES}. */
+export const DASHBOARD_PLUGIN_CONFIG_MAX_ENTRIES = CONSOLE_PLUGIN_CONFIG_MAX_ENTRIES;
+/** @deprecated Use {@link CONSOLE_PLUGIN_CONFIG_TYPES}. */
+export const DASHBOARD_PLUGIN_CONFIG_TYPES = CONSOLE_PLUGIN_CONFIG_TYPES;
+/** @deprecated Use {@link parseConsolePluginConfig}. */
+export const parseDashboardPluginConfig = parseConsolePluginConfig;
+/** @deprecated Use {@link validateConsolePluginConfigValues}. */
+export const validateDashboardPluginConfigValues = validateConsolePluginConfigValues;

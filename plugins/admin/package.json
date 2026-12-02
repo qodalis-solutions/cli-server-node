@@ -1,26 +1,26 @@
 {
     "name": "@qodalis/cli-server-plugin-admin",
     "version": "1.0.0-beta.35",
-    "description": "Admin dashboard plugin for Qodalis CLI server — provides auth, status, plugins, config, logs, and WebSocket client management endpoints",
+    "description": "Admin plugin for Qodalis CLI server — serves the Qodalis Console (the admin UI) and its endpoints: auth, status, plugins, config, logs, and WebSocket client management",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
         "dist",
-        "dashboard",
+        "console",
         "LICENSE",
         "README.md"
     ],
     "scripts": {
-        "copy-dashboard": "node scripts/copy-dashboard.js",
-        "prebuild": "npm run copy-dashboard",
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
         "build": "tsc",
-        "prepublishOnly": "npm run copy-dashboard"
+        "prepublishOnly": "npm run copy-console"
     },
     "keywords": [
         "cli",
         "qodalis",
         "admin",
-        "dashboard",
+        "console",
         "cli-server",
         "plugin"
     ],
@@ -49,7 +49,7 @@
         "kind": "server",
         "plugin": "admin",
         "autoInstall": false,
-        "autoInstallReason": "hosts the dashboard and the marketplace itself: mount it in code (CliAdminBuilder)",
+        "autoInstallReason": "hosts the Qodalis Console and the marketplace itself: mount it in code (CliAdminBuilder)",
         "title": "Admin",
         "icon": "🛠️"
     }

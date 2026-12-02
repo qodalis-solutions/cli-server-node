@@ -1,12 +1,12 @@
 /**
- * The name and icon an application ships the admin dashboard under: its
+ * The name and icon an application ships the Qodalis Console under: its
  * title and icon (browser tab, sidebar, sign-in page) and the name of its
  * terminal (the CLI's welcome banner). Served with the color scheme in
  * `theme.json`; anything left out keeps the Qodalis default (Qodalis Cli
  * Admin, the Qodalis Solutions logo, Web CLI).
  */
 export interface AdminBranding {
-    /** The dashboard's name, e.g. `RateBell`. */
+    /** The Console's name, e.g. `RateBell`. */
     name?: string;
     /** An absolute http(s) URL, a root-relative path (`/favicon.svg`) or a base64 `data:image/...` URL. */
     iconUrl?: string;

@@ -1,5 +1,5 @@
 /**
- * Circular buffer capturing application logs for the admin dashboard.
+ * Circular buffer capturing application logs for the Qodalis Console.
  */
 
 /** A single log entry captured by the ring buffer. */
@@ -154,7 +154,7 @@ export class LogRingBuffer {
      * Add a log entry to the buffer.
      */
     push(entry: LogEntry): void {
-        // Safety net: entries are served to the dashboard and broadcast to sockets
+        // Safety net: entries are served to the Console and broadcast to sockets
         entry.message = redactSecrets(entry.message);
         entry.level = entry.level.toUpperCase() as LogEntry['level'];
         const rank = LOG_LEVELS.indexOf(entry.level);

@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { hasCliPermission } from '@qodalis/cli-server-abstractions';
-import { DashboardMarketplaceActor, DashboardMarketplaceError } from '../services/dashboard-marketplace';
+import { ConsoleMarketplaceActor, ConsoleMarketplaceError } from '../services/console-marketplace';
 import { PLUGINS_INSTALL_PERMISSION, ServerPluginMarketplace } from '../services/server-plugin-marketplace';
-import { callerOf, intParam, nameBelow, sendError } from './dashboard-marketplace-controller';
+import { callerOf, intParam, nameBelow, sendError } from './console-marketplace-controller';
 
 /**
  * Server plugins from the marketplace (`/api/v1/qcli/server/marketplace`): reading needs `admin:access`, installing,
@@ -27,7 +27,7 @@ import { callerOf, intParam, nameBelow, sendError } from './dashboard-marketplac
 export function createServerMarketplaceController(marketplace: ServerPluginMarketplace): Router {
     const router = Router();
 
-    const canInstall = (req: Request, res: Response): DashboardMarketplaceActor | undefined => {
+    const canInstall = (req: Request, res: Response): ConsoleMarketplaceActor | undefined => {
         const caller = callerOf(req);
         if (!hasCliPermission(caller.permissions, PLUGINS_INSTALL_PERMISSION)) {
             res.status(403).json({ error: `forbidden: missing permission ${PLUGINS_INSTALL_PERMISSION}` });
@@ -89,7 +89,7 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
         if (!actor) return;
         try {
             const body = (req.body ?? {}) as { name?: unknown; version?: unknown; dependencies?: unknown };
-            if (body.dependencies !== undefined && typeof body.dependencies !== 'boolean') throw new DashboardMarketplaceError(400, 'invalid dependencies (true or false)');
+            if (body.dependencies !== undefined && typeof body.dependencies !== 'boolean') throw new ConsoleMarketplaceError(400, 'invalid dependencies (true or false)');
             res.status(202).json(await marketplace.installPlugin(body.name, body.version, actor, { dependencies: body.dependencies !== false }));
         } catch (err) {
             sendError(res, err);
@@ -101,7 +101,7 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
         if (!actor) return;
         try {
             const body = (req.body ?? {}) as { version?: unknown; force?: unknown };
-            if (body.force !== undefined && typeof body.force !== 'boolean') throw new DashboardMarketplaceError(400, 'invalid force (true or false)');
+            if (body.force !== undefined && typeof body.force !== 'boolean') throw new ConsoleMarketplaceError(400, 'invalid force (true or false)');
             const result = await marketplace.updatePlugin(nameBelow(req, '/installed/'), body.version, actor, { force: body.force === true });
             res.status(result.changed === false ? 200 : 202).json(result);
         } catch (err) {
@@ -114,7 +114,7 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
         if (!actor) return;
         try {
             const force = req.query.force;
-            if (force !== undefined && force !== 'true' && force !== 'false') throw new DashboardMarketplaceError(400, 'invalid force (true or false)');
+            if (force !== undefined && force !== 'true' && force !== 'false') throw new ConsoleMarketplaceError(400, 'invalid force (true or false)');
             res.status(202).json(await marketplace.removePlugin(nameBelow(req, '/installed/'), actor, { force: force === 'true' }));
         } catch (err) {
             sendError(res, err);

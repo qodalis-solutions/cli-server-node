@@ -1,5 +1,5 @@
 import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, getCliCaller, getPositionals } from '@qodalis/cli-server-abstractions';
-import { DashboardMarketplaceActor, DashboardMarketplaceError } from '../services/dashboard-marketplace';
+import { ConsoleMarketplaceActor, ConsoleMarketplaceError } from '../services/console-marketplace';
 import { formatTable } from './format-table';
 import { PLUGINS_INSTALL_PERMISSION, SERVER_PLUGIN_PLATFORM, SERVER_PLUGIN_PLATFORM_FILTERS, ServerPluginChangeResult, ServerPluginMarketplace } from '../services/server-plugin-marketplace';
 
@@ -9,7 +9,7 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
 /** `2026-11-25T10:04:05.123Z` -> `2026-11-25 10:04:05`. */
 const shortTime = (iso: string) => (iso ? iso.replace('T', ' ').replace(/(\.\d+)?Z$/, '') : '-');
 
-function actor(): DashboardMarketplaceActor {
+function actor(): ConsoleMarketplaceActor {
     const caller = getCliCaller();
     return caller ? { userId: caller.userId, userName: caller.userName } : { userName: 'anonymous' };
 }
@@ -18,7 +18,7 @@ async function call(fn: () => Promise<string>): Promise<string> {
     try {
         return await fn();
     } catch (err) {
-        if (err instanceof DashboardMarketplaceError) {
+        if (err instanceof ConsoleMarketplaceError) {
             const hint = err.details?.code === 'dependency-conflict' ? '\nInstall it alone with --no-deps (it then waits for its dependencies).' : '';
             return `Error: ${err.message}${hint}`;
         }
@@ -38,7 +38,7 @@ function spec(text: string): [string, string | undefined] {
 }
 
 const restartLine = (r: ServerPluginChangeResult) =>
-    r.restartRequired ? 'Restart the server to apply it: admin restart (or the dashboard).' : 'No restart needed: the server already runs this.';
+    r.restartRequired ? 'Restart the server to apply it: admin restart (or the Console).' : 'No restart needed: the server already runs this.';
 
 class SearchProcessor extends CliCommandProcessor {
     command = 'search';

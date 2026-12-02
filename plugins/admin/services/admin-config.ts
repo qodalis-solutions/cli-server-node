@@ -18,7 +18,7 @@ export interface AdminCredentials {
 
 /**
  * Manages the admin credentials, JWT secret and sign-in URL; reads the defaults from
- * environment variables on construction. The dashboard's settings are served by the config
+ * environment variables on construction. The Console's settings are served by the config
  * providers (`auth` here, the server's built-in ones, and the plugins').
  */
 export class AdminConfig {
@@ -28,13 +28,13 @@ export class AdminConfig {
     private _signInUrl: string | undefined;
 
     /**
-     * Where the host application signs users in, shown by the dashboard in external
+     * Where the host application signs users in, shown by the Console in external
      * sign-in mode (users plugin with an external auth adapter) and returned by
      * `GET /api/v1/qcli/auth/mode`. An absolute `http(s)` URL or a root-relative path
-     * (`/sign-in`). Undefined: the dashboard tells users to sign in through the host application.
+     * (`/sign-in`). Undefined: the Console tells users to sign in through the host application.
      *
-     * The dashboard sends users back: it fills `{returnTo}` in the URL, or appends
-     * `returnTo=`, with the dashboard page they were on (e.g. a terminal link's approval
+     * The Console sends users back: it fills `{returnTo}` in the URL, or appends
+     * `returnTo=`, with the Console page they were on (e.g. a terminal link's approval
      * page); after signing in, the host opens that URL with `#token=<bearer token>`.
      */
     get signInUrl(): string | undefined {

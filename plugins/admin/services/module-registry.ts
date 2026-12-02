@@ -3,7 +3,7 @@ import type { ICliConfigProvider, ICliConfigService } from '@qodalis/cli-server-
 import { ICliModule, ICliCommandProcessor, ICliProcessorFilter } from '@qodalis/cli-server-abstractions';
 
 /**
- * Provides information about a tracked module for the admin dashboard.
+ * Provides information about a tracked module for the Qodalis Console.
  */
 export interface ModuleInfo {
     id: string;
@@ -18,7 +18,7 @@ export interface ModuleInfo {
     processors: string[];
 }
 
-/** A module as the dashboard lists it: an added module, or a group of commands added on their own. */
+/** A module as the Console lists it: an added module, or a group of commands added on their own. */
 interface ModuleEntry {
     id: string;
     name: string;
@@ -47,7 +47,7 @@ export interface IBuilderLike {
     readonly fileSystemOptions?: unknown;
     /**
      * The server's runtime options (`CliServerRuntimeOptions` of `@qodalis/cli-server-node`):
-     * `externalAuthentication` selects the dashboard's sign-in mode, `jobsEnabled` reports "jobs".
+     * `externalAuthentication` selects the Console's sign-in mode, `jobsEnabled` reports "jobs".
      */
     readonly serverOptions?: { readonly externalAuthentication?: boolean; readonly jobsEnabled?: boolean };
     /**
@@ -56,15 +56,21 @@ export interface IBuilderLike {
      */
     readonly installedPlugins?: ReadonlyArray<CliInstalledPlugin>;
     /**
-     * The dashboard's extension pages (`CliBuilder.dashboardExtensions` of
-     * `@qodalis/cli-server-node`), listed by `GET /dashboard/extensions`.
+     * The Console's extension pages (`CliBuilder.consoleExtensions` of
+     * `@qodalis/cli-server-node`), listed by `GET /console/extensions`.
      */
+    readonly consoleExtensions?: ReadonlyArray<object>;
+    /** @deprecated The same list on a server built before the Console rename. */
     readonly dashboardExtensions?: ReadonlyArray<object>;
-    /** Adds a dashboard extension at runtime (`CliBuilder.addDashboardExtension`): the marketplace's plugins. */
-    addDashboardExtension?(extension: import('@qodalis/cli-server-abstractions').CliDashboardExtension): unknown;
-    /** Removes a dashboard extension at runtime (`CliBuilder.removeDashboardExtension`). */
+    /** Adds a Console extension at runtime (`CliBuilder.addConsoleExtension`): the marketplace's plugins. */
+    addConsoleExtension?(extension: import('@qodalis/cli-server-abstractions').CliConsoleExtension): unknown;
+    /** Removes a Console extension at runtime (`CliBuilder.removeConsoleExtension`). */
+    removeConsoleExtension?(id: string): boolean;
+    /** @deprecated `addConsoleExtension` on a server built before the Console rename. */
+    addDashboardExtension?(extension: import('@qodalis/cli-server-abstractions').CliConsoleExtension): unknown;
+    /** @deprecated `removeConsoleExtension` on a server built before the Console rename. */
     removeDashboardExtension?(id: string): boolean;
-    /** The server's audit sink (`CliBuilder.auditSink`): the marketplace's `dashboard.plugin.*` entries. */
+    /** The server's audit sink (`CliBuilder.auditSink`): the marketplace's `console.plugin.*` entries. */
     readonly auditSink?: ((entry: import('@qodalis/cli-server-abstractions').AuditEntry) => Promise<void>) | undefined;
     /** The server's configuration service (`CliBuilder.config`), served at `/config`. */
     readonly config?: ICliConfigService;

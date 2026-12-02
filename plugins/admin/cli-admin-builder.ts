@@ -15,23 +15,24 @@ import { LogRingBuffer } from './services/log-ring-buffer';
 import { StatusSampler } from './services/status-sampler';
 import { AdminConfig } from './services/admin-config';
 import { createAdminAuthConfigProvider, createLogsConfigProvider } from './services/admin-config-providers';
-import { resolveDashboardDir } from './services/dashboard-dir';
+import { resolveConsoleDir } from './services/console-dir';
 import { AdminTheme, AdminThemeDocument, validateAdminTheme } from './services/admin-theme';
 import { AdminBranding, AdminBrandingDocument, validateAdminBranding } from './services/admin-branding';
 import { adminInstalledPlugin, CliInstalledPlugin } from './services/package-info';
 import { ADMIN_MODULE_NAME, CliAdminCommandProcessor } from './commands/admin-command';
-import { createDashboardMarketplaceController } from './controllers/dashboard-marketplace-controller';
+import { createConsoleMarketplaceController } from './controllers/console-marketplace-controller';
 import { createServerMarketplaceController } from './controllers/server-marketplace-controller';
 import { DEFAULT_NPM_REGISTRY, PLUGINS_INSTALL_PERMISSION, SERVER_CORE_PACKAGE, ServerPluginMarketplace } from './services/server-plugin-marketplace';
 import { UpdateChecker, UpdateCheckOptions, UpdateCheckScheduler, UPDATES_FILE } from './services/update-checker';
 import { createUpdatesController, canReadUpdates } from './controllers/updates-controller';
-import type { MarketplaceFetch } from './services/dashboard-marketplace';
+import type { MarketplaceFetch } from './services/console-marketplace';
 import {
-    DASHBOARD_INSTALL_PERMISSION,
-    DashboardMarketplace,
-    DashboardMarketplaceOptions,
-} from './services/dashboard-marketplace';
-import { DASHBOARD_MODULES_PREFIX } from '@qodalis/cli-server-abstractions';
+    CONSOLE_INSTALL_PERMISSION,
+    ConsoleMarketplace,
+    ConsoleMarketplaceOptions,
+    resolveConsolePluginsDir,
+} from './services/console-marketplace';
+import { CONSOLE_MODULES_PREFIX } from '@qodalis/cli-server-abstractions';
 import { join, resolve, sep } from 'path';
 import { DATA_DIR_HINT, QCLI_DATA_DIR_ENV, unwritableFoldersWarning } from './services/plugins-folder';
 import * as crypto from 'crypto';
@@ -67,11 +68,15 @@ export interface CliAdminBuildDeps {
 export interface CliAdminPluginResult {
     /** Default mount prefix for the API router. */
     prefix: '/api/v1/qcli';
-    /** Default mount prefix for the dashboard SPA. */
-    dashboardPrefix: '/qcli/admin';
+    /** Default mount prefix for the Qodalis Console (the admin SPA). */
+    consolePrefix: '/qcli/admin';
     /** Express router for admin API endpoints. */
     router: Router;
-    /** Express router serving the SPA. */
+    /** Express router serving the Console. */
+    consoleRouter: Router;
+    /** @deprecated Use `consolePrefix`; the same value, for servers built before the Console rename. */
+    dashboardPrefix: '/qcli/admin';
+    /** @deprecated Use `consoleRouter`; the same router, for servers built before the Console rename. */
     dashboardRouter: Router;
     /** The auth middleware, in case you need to protect additional routes. */
     authMiddleware: RequestHandler;
@@ -87,7 +92,7 @@ export interface CliAdminPluginResult {
     installedPlugin: CliInstalledPlugin;
     /** `config:read` for `GET /config`, `config:write` for `PATCH` (enforced on a protected server). */
     routePermissions: Array<{ path: string; read: string; write: string }>;
-    /** The `auth` (read-only), `logs` and `dashboard-plugins` (with the marketplace) config providers, registered with the server's (also by `build`). */
+    /** The `auth` (read-only), `logs` and `console-plugins` (with the marketplace) config providers, registered with the server's (also by `build`). */
     configProviders: ICliConfigProvider[];
     /**
      * The `admin` terminal command (`status`, `plugins`, `clients`, `logs`), registered by `mountPlugin`; needs
@@ -95,18 +100,19 @@ export interface CliAdminPluginResult {
      */
     module: ICliModule;
     /**
-     * Dashboard plugins from the marketplace (`setMarketplace`), served at `/api/v1/qcli/dashboard/marketplace`;
+     * Console plugins from the marketplace (`setMarketplace`), served at `/api/v1/qcli/console/marketplace` (and the
+     * old `/api/v1/qcli/dashboard/marketplace`);
      * undefined when turned off (`setMarketplace(false)`) or the builder cannot add pages at runtime.
      */
-    marketplace?: DashboardMarketplace;
+    marketplace?: ConsoleMarketplace;
     /**
      * Server plugins from the marketplace (`setMarketplace`, the package of this server's platform), served at
      * `/api/v1/qcli/server/marketplace`; undefined when the marketplace is off or the builder has no runtime plugins.
      */
     serverMarketplace?: ServerPluginMarketplace;
     /** Serves the marketplace plugins' files at `/qcli/modules/<id>/` (mounted by `mountPlugin`). */
-    assetRoutes: Array<{ prefix: string; handler: DashboardMarketplace['handler'] }>;
-    /** Receives the server's event bus from `mountPlugin` (`dashboard:extensions-changed`), unless `deps.eventBus` was given. */
+    assetRoutes: Array<{ prefix: string; handler: ConsoleMarketplace['handler'] }>;
+    /** Receives the server's event bus from `mountPlugin` (`console:extensions-changed`), unless `deps.eventBus` was given. */
     setEventBus(eventBus: ICliEventBus): void;
     /**
      * The update checker (`GET /api/v1/qcli/updates`, `POST /updates/check`): every 6 hours, a job of the jobs plugin
@@ -118,7 +124,7 @@ export interface CliAdminPluginResult {
 }
 
 /**
- * Fluent builder for configuring the admin dashboard plugin.
+ * Fluent builder for configuring the admin plugin (the Qodalis Console and its API).
  *
  * @example
  * ```ts
@@ -135,13 +141,13 @@ export class CliAdminBuilder {
     private readonly _config = new AdminConfig();
     private _jwtSecret?: string;
     private _registeredJobs = 0;
-    private _dashboardDir?: string;
+    private _consoleDir?: string;
     private _enabledFeatures: string[] = [];
     private _authProvider?: AdminAuthProvider;
     private _theme: AdminThemeDocument = validateAdminTheme(undefined);
     private _branding?: AdminBrandingDocument;
     private _configStore?: ICliConfigStore;
-    private _marketplace: DashboardMarketplaceOptions | false = {};
+    private _marketplace: ConsoleMarketplaceOptions | false = {};
     private _updates: UpdateCheckOptions = {};
 
     /**
@@ -155,21 +161,22 @@ export class CliAdminBuilder {
     }
 
     /**
-     * Dashboard and server plugins from the marketplace: `url` (default `https://plugins.qodalis.com`), `install`
+     * Console and server plugins from the marketplace: `url` (default `https://plugins.qodalis.com`), `install`
      * (`verified`, the default: listed versions of verified publishers only; `listed`: any listed version; `off`:
-     * browse only), `dir` (dashboard plugins, default `<dataDir>/dashboard-plugins`: the server's `dataDir`, else
-     * `QCLI_DATA_DIR`, else `./qcli-data`), `fetch` / `cdns` /
+     * browse only), `dir` (Console plugins, used as given; default `<dataDir>/console-plugins`: the server's `dataDir`,
+     * else `QCLI_DATA_DIR`, else `./qcli-data`; an old `<dataDir>/dashboard-plugins` is moved there on the first
+     * start), `fetch` / `cdns` /
      * `timeoutMs` for the HTTP client, and for server plugins `npmRegistry` and `npm` (the runner). `false` turns the
-     * marketplace off (no routes, installed dashboard plugins not loaded). Throws for an invalid url or policy when built.
+     * marketplace off (no routes, installed Console plugins not loaded). Throws for an invalid url or policy when built.
      */
-    setMarketplace(options: DashboardMarketplaceOptions | false): CliAdminBuilder {
+    setMarketplace(options: ConsoleMarketplaceOptions | false): CliAdminBuilder {
         this._marketplace = options === false ? false : { ...options };
         return this;
     }
 
     /**
-     * Set the dashboard's color scheme: the mode (`dark`, `light` or `system`)
-     * and color overrides per scheme. Tokens left out keep the dashboard
+     * Set the Console's color scheme: the mode (`dark`, `light` or `system`)
+     * and color overrides per scheme. Tokens left out keep the Console's
      * defaults. Values must be plain CSS colors (hex, rgb()/hsl()/oklch(...)
      * or a named color); anything else throws here.
      *
@@ -188,7 +195,7 @@ export class CliAdminBuilder {
     }
 
     /**
-     * Ship the dashboard under your own name and icon (browser tab, sidebar,
+     * Ship the Console under your own name and icon (browser tab, sidebar,
      * sign-in page) and name its terminal. Unset values keep the Qodalis
      * defaults (Qodalis Cli Admin, the Qodalis Solutions logo, Web CLI); a bad
      * value throws here.
@@ -204,7 +211,7 @@ export class CliAdminBuilder {
     }
 
     /**
-     * Authenticate the dashboard through the users plugin
+     * Authenticate the Console through the users plugin
      * (`usersPlugin.serverAuth`): login uses the users auth service and
      * requires the `admin:access` permission (`admin` has it via `*`). The
      * static credentials are then ignored.
@@ -215,13 +222,13 @@ export class CliAdminBuilder {
     }
 
     /**
-     * Where the host application signs users in, shown by the dashboard in external
+     * Where the host application signs users in, shown by the Console in external
      * sign-in mode (the users plugin with an external auth adapter) and returned by
      * `GET /api/v1/qcli/auth/mode`. An absolute `http(s)` URL or a root-relative path
      * (`/sign-in`); anything else (e.g. `javascript:` or `//host`) makes `build()` throw.
      *
-     * The dashboard sends users back: it fills `{returnTo}` in the URL, or appends
-     * `returnTo=`, with the dashboard page they were on (e.g. a terminal link's approval
+     * The Console sends users back: it fills `{returnTo}` in the URL, or appends
+     * `returnTo=`, with the Console page they were on (e.g. a terminal link's approval
      * page); after signing in, the host opens that URL with `#token=<bearer token>`.
      */
     setSignInUrl(url: string | undefined): CliAdminBuilder {
@@ -356,23 +363,28 @@ export class CliAdminBuilder {
         statusSampler.start();
         router.use('/status', authMiddleware, createStatusController(statusDeps, statusSampler));
 
-        // Pages plugins add to the dashboard (docs/extensions.md of the dashboard); the dashboard
+        // Pages plugins add to the Console (docs/extensions.md of the Console repo); the Console
         // filters them by the user's permissions, each plugin's own API enforces them
-        // Dashboard plugins from the marketplace: pages added and removed at runtime, served from this server
+        // Console plugins from the marketplace: pages added and removed at runtime, served from this server
         let bus = eventBus;
-        let marketplace: DashboardMarketplace | undefined;
+        let marketplace: ConsoleMarketplace | undefined;
         // Kept in the server's data directory unless the marketplace names its own folder
         const dataDir = builder.serverPlugins?.dataDir ?? resolve(process.env[QCLI_DATA_DIR_ENV] || 'qcli-data');
-        const explicitDashboardDir = this._marketplace !== false ? this._marketplace.dir : undefined;
-        const dashboardPluginsDir = explicitDashboardDir ?? join(dataDir, 'dashboard-plugins');
-        const dashboardFolderHint = explicitDashboardDir ? "Set the marketplace's dir to a writable folder" : DATA_DIR_HINT;
-        if (this._marketplace !== false && builder.addDashboardExtension && builder.removeDashboardExtension) {
-            const add = builder.addDashboardExtension.bind(builder);
-            const remove = builder.removeDashboardExtension.bind(builder);
-            marketplace = new DashboardMarketplace({ ...this._marketplace, dir: dashboardPluginsDir }, {
-                folderHint: dashboardFolderHint,
+        const explicitConsoleDir = this._marketplace !== false ? this._marketplace.dir : undefined;
+        // The default folder moves from <dataDir>/dashboard-plugins to <dataDir>/console-plugins on the first start
+        const consolePluginsDir = explicitConsoleDir ?? (this._marketplace !== false ? resolveConsolePluginsDir(dataDir) : undefined);
+        const consoleFolderHint = explicitConsoleDir ? "Set the marketplace's dir to a writable folder" : DATA_DIR_HINT;
+        // The builder's methods under their new names, else the old ones (a server built before the Console rename)
+        const addExtension = builder.addConsoleExtension ?? builder.addDashboardExtension;
+        const removeExtension = builder.removeConsoleExtension ?? builder.removeDashboardExtension;
+        const extensionList = () => (builder.consoleExtensions ?? builder.dashboardExtensions ?? []) as ReadonlyArray<{ id: string }>;
+        if (this._marketplace !== false && addExtension && removeExtension) {
+            const add = addExtension.bind(builder);
+            const remove = removeExtension.bind(builder);
+            marketplace = new ConsoleMarketplace({ ...this._marketplace, dir: consolePluginsDir }, {
+                folderHint: consoleFolderHint,
                 extensions: {
-                    list: () => (builder.dashboardExtensions ?? []) as ReadonlyArray<{ id: string }>,
+                    list: extensionList,
                     add: (extension) => void add(extension),
                     remove,
                 },
@@ -389,7 +401,10 @@ export class CliAdminBuilder {
                 },
             });
             marketplace.load();
-            router.use('/dashboard/marketplace', authMiddleware, createDashboardMarketplaceController(marketplace));
+            // Served at the new path and the old one (Consoles before the rename); the same route permissions guard both
+            const marketplaceRouter = createConsoleMarketplaceController(marketplace);
+            router.use('/console/marketplace', authMiddleware, marketplaceRouter);
+            router.use('/dashboard/marketplace', authMiddleware, marketplaceRouter);
         }
 
         // Server plugins from the marketplace: installed with npm into <dataDir>/server-plugins, loaded at the next start
@@ -421,7 +436,7 @@ export class CliAdminBuilder {
             if (fetchFn) {
                 updates = new UpdateChecker(
                     {
-                        dashboard: marketplace,
+                        console: marketplace,
                         server: serverMarketplace,
                         serverVersion: () => (builder.installedPlugins ?? []).find((p) => p.id === SERVER_CORE_PACKAGE)?.version ?? null,
                         npmRegistry: serverMarketplace?.npmRegistry ?? DEFAULT_NPM_REGISTRY,
@@ -444,16 +459,17 @@ export class CliAdminBuilder {
 
         // One WARNING at startup when installing would fail: a folder that cannot be created or written
         const writableFolders: Array<{ dir: string; hint: string }> = [];
-        if (marketplace && marketplace.install !== 'off') writableFolders.push({ dir: marketplace.dir, hint: dashboardFolderHint });
+        if (marketplace && marketplace.install !== 'off') writableFolders.push({ dir: marketplace.dir, hint: consoleFolderHint });
         if (serverMarketplace && serverMarketplace.install !== 'off' && builder.serverPlugins?.enabled) {
             writableFolders.push({ dir: builder.serverPlugins.dir, hint: serverFolderHint });
         }
         const folderWarning = unwritableFoldersWarning(writableFolders);
         if (folderWarning) console.warn(folderWarning);
 
-        router.get('/dashboard/extensions', authMiddleware, (_req, res) => {
+        // The Console's pages, at the new path and the old one (Consoles before the rename)
+        router.get(['/console/extensions', '/dashboard/extensions'], authMiddleware, (_req, res) => {
             res.setHeader('Cache-Control', 'no-cache');
-            const extensions = (builder.dashboardExtensions ?? []) as ReadonlyArray<{ id: string }>;
+            const extensions = extensionList();
             res.json({
                 extensions: marketplace
                     ? extensions.map((e) => {
@@ -474,7 +490,7 @@ export class CliAdminBuilder {
         const configProviders: ICliConfigProvider[] = [
             createAdminAuthConfigProvider(this._config, authMode, () => !!this._jwtSecret || !!process.env.QCLI_ADMIN_JWT_SECRET),
             createLogsConfigProvider(logBuffer).setStore(this._configStore),
-            // The dashboard plugins' settings: the host's store for `dashboard-plugins`, else the default store
+            // The Console plugins' settings: the host's store for `console-plugins` (or `dashboard-plugins`), else the default store
             ...(marketplace ? [marketplace.config] : []),
         ];
         for (const provider of configProviders) {
@@ -490,29 +506,29 @@ export class CliAdminBuilder {
         // WebSocket clients
         router.use('/ws/clients', authMiddleware, createWsClientsController(eventSocketManager));
 
-        // Dashboard SPA static file serving
-        const dashboardRouter = Router();
-        const dashboardDistDir = resolveDashboardDir(this._dashboardDir);
+        // Console SPA static file serving
+        const consoleRouter = Router();
+        const consoleDistDir = resolveConsoleDir(this._consoleDir);
 
-        // Color scheme and branding, read by the dashboard before its first render
-        // (public, like the dashboard itself: the login page uses it too)
+        // Color scheme and branding, read by the Console before its first render
+        // (public, like the Console itself: the login page uses it too)
         const themeJson = JSON.stringify(this._branding ? { ...this._theme, branding: this._branding } : this._theme);
-        dashboardRouter.get('/theme.json', (_req, res) => {
+        consoleRouter.get('/theme.json', (_req, res) => {
             res.set('Cache-Control', 'no-cache');
             res.type('application/json').send(themeJson);
         });
 
-        if (dashboardDistDir) {
-            dashboardRouter.use(expressStatic(dashboardDistDir));
+        if (consoleDistDir) {
+            consoleRouter.use(expressStatic(consoleDistDir));
 
             // SPA fallback: serve index.html for all non-file routes
-            dashboardRouter.get('*', (_req, res) => {
-                res.sendFile(join(dashboardDistDir, 'index.html'));
+            consoleRouter.get('*', (_req, res) => {
+                res.sendFile(join(consoleDistDir, 'index.html'));
             });
         } else {
-            dashboardRouter.get('*', (_req, res) => {
+            consoleRouter.get('*', (_req, res) => {
                 res.status(404).json({
-                    error: 'Admin dashboard not found. Ensure the package was built with "npm run copy-dashboard" or install @qodalis/cli-server-dashboard.',
+                    error: 'Qodalis Console not found. Ensure the package was built with "npm run copy-console" or install @qodalis/console (or @qodalis/cli-server-dashboard).',
                 });
             });
         }
@@ -539,9 +555,11 @@ export class CliAdminBuilder {
 
         return {
             prefix: '/api/v1/qcli',
-            dashboardPrefix: '/qcli/admin',
+            consolePrefix: '/qcli/admin',
             router,
-            dashboardRouter,
+            consoleRouter,
+            dashboardPrefix: '/qcli/admin',
+            dashboardRouter: consoleRouter,
             authMiddleware,
             logBuffer,
             statusSampler,
@@ -550,7 +568,9 @@ export class CliAdminBuilder {
             installedPlugin: adminInstalledPlugin,
             routePermissions: [
                 { path: '/api/v1/qcli/config', read: CliConfigPermissions.Read, write: CliConfigPermissions.Write },
-                { path: '/api/v1/qcli/dashboard/marketplace', read: 'admin:access', write: DASHBOARD_INSTALL_PERMISSION },
+                { path: '/api/v1/qcli/console/marketplace', read: 'admin:access', write: CONSOLE_INSTALL_PERMISSION },
+                // The old path of the same routes: never less protected
+                { path: '/api/v1/qcli/dashboard/marketplace', read: 'admin:access', write: CONSOLE_INSTALL_PERMISSION },
                 { path: '/api/v1/qcli/server/marketplace', read: 'admin:access', write: PLUGINS_INSTALL_PERMISSION },
             ],
             configProviders,
@@ -564,7 +584,7 @@ export class CliAdminBuilder {
             },
             marketplace,
             serverMarketplace,
-            assetRoutes: marketplace ? [{ prefix: DASHBOARD_MODULES_PREFIX, handler: marketplace.handler }] : [],
+            assetRoutes: marketplace ? [{ prefix: CONSOLE_MODULES_PREFIX, handler: marketplace.handler }] : [],
             setEventBus: (eventBus: ICliEventBus) => {
                 bus ??= eventBus;
             },
@@ -574,12 +594,17 @@ export class CliAdminBuilder {
     }
 
     /**
-     * Set the path to the dashboard dist directory.
+     * Set the path to the Console's build (the directory with its `index.html`).
      * If not set, the builder will try to resolve it automatically.
      */
-    setDashboardDir(dir: string): CliAdminBuilder {
-        this._dashboardDir = dir;
+    setConsoleDir(dir: string): CliAdminBuilder {
+        this._consoleDir = dir;
         return this;
+    }
+
+    /** @deprecated Use {@link setConsoleDir}. */
+    setDashboardDir(dir: string): CliAdminBuilder {
+        return this.setConsoleDir(dir);
     }
 }
 
@@ -605,7 +630,7 @@ function updatesMcpProvider(checker: UpdateChecker): { name: string; getTools():
             {
                 name: 'updates_list',
                 description:
-                    'List the available updates: dashboard and server plugins installed from the marketplace with a newer version, plugins added in code with a newer package, and the server package; check: true asks the marketplace first',
+                    'List the available updates: Console and server plugins installed from the marketplace with a newer version, plugins added in code with a newer package, and the server package; check: true asks the marketplace first',
                 inputSchema: {
                     type: 'object' as const,
                     properties: { check: { type: 'boolean' as const, description: 'Check now instead of answering the last result' } },
@@ -619,8 +644,8 @@ function updatesMcpProvider(checker: UpdateChecker): { name: string; getTools():
                         return { text: 'forbidden: missing permission updates:read', isError: true };
                     }
                     const result = args.check === true ? await checker.check() : checker.result();
-                    const lines = [...result.dashboardPlugins, ...result.serverPlugins, ...result.codePlugins, ...(result.server?.updateAvailable ? [result.server] : [])].map(
-                        (i) => `${i.kind} ${i.package}: ${i.current ?? '?'} -> ${i.latest ?? '?'} (${i.canUpdate ? 'update from the dashboard' : (i.reason ?? 'update in code')})`,
+                    const lines = [...result.consolePlugins, ...result.serverPlugins, ...result.codePlugins, ...(result.server?.updateAvailable ? [result.server] : [])].map(
+                        (i) => `${i.kind === 'dashboard' ? 'console' : i.kind} ${i.package}: ${i.current ?? '?'} -> ${i.latest ?? '?'} (${i.canUpdate ? 'update from the Console' : (i.reason ?? 'update in code')})`,
                     );
                     const text = `${result.count} update(s) available; last checked ${result.checkedAt ?? 'never'}${result.error ? ` (${result.error})` : ''}${lines.length ? `\n${lines.join('\n')}` : ''}`;
                     return { text, structured: { ...result } as Record<string, unknown>, isError: false };
