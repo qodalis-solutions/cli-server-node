@@ -1,7 +1,7 @@
 /**
  * Regression: the users plugin and the admin plugin are both mounted at
  * /api/v1/qcli in the demo server. Their auth endpoints must not collide —
- * the admin dashboard keeps /auth/login, the users plugin logs in via POST /sessions.
+ * the Qodalis Console keeps /auth/login, the users plugin logs in via POST /sessions.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express, { Express } from 'express';
@@ -54,7 +54,7 @@ describe('users + admin plugins mounted together', () => {
         expect(res.body.session.user.name).toBe('root');
     });
 
-    it('admin dashboard login still works at /auth/login', async () => {
+    it('Console login still works at /auth/login', async () => {
         const res = await request(app)
             .post('/api/v1/qcli/auth/login')
             .send({ username: ADMIN_USER, password: ADMIN_PASS });

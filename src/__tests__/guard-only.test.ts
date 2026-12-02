@@ -133,7 +133,7 @@ describe('guard-only users plugin on a server without CLI routes', () => {
         expect(cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/cli-server-plugin-jobs');
     });
 
-    it('the admin dashboard serves nothing without CLI routes', async () => {
+    it('the Qodalis Console serves nothing without CLI routes', async () => {
         const cli = createCliServer({ cliRoutes: false });
         track(cli);
         const admin = new CliAdminBuilder()
@@ -144,7 +144,7 @@ describe('guard-only users plugin on a server without CLI routes', () => {
         disposables.push(() => admin.dispose());
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         cli.mountPlugin(admin);
-        expect(warn).toHaveBeenCalledWith('[qcli] the CLI routes are turned off (cliRoutes: false); the admin dashboard is not served');
+        expect(warn).toHaveBeenCalledWith('[qcli] the CLI routes are turned off (cliRoutes: false); the Qodalis Console is not served');
         expect((await request(cli.app).get('/qcli/admin/')).status).toBe(404);
         expect((await request(cli.app).get('/api/v1/qcli/status')).status).toBe(404);
     });

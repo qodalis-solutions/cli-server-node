@@ -1,5 +1,5 @@
 /**
- * The update checker: dashboard and server plugins installed from the marketplace with a newer version (Update),
+ * The update checker: Console and server plugins installed from the marketplace with a newer version (Update),
  * plugins added in code (Update in code, with the install commands), the server package (npm), the notifications it
  * publishes and resolves, its schedule (a job of the jobs plugin, else a timer), its persisted result, and
  * `/api/v1/qcli/updates` with its permissions.
@@ -11,7 +11,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CliNotificationService } from '../notifications';
 import { UpdateChecker, updateNotificationKey, type UpdateCheckerDeps } from '../../plugins/admin/index';
-import { BASE, FakeNet, JOBS, TICKETS, auth, cleanupMarketplaceHosts, response, start, startProtected } from './dashboard-marketplace-test-helpers';
+import { BASE, FakeNet, JOBS, TICKETS, auth, cleanupMarketplaceHosts, response, start, startProtected } from './console-marketplace-test-helpers';
 
 const V1 = '/api/v1/qcli';
 const UPDATES = `${V1}/updates`;
@@ -259,23 +259,23 @@ describe('UpdateChecker', () => {
     });
 });
 
-describe('GET /api/v1/qcli/updates with the dashboard marketplace', () => {
-    it('finds a newer version of an installed dashboard plugin and of a page added in code; Update clears it', async () => {
+describe('GET /api/v1/qcli/updates with the Console marketplace', () => {
+    it('finds a newer version of an installed Console plugin and of a page added in code; Update clears it', async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }] });
         net.publish(JOBS, { title: 'Jobs', versions: [{ version: '1.0.0' }, { version: '1.3.0' }] });
         const h = await start({
             net,
-            configure: (cli) => cli.builder.addDashboardExtension({ id: 'jobs', title: 'Jobs', entry: '/qcli/modules/jobs/extension.js', package: JOBS, version: '1.0.0' }),
+            configure: (cli) => cli.builder.addConsoleExtension({ id: 'jobs', title: 'Jobs', entry: '/qcli/modules/jobs/extension.js', package: JOBS, version: '1.0.0' }),
         });
         await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS }).expect(201);
 
         // before any check
-        expect((await request(h.cli.app).get(UPDATES).set(auth(h.token)).expect(200)).body).toMatchObject({ checkedAt: null, count: 0, dashboardPlugins: [] });
+        expect((await request(h.cli.app).get(UPDATES).set(auth(h.token)).expect(200)).body).toMatchObject({ checkedAt: null, count: 0, consolePlugins: [] });
 
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
         const checked = (await request(h.cli.app).post(`${UPDATES}/check`).set(auth(h.token)).expect(200)).body;
-        expect(checked.dashboardPlugins).toEqual([expect.objectContaining({ kind: 'dashboard', name: TICKETS, current: '1.0.0', latest: '1.1.0', source: 'marketplace', canUpdate: true })]);
+        expect(checked.consolePlugins).toEqual([expect.objectContaining({ kind: 'dashboard', name: TICKETS, current: '1.0.0', latest: '1.1.0', source: 'marketplace', canUpdate: true })]);
         expect(checked.codePlugins).toEqual([
             expect.objectContaining({ kind: 'dashboard', name: JOBS, current: '1.0.0', latest: '1.3.0', source: 'code', canUpdate: false, install: { node: `npm install ${JOBS}@1.3.0` } }),
         ]);
@@ -285,9 +285,9 @@ describe('GET /api/v1/qcli/updates with the dashboard marketplace', () => {
         const notes = (await request(h.cli.app).get(`${V1}/notifications`).expect(200)).body.items.map((n: { key: string }) => n.key);
         expect(notes).toEqual(expect.arrayContaining([`update:dashboard:${TICKETS}`, `update:code:dashboard:${JOBS}`]));
 
-        // updated from the dashboard: gone from the list, its notification resolved
+        // updated from the Console: gone from the list, its notification resolved
         await request(h.cli.app).put(`${BASE}/installed/${encodeURIComponent(TICKETS)}`).set(auth(h.token)).send({}).expect(200);
-        expect((await request(h.cli.app).get(UPDATES).set(auth(h.token)).expect(200)).body).toMatchObject({ count: 1, dashboardPlugins: [] });
+        expect((await request(h.cli.app).get(UPDATES).set(auth(h.token)).expect(200)).body).toMatchObject({ count: 1, consolePlugins: [] });
         expect(h.cli.notifications.get(`update:dashboard:${TICKETS}`)).toBeUndefined();
     });
 

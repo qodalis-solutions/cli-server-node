@@ -323,11 +323,11 @@ describe('the dependency graph and the commands', () => {
             [
                 'Installed store: @qodalis/cli-server-plugin-store@1.0.0.',
                 'With the plugins it requires: contacts 1.3.0, media 1.0.0.',
-                'Restart the server to apply it: admin restart (or the dashboard).',
+                'Restart the server to apply it: admin restart (or the Console).',
             ].join('\n'),
         );
         expect(await run('admin plugins install site --no-deps')).toBe(
-            ['Installed site: @qodalis/cli-server-plugin-site@1.0.0.', 'Not installed with it (--no-deps): store.', 'Restart the server to apply it: admin restart (or the dashboard).'].join('\n'),
+            ['Installed site: @qodalis/cli-server-plugin-site@1.0.0.', 'Not installed with it (--no-deps): store.', 'Restart the server to apply it: admin restart (or the Console).'].join('\n'),
         );
         expect(await run('admin plugins install orphan')).toBe(
             'Error: dependency conflict: orphan needs nowhere *: the marketplace has no such plugin\nInstall it alone with --no-deps (it then waits for its dependencies).',

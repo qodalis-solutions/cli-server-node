@@ -13,8 +13,8 @@ import { createHash } from 'crypto';
 import request from 'supertest';
 import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
 import { createCliServer, CliServerResult } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult, DashboardInstallPolicy, MarketplaceFetch } from '../../plugins/admin/index';
-import { response } from './dashboard-marketplace-test-helpers';
+import { CliAdminBuilder, CliAdminPluginResult, ConsoleInstallPolicy, MarketplaceFetch } from '../../plugins/admin/index';
+import { response } from './console-marketplace-test-helpers';
 import { ROOT_PASS, V1 } from './command-test-helpers';
 import { CliUsersBuilder } from '../../plugins/users/index';
 
@@ -323,7 +323,7 @@ export async function startServer(
         dataDir?: string;
         /** The packages the host resolves and their versions, null for none (default: `@qodalis/*` at the server's version only). */
         hostPackages?: Record<string, string | null>;
-        trustedDependencies?: string[];         install?: DashboardInstallPolicy;
+        trustedDependencies?: string[];         install?: ConsoleInstallPolicy;
         users?: Record<string, string[]>;
         configure?: (cli: CliServerResult) => void;
         serverPlugins?: false;
@@ -342,7 +342,7 @@ export async function startServer(
     const hostPackages = options.hostPackages ?? {};
     const marketplace = {
         url: MARKET,
-        dir: join(dataDir, 'dashboard-plugins'),
+        dir: join(dataDir, 'console-plugins'),
         fetch: net.fetch,
         npmRegistry: REGISTRY,
         install: options.install,

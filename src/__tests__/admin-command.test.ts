@@ -194,7 +194,7 @@ describe('admin plugins', () => {
         expect((await run(cli, 'forecast')).text).toBe('sunny');
     });
 
-    it('the same state as the dashboard toggle', async () => {
+    it('the same state as the Console toggle', async () => {
         const { cli, admin } = start();
         await run(cli, 'admin plugins disable weather');
         const request = (await import('supertest')).default;

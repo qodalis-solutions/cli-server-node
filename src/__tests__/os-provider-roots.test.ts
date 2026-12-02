@@ -32,7 +32,7 @@ describe('OsFileStorageProvider: allowed roots', () => {
         fs.rmSync(base, { recursive: true, force: true });
     });
 
-    it('a folder above the roots lists only the folders leading to them (the dashboard starts at /); nothing else is served', async () => {
+    it('a folder above the roots lists only the folders leading to them (the Console starts at /); nothing else is served', async () => {
         const top = base.split(path.sep).filter(Boolean)[0];
         expect((await provider.list('/')).map((e) => [e.name, e.type])).toEqual([[top, 'directory']]);
         expect((await provider.list(base)).map((e) => e.name)).toEqual(['other', 'share']);

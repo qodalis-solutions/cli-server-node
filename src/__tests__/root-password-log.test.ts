@@ -1,6 +1,6 @@
 /**
  * The generated root password is printed once to stderr and never goes through
- * `console`, so the admin plugin's log buffer (served to the dashboard and
+ * `console`, so the admin plugin's log buffer (served to the Console and
  * broadcast on the log/event sockets) never sees it.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';

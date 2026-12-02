@@ -1,6 +1,6 @@
 /**
  * Appendix B — server-wide protection (B1), WebSockets (B2) and the admin
- * dashboard through the users plugin (B10), on a full createCliServer.
+ * Console through the users plugin (B10), on a full createCliServer.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'http';
@@ -498,10 +498,10 @@ describe('B2: WebSocket tickets, origins, scoping', () => {
 });
 
 // ---------------------------------------------------------------------------
-// B10 — admin dashboard through the users plugin
+// B10 — Qodalis Console through the users plugin
 // ---------------------------------------------------------------------------
 
-describe('B10: admin dashboard authenticates through the users plugin', () => {
+describe('B10: Qodalis Console authenticates through the users plugin', () => {
     let h: Harness;
     let app: express.Express;
 
@@ -515,7 +515,7 @@ describe('B10: admin dashboard authenticates through the users plugin', () => {
     });
     afterAll(() => stopHarness(h));
 
-    it('dashboard login uses users credentials and requires admin:access', async () => {
+    it('Console login uses users credentials and requires admin:access', async () => {
         const ok = await request(app).post(`${V1}/auth/login`).send({ username: 'root', password: ROOT_PASS });
         expect(ok.status).toBe(200);
         expect(ok.body.username).toBe('root');
@@ -532,7 +532,7 @@ describe('B10: admin dashboard authenticates through the users plugin', () => {
         expect(denied.body.error).toContain('admin:access');
     });
 
-    it('static dashboard credentials are not used when the users plugin is installed', async () => {
+    it('static Console credentials are not used when the users plugin is installed', async () => {
         expect((await request(app).post(`${V1}/auth/login`).send({ username: 'dashadmin', password: 'dashpass' })).status).toBe(401);
     });
 

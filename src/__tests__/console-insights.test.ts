@@ -1,5 +1,5 @@
 /**
- * Dashboard insights (1.0.0-beta.19): jobs statistics, log histogram, status
+ * Console insights (1.0.0-beta.19): jobs statistics, log histogram, status
  * history, command usage counters and the audit time filter.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';

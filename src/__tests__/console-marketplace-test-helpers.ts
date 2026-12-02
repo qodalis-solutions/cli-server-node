@@ -1,5 +1,5 @@
 /**
- * The fake marketplace and CDN of the dashboard marketplace tests (no network), and servers with the admin plugin
+ * The fake marketplace and CDN of the Console marketplace tests (no network), and servers with the admin plugin
  * pointed at them: password sign-in ({@link start}) or a protected server through the users plugin ({@link startProtected}).
  */
 import request from 'supertest';
@@ -9,7 +9,7 @@ import { join } from 'path';
 import { createHash } from 'crypto';
 import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
 import { createCliServer, CliServerResult, type CliServerConfigOptions } from '../create-cli-server';
-import { CliAdminBuilder, CliAdminPluginResult, DashboardInstallPolicy, MarketplaceFetch, compareDashboardPluginVersions } from '../../plugins/admin/index';
+import { CliAdminBuilder, CliAdminPluginResult, ConsoleInstallPolicy, MarketplaceFetch, compareConsolePluginVersions } from '../../plugins/admin/index';
 import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { ROOT_PASS, V1 } from './command-test-helpers';
 
@@ -17,7 +17,9 @@ export const MARKET = 'https://market.test';
 export const API = `${MARKET}/api/v1/qcli/marketplace`;
 export const JSDELIVR = 'https://cdn.jsdelivr.net/npm';
 export const UNPKG = 'https://unpkg.com';
-export const BASE = `${V1}/dashboard/marketplace`;
+export const BASE = `${V1}/console/marketplace`;
+/** The old path of the same routes, still served. */
+export const LEGACY_BASE = `${V1}/dashboard/marketplace`;
 
 export const integrityOf = (text: string) => `sha384-${createHash('sha384').update(text).digest('base64')}`;
 
@@ -54,7 +56,7 @@ export class FakeNet {
     filesOnlyInVersionRecord = false;
     /** Answer details without the versions' `config`: the version record has it. */
     configOnlyInVersionRecord = false;
-    /** Ignore the `kind` filter (the marketplace before dashboard plugins): every plugin listed, counted and found. */
+    /** Ignore the `kind` filter (the marketplace before Console plugins): every plugin listed, counted and found. */
     ignoresKind = false;
 
     readonly fetch: MarketplaceFetch = async (url) => {
@@ -94,7 +96,7 @@ export class FakeNet {
                 publishedAt: '2026-11-20T10:00:00.000Z',
             };
         });
-        const listed = versions.filter((v) => v.status === 'listed').map((v) => v.version).sort(compareDashboardPluginVersions);
+        const listed = versions.filter((v) => v.status === 'listed').map((v) => v.version).sort(compareConsolePluginVersions);
         const latestConfig = (versions.find((v) => v.version === listed[listed.length - 1]) as { config?: unknown } | undefined)?.config;
         this.plugins.set(name, {
             name,
@@ -194,7 +196,7 @@ export async function start(
     options: {
         net?: FakeNet;
         dir?: string;
-        install?: DashboardInstallPolicy;
+        install?: ConsoleInstallPolicy;
         configure?: (cli: CliServerResult) => void;
         config?: CliServerConfigOptions;
         /** Default true: the command tests run the installs without sign-in (the refusal has its own tests). */
@@ -207,7 +209,7 @@ export async function start(
     const audit: AuditEntry[] = [];
     cli.builder.setConfigAuditStore({ log: async (e) => void audit.push(e), getEntries: async () => audit, clear: async () => void audit.splice(0) });
     const events: CliEvent[] = [];
-    cli.eventBus.subscribe('dashboard:*', (e) => void events.push(e));
+    cli.eventBus.subscribe('console:*', (e) => void events.push(e));
     options.configure?.(cli);
     const admin = new CliAdminBuilder()
         .setCredentials('admin', 'pass')
@@ -223,7 +225,7 @@ export async function start(
     return host;
 }
 
-/** A protected server (users plugin) whose dashboard signs in through it; one user per entry with those permissions. */
+/** A protected server (users plugin) whose Console signs in through it; one user per entry with those permissions. */
 export async function startProtected(users: Record<string, string[]>, options: { config?: CliServerConfigOptions } = {}): Promise<Host & { tokens: Record<string, string> }> {
     const net = new FakeNet();
     const dir = tempDir();
@@ -258,4 +260,6 @@ export async function startProtected(users: Record<string, string[]>, options: {
 
 export const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 export const TICKETS = '@acme/cli-dashboard-tickets';
-export const JOBS = '@qodalis/cli-dashboard-module-jobs';
+export const JOBS = '@qodalis/console-module-jobs';
+/** The official Jobs module under its old package name. */
+export const LEGACY_JOBS = '@qodalis/cli-dashboard-module-jobs';

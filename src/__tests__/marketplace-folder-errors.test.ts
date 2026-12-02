@@ -1,6 +1,6 @@
 /**
- * The marketplace's plugins folders: dashboard plugins default to `<dataDir>/dashboard-plugins` (dataDir from the
- * option, else QCLI_DATA_DIR), a file system failure while installing, updating or removing a dashboard or server
+ * The marketplace's plugins folders: Console plugins default to `<dataDir>/console-plugins` (dataDir from the
+ * option, else QCLI_DATA_DIR), a file system failure while installing, updating or removing a Console or server
  * plugin answers 500 naming the folder and what to set (the commands print it), and a startup WARNING names a folder
  * that cannot be created or written.
  */
@@ -13,7 +13,7 @@ import { createCliServer } from '../create-cli-server';
 import { CliAdminBuilder } from '../../plugins/admin/index';
 import { pluginsFolderError, unwritableFolderCode, unwritableFoldersWarning } from '../../plugins/admin/services/plugins-folder';
 import { runCommand, V1 } from './command-test-helpers';
-import { BASE, FakeNet, MARKET, TICKETS, auth, cleanupMarketplaceHosts, start, trackHost } from './dashboard-marketplace-test-helpers';
+import { BASE, FakeNet, MARKET, TICKETS, auth, cleanupMarketplaceHosts, start, trackHost } from './console-marketplace-test-helpers';
 import { FakeServerNet, SBASE, bearer, cleanupServerHosts, startServer } from './server-marketplace-test-helpers';
 
 const locked: string[] = [];
@@ -44,7 +44,7 @@ afterEach(() => {
 
 const DATA_HINT = 'Set dataDir (or QCLI_DATA_DIR) to a writable folder';
 
-/** A server whose admin plugin keeps dashboard plugins in its data directory (no `dir`). */
+/** A server whose admin plugin keeps Console plugins in its data directory (no `dir`). */
 async function startInDataDir(net: FakeNet, dataDir?: string) {
     // Notifications in memory: the security warning would create the data directory these tests lock
     const cli = createCliServer({ allowAnonymousAdmin: true, notifications: { file: false }, ...(dataDir ? { dataDir } : {}) });
@@ -63,7 +63,7 @@ async function startInDataDir(net: FakeNet, dataDir?: string) {
 
 describe('plugins folder: helpers', () => {
     it('names the folder, the reason and the hint only for file system errors on the folder or its parents', () => {
-        const folder = resolve('/srv/app/qcli-data/dashboard-plugins');
+        const folder = resolve('/srv/app/qcli-data/console-plugins');
         const fsError = (path: string, code = 'EACCES', syscall = 'mkdir') => Object.assign(new Error(`${code}: secret text, ${syscall} '${path}'`), { code, syscall, path });
         const message = `cannot write the plugins folder ${folder}: permission denied (EACCES). ${DATA_HINT}`;
         expect(pluginsFolderError(fsError('/srv/app/qcli-data'), folder, DATA_HINT)).toBe(message);
@@ -92,13 +92,13 @@ describe('plugins folder: helpers', () => {
 });
 
 describe('plugins folder: the data directory', () => {
-    it('keeps dashboard plugins in <dataDir>/dashboard-plugins', async () => {
+    it('keeps Console plugins in <dataDir>/console-plugins', async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }] });
         const dataDir = temp();
         const h = await startInDataDir(net, dataDir);
         expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS })).status).toBe(201);
-        expect(existsSync(join(dataDir, 'dashboard-plugins', 'installed.json'))).toBe(true);
+        expect(existsSync(join(dataDir, 'console-plugins', 'installed.json'))).toBe(true);
     });
 
     it('reads QCLI_DATA_DIR when dataDir is not given; dataDir and an explicit dir win', async () => {
@@ -110,7 +110,7 @@ describe('plugins folder: the data directory', () => {
         expect(h.cli.builder.serverPlugins.dataDir).toBe(resolve(fromEnv));
         expect(h.cli.builder.serverPlugins.dir).toBe(join(resolve(fromEnv), 'server-plugins'));
         expect((await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS })).status).toBe(201);
-        expect(existsSync(join(fromEnv, 'dashboard-plugins', 'installed.json'))).toBe(true);
+        expect(existsSync(join(fromEnv, 'console-plugins', 'installed.json'))).toBe(true);
 
         const own = temp();
         expect(createCliServer({ dataDir: own }).builder.serverPlugins.dataDir).toBe(resolve(own));
@@ -122,20 +122,20 @@ describe('plugins folder: the data directory', () => {
 });
 
 describe.skipIf(root)('plugins folder: clear errors', () => {
-    it('dashboard plugins: install, update and remove answer 500 naming the folder (default: set dataDir)', async () => {
+    it('Console plugins: install, update and remove answer 500 naming the folder (default: set dataDir)', async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
         const parent = temp();
         const dataDir = join(parent, 'qcli-data');
         const h = await startInDataDir(net, dataDir);
-        const folder = join(dataDir, 'dashboard-plugins');
+        const folder = join(dataDir, 'console-plugins');
         const expected = { error: `cannot write the plugins folder ${folder}: permission denied (EACCES). ${DATA_HINT}` };
 
         lock(parent);
         const install = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS, version: '1.0.0' });
         expect(install.status).toBe(500);
         expect(install.body).toEqual(expected);
-        expect((await runCommand(h.cli, `admin dashboard install ${TICKETS}@1.0.0`)).text).toBe(`Error: ${expected.error}`);
+        expect((await runCommand(h.cli, `admin console install ${TICKETS}@1.0.0`)).text).toBe(`Error: ${expected.error}`);
 
         // installed while writable, then the folder turns read-only
         chmodSync(parent, 0o755);
@@ -149,7 +149,7 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
         expect(remove.body).toEqual(expected);
     });
 
-    it("dashboard plugins: an explicit dir names the marketplace's dir", async () => {
+    it("Console plugins: an explicit dir names the marketplace's dir", async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }] });
         const parent = temp();
@@ -184,7 +184,7 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
         await startInDataDir(new FakeNet(), join(parent, 'qcli-data'));
         const lines = warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('plugins folder'));
         expect(lines).toEqual([
-            `[qcli-admin] WARNING: the marketplace cannot write the plugins folders ${join(parent, 'qcli-data', 'dashboard-plugins')}: permission denied (EACCES); ${join(parent, 'qcli-data', 'server-plugins')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
+            `[qcli-admin] WARNING: the marketplace cannot write the plugins folders ${join(parent, 'qcli-data', 'console-plugins')}: permission denied (EACCES); ${join(parent, 'qcli-data', 'server-plugins')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
         ]);
     });
 });

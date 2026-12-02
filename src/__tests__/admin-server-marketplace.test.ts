@@ -448,10 +448,10 @@ describe('server marketplace: install, update, remove', () => {
 });
 
 describe('server marketplace: permissions', () => {
-    it('reading needs admin:access, changes plugins:install (dashboard:install is not enough)', async () => {
+    it('reading needs admin:access, changes plugins:install (console:install is not enough)', async () => {
         const h = await startServer({
             net: seeded(),
-            users: { viewer: ['admin:access'], dash: ['admin:access', 'dashboard:install'], installer: ['admin:access', 'plugins:install'], outsider: ['files:read'] },
+            users: { viewer: ['admin:access'], dash: ['admin:access', 'console:install'], installer: ['admin:access', 'plugins:install'], outsider: ['files:read'] },
         });
         expect((await request(h.cli.app).get(`${SBASE}/plugins`).set(bearer(h.tokens.outsider))).status).toBe(403);
         expect((await request(h.cli.app).get(`${SBASE}/plugins`).set(bearer(h.tokens.viewer))).status).toBe(200);
@@ -490,7 +490,7 @@ describe('server marketplace: admin plugins command', () => {
 
         expect(await run('admin plugins installed')).toBe(`No server plugins installed from the marketplace (${MARKET}, install: verified; admin plugins search <query> finds some).`);
         expect(await run('admin plugins install weather@1.0.0')).toBe(
-            'Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.\nRestart the server to apply it: admin restart (or the dashboard).',
+            'Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.\nRestart the server to apply it: admin restart (or the Console).',
         );
         expect(await run('admin plugins install weather')).toBe('Error: already installed: weather@1.0.0');
         expect(await run('admin plugins install kanban')).toBe('Error: publisher not verified');
@@ -500,7 +500,7 @@ describe('server marketplace: admin plugins command', () => {
         expect(installed[0]).toBe(`1 server plugin(s) from ${MARKET} (install: verified)`);
         expect(installed[2]).toMatch(/^weather  @qodalis\/cli-server-plugin-weather  1\.0\.0 \(update available\)  pending restart  \d{4}-\d\d-\d\d \d\d:\d\d:\d\d  anonymous$/);
         expect(JSON.parse(await run('admin plugins installed --json'))).toEqual([expect.objectContaining({ name: 'weather', status: 'pending' })]);
-        expect(await run('admin plugins update weather')).toBe('Updated weather from 1.0.0 to 1.1.0.\nRestart the server to apply it: admin restart (or the dashboard).');
+        expect(await run('admin plugins update weather')).toBe('Updated weather from 1.0.0 to 1.1.0.\nRestart the server to apply it: admin restart (or the Console).');
         expect(await run('admin plugins update weather')).toBe('weather is already at 1.1.0.');
         expect(await run('admin plugins remove weather')).toBe(
             'Removed weather (@qodalis/cli-server-plugin-weather@1.1.0).\nNo restart needed: the server already runs this.',

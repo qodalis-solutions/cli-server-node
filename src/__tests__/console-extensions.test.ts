@@ -1,12 +1,12 @@
 /**
- * Dashboard extensions (cli-server-dashboard docs/extensions.md): `builder.addDashboardExtension`,
- * a mounted plugin's `dashboardExtensions`, and `GET /api/v1/qcli/dashboard/extensions`
+ * Console extensions (cli-server-dashboard docs/extensions.md): `builder.addConsoleExtension`,
+ * a mounted plugin's `consoleExtensions`, and `GET /api/v1/qcli/console/extensions`
  * (admin plugin).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { Router } from 'express';
 import request from 'supertest';
-import { CliDashboardExtension, validateDashboardExtension } from '@qodalis/cli-server-abstractions';
+import { CliConsoleExtension, validateConsoleExtension } from '@qodalis/cli-server-abstractions';
 import { createCliServer, CliServerResult } from '../create-cli-server';
 import { CliBuilder } from '../extensions/cli-builder';
 import { CliCommandRegistry } from '../services';
@@ -17,7 +17,7 @@ const V1 = '/api/v1/qcli';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'secret';
 
-const marketplace: CliDashboardExtension = {
+const marketplace: CliConsoleExtension = {
     id: 'marketplace',
     title: 'Marketplace',
     titles: { de: 'Marktplatz', 'pt-BR': 'Mercado' },
@@ -40,7 +40,7 @@ function serverWithAdmin(configure?: (cli: CliServerResult) => void): { cli: Cli
     configure?.(cli);
     const admin = new CliAdminBuilder()
         .setCredentials(ADMIN_USER, ADMIN_PASS)
-        .setJwtSecret('dashboard-extensions-test')
+        .setJwtSecret('console-extensions-test')
         .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
     cli.mountPlugin(admin);
     disposables.push(() => {
@@ -56,28 +56,28 @@ async function adminToken(cli: CliServerResult): Promise<string> {
     return res.body.token;
 }
 
-describe('dashboard extensions: registration', () => {
+describe('Console extensions: registration', () => {
     const builder = () => new CliBuilder(new CliCommandRegistry());
 
     it('keeps the registration order and only the known fields', () => {
         const b = builder();
-        b.addDashboardExtension(marketplace);
-        b.addDashboardExtension({ id: 'billing', title: 'Billing', entry: 'https://cdn.example.com/billing.js', extra: 1 } as CliDashboardExtension);
-        expect(b.dashboardExtensions).toEqual([marketplace, { id: 'billing', title: 'Billing', entry: 'https://cdn.example.com/billing.js' }]);
+        b.addConsoleExtension(marketplace);
+        b.addConsoleExtension({ id: 'billing', title: 'Billing', entry: 'https://cdn.example.com/billing.js', extra: 1 } as CliConsoleExtension);
+        expect(b.consoleExtensions).toEqual([marketplace, { id: 'billing', title: 'Billing', entry: 'https://cdn.example.com/billing.js' }]);
     });
 
     it('refuses an id registered twice', () => {
-        const b = builder().addDashboardExtension(marketplace);
-        expect(() => b.addDashboardExtension({ ...marketplace, title: 'Again' })).toThrow('dashboard extension already registered: marketplace');
+        const b = builder().addConsoleExtension(marketplace);
+        expect(() => b.addConsoleExtension({ ...marketplace, title: 'Again' })).toThrow('Console extension already registered: marketplace');
     });
 
     it('removes an extension at runtime; its id can be registered again', () => {
-        const b = builder().addDashboardExtension(marketplace).addDashboardExtension({ id: 'billing', title: 'Billing', entry: '/b.js' });
-        expect(b.removeDashboardExtension('marketplace')).toBe(true);
-        expect(b.removeDashboardExtension('marketplace')).toBe(false);
-        expect(b.dashboardExtensions.map((e) => e.id)).toEqual(['billing']);
-        b.addDashboardExtension({ ...marketplace, title: 'Again' });
-        expect(b.dashboardExtensions.map((e) => e.title)).toEqual(['Billing', 'Again']);
+        const b = builder().addConsoleExtension(marketplace).addConsoleExtension({ id: 'billing', title: 'Billing', entry: '/b.js' });
+        expect(b.removeConsoleExtension('marketplace')).toBe(true);
+        expect(b.removeConsoleExtension('marketplace')).toBe(false);
+        expect(b.consoleExtensions.map((e) => e.id)).toEqual(['billing']);
+        b.addConsoleExtension({ ...marketplace, title: 'Again' });
+        expect(b.consoleExtensions.map((e) => e.title)).toEqual(['Billing', 'Again']);
     });
 
     it('auditSink: the config audit store, else none', async () => {
@@ -90,7 +90,7 @@ describe('dashboard extensions: registration', () => {
     });
 
     it('turns an unknown group into system', () => {
-        expect(validateDashboardExtension({ id: 'x', title: 'X', entry: '/x.js', group: 'elsewhere' }).group).toBe('system');
+        expect(validateConsoleExtension({ id: 'x', title: 'X', entry: '/x.js', group: 'elsewhere' }).group).toBe('system');
     });
 
     it.each([
@@ -112,30 +112,30 @@ describe('dashboard extensions: registration', () => {
         [{ id: 'x', title: 'X', entry: '/x.js', styles: ['//evil/a.css'] }, 'styles must be'],
         [{ id: 'x', title: 'X', entry: '/x.js', version: '' }, 'version must be'],
     ])('refuses %j', (extension, reason) => {
-        expect(() => validateDashboardExtension(extension as CliDashboardExtension)).toThrow(`invalid dashboard extension: `);
-        expect(() => validateDashboardExtension(extension as CliDashboardExtension)).toThrow(reason);
+        expect(() => validateConsoleExtension(extension as CliConsoleExtension)).toThrow(`invalid Console extension: `);
+        expect(() => validateConsoleExtension(extension as CliConsoleExtension)).toThrow(reason);
     });
 
     it('accepts emoji made of several code points and image URLs as icons', () => {
         for (const icon of ['🧩', '🇷🇴', '👨‍👩‍👧', '/icons/billing.svg', 'https://cdn.example.com/i.png']) {
-            expect(validateDashboardExtension({ id: 'x', title: 'X', entry: '/x.js', icon }).icon).toBe(icon);
+            expect(validateConsoleExtension({ id: 'x', title: 'X', entry: '/x.js', icon }).icon).toBe(icon);
         }
     });
 });
 
-describe('GET /api/v1/qcli/dashboard/extensions', () => {
+describe('GET /api/v1/qcli/console/extensions', () => {
     it('lists the extensions of the builder and of mounted plugins, in registration order', async () => {
         const { cli } = serverWithAdmin((c) => {
-            c.builder.addDashboardExtension(marketplace);
+            c.builder.addConsoleExtension(marketplace);
             c.mountPlugin({
                 prefix: '/billing',
                 router: Router(),
                 cliRoutes: false,
-                dashboardExtensions: [{ id: 'billing', title: 'Billing', entry: '/billing/admin.js' }],
+                consoleExtensions: [{ id: 'billing', title: 'Billing', entry: '/billing/admin.js' }],
             });
         });
         const token = await adminToken(cli);
-        const res = await request(cli.app).get(`${V1}/dashboard/extensions`).set('Authorization', `Bearer ${token}`);
+        const res = await request(cli.app).get(`${V1}/console/extensions`).set('Authorization', `Bearer ${token}`);
         expect(res.status).toBe(200);
         expect(res.headers['cache-control']).toBe('no-cache');
         expect(res.body).toEqual({ extensions: [marketplace, { id: 'billing', title: 'Billing', entry: '/billing/admin.js' }] });
@@ -144,7 +144,7 @@ describe('GET /api/v1/qcli/dashboard/extensions', () => {
     it('answers an empty list when no plugin added a page', async () => {
         const { cli } = serverWithAdmin();
         const token = await adminToken(cli);
-        const res = await request(cli.app).get(`${V1}/dashboard/extensions`).set('Authorization', `Bearer ${token}`);
+        const res = await request(cli.app).get(`${V1}/console/extensions`).set('Authorization', `Bearer ${token}`);
         expect(res.body).toEqual({ extensions: [] });
     });
 
@@ -154,24 +154,24 @@ describe('GET /api/v1/qcli/dashboard/extensions', () => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         });
-        cli.builder.addDashboardExtension(marketplace);
-        expect(() => cli.mountPlugin({ prefix: '/m', router: Router(), cliRoutes: false, dashboardExtensions: [marketplace] })).toThrow(
-            'dashboard extension already registered: marketplace',
+        cli.builder.addConsoleExtension(marketplace);
+        expect(() => cli.mountPlugin({ prefix: '/m', router: Router(), cliRoutes: false, consoleExtensions: [marketplace] })).toThrow(
+            'Console extension already registered: marketplace',
         );
-        expect(() => cli.mountPlugin({ prefix: '/n', router: Router(), cliRoutes: false, dashboardExtensions: [{ id: 'n', title: 'N', entry: 'n.js' }] })).toThrow(
-            'invalid dashboard extension: n: entry must be',
+        expect(() => cli.mountPlugin({ prefix: '/n', router: Router(), cliRoutes: false, consoleExtensions: [{ id: 'n', title: 'N', entry: 'n.js' }] })).toThrow(
+            'invalid Console extension: n: entry must be',
         );
     });
 
     it('needs a sign-in, on an open and on a protected server', async () => {
-        const open = serverWithAdmin((c) => c.builder.addDashboardExtension(marketplace));
-        expect((await request(open.cli.app).get(`${V1}/dashboard/extensions`)).status).toBe(401);
+        const open = serverWithAdmin((c) => c.builder.addConsoleExtension(marketplace));
+        expect((await request(open.cli.app).get(`${V1}/console/extensions`)).status).toBe(401);
 
         const cli = createCliServer();
         const users = new CliUsersBuilder().setOptions({ defaultAdminPassword: 'root-pass-123' }).build(cli.eventBus);
         await users.ready;
         cli.mountPlugin(users);
-        cli.builder.addDashboardExtension(marketplace);
+        cli.builder.addConsoleExtension(marketplace);
         const admin = new CliAdminBuilder().setAuthProvider(users.serverAuth).build({
             registry: cli.registry,
             eventSocketManager: cli.eventSocketManager,
@@ -185,12 +185,12 @@ describe('GET /api/v1/qcli/dashboard/extensions', () => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         });
-        expect((await request(cli.app).get(`${V1}/dashboard/extensions`)).status).toBe(401);
+        expect((await request(cli.app).get(`${V1}/console/extensions`)).status).toBe(401);
         const login = await request(cli.app).post(`${V1}/sessions`).send({ username: 'root', password: 'root-pass-123' });
-        const res = await request(cli.app).get(`${V1}/dashboard/extensions`).set('Authorization', `Bearer ${login.body.token}`);
+        const res = await request(cli.app).get(`${V1}/console/extensions`).set('Authorization', `Bearer ${login.body.token}`);
         expect(res.status).toBe(200);
         // Besides the users plugin's own pages (tokens, audit) when their builds are present
-        expect(res.body.extensions.map((e: CliDashboardExtension) => e.id)).toContain('marketplace');
+        expect(res.body.extensions.map((e: CliConsoleExtension) => e.id)).toContain('marketplace');
     });
 });
 

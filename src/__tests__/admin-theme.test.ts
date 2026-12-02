@@ -70,7 +70,7 @@ describe('GET /qcli/admin/theme.json', () => {
             .setCredentials('admin', 'secret')
             .build({ registry, eventSocketManager: new CliEventSocketManager(), builder: new CliBuilder(registry) });
         const app = express();
-        app.use(plugin.dashboardPrefix, plugin.dashboardRouter);
+        app.use(plugin.consolePrefix, plugin.consoleRouter);
         return { app, plugin };
     }
 
@@ -133,7 +133,7 @@ describe('validateAdminBranding', () => {
             .setBranding({ name: 'RateBell', cliName: 'RateBell CLI' })
             .build({ registry, eventSocketManager: new CliEventSocketManager(), builder: new CliBuilder(registry) });
         const app = express();
-        app.use(plugin.dashboardPrefix, plugin.dashboardRouter);
+        app.use(plugin.consolePrefix, plugin.consoleRouter);
         const res = await request(app).get('/qcli/admin/theme.json');
         plugin.dispose();
         expect(res.body).toEqual({ mode: 'dark', dark: {}, light: {}, branding: { name: 'RateBell', cli: { name: 'RateBell CLI' } } });

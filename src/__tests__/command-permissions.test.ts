@@ -23,7 +23,7 @@ function start(): CliServerResult {
     const cli = createCliServer({
         configure: (b) => b.addModule(new AwsModule()).addModule(new DemoModule()).addProcessor(new CliHttpCommandProcessor()),
     });
-    cli.mountPlugin(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setDashboardDir(false).build());
+    cli.mountPlugin(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
     const admin = new CliAdminBuilder().setCredentials('admin', 'pass').setJwtSecret('secret').build({
         registry: cli.registry,
         eventSocketManager: cli.eventSocketManager,
