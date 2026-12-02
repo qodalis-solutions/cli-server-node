@@ -109,18 +109,16 @@ jobs:
             echo "::endgroup::"
           }
 
-          # Plugins embed their Console pages (prepublishOnly copies them): plugin dir and module package. The modules
-          # are installed under their old names (@qodalis/cli-dashboard-module-*) until @qodalis/console-module-* is
-          # published; copy-console takes either.
+          # Plugins embed their Console pages (prepublishOnly copies them): plugin dir and module package.
           for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer; do
             dir="plugins/${page%%:*}"
-            module="@qodalis/cli-dashboard-module-${page##*:}"
+            module="@qodalis/console-module-${page##*:}"
             npm install --no-save --no-package-lock --ignore-scripts --prefix "$dir" "$module"
             (cd "$dir" && npm run copy-console && test -f console/extension.js)
           done
           # The users plugin embeds two pages: install both at once (a second --no-save install removes the first)
           npm install --no-save --no-package-lock --ignore-scripts --prefix plugins/users \
-            @qodalis/cli-dashboard-module-tokens @qodalis/cli-dashboard-module-users
+            @qodalis/console-module-tokens @qodalis/console-module-users
           (cd plugins/users && npm run copy-console && test -f console/extension.js && test -f console-users/extension.js)
 
           publish_pkg packages/abstractions
