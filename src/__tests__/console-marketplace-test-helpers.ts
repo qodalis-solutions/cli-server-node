@@ -27,6 +27,8 @@ export interface FakeVersion {
     version: string;
     status?: string;
     dashboardApi?: number;
+    /** Sent as `consoleApi` (a newer marketplace) next to `dashboardApi`. */
+    consoleApi?: number;
     js?: string;
     css?: string | null;
     /** What the CDNs serve instead of the published bytes. */
@@ -43,6 +45,8 @@ export interface FakePluginOptions {
     icon?: string;
     serverPackages?: unknown;
     extensionId?: string;
+    /** Old names that find the entry (an official module published under its old name). */
+    aliases?: string[];
     versions: FakeVersion[];
 }
 
@@ -91,6 +95,7 @@ export class FakeNet {
                 kind: options.kind ?? 'dashboard',
                 files,
                 dashboardApi: v.dashboardApi ?? 1,
+                ...(v.consoleApi !== undefined ? { consoleApi: v.consoleApi } : {}),
                 ...(options.serverPackages ? { serverPackages: options.serverPackages } : {}),
                 ...(v.config !== undefined ? { config: v.config } : {}),
                 publishedAt: '2026-11-20T10:00:00.000Z',
@@ -111,6 +116,7 @@ export class FakeNet {
             dashboardApi: versions.find((v) => v.version === listed[listed.length - 1])?.dashboardApi ?? 1,
             ...(options.serverPackages ? { serverPackages: options.serverPackages } : {}),
             ...(options.extensionId ? { extension: { id: options.extensionId } } : {}),
+            ...(options.aliases ? { aliases: options.aliases } : {}),
             ...(latestConfig !== undefined ? { config: latestConfig } : {}),
             versions,
         });
@@ -129,7 +135,9 @@ export class FakeNet {
         }
         const m = /^\/plugins\/(.+?)(?:\/versions\/([^/]+))?$/.exec(path);
         if (m) {
-            const plugin = this.plugins.get(decodeURIComponent(m[1]));
+            const name = decodeURIComponent(m[1]);
+            // As the marketplace: an old name of an official module answers the entry under its new name
+            const plugin = this.plugins.get(name) ?? [...this.plugins.values()].find((p) => Array.isArray(p.aliases) && p.aliases.includes(name));
             // As the marketplace: a plugin of another kind (server when none is asked for) is not found
             if (!plugin || (!this.ignoresKind && plugin.kind !== (u.searchParams.get('kind') ?? 'server'))) return response(404, { error: 'plugin not found' });
             const versions = plugin.versions as Array<Record<string, unknown>>;
@@ -186,7 +194,7 @@ export function trackHost(host: Host): void {
 }
 
 export function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'qcli-dashboard-plugins-'));
+    const dir = mkdtempSync(join(tmpdir(), 'qcli-console-plugins-'));
     dirs.push(dir);
     return dir;
 }
