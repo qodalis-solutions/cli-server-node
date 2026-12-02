@@ -251,3 +251,82 @@ describe('server marketplace: protecting dependents', () => {
         expect(forced.body).toMatchObject({ version: '2.0.0', previousVersion: '1.0.0', auto: true, installed: [{ name: 'store', version: '2.0.0' }] });
     });
 });
+
+describe('the dependency graph and the commands', () => {
+    const codePlugin = (id: string, declared: Record<string, unknown> = {}, run?: () => void) => ({
+        plugin: { id, package: `@acme/cli-server-plugin-${id}`, version: '1.0.0', ...declared },
+        createPlugin: () => {
+            run?.();
+            return undefined;
+        },
+    });
+
+    it('GET /plugins/dependencies: nodes (code, marketplace, host, missing) and edges with their status', async () => {
+        const h = await startServer({
+            net: shop(),
+            configure: (cli) =>
+                cli.builder
+                    .addInstalledPlugin({ id: '@acme/cli-server-plugin-contacts', name: 'Contacts', version: '1.3.0' })
+                    .addPlugin(codePlugin('store', { requires: { contacts: '>=1.2' }, optional: { search: '*' } }))
+                    .addPlugin(codePlugin('mailer', { requiresCapability: ['messaging.email'] }))
+                    .addPlugin(codePlugin('users', { provides: ['auth'] }))
+                    .addPlugin(codePlugin('users-postgres', { requires: { users: 'before:*' } })),
+        });
+        const graph = (await request(h.cli.app).get('/api/v1/qcli/plugins/dependencies').set(bearer(h.token))).body;
+        const node = (id: string) => graph.nodes.find((n: { id: string }) => n.id === id);
+        expect(node('store')).toEqual({ id: 'store', package: '@acme/cli-server-plugin-store', version: '1.0.0', status: 'loaded', source: 'code', provides: ['store'] });
+        expect(node('users')).toMatchObject({ provides: ['users', 'auth'] });
+        expect(node('contacts')).toEqual({ id: 'contacts', package: '@acme/cli-server-plugin-contacts', version: '1.3.0', status: 'loaded', source: 'host', provides: ['contacts'] });
+        expect(node('mailer')).toMatchObject({ status: 'needs-dependencies' });
+        expect(node('search')).toEqual({ id: 'search', status: 'missing', provides: [] });
+        expect(node('messaging.email')).toEqual({ id: 'messaging.email', status: 'missing', provides: [] });
+        expect(graph.edges).toEqual(
+            expect.arrayContaining([
+                { from: 'store', to: 'contacts', kind: 'requires', range: '>=1.2', status: 'ok', version: '1.3.0' },
+                { from: 'store', to: 'search', kind: 'optional', range: '*', status: 'missing', message: 'needs search: not installed' },
+                { from: 'mailer', to: 'messaging.email', kind: 'capability', capability: 'messaging.email', status: 'missing', message: 'needs a plugin that provides messaging.email: none is installed' },
+                { from: 'users-postgres', to: 'users', kind: 'requires', range: '*', order: 'before', status: 'ok', version: '1.0.0' },
+            ]),
+        );
+        // the installed list carries the new fields
+        const installed = (await request(h.cli.app).get('/api/v1/qcli/plugins/installed').set(bearer(h.token))).body;
+        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-users')).toMatchObject({ pluginId: 'users', provides: ['auth'], dependents: ['users-postgres'] });
+        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-mailer')).toMatchObject({ status: 'needs-dependencies', requiresCapability: ['messaging.email'] });
+
+        // admin plugins deps
+        const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
+        expect(await run('admin plugins deps store')).toBe(
+            ['store 1.0.0 (loaded, code)', 'Requires:', '  contacts >=1.2  ok (1.3.0)', 'Optional:', '  search          missing: needs search: not installed', 'Required by: none'].join('\n'),
+        );
+        expect(await run('admin plugins deps users')).toBe(['users 1.0.0 (loaded, code)', 'Requires nothing.', 'Required by: users-postgres'].join('\n'));
+        const all = await run('admin plugins deps');
+        expect(all).toContain('store');
+        expect(all).toContain('users-postgres');
+        expect(all).toContain('1 plugin(s) need other plugins:\n  mailer: messaging.email (missing)');
+        expect(await run('admin plugins deps nope')).toBe('Error: unknown plugin: nope (admin plugins deps lists them)');
+        expect(JSON.parse(await run('admin plugins deps users --json'))).toMatchObject({ node: { id: 'users' }, dependents: ['users-postgres'] });
+    });
+
+    it('admin plugins install with the plugins it requires, --no-deps; remove and update refuse without --force', async () => {
+        const net = shop();
+        const h = await startServer({ net });
+        const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
+        expect(await run('admin plugins install store@1.0.0')).toBe(
+            [
+                'Installed store: @qodalis/cli-server-plugin-store@1.0.0.',
+                'With the plugins it requires: contacts 1.3.0, media 1.0.0.',
+                'Restart the server to apply it: admin restart (or the dashboard).',
+            ].join('\n'),
+        );
+        expect(await run('admin plugins install site --no-deps')).toBe(
+            ['Installed site: @qodalis/cli-server-plugin-site@1.0.0.', 'Not installed with it (--no-deps): store.', 'Restart the server to apply it: admin restart (or the dashboard).'].join('\n'),
+        );
+        expect(await run('admin plugins install orphan')).toBe(
+            'Error: dependency conflict: orphan needs nowhere *: the marketplace has no such plugin\nInstall it alone with --no-deps (it then waits for its dependencies).',
+        );
+        expect(await run('admin plugins remove contacts')).toBe('Error: has dependents: store require contacts (force to remove it anyway)');
+        expect(await run('admin plugins update store')).toBe('Error: breaks dependents: site needs store ^1.0, not 2.0.0 (force to update anyway)');
+        expect(await run('admin plugins update store --force')).toContain('Updated store from 1.0.0 to 2.0.0.');
+        expect(await run('admin plugins remove contacts --force')).toContain('Removed contacts');
+    });
+});

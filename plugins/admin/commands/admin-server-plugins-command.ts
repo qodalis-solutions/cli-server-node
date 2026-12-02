@@ -18,10 +18,18 @@ async function call(fn: () => Promise<string>): Promise<string> {
     try {
         return await fn();
     } catch (err) {
-        if (err instanceof DashboardMarketplaceError) return `Error: ${err.message}`;
+        if (err instanceof DashboardMarketplaceError) {
+            const hint = err.details?.code === 'dependency-conflict' ? '\nInstall it alone with --no-deps (it then waits for its dependencies).' : '';
+            return `Error: ${err.message}${hint}`;
+        }
         throw err;
     }
 }
+
+/** A boolean flag (`--force`, `--force=true`). */
+const flag = (value: unknown) => value === true || value === 'true';
+
+const forceParam = (what: string) => new CliCommandParameterDescriptor('force', `${what} even when installed plugins require it`, false, 'boolean');
 
 /** `jobs@1.2.0` -> name and version (a scoped package keeps its leading `@`). */
 function spec(text: string): [string, string | undefined] {
@@ -106,13 +114,16 @@ class InstalledProcessor extends CliCommandProcessor {
 
 class InstallProcessor extends CliCommandProcessor {
     command = 'install';
-    description = "Installs a server plugin from the marketplace (this server's package, the newest compatible version or name@version); runs after a restart";
+    description =
+        "Installs a server plugin from the marketplace (this server's package, the newest compatible version or name@version) with the plugins it requires; runs after a restart";
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [PLUGINS_INSTALL_PERMISSION];
+    parameters = [new CliCommandParameterDescriptor('no-deps', 'Install the plugin alone, not the plugins it requires (it waits for them)', false, 'boolean')];
     examples = [
         { command: 'admin plugins install weather', description: 'The newest compatible version' },
         { command: 'admin plugins install jobs@1.0.0-beta.31', description: 'A given version' },
+        { command: 'admin plugins install store --no-deps', description: 'Without the plugins it requires' },
     ];
 
     constructor(private readonly marketplace: ServerPluginMarketplace) {
@@ -124,18 +135,26 @@ class InstallProcessor extends CliCommandProcessor {
             const words = getPositionals(command);
             if (words.length !== 1) return 'Error: name one plugin: admin plugins install <name>[@version]';
             const [name, version] = spec(words[0]);
-            const r = await this.marketplace.installPlugin(name, version, actor());
-            return [`Installed ${r.name}: ${r.package}@${r.version}.`, restartLine(r)].join('\n');
+            const noDeps = flag(command.args?.['no-deps']) || command.args?.deps === false || command.args?.deps === 'false';
+            const r = await this.marketplace.installPlugin(name, version, actor(), { dependencies: !noDeps });
+            const withIt = (r.installed ?? []).filter((i) => i.name !== r.name);
+            return [
+                `Installed ${r.name}: ${r.package}@${r.version}.`,
+                ...(withIt.length ? [`With the plugins it requires: ${withIt.map((i) => `${i.name} ${i.version}`).join(', ')}.`] : []),
+                ...(noDeps && r.requires ? [`Not installed with it (--no-deps): ${Object.keys(r.requires).join(', ')}.`] : []),
+                restartLine(r),
+            ].join('\n');
         });
     }
 }
 
 class UpdateProcessor extends CliCommandProcessor {
     command = 'update';
-    description = 'Updates an installed server plugin to the newest compatible version (or name@version); runs after a restart';
+    description = 'Updates an installed server plugin to the newest compatible version (or name@version) with what it requires; refused when installed plugins need the current version, unless --force; runs after a restart';
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [PLUGINS_INSTALL_PERMISSION];
+    parameters = [forceParam('Update it')];
 
     constructor(private readonly marketplace: ServerPluginMarketplace) {
         super();
@@ -146,9 +165,14 @@ class UpdateProcessor extends CliCommandProcessor {
             const words = getPositionals(command);
             if (words.length !== 1) return 'Error: name one plugin: admin plugins update <name>[@version]';
             const [name, version] = spec(words[0]);
-            const r = await this.marketplace.updatePlugin(name, version, actor());
+            const r = await this.marketplace.updatePlugin(name, version, actor(), { force: flag(command.args?.force) });
             if (r.changed === false) return `${r.name} is already at ${r.version}.`;
-            return [`Updated ${r.name} from ${r.previousVersion} to ${r.version}.`, restartLine(r)].join('\n');
+            const withIt = (r.installed ?? []).filter((i) => i.name !== r.name);
+            return [
+                `Updated ${r.name} from ${r.previousVersion} to ${r.version}.`,
+                ...(withIt.length ? [`With the plugins it requires: ${withIt.map((i) => `${i.name} ${i.version}`).join(', ')}.`] : []),
+                restartLine(r),
+            ].join('\n');
         });
     }
 }
@@ -156,10 +180,11 @@ class UpdateProcessor extends CliCommandProcessor {
 class RemoveProcessor extends CliCommandProcessor {
     command = 'remove';
     aliases = ['uninstall'];
-    description = 'Removes a server plugin installed from the marketplace; it runs until a restart';
+    description = 'Removes a server plugin installed from the marketplace (refused while installed plugins require it, unless --force); it runs until a restart';
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [PLUGINS_INSTALL_PERMISSION];
+    parameters = [forceParam('Remove it')];
 
     constructor(private readonly marketplace: ServerPluginMarketplace) {
         super();
@@ -169,7 +194,7 @@ class RemoveProcessor extends CliCommandProcessor {
         return call(async () => {
             const words = getPositionals(command);
             if (words.length !== 1) return 'Error: name one plugin: admin plugins remove <name>';
-            const r = await this.marketplace.removePlugin(words[0], actor());
+            const r = await this.marketplace.removePlugin(words[0], actor(), { force: flag(command.args?.force) });
             return [`Removed ${r.name} (${r.package}@${r.version}).`, restartLine(r)].join('\n');
         });
     }

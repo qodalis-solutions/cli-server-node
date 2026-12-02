@@ -23,6 +23,8 @@ import { StatusSampler, summarizeStatusHistory } from '../services/status-sample
 import { AdminRestartProcessor } from './admin-restart-command';
 import { formatTable } from './format-table';
 import { serverPluginProcessors } from './admin-server-plugins-command';
+import { AdminPluginsDepsProcessor } from './admin-plugin-deps-command';
+import type { PluginDependencyGraph } from '../services/plugin-dependency-graph';
 import type { ServerPluginMarketplace } from '../services/server-plugin-marketplace';
 import type { ICliServerRestart } from '@qodalis/cli-server-abstractions';
 
@@ -42,6 +44,8 @@ export interface AdminCommandDeps {
     logBuffer: LogRingBuffer;
     clients: WsClientsDeps;
     installedPlugins: () => ReadonlyArray<CliInstalledPlugin>;
+    /** The plugins' dependency graph (`admin plugins deps`); absent: the command is not offered. */
+    dependencyGraph?: () => PluginDependencyGraph;
     /** Dashboard plugins from the marketplace (`admin dashboard`); absent when the marketplace is off. */
     marketplace?: DashboardMarketplace;
     /** Server plugins from the marketplace (`admin plugins search|installed|install|update|remove`). */
@@ -217,15 +221,16 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
 class AdminPluginsProcessor extends CliCommandProcessor {
     command = 'plugins';
     aliases = ['modules'];
-    description = 'Command modules: list them, enable or disable one; server plugins from the marketplace: search, installed, install, update, remove';
+    description = 'Command modules: list them, enable or disable one; plugin dependencies (deps); server plugins from the marketplace: search, installed, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];
     private readonly list: AdminPluginsListProcessor;
 
-    constructor(registry: ModuleRegistry, serverMarketplace?: ServerPluginMarketplace) {
+    constructor(registry: ModuleRegistry, serverMarketplace?: ServerPluginMarketplace, dependencyGraph?: () => PluginDependencyGraph) {
         super();
         this.list = new AdminPluginsListProcessor(registry);
         this.processors = [this.list, new AdminPluginsSwitchProcessor(registry, true), new AdminPluginsSwitchProcessor(registry, false)];
+        if (dependencyGraph) this.processors.push(new AdminPluginsDepsProcessor(dependencyGraph));
         if (serverMarketplace) this.processors.push(...serverPluginProcessors(serverMarketplace));
     }
 
@@ -610,7 +615,7 @@ export class CliAdminCommandProcessor extends CliCommandProcessor {
     constructor(deps: AdminCommandDeps) {
         super();
         this.status = new AdminStatusProcessor(deps);
-        this.processors = [this.status, new AdminPluginsProcessor(deps.moduleRegistry, deps.serverMarketplace), new AdminClientsProcessor(deps.clients), new AdminLogsProcessor(deps.logBuffer)];
+        this.processors = [this.status, new AdminPluginsProcessor(deps.moduleRegistry, deps.serverMarketplace, deps.dependencyGraph), new AdminClientsProcessor(deps.clients), new AdminLogsProcessor(deps.logBuffer)];
         if (deps.marketplace) this.processors.push(new AdminDashboardProcessor(deps.marketplace));
         if (deps.restart) this.processors.push(new AdminRestartProcessor(deps.restart));
     }
