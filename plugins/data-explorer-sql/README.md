@@ -61,9 +61,9 @@ app.use('/api/v1/qcli/data-explorer', createDataExplorerController(deBuilder.reg
 None of its own: the provider is queried through the [data explorer plugin](../data-explorer/README.md#terminal-commands)
 (`data-explorer` in the web CLI).
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install data-explorer-sql`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install data-explorer-sql`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
 start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) adds one SQL source (SQLite, PostgreSQL or MySQL) to the data explorer from its settings.
 

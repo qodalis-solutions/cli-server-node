@@ -1,6 +1,6 @@
 # @qodalis/cli-server-plugin-audit
 
-Audit log plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node): the audit log, its in-memory store and its REST API at `/api/v1/qcli/audit`, shown as the admin dashboard's Audit page and read by the CLI's `audit` command. Implements the same contract as the .NET (`Qodalis.Cli.Plugin.Audit`) and Python servers.
+Audit log plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node): the audit log, its in-memory store and its REST API at `/api/v1/qcli/audit`, shown as the Qodalis Console's Audit page and read by the CLI's `audit` command. Implements the same contract as the .NET (`Qodalis.Cli.Plugin.Audit`) and Python servers.
 
 The [users plugin](../users/README.md) adds it and records sign-ins, user, group, session and token changes there, so a host that only adds the users plugin keeps its audit log. A host can also use it without the users plugin, and record its own changes through its store.
 
@@ -80,12 +80,12 @@ class MyAuditStore implements ICliAuditStore {
 
 There is no database store in this server: implement `ICliAuditStore` over your own storage to keep the log across restarts.
 
-## Dashboard page
+## Console page
 
-The admin dashboard's Audit page is `@qodalis/cli-dashboard-module-audit`, copied into this package at build
-(`dashboard/`, `npm run copy-dashboard`: the sibling `cli-server-dashboard/modules/audit/dist`, else the npm
-package) and served at `/qcli/modules/audit` (outside the API, so the dashboard loads it without a token); it shows for
-users with `audit:read`. The users plugin serves it with the audit plugin it adds (`setAuditPlugin(new CliAuditBuilder().setDashboardDir(...).build())` to change it). `new CliAuditBuilder().setDashboardDir(dir)` serves another build, `setDashboardDir(false)` leaves the page out.
+The Qodalis Console's Audit page is `@qodalis/console-module-audit`, copied into this package at build
+(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/audit/dist`, else `cli-server-dashboard/modules/audit/dist`,
+else the npm package under its new or old name, `@qodalis/cli-dashboard-module-audit`) and served at `/qcli/modules/audit` (outside the API, so the Console loads it without a token); it shows for
+users with `audit:read`. The users plugin serves it with the audit plugin it adds (`setAuditPlugin(new CliAuditBuilder().setConsoleDir(...).build())` to change it). `new CliAuditBuilder().setConsoleDir(dir)` serves another build, `setConsoleDir(false)` leaves the page out.
 
 ## Terminal commands
 
@@ -98,9 +98,9 @@ reads the log through `GET/DELETE /api/v1/qcli/audit`.
 | `last [user]` | `audit:read` | Sign-in history (logins, logouts, failures) |
 | `audit clear` | `audit:clear` | Clears the audit log (asks first) |
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install audit`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install audit`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
 start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) mounts the audit log with an in-memory store of the size set.
 

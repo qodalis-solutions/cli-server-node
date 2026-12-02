@@ -216,14 +216,14 @@ const plugin = new CliJobsBuilder()
 
 Besides the required methods, a storage may implement `queryExecutions(query)` (listing across jobs in one query; without it the scheduler merges the per-job listings), `pruneHistory(retention)` (the [history retention](#history-retention): per job, delete the runs past its age or count limits, never a running run or the job's newest run; database storages should delete set-based, e.g. the runs not among the newest N, `selectRunsBreakingRetention` does it for runs held in memory), `prune(before)` (delete the executions started before a date; the history retention falls back to it when `pruneHistory` is missing and every job has an age limit) and `deleteExecution(id)` (used by `discard()`; without it discarded runs are kept), and `summarizeExecutions(since, jobIds?)` (per job and status, the number of runs started since a time and the start of the newest one, without loading the runs; database storages use a `GROUP BY`; without it `summarizeJobExecutions(storage, since, jobIds)` reads the runs a page at a time and groups them). The in-memory storage implements all five.
 
-Lists may leave the log entries out: `JobExecutionQuery.includeLogs` (default false) asks for them, and a storage that leaves them out sets `logCount` on each run (the API's `logCount` uses it). `getExecution` returns one run with its logs; the run detail endpoint, `server jobs logs` and the dashboard read logs through it, and the scheduler asks for the logs of the runs it finishes after a restart. The in-memory storage keeps the logs in its lists.
+Lists may leave the log entries out: `JobExecutionQuery.includeLogs` (default false) asks for them, and a storage that leaves them out sets `logCount` on each run (the API's `logCount` uses it). `getExecution` returns one run with its logs; the run detail endpoint, `server jobs logs` and the Console read logs through it, and the scheduler asks for the logs of the runs it finishes after a restart. The in-memory storage keeps the logs in its lists.
 
-## Dashboard page
+## Console page
 
-The admin dashboard's Jobs page is `@qodalis/cli-dashboard-module-jobs`, copied into this package at build
-(`dashboard/`, `npm run copy-dashboard`: the sibling `cli-server-dashboard/modules/jobs/dist`, else the npm
-package) and served at `/qcli/modules/jobs` (outside the API, so the dashboard loads it without a token); it shows for
-users with `jobs:read`. The page also brings the Overview's job cards (active jobs, runs of the last 24 hours, failing jobs under "Needs attention") and command palette entries (jump to a job, search the jobs). `new CliJobsBuilder().setDashboardDir(dir)` serves another build, `setDashboardDir(false)` leaves the page out.
+The Qodalis Console's Jobs page is `@qodalis/console-module-jobs`, copied into this package at build
+(`console/`, `npm run copy-console`: the sibling `qodalis-console/modules/jobs/dist`, else `cli-server-dashboard/modules/jobs/dist`,
+else the npm package under its new or old name, `@qodalis/cli-dashboard-module-jobs`) and served at `/qcli/modules/jobs` (outside the API, so the Console loads it without a token); it shows for
+users with `jobs:read`. The page also brings the Overview's job cards (active jobs, runs of the last 24 hours, failing jobs under "Needs attention") and command palette entries (jump to a job, search the jobs). `new CliJobsBuilder().setConsoleDir(dir)` serves another build, `setConsoleDir(false)` leaves the page out.
 
 ## Terminal commands
 
@@ -249,11 +249,11 @@ changes.
 
 History retention is also a setting: `config get jobs` / `config set jobs.history.<key> <value>` (core `config` command).
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install jobs`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install jobs`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
-start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) builds the scheduler with the server's event bus and mounts it (API, MCP tools, dashboard page). Its settings are its own `jobs` config provider (run history retention).
+start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) builds the scheduler with the server's event bus and mounts it (API, MCP tools, Console page). Its settings are its own `jobs` config provider (run history retention).
 
 
 The jobs themselves come from code (other plugins, the host): installed alone it runs the history prune job. Runs are

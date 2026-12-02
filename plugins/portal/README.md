@@ -62,7 +62,7 @@ When your app is mounted under a path (a parent Express app's `app.use('/prefix'
 
 ## The site
 
-The site is found as on the .NET server: `setSiteDir(dir)` alone when given (no other location is tried); otherwise the installed `@qodalis/cli-server-portal` package, then the sibling `cli-server-dashboard/portal/dist` (only when this package is inside a git checkout of cli-server-node, never next to an installed package), then the copy bundled into this package (`site/`, made by `npm run build`; `prepublishOnly` fails when there is no site to bundle). Without one, `[qcli] portal site not found; the portal is not served` is logged once and nothing is served, `portal.json` included.
+The site is found as on the .NET server: `setSiteDir(dir)` alone when given (no other location is tried); otherwise the installed `@qodalis/cli-server-portal` package, then the sibling `qodalis-console/portal/dist` (else `cli-server-dashboard/portal/dist`; only when this package is inside a git checkout of cli-server-node, never next to an installed package), then the copy bundled into this package (`site/`, made by `npm run build`; `prepublishOnly` fails when there is no site to bundle). Without one, `[qcli] portal site not found; the portal is not served` is logged once and nothing is served, `portal.json` included.
 
 ## Builder
 
@@ -71,7 +71,7 @@ The site is found as on the .NET server: `setSiteDir(dir)` alone when given (no 
 | `setPath(path)` | `/qcli/portal` | The mount: `/` or `/segment[/segment]` (`invalid portal path: <path>`) |
 | `setName(name)` | `Documentation` | 1-80 characters without control characters |
 | `setLogoUrl(url)` | none | An http(s) URL, a root-relative path or a base64 `data:image/…` URL (up to 200 000 characters) |
-| `setTheme({ mode, dark, light })` | `system`, no colours | The admin dashboard's 21 colour tokens (`primary`, `background`, `text`, …), as the admin theme accepts them |
+| `setTheme({ mode, dark, light })` | `system`, no colours | The Qodalis Console's 21 colour tokens (`primary`, `background`, `text`, …), as the admin theme accepts them |
 | `addFooterLink({ label, url })` | | At most 20; `label` 1-80 characters, `url` http(s) or root-relative |
 | `addSection(plugin)` | | The docs or public-api plugin (its `portalSection`); one of each kind (`portal section already registered: <kind>`) |
 | `setSiteDir(dir)` | resolved | The site's directory |
@@ -104,8 +104,8 @@ Branding:
 Change the branding with config set portal.branding.<key> <value> (name, logoUrl, themeMode, footerLinks).
 ```
 
-Where the site came from: `setSiteDir`, `@qodalis/cli-server-portal`, `cli-server-dashboard/portal/dist` or
-`bundled with the plugin`; without one, `Site: not found, the portal is not served (...)`. Without sections:
+Where the site came from: `setSiteDir`, `@qodalis/cli-server-portal`, `qodalis-console/portal/dist (or
+cli-server-dashboard/portal/dist)` or `bundled with the plugin`; without one, `Site: not found, the portal is not served (...)`. Without sections:
 `Sections: none (the site shows "Nothing published yet")`.
 
 `--json` prints `portal.json` (with the current branding; `docs` adds `pageCount`) and the site:
@@ -127,7 +127,7 @@ Where the site came from: `setSiteDir`, `@qodalis/cli-server-portal`, `cli-serve
 ## Configuration
 
 The plugin brings the `portal` config provider (the server's [config providers](../../README.md)): the branding
-changes at runtime, through `config set`, the dashboard's Settings page or `PATCH /api/v1/qcli/config/portal/branding`
+changes at runtime, through `config set`, the Console's Settings page or `PATCH /api/v1/qcli/config/portal/branding`
 (`config:write`). The builder's values are the defaults, stored values override them, and every change is in the next
 `/portal.json`, no restart. `null` (`config reset`) brings the builder's value back. Changes are kept in the server's
 default config store, or in the provider's own with `setConfigStore(store)` on the builder.
@@ -150,9 +150,9 @@ $ config reset portal.branding.logoUrl
 The theme's colour tokens (`setTheme({ dark, light })`) stay in code: 21 tokens per scheme would make a long settings
 page, and a wrong colour is easier to catch in review.
 
-## Install from the dashboard
+## Install from the Console
 
-Installable at runtime from the admin dashboard's Marketplace tab (Server plugins) or `admin plugins install portal`
+Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install portal`
 ([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings the developer portal at its path. Its setup is the `portal-plugin` provider; branding and colours stay the `portal` provider's. Load order: 60 (`DEFAULT + 10`): after the docs and public-api plugins it shows (the `portal.section.docs` and `portal.section.api` services).
