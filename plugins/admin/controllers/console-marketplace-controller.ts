@@ -2,11 +2,11 @@ import { Router, Request, Response } from 'express';
 import { hasCliPermission } from '@qodalis/cli-server-abstractions';
 import type { AuthenticatedRequest } from '../auth/auth-middleware';
 import {
-    DASHBOARD_INSTALL_PERMISSION,
-    DashboardMarketplace,
-    DashboardMarketplaceActor,
-    DashboardMarketplaceError,
-} from '../services/dashboard-marketplace';
+    CONSOLE_INSTALL_PERMISSION,
+    ConsoleMarketplace,
+    ConsoleMarketplaceActor,
+    ConsoleMarketplaceError,
+} from '../services/console-marketplace';
 
 /** The caller as the users plugin's gate authenticated it (`req.qcliServerAuth` on a protected server). */
 interface GateCaller {
@@ -15,8 +15,8 @@ interface GateCaller {
     permissions: string[];
 }
 
-/** Who is asking and what they may do: the server's caller, else the dashboard session (the static admin may do everything). */
-export function callerOf(req: Request): DashboardMarketplaceActor & { permissions: string[] } {
+/** Who is asking and what they may do: the server's caller, else the Console session (the static admin may do everything). */
+export function callerOf(req: Request): ConsoleMarketplaceActor & { permissions: string[] } {
     const gate = (req as Request & { qcliServerAuth?: GateCaller }).qcliServerAuth;
     if (gate) return { userId: gate.userId, userName: gate.userName, permissions: gate.permissions ?? [] };
     const user = (req as AuthenticatedRequest).user;
@@ -25,11 +25,11 @@ export function callerOf(req: Request): DashboardMarketplaceActor & { permission
 }
 
 export function sendError(res: Response, err: unknown): void {
-    if (err instanceof DashboardMarketplaceError) {
+    if (err instanceof ConsoleMarketplaceError) {
         res.status(err.status).json({ error: err.message, ...(err.errors ? { errors: err.errors } : {}), ...(err.details ?? {}) });
         return;
     }
-    console.error('[qcli-admin] dashboard marketplace request failed:', (err as Error)?.message ?? err);
+    console.error('[qcli-admin] Console marketplace request failed:', (err as Error)?.message ?? err);
     res.status(500).json({ error: 'internal server error' });
 }
 
@@ -37,7 +37,7 @@ export function sendError(res: Response, err: unknown): void {
 export function intParam(value: unknown, name: string, max: number): number | undefined {
     if (value === undefined || value === '') return undefined;
     const n = Number(value);
-    if (typeof value !== 'string' || !Number.isInteger(n) || n < 1 || n > max) throw new DashboardMarketplaceError(400, `invalid ${name}`);
+    if (typeof value !== 'string' || !Number.isInteger(n) || n < 1 || n > max) throw new ConsoleMarketplaceError(400, `invalid ${name}`);
     return n;
 }
 
@@ -46,16 +46,17 @@ export function nameBelow(req: Request, prefix: string): string {
     try {
         return decodeURIComponent(req.path.slice(prefix.length));
     } catch {
-        throw new DashboardMarketplaceError(400, 'invalid package name');
+        throw new ConsoleMarketplaceError(400, 'invalid package name');
     }
 }
 
 /**
- * Dashboard plugins from the marketplace (`/api/v1/qcli/dashboard/marketplace`): reading needs `admin:access`,
- * installing, updating and removing `dashboard:install`.
+ * Console plugins from the marketplace (`/api/v1/qcli/console/marketplace`, also served at the old
+ * `/api/v1/qcli/dashboard/marketplace`): reading needs `admin:access`, installing, updating and removing
+ * `console:install` (or its old name `dashboard:install`).
  *
- * - `GET /` — `{ marketplaceUrl, install, dashboardApi }`
- * - `GET /plugins?query=&page=&pageSize=` — the marketplace's dashboard plugins, annotated (`installed`, `updateAvailable`, `allowed`, `blockedReason`, `requires`)
+ * - `GET /` — `{ marketplaceUrl, install, consoleApi, dashboardApi }`
+ * - `GET /plugins?query=&page=&pageSize=` — the marketplace's Console plugins, annotated (`installed`, `updateAvailable`, `allowed`, `blockedReason`, `requires`)
  * - `GET /plugins/{name}` — one plugin with its versions
  * - `GET /installed` — the installed plugins (`updateAvailable` when the marketplace answers)
  * - `GET /installed/{name}/config` — `{ values, version }`: its settings' values (stored over defaults), the section's version
@@ -66,13 +67,13 @@ export function nameBelow(req: Request, prefix: string): string {
  * `config` (`{ key: value }`) is checked against the version's settings before anything is downloaded: 400
  * `{ error: 'validation failed', errors: { key: message } }`.
  */
-export function createDashboardMarketplaceController(marketplace: DashboardMarketplace): Router {
+export function createConsoleMarketplaceController(marketplace: ConsoleMarketplace): Router {
     const router = Router();
 
-    const canInstall = (req: Request, res: Response): DashboardMarketplaceActor | undefined => {
+    const canInstall = (req: Request, res: Response): ConsoleMarketplaceActor | undefined => {
         const caller = callerOf(req);
-        if (!hasCliPermission(caller.permissions, DASHBOARD_INSTALL_PERMISSION)) {
-            res.status(403).json({ error: `forbidden: missing permission ${DASHBOARD_INSTALL_PERMISSION}` });
+        if (!hasCliPermission(caller.permissions, CONSOLE_INSTALL_PERMISSION)) {
+            res.status(403).json({ error: `forbidden: missing permission ${CONSOLE_INSTALL_PERMISSION}` });
             return undefined;
         }
         return { ...(caller.userId ? { userId: caller.userId } : {}), userName: caller.userName };
@@ -158,3 +159,6 @@ export function createDashboardMarketplaceController(marketplace: DashboardMarke
 
     return router;
 }
+
+/** @deprecated Use {@link createConsoleMarketplaceController}. */
+export const createDashboardMarketplaceController = createConsoleMarketplaceController;

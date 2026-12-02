@@ -1,6 +1,6 @@
 /**
- * External authentication for the admin dashboard — implemented by the users
- * plugin (`usersPlugin.serverAuth`). When set, the dashboard logs in through
+ * External authentication for the Qodalis Console — implemented by the users
+ * plugin (`usersPlugin.serverAuth`). When set, the Console logs in through
  * it and requires the `admin:access` permission; the static admin
  * credentials are not used.
  */
@@ -15,7 +15,7 @@ export interface AdminAuthProvider {
     /**
      * Authenticates a whole request (session token or, with an external auth adapter,
      * the host application's own session). Used in external sign-in mode, where the
-     * dashboard sends the host's bearer token.
+     * Console sends the host's bearer token.
      */
     authenticateRequest?(req: import('express').Request): Promise<{ userName: string; permissions: string[] }>;
     hasPermission(ctx: { permissions: string[] }, permission: string): boolean;

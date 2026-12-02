@@ -34,7 +34,7 @@ import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesyst
 const port = process.env.PORT ?? 8047;
 
 // Browser origins allowed for CORS and WebSocket upgrades (local dev apps + the
-// admin dashboard served by this server). Override with QCLI_ALLOWED_ORIGINS.
+// Qodalis Console served by this server). Override with QCLI_ALLOWED_ORIGINS.
 const allowedOrigins = process.env.QCLI_ALLOWED_ORIGINS
     ? process.env.QCLI_ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
     : [
@@ -51,7 +51,7 @@ const allowedOrigins = process.env.QCLI_ALLOWED_ORIGINS
 const demoDb = sqliteConnection(new Database(process.env.QCLI_DEMO_DB ?? path.join(os.tmpdir(), 'qcli-demo.sqlite')));
 
 // -----------------------------------------------------------
-// Config stores: settings changed from the dashboard's Config page, `config set` or MCP `config_set` are kept
+// Config stores: settings changed from the Console's Config page, `config set` or MCP `config_set` are kept
 // and applied again at the next start. Each provider may keep its settings in a store of its own:
 //
 //   - the default store, for every provider without one: a JSON file (QCLI_DEMO_CONFIG). To keep them in a
@@ -107,7 +107,7 @@ const demoConfig = new CliStoredConfigProvider({
 
 const { app, registry, builder, executor, eventSocketManager, logSocketManager, eventBus, mountPlugin, config, restart } = createCliServer({
     allowedOrigins,
-    // Restart from the dashboard or `admin restart --yes`: the demo runs bare (npx tsx, nohup), with no supervisor,
+    // Restart from the Console or `admin restart --yes`: the demo runs bare (npx tsx, nohup), with no supervisor,
     // so it starts itself again ('self': same command, environment and log file). Under Docker, systemd or PM2
     // leave the mode out ('auto' exits with 75 for the supervisor to start it again).
     restart: { mode: 'self' },
@@ -352,7 +352,7 @@ const usersPlugin = new CliUsersBuilder()
     .build(eventBus);
 
 // -----------------------------------------------------------
-// Admin Dashboard (via plugin) — authenticates through the users plugin
+// Qodalis Console (the admin plugin) — authenticates through the users plugin
 // and requires the admin:access permission (root/admin has it via '*').
 // -----------------------------------------------------------
 const adminPlugin = new CliAdminBuilder()
@@ -381,7 +381,7 @@ mountPlugin(usersPlugin);
 
 // -----------------------------------------------------------
 // Databases: a demo SQLite database with three migrations, left pending so
-// the dashboard's Databases page and `databases up demo` have work to do.
+// the Console's Databases page and `databases up demo` have work to do.
 // QCLI_DEMO_POSTGRES (a connection string) adds a PostgreSQL database, to see
 // a server's connections and load.
 // -----------------------------------------------------------
@@ -434,7 +434,7 @@ const server = app.listen(port, () => {
     console.log(`  Execute:   http://localhost:${port}/api/qcli/execute`);
     console.log(`  Jobs:      http://localhost:${port}/api/v1/qcli/jobs`);
     console.log(`  Admin API: http://localhost:${port}/api/v1/qcli/status`);
-    console.log(`  Dashboard: http://localhost:${port}/qcli/admin/`);
+    console.log(`  Console:   http://localhost:${port}/qcli/admin/`);
     console.log(`  Users API: http://localhost:${port}/api/v1/qcli/users`);
     console.log(`  MCP:       http://localhost:${port}/api/qcli/mcp`);
     console.log(`  Databases: http://localhost:${port}/api/v1/qcli/databases`);

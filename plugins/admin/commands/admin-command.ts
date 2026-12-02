@@ -7,11 +7,11 @@ import {
     ICliCommandProcessor,
 } from '@qodalis/cli-server-abstractions';
 import {
-    DASHBOARD_INSTALL_PERMISSION,
-    DashboardMarketplace,
-    DashboardMarketplaceActor,
-    DashboardMarketplaceError,
-} from '../services/dashboard-marketplace';
+    CONSOLE_INSTALL_PERMISSION,
+    ConsoleMarketplace,
+    ConsoleMarketplaceActor,
+    ConsoleMarketplaceError,
+} from '../services/console-marketplace';
 import { ADMIN_ACCESS_PERMISSION } from '../auth/auth-provider';
 import { DEFAULT_HISTORY_MINUTES, MAX_HISTORY_MINUTES, StatusDeps, statusSnapshot } from '../controllers/status-controller';
 import type { WsClientsDeps } from '../controllers/ws-clients-controller';
@@ -46,8 +46,8 @@ export interface AdminCommandDeps {
     installedPlugins: () => ReadonlyArray<CliInstalledPlugin>;
     /** The plugins' dependency graph (`admin plugins deps`); absent: the command is not offered. */
     dependencyGraph?: () => PluginDependencyGraph;
-    /** Dashboard plugins from the marketplace (`admin dashboard`); absent when the marketplace is off. */
-    marketplace?: DashboardMarketplace;
+    /** Console plugins from the marketplace (`admin console`); absent when the marketplace is off. */
+    marketplace?: ConsoleMarketplace;
     /** Server plugins from the marketplace (`admin plugins search|installed|install|update|remove`). */
     serverMarketplace?: ServerPluginMarketplace;
     /** The server's restart service (`admin restart`); absent on a server without one. */
@@ -332,7 +332,7 @@ class AdminLogsProcessor extends CliCommandProcessor {
 }
 
 /** Who runs the command: the signed-in caller, else `anonymous` (a server without sign-in). */
-function terminalActor(): DashboardMarketplaceActor {
+function terminalActor(): ConsoleMarketplaceActor {
     const caller = getCliCaller();
     return caller ? { userId: caller.userId, userName: caller.userName } : { userName: 'anonymous' };
 }
@@ -342,7 +342,7 @@ async function marketplaceCall(fn: () => Promise<string>): Promise<string> {
     try {
         return await fn();
     } catch (err) {
-        if (err instanceof DashboardMarketplaceError) {
+        if (err instanceof ConsoleMarketplaceError) {
             return [`Error: ${err.message}`, ...Object.entries(err.errors ?? {}).map(([key, message]) => `  ${key}: ${message}`)].join('\n');
         }
         throw err;
@@ -364,7 +364,7 @@ function configArg(command: CliProcessCommand): unknown {
         }
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        throw new DashboardMarketplaceError(400, 'invalid --config: use a JSON object, e.g. --config \'{"key":"value"}\'');
+        throw new ConsoleMarketplaceError(400, 'invalid --config: use a JSON object, e.g. --config \'{"key":"value"}\'');
     }
     return value;
 }
@@ -375,21 +375,21 @@ function settingText(value: unknown): string {
     return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-/** `see the settings: admin dashboard info <name>` and the warnings, after an install or update. */
+/** `see the settings: admin console info <name>` and the warnings, after an install or update. */
 function afterChange(name: string, hasConfig: boolean, warnings: string[] | undefined): string[] {
     return [
         ...(warnings ?? []).map((w) => `Warning: ${w}`),
-        ...(hasConfig ? [`Its settings: admin dashboard info ${name}`] : []),
+        ...(hasConfig ? [`Its settings: admin console info ${name}`] : []),
     ];
 }
 
-class AdminDashboardListProcessor extends CliCommandProcessor {
+class AdminConsoleListProcessor extends CliCommandProcessor {
     command = 'list';
     aliases = ['ls'];
-    description = 'Lists the dashboard plugins installed from the marketplace: page id, package, version, who installed them';
+    description = 'Lists the Console plugins installed from the marketplace: page id, package, version, who installed them';
     parameters = [jsonParam];
 
-    constructor(private readonly marketplace: DashboardMarketplace) {
+    constructor(private readonly marketplace: ConsoleMarketplace) {
         super();
     }
 
@@ -397,9 +397,9 @@ class AdminDashboardListProcessor extends CliCommandProcessor {
         const plugins = await this.marketplace.installed({ checkUpdates: true });
         if (command.args?.json) return json(plugins);
         const { marketplaceUrl, install } = this.marketplace.info();
-        if (plugins.length === 0) return `No dashboard plugins installed (marketplace ${marketplaceUrl}, install: ${install}; admin dashboard search <query> finds some).`;
+        if (plugins.length === 0) return `No Console plugins installed (marketplace ${marketplaceUrl}, install: ${install}; admin console search <query> finds some).`;
         return [
-            `${plugins.length} dashboard plugin(s) from ${marketplaceUrl} (install: ${install})`,
+            `${plugins.length} Console plugin(s) from ${marketplaceUrl} (install: ${install})`,
             formatTable(
                 ['ID', 'Package', 'Version', 'Installed', 'By'],
                 plugins.map((p) => [p.id, p.name, `${p.version}${p.updateAvailable ? ' (update available)' : ''}`, shortTime(p.installedAt), p.installedBy || '-']),
@@ -408,14 +408,14 @@ class AdminDashboardListProcessor extends CliCommandProcessor {
     }
 }
 
-class AdminDashboardSearchProcessor extends CliCommandProcessor {
+class AdminConsoleSearchProcessor extends CliCommandProcessor {
     command = 'search';
-    description = "Searches the marketplace's dashboard plugins: package, version, publisher, whether it can be installed";
+    description = "Searches the marketplace's Console plugins: package, version, publisher, whether it can be installed";
     acceptsValue = true;
     parameters = [jsonParam];
-    examples = [{ command: 'admin dashboard search tickets', description: 'Dashboard plugins about tickets' }];
+    examples = [{ command: 'admin console search tickets', description: 'Console plugins about tickets' }];
 
-    constructor(private readonly marketplace: DashboardMarketplace) {
+    constructor(private readonly marketplace: ConsoleMarketplace) {
         super();
     }
 
@@ -424,7 +424,7 @@ class AdminDashboardSearchProcessor extends CliCommandProcessor {
             const query = getPositionals(command).join(' ');
             const result = await this.marketplace.search({ query, pageSize: 50 });
             if (command.args?.json) return json(result);
-            if (result.items.length === 0) return query ? `No dashboard plugins match "${query}".` : 'The marketplace lists no dashboard plugins.';
+            if (result.items.length === 0) return query ? `No Console plugins match "${query}".` : 'The marketplace lists no Console plugins.';
             const status = (p: (typeof result.items)[number]): string => {
                 if (p.installed?.source === 'code') return `added in code${p.installed.version ? ` ${p.installed.version}` : ''}${p.updateAvailable ? ', newer version in the marketplace' : ''}`;
                 if (p.installed) return p.updateAvailable ? `installed ${p.installed.version}, update available` : `installed ${p.installed.version}`;
@@ -442,52 +442,52 @@ class AdminDashboardSearchProcessor extends CliCommandProcessor {
     }
 }
 
-class AdminDashboardInstallProcessor extends CliCommandProcessor {
+class AdminConsoleInstallProcessor extends CliCommandProcessor {
     command = 'install';
-    description = 'Installs a dashboard plugin from the marketplace (the newest version this dashboard runs, or name@version)';
+    description = 'Installs a Console plugin from the marketplace (the newest version this Console runs, or name@version)';
     acceptsValue = true;
     valueRequired = true;
-    requiredPermissions = [DASHBOARD_INSTALL_PERMISSION];
+    requiredPermissions = [CONSOLE_INSTALL_PERMISSION];
     examples = [
-        { command: 'admin dashboard install @qodalis/cli-dashboard-module-jobs', description: 'The newest version' },
-        { command: 'admin dashboard install @acme/cli-dashboard-tickets@1.2.0', description: 'A given version' },
-        { command: `admin dashboard install @acme/cli-dashboard-tickets --config '{"refreshSeconds":60}'`, description: 'With values for its settings' },
+        { command: 'admin console install @qodalis/console-module-jobs', description: 'The newest version' },
+        { command: 'admin console install @acme/console-plugin-tickets@1.2.0', description: 'A given version' },
+        { command: `admin console install @acme/console-plugin-tickets --config '{"refreshSeconds":60}'`, description: 'With values for its settings' },
     ];
     parameters = [configParam];
 
-    constructor(private readonly marketplace: DashboardMarketplace) {
+    constructor(private readonly marketplace: ConsoleMarketplace) {
         super();
     }
 
     handleAsync(command: CliProcessCommand): Promise<string> {
         return marketplaceCall(async () => {
             const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin dashboard install <name>[@version]';
+            if (words.length !== 1) return 'Error: name one package: admin console install <name>[@version]';
             const spec = words[0];
             const at = spec.lastIndexOf('@');
             const [name, version] = at > 0 ? [spec.slice(0, at), spec.slice(at + 1)] : [spec, undefined];
             const plugin = await this.marketplace.installPlugin(name, version, terminalActor(), configArg(command));
-            return [`Installed ${plugin.name}@${plugin.version}: the dashboard page "${plugin.title}" (/x/${plugin.id}).`, ...afterChange(plugin.name, plugin.hasConfig, plugin.warnings)].join('\n');
+            return [`Installed ${plugin.name}@${plugin.version}: the Console page "${plugin.title}" (/x/${plugin.id}).`, ...afterChange(plugin.name, plugin.hasConfig, plugin.warnings)].join('\n');
         });
     }
 }
 
-class AdminDashboardUpdateProcessor extends CliCommandProcessor {
+class AdminConsoleUpdateProcessor extends CliCommandProcessor {
     command = 'update';
-    description = "Updates an installed dashboard plugin to the newest version this dashboard runs (settings the new version still accepts are kept)";
+    description = "Updates an installed Console plugin to the newest version this Console runs (settings the new version still accepts are kept)";
     acceptsValue = true;
     valueRequired = true;
-    requiredPermissions = [DASHBOARD_INSTALL_PERMISSION];
+    requiredPermissions = [CONSOLE_INSTALL_PERMISSION];
     parameters = [configParam];
 
-    constructor(private readonly marketplace: DashboardMarketplace) {
+    constructor(private readonly marketplace: ConsoleMarketplace) {
         super();
     }
 
     handleAsync(command: CliProcessCommand): Promise<string> {
         return marketplaceCall(async () => {
             const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin dashboard update <name>';
+            if (words.length !== 1) return 'Error: name one package: admin console update <name>';
             const config = configArg(command);
             const result = await this.marketplace.updatePlugin(words[0], undefined, terminalActor(), config);
             if (!result.changed) {
@@ -500,44 +500,44 @@ class AdminDashboardUpdateProcessor extends CliCommandProcessor {
     }
 }
 
-class AdminDashboardRemoveProcessor extends CliCommandProcessor {
+class AdminConsoleRemoveProcessor extends CliCommandProcessor {
     command = 'remove';
     aliases = ['uninstall'];
-    description = 'Removes an installed dashboard plugin: its page and its files';
+    description = 'Removes an installed Console plugin: its page and its files';
     acceptsValue = true;
     valueRequired = true;
-    requiredPermissions = [DASHBOARD_INSTALL_PERMISSION];
+    requiredPermissions = [CONSOLE_INSTALL_PERMISSION];
 
-    constructor(private readonly marketplace: DashboardMarketplace) {
+    constructor(private readonly marketplace: ConsoleMarketplace) {
         super();
     }
 
     handleAsync(command: CliProcessCommand): Promise<string> {
         return marketplaceCall(async () => {
             const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin dashboard remove <name>';
+            if (words.length !== 1) return 'Error: name one package: admin console remove <name>';
             const plugin = await this.marketplace.removePlugin(words[0], terminalActor());
             return `Removed ${plugin.name}@${plugin.version} (the page ${plugin.id}).`;
         });
     }
 }
 
-class AdminDashboardInfoProcessor extends CliCommandProcessor {
+class AdminConsoleInfoProcessor extends CliCommandProcessor {
     command = 'info';
-    description = 'Shows an installed dashboard plugin: version, page, files, and its settings with their values';
+    description = 'Shows an installed Console plugin: version, page, files, and its settings with their values';
     acceptsValue = true;
     valueRequired = true;
     parameters = [jsonParam];
-    examples = [{ command: 'admin dashboard info @acme/cli-dashboard-tickets', description: 'The plugin and its settings' }];
+    examples = [{ command: 'admin console info @acme/console-plugin-tickets', description: 'The plugin and its settings' }];
 
-    constructor(private readonly marketplace: DashboardMarketplace) {
+    constructor(private readonly marketplace: ConsoleMarketplace) {
         super();
     }
 
     handleAsync(command: CliProcessCommand): Promise<string> {
         return marketplaceCall(async () => {
             const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin dashboard info <name>';
+            if (words.length !== 1) return 'Error: name one package: admin console info <name>';
             const info = await this.marketplace.pluginInfo(words[0]);
             if (command.args?.json) return json(info);
             const p = info.plugin;
@@ -548,7 +548,7 @@ class AdminDashboardInfoProcessor extends CliCommandProcessor {
                 `  Files       ${info.files.map((f) => `${f.file} (${f.size} bytes)`).join(', ')}`,
             ];
             if (info.settings.length === 0) return [...lines, '  Settings    none'].join('\n');
-            lines.push(`Settings (config set dashboard-plugins.${p.id}.<key> <value>; version ${info.configVersion}):`);
+            lines.push(`Settings (config set console-plugins.${p.id}.<key> <value>; version ${info.configVersion}):`);
             const rule = (s: (typeof info.settings)[number]): string => {
                 const v = s.validation ?? {};
                 return [
@@ -573,23 +573,25 @@ class AdminDashboardInfoProcessor extends CliCommandProcessor {
     }
 }
 
-class AdminDashboardProcessor extends CliCommandProcessor {
-    command = 'dashboard';
-    description = 'Dashboard plugins from the marketplace: list the installed ones, search, info, install, update, remove';
+class AdminConsoleProcessor extends CliCommandProcessor {
+    command = 'console';
+    /** `admin dashboard ...`, the command's name before the rename, still works. */
+    aliases = ['dashboard'];
+    description = 'Console plugins from the marketplace: list the installed ones, search, info, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];
-    private readonly list: AdminDashboardListProcessor;
+    private readonly list: AdminConsoleListProcessor;
 
-    constructor(marketplace: DashboardMarketplace) {
+    constructor(marketplace: ConsoleMarketplace) {
         super();
-        this.list = new AdminDashboardListProcessor(marketplace);
+        this.list = new AdminConsoleListProcessor(marketplace);
         this.processors = [
             this.list,
-            new AdminDashboardSearchProcessor(marketplace),
-            new AdminDashboardInfoProcessor(marketplace),
-            new AdminDashboardInstallProcessor(marketplace),
-            new AdminDashboardUpdateProcessor(marketplace),
-            new AdminDashboardRemoveProcessor(marketplace),
+            new AdminConsoleSearchProcessor(marketplace),
+            new AdminConsoleInfoProcessor(marketplace),
+            new AdminConsoleInstallProcessor(marketplace),
+            new AdminConsoleUpdateProcessor(marketplace),
+            new AdminConsoleRemoveProcessor(marketplace),
         ];
     }
 
@@ -600,12 +602,12 @@ class AdminDashboardProcessor extends CliCommandProcessor {
 
 /**
  * `admin`: `status [--history]`, `plugins [list|enable|disable <id>]`, `clients`, `logs [...]`, `restart [status]`,
- * `dashboard [list|search|info|install|update|remove]`. Needs `admin:access` on a protected server; `logs` also `logs:read`,
- * `dashboard install|update|remove` also `dashboard:install`. Server settings are the core `config` command.
+ * `console [list|search|info|install|update|remove]` (alias `dashboard`). Needs `admin:access` on a protected server; `logs` also `logs:read`,
+ * `console install|update|remove` also `console:install` (or its old name `dashboard:install`). Server settings are the core `config` command.
  */
 export class CliAdminCommandProcessor extends CliCommandProcessor {
     command = 'admin';
-    description = 'Server administration: status, command modules, WebSocket clients, logs, dashboard plugins';
+    description = 'Server administration: status, command modules, WebSocket clients, logs, Console plugins';
     module = ADMIN_MODULE_NAME;
     icon = '🛠️';
     requiredPermissions = [ADMIN_ACCESS_PERMISSION];
@@ -616,7 +618,7 @@ export class CliAdminCommandProcessor extends CliCommandProcessor {
         super();
         this.status = new AdminStatusProcessor(deps);
         this.processors = [this.status, new AdminPluginsProcessor(deps.moduleRegistry, deps.serverMarketplace, deps.dependencyGraph), new AdminClientsProcessor(deps.clients), new AdminLogsProcessor(deps.logBuffer)];
-        if (deps.marketplace) this.processors.push(new AdminDashboardProcessor(deps.marketplace));
+        if (deps.marketplace) this.processors.push(new AdminConsoleProcessor(deps.marketplace));
         if (deps.restart) this.processors.push(new AdminRestartProcessor(deps.restart));
     }
 

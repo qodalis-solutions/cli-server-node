@@ -10,7 +10,7 @@ interface FailedAttempt {
     firstAttemptAt: number;
 }
 
-/** Mode name for the dashboard's own username/password form. */
+/** Mode name for the Console's own username/password form. */
 export const ADMIN_AUTH_MODE_PASSWORD = 'password';
 /** Mode name for sign-in through the host application. */
 export const ADMIN_AUTH_MODE_EXTERNAL = 'external';
@@ -59,9 +59,9 @@ export function createAuthController(
         cleanupInterval.unref();
     }
 
-    // GET /mode — public: which sign-in the dashboard shows. `external` when the users
+    // GET /mode — public: which sign-in the Console shows. `external` when the users
     // plugin uses an external auth adapter (the host app signs users in and hands its
-    // token to the dashboard through /qcli/admin/#token=…), otherwise `password`.
+    // token to the Console through /qcli/admin/#token=…), otherwise `password`.
     router.get('/mode', (_req: Request, res: Response): void => {
         res.set('Cache-Control', 'no-store');
         res.json({ mode: isExternal() ? ADMIN_AUTH_MODE_EXTERNAL : ADMIN_AUTH_MODE_PASSWORD, signInUrl: config.signInUrl ?? null });

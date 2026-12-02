@@ -10,7 +10,7 @@ import { CliBase64CommandProcessor } from './processors/cli-base64-command-proce
 
 /**
  * The demo's own example commands (echo, status, time, hello, math, system, hash, base64) as one module: `GET /commands` lists them
- * with `module: "demo"`, and the dashboard's plugins page shows them as the demo plugin (enable/disable).
+ * with `module: "demo"`, and the Console's plugins page shows them as the demo plugin (enable/disable).
  */
 export class DemoModule extends CliModule {
     name = 'demo';

@@ -200,6 +200,8 @@ export interface CliUpdatesResult {
     /** The server package: always listed once checked, `updateAvailable` false when current. */
     server: CliUpdateItem | null;
     /** Console plugins installed from the marketplace with a newer version. */
+    consolePlugins: CliUpdateItem[];
+    /** @deprecated Use `consolePlugins`; the same list, kept on the wire for Consoles that read the old name. */
     dashboardPlugins: CliUpdateItem[];
     /** Server plugins installed from the marketplace with a newer version. */
     serverPlugins: CliUpdateItem[];

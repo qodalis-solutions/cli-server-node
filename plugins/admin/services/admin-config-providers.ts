@@ -2,11 +2,11 @@ import { CliStoredConfigProvider, type CliConfigSection, type ICliConfigProvider
 import type { AdminConfig } from './admin-config';
 import { LOG_BUFFER_MAX_CAPACITY, LOG_BUFFER_MIN_CAPACITY, LOG_LEVELS, type LogRingBuffer } from './log-ring-buffer';
 
-/** How the dashboard signs users in. */
+/** How the Console signs users in. */
 export type AdminSignInMode = 'password' | 'users' | 'external';
 
 /**
- * `auth` (read-only): how the admin dashboard signs users in (today's admin `auth` section):
+ * `auth` (read-only): how the Qodalis Console signs users in (today's admin `auth` section):
  * the mode, the static admin's username, whether the default credentials or an explicit JWT
  * secret are in use, and the host's sign-in URL. Never a password or the secret itself.
  */
@@ -14,7 +14,7 @@ export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => A
     return {
         id: 'auth',
         title: 'Authentication',
-        description: 'How the admin dashboard signs users in (read-only)',
+        description: 'How the Qodalis Console signs users in (read-only)',
         order: 10,
         storage: { kind: 'options', description: "Read from the admin plugin's options", sources: [] },
         getSections(): CliConfigSection[] {
@@ -22,7 +22,7 @@ export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => A
             return [
                 {
                     id: 'admin',
-                    title: 'Admin dashboard',
+                    title: 'Qodalis Console',
                     entries: [
                         {
                             key: 'mode',
@@ -69,13 +69,13 @@ export function createAdminAuthConfigProvider(config: AdminConfig, mode: () => A
     };
 }
 
-/** `logs`: the admin log buffer (what the dashboard's Logs page and the logs socket show), changeable at runtime. */
+/** `logs`: the admin log buffer (what the Console's Logs page and the logs socket show), changeable at runtime. */
 export function createLogsConfigProvider(buffer: LogRingBuffer): CliStoredConfigProvider {
     const initial = { capacity: buffer.capacity, minLevel: buffer.minLevel };
     return new CliStoredConfigProvider({
         id: 'logs',
         title: 'Logs',
-        description: 'The log buffer of the admin dashboard',
+        description: 'The log buffer of the Qodalis Console',
         order: 80,
         sections: [
             {

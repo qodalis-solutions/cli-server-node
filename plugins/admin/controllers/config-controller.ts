@@ -15,7 +15,7 @@ interface GateCaller {
 }
 
 /**
- * Who is asking: the server's caller on a protected server, else the dashboard session (a users
+ * Who is asking: the server's caller on a protected server, else the Console session (a users
  * session carries its permissions; the static admin of password mode may do everything).
  */
 export function configContextOf(req: Request): CliConfigContext {
