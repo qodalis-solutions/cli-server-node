@@ -307,7 +307,11 @@ describe('the dependency graph and the commands', () => {
         expect(all).toContain('store');
         expect(all).toContain('users-postgres');
         expect(all).toContain('1 plugin(s) need other plugins:\n  mailer: messaging.email (missing)');
-        expect(await run('admin plugins deps nope')).toBe('Error: unknown plugin: nope (admin plugins deps lists them)');
+        const unknown = await runCommand(h.cli, 'admin plugins deps nope');
+        expect(unknown.text).toBe('Error: unknown plugin: nope (admin plugins deps lists them)');
+        expect(unknown.exitCode).toBe(1);
+        expect((await runCommand(h.cli, 'admin plugins deps a b')).exitCode).toBe(1);
+        expect((await runCommand(h.cli, 'admin plugins deps store')).exitCode).toBe(0);
         expect(JSON.parse(await run('admin plugins deps users --json'))).toMatchObject({ node: { id: 'users' }, dependents: ['users-postgres'] });
     });
 

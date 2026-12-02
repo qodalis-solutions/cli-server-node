@@ -414,12 +414,17 @@ export function pluginDependencyMessage(d: CliPluginDependencyState): string {
     }
 }
 
+/** The dependencies that block a plugin: its hard ones (requires, capabilities) that are not `ok`; never an optional one. */
+export function blockingPluginDependencies(dependencies: readonly CliPluginDependencyState[]): CliPluginDependencyState[] {
+    return dependencies.filter((d) => d.kind !== 'optional' && d.status !== 'ok');
+}
+
 /**
- * `contacts (missing), messaging >=1.2 (found 1.1.0)`: the problems of a plugin in one line (logs, the command).
+ * `contacts (missing), messaging >=1.2 (found 1.1.0)`: the problems that block a plugin in one line (logs, the
+ * command); optional dependencies are never listed.
  */
 export function pluginDependencyProblems(dependencies: readonly CliPluginDependencyState[]): string {
-    return dependencies
-        .filter((d) => d.status !== 'ok')
+    return blockingPluginDependencies(dependencies)
         .map((d) => `${named(d.id, d.range)} (${d.status === 'incompatible' ? `found ${d.version ?? 'unknown'}` : d.status})`)
         .join(', ');
 }

@@ -4,7 +4,7 @@
  * it loads), the effective order moves a dependency before the AUTH threshold, host packages count as loaded,
  * `context.provide` and `context.plugin`.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -76,10 +76,11 @@ describe('plugin dependencies: loading', () => {
 
     it('a missing or incompatible dependency: needs-dependencies, nothing registered, listed, notified; the others load', async () => {
         const log: string[] = [];
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const cli = await start({
             configure: (b) =>
                 b
-                    .addPlugin(entry(log, { id: 'store', requires: { contacts: '*', media: '>=2' } }, { run: () => ({ name: 'store', processors: [] }) }))
+                    .addPlugin(entry(log, { id: 'store', requires: { contacts: '*', media: '>=2' }, optional: { search: '*' } }, { run: () => ({ name: 'store', processors: [] }) }))
                     .addPlugin(entry(log, { id: 'media', version: '1.1.0' }))
                     .addPlugin(entry(log, { id: 'notes' })),
         });
@@ -89,6 +90,8 @@ describe('plugin dependencies: loading', () => {
             dependencies: [
                 { id: 'contacts', status: 'missing', message: 'needs contacts: not installed' },
                 { id: 'media', status: 'incompatible', version: '1.1.0', message: 'needs media >=2: 1.1.0 is installed' },
+                // kept in the state, never listed as a problem
+                { kind: 'optional', id: 'search', status: 'missing' },
             ],
         });
         expect(cli.builder.installedPlugins.find((p) => p.id === '@acme/cli-server-plugin-store')).toMatchObject({ status: 'needs-dependencies', pluginId: 'store' });
@@ -99,6 +102,10 @@ describe('plugin dependencies: loading', () => {
             message: 'needs contacts: not installed\nneeds media >=2: 1.1.0 is installed',
             link: '/plugins/%40acme%2Fcli-server-plugin-store',
         });
+        // the log line lists what blocks it only (search is optional)
+        const lines = warn.mock.calls.map((c) => String(c[0]));
+        warn.mockRestore();
+        expect(lines.filter((l) => l.includes('needs dependencies'))).toEqual([expect.stringMatching(/ store needs dependencies: contacts \(missing\), media >=2 \(found 1\.1\.0\)$/)]);
     });
 
     it('a dependency that fails or needs configuration makes its dependents not-loaded (a cascade); optional ones load', async () => {
@@ -221,7 +228,7 @@ describe('plugin dependencies: installed.json', () => {
         const g = globalThis as { __depsLog?: string[] };
         g.__depsLog = [];
         const dir = dataDir();
-        writePackage(dir, 'store', '1.2.0', { requires: { contacts: '>=1.2' } });
+        writePackage(dir, 'store', '1.2.0', { requires: { contacts: '>=1.2' }, optional: { search: '*' } });
         list(dir, [record('store', '1.2.0')]);
         const first = await start({ dataDir: dir });
         expect(g.__depsLog).toEqual([]);

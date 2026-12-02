@@ -1,4 +1,4 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, getPositionals } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, getPositionals, type CliStructuredResponse } from '@qodalis/cli-server-abstractions';
 import { formatTable } from './format-table';
 import type { PluginDependencyGraph, PluginDependencyGraphEdge } from '../services/plugin-dependency-graph';
 
@@ -38,15 +38,28 @@ export class AdminPluginsDepsProcessor extends CliCommandProcessor {
     }
 
     async handleAsync(command: CliProcessCommand): Promise<string> {
-        const graph = this.graph();
-        const words = getPositionals(command);
-        if (words.length > 1) return 'Error: name one plugin: admin plugins deps [id]';
-        return words.length ? this.one(graph, words[0], !!command.args?.json) : this.all(graph, !!command.args?.json);
+        return this.run(command).text;
     }
 
-    private one(graph: PluginDependencyGraph, id: string, asJson: boolean): string {
+    /** The text, exit code 1 for an error (an unknown plugin, more than one id). */
+    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+        const { text, error } = this.run(command);
+        return { exitCode: error ? 1 : 0, outputs: [{ type: 'text', value: text, ...(error ? { style: 'error' as const } : {}) }] };
+    }
+
+    private run(command: CliProcessCommand): { text: string; error?: true } {
+        const graph = this.graph();
+        const words = getPositionals(command);
+        if (words.length > 1) return { text: 'Error: name one plugin: admin plugins deps [id]', error: true };
+        if (!words.length) return { text: this.all(graph, !!command.args?.json) };
+        const text = this.one(graph, words[0], !!command.args?.json);
+        return text === undefined ? { text: `Error: unknown plugin: ${words[0]} (admin plugins deps lists them)`, error: true } : { text };
+    }
+
+    /** Undefined for an unknown plugin. */
+    private one(graph: PluginDependencyGraph, id: string, asJson: boolean): string | undefined {
         const node = graph.nodes.find((n) => n.id === id || n.package === id);
-        if (!node || node.status === 'missing') return `Error: unknown plugin: ${id} (admin plugins deps lists them)`;
+        if (!node || node.status === 'missing') return undefined;
         const out = graph.edges.filter((e) => e.from === node.id);
         const dependents = [...new Set(graph.edges.filter((e) => e.to === node.id && e.kind !== 'optional').map((e) => e.from))];
         if (asJson) return json({ node, dependencies: out, dependents });
