@@ -27,6 +27,9 @@
         "plugin": "data-explorer-postgres",
         "entry": "./dist/plugin.js",
         "order": 70,
+        "optional": {
+            "data-explorer": "*"
+        },
         "title": "Data explorer: PostgreSQL",
         "icon": "🐘",
         "config": {

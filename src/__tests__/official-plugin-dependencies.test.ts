@@ -1,0 +1,75 @@
+/**
+ * The official plugins' dependency declarations: the load order of today's official set is the order before
+ * dependencies existed (by `order`, code first, then as added), whatever order they are added in; nothing is blocked
+ * when all of them are there; users-postgres needs the users plugin.
+ */
+import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync, readdirSync } from 'fs';
+import { join, resolve } from 'path';
+import { CLI_PLUGIN_LOAD_ORDER, resolvePluginDependencies, type CliPluginEntry, type CliPluginGraphNode } from '@qodalis/cli-server-abstractions';
+
+const PLUGINS = resolve(__dirname, '..', '..', 'plugins');
+
+/** Every official plugin with an entry: its id, order, version and declarations. */
+async function officialSet(): Promise<CliPluginGraphNode[]> {
+    const nodes: CliPluginGraphNode[] = [];
+    for (const name of readdirSync(PLUGINS).sort()) {
+        const file = ['plugin.ts', 'src/plugin.ts'].map((f) => join(PLUGINS, name, f)).find(existsSync);
+        if (!file) continue;
+        const entry = (await import(file)) as CliPluginEntry;
+        if (!entry.plugin) continue;
+        const pkg = JSON.parse(readFileSync(join(PLUGINS, name, 'package.json'), 'utf8')) as { version: string };
+        const { id, requires, optional, requiresCapability, provides } = entry.plugin;
+        nodes.push({ id, version: pkg.version, order: entry.order ?? CLI_PLUGIN_LOAD_ORDER.DEFAULT, source: 'code', requires, optional, requiresCapability, provides });
+    }
+    return nodes;
+}
+
+/** The order before dependencies: by `order`, stable. */
+const legacy = (nodes: CliPluginGraphNode[]) =>
+    nodes
+        .map((n, i) => ({ n, i }))
+        .sort((a, b) => (a.n.order ?? 50) - (b.n.order ?? 50) || a.i - b.i)
+        .map((x) => x.n.id);
+
+describe('official plugins: dependencies', () => {
+    it('declare only what was verified in their code', async () => {
+        const declared = Object.fromEntries(
+            (await officialSet())
+                .filter((n) => n.requires || n.optional || n.requiresCapability || n.provides)
+                .map((n) => [n.id, { ...(n.requires ? { requires: n.requires } : {}), ...(n.optional ? { optional: n.optional } : {}) }]),
+        );
+        const source = { optional: { 'data-explorer': '*' } };
+        expect(declared).toEqual({
+            'data-explorer-elasticsearch': source,
+            'data-explorer-mongo': source,
+            'data-explorer-mssql': source,
+            'data-explorer-mysql': source,
+            'data-explorer-postgres': source,
+            'data-explorer-redis': source,
+            'data-explorer-sql': source,
+            portal: { optional: { docs: '*', 'public-api': '*' } },
+            'public-api': { optional: { users: '*' } },
+            'users-postgres': { requires: { users: 'before:*' } },
+        });
+    });
+
+    it('load in the same order as before, in any order added, nothing blocked', async () => {
+        const nodes = await officialSet();
+        for (const set of [nodes, [...nodes].reverse()]) {
+            const resolution = resolvePluginDependencies(set);
+            expect(resolution.blocked).toEqual({});
+            expect(resolution.order).toEqual(legacy(set));
+            // The thresholds (AUTH, CONFIG_STORE) see the same orders
+            for (const n of set) expect(resolution.effectiveOrder[n.id], n.id).toBe(n.order);
+        }
+    });
+
+    it('users-postgres without the users plugin needs it; with users as a host package it loads', async () => {
+        const nodes = (await officialSet()).filter((n) => n.id !== 'users');
+        const without = resolvePluginDependencies(nodes);
+        expect(without.blocked['users-postgres']).toEqual([expect.objectContaining({ id: 'users', status: 'missing', order: 'before' })]);
+        const host = resolvePluginDependencies(nodes, [{ id: 'users', version: '1.0.0-beta.35' }]);
+        expect(host.blocked).toEqual({});
+    });
+});

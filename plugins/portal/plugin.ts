@@ -9,8 +9,11 @@ import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, 
 import { CliPortalBuilder, DEFAULT_PORTAL_NAME, DEFAULT_PORTAL_PATH } from './cli-portal-builder';
 import type { PortalSection } from './portal-options';
 
-/** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'portal', package: '@qodalis/cli-server-plugin-portal', title: 'Portal', icon: '🏠' };
+/**
+ * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). Its
+ * sections come from the docs and public-api plugins (one of them, or `sections` in code): both optional, loaded first.
+ */
+export const plugin: CliPluginEntryInfo = { id: 'portal', package: '@qodalis/cli-server-plugin-portal', title: 'Portal', icon: '🏠', optional: { docs: '*', 'public-api': '*' } };
 
 /** After the docs and public-api plugins it shows (`CLI_PLUGIN_LOAD_ORDER.DEFAULT + 10`). */
 export const order = 60;

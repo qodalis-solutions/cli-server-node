@@ -43,6 +43,9 @@
         "plugin": "users-postgres",
         "entry": "./dist/plugin.js",
         "order": 5,
+        "requires": {
+            "users": "before:*"
+        },
         "title": "Users on PostgreSQL",
         "icon": "🐘",
         "config": {

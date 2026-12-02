@@ -12,8 +12,11 @@ import { CliPublicApiBuilder, DEFAULT_PUBLIC_API_BASE_PATH, DEFAULT_PUBLIC_API_T
 import type { PublicApiQuotaResolver } from './quota';
 import type { IPublicApiUsageStore } from './usage-store';
 
-/** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'public-api', package: '@qodalis/cli-server-plugin-public-api', title: 'Public API', icon: '🌐' };
+/**
+ * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). The users
+ * plugin is optional (code may pass `users` instead; without either it needs configuration): loaded first when present.
+ */
+export const plugin: CliPluginEntryInfo = { id: 'public-api', package: '@qodalis/cli-server-plugin-public-api', title: 'Public API', icon: '🌐', optional: { users: '*' } };
 
 /** Its settings (code options of the same keys are their defaults; `quota`, `usageStore` and `openApi` as an object from code only). */
 export const settings: CliConfigSettingDefinition[] = [

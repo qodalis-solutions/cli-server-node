@@ -50,6 +50,10 @@
         "plugin": "portal",
         "entry": "./dist/plugin.js",
         "order": 60,
+        "optional": {
+            "docs": "*",
+            "public-api": "*"
+        },
         "title": "Portal",
         "icon": "🏠",
         "config": {

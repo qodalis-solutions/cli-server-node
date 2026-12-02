@@ -9,8 +9,17 @@ import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, 
 import type { Pool } from 'pg';
 import { createPostgresUsersStores } from './postgres-users-stores';
 
-/** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = { id: 'users-postgres', package: '@qodalis/cli-server-plugin-users-postgres', title: 'Users on PostgreSQL', icon: '🐘' };
+/**
+ * The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). It
+ * requires the users plugin, which takes its stores, and loads before it (`before:`).
+ */
+export const plugin: CliPluginEntryInfo = {
+    id: 'users-postgres',
+    package: '@qodalis/cli-server-plugin-users-postgres',
+    title: 'Users on PostgreSQL',
+    icon: '🐘',
+    requires: { users: 'before:*' },
+};
 
 /** Before the users plugin (`CLI_PLUGIN_LOAD_ORDER.AUTH - 5`), which takes its stores. */
 export const order = 5;
