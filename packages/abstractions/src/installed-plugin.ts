@@ -4,7 +4,7 @@ import type { CliPluginDependencyState } from './plugin-dependencies';
 
 /**
  * A server plugin package the host installed (users, admin, jobs, a storage
- * provider, ...), as listed by the admin dashboard's plugins page
+ * provider, ...), as listed by the Qodalis Console's plugins page
  * (`GET /api/v1/qcli/plugins/installed`). Read from the package's `package.json`;
  * a plugin adds its `icon` (`{ ...readInstalledPlugin(__dirname)!, icon: '💳' }`).
  */
@@ -17,7 +17,7 @@ export interface CliInstalledPlugin {
     version?: string;
     /** The package description. */
     description?: string;
-    /** One emoji or an image URL shown for the package; undefined = none (the dashboard shows a default). */
+    /** One emoji or an image URL shown for the package; undefined = none (the Console shows a default). */
     icon?: string;
     /** `marketplace` for a package installed at runtime (`<dataDir>/server-plugins`); absent for the host's own. */
     source?: 'marketplace' | 'code';
@@ -28,7 +28,7 @@ export interface CliInstalledPlugin {
     status?: 'needs-configuration' | 'needs-dependencies';
     /** Those settings (`<section>.<key>`) or the reason. */
     missing?: string[];
-    /** The id of the plugin's settings provider (`config get <id>`, the dashboard's Config page). */
+    /** The id of the plugin's settings provider (`config get <id>`, the Console's Config page). */
     settings?: string;
     /** The plugin's marketplace id (`users`), for a package loaded through its entry. */
     pluginId?: string;
