@@ -55,20 +55,21 @@ export class CliConfigRegistry {
         if (typeof provider.title !== 'string' || !provider.title.trim()) {
             throw new Error(`invalid config provider: ${provider.id} needs a title`);
         }
-        if (this.has(provider.id)) {
-            throw new Error(`config provider already registered: ${provider.id}`);
+        for (const id of [provider.id, ...(provider.aliases ?? [])]) {
+            if (this.has(id)) throw new Error(`config provider already registered: ${id}`);
         }
         this._providers.push(provider);
         if (this._started) this.attach(provider);
     }
 
-    /** True when a provider with this id is registered. */
+    /** True when a provider with this id (or alias) is registered. */
     has(id: string): boolean {
-        return this._providers.some((p) => p.id === id);
+        return this.find(id) !== undefined;
     }
 
+    /** The provider with this id, else the one with this alias (an old id). */
     find(id: string): ICliConfigProvider | undefined {
-        return this._providers.find((p) => p.id === id);
+        return this._providers.find((p) => p.id === id) ?? this._providers.find((p) => p.aliases?.includes(id));
     }
 
     /** The providers sorted by `order` (default 100), then id. */
@@ -145,10 +146,11 @@ export class CliConfigRegistry {
         return this._attached.get(p.id) ?? this.resolve(p);
     }
 
-    /** The resolution order: the host's store for the id, the provider's own, the default store, memory. */
+    /** The resolution order: the host's store for the id (else for an alias), the provider's own, the default store, memory. */
     private resolve(provider: ICliConfigProvider & StoreAttachable): ICliConfigStore {
         const own = provider.ownStore;
-        return this._stores.get(provider.id) ?? (isConfigStore(own) ? own : undefined) ?? this.defaultStore;
+        const hosts = [provider.id, ...(provider.aliases ?? [])].map((id) => this._stores.get(id)).find((s) => s !== undefined);
+        return hosts ?? (isConfigStore(own) ? own : undefined) ?? this.defaultStore;
     }
 
     /** Every store in use (each once), the default first. */
