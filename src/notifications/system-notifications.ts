@@ -1,4 +1,4 @@
-import { CliNotificationKeys, type CliRestartRequirement, type CliServerPluginState, type ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { CliNotificationKeys, pluginDependencyMessage, type CliRestartRequirement, type CliServerPluginState, type ICliNotifications } from '@qodalis/cli-server-abstractions';
 
 /** The permission the server's own notifications need (the dashboard's audience). */
 export const SYSTEM_NOTIFICATION_PERMISSION = 'admin:access';
@@ -40,12 +40,13 @@ export function syncAnonymousAdminNotification(notifications: ICliNotifications,
 }
 
 /**
- * "Plugin failed to load" and "Plugin needs configuration" from what this start loaded; the notifications of plugins
- * that load now (or are gone) are resolved.
+ * "Plugin failed to load", "Plugin needs configuration" and "Plugin needs other plugins" from what this start loaded;
+ * the notifications of plugins that load now (or are gone) are resolved.
  */
 export function syncPluginNotifications(notifications: ICliNotifications, states: readonly CliServerPluginState[]): void {
     const failed: string[] = [];
     const needs: string[] = [];
+    const dependencies: string[] = [];
     for (const s of states) {
         const pluginPath = `/plugins/${encodeURIComponent(s.package)}`;
         if (s.status === 'failed') {
@@ -75,8 +76,23 @@ export function syncPluginNotifications(notifications: ICliNotifications, states
                 requiredPermission: SYSTEM_NOTIFICATION_PERMISSION,
                 data: { plugin: s.name, package: s.package, version: s.version, source: s.source, missing },
             });
+        } else if (s.status === 'needs-dependencies') {
+            const key = `${CliNotificationKeys.PluginNeedsDependenciesPrefix}${s.name}`;
+            dependencies.push(key);
+            const problems = (s.dependencies ?? []).filter((d) => d.status !== 'ok');
+            notifications.notify({
+                key,
+                kind: 'plugin',
+                severity: 'warning',
+                title: `Plugin ${s.name} needs other plugins`,
+                message: (problems.map((d) => d.message ?? pluginDependencyMessage(d)).join('\n') || 'A plugin it requires did not load.').slice(0, 2000),
+                link: pluginPath,
+                requiredPermission: SYSTEM_NOTIFICATION_PERMISSION,
+                data: { plugin: s.name, package: s.package, version: s.version, source: s.source, dependencies: problems.slice(0, 20) },
+            });
         }
     }
     notifications.resolveMissing(CliNotificationKeys.PluginFailedPrefix, failed);
     notifications.resolveMissing(CliNotificationKeys.PluginNeedsConfigurationPrefix, needs);
+    notifications.resolveMissing(CliNotificationKeys.PluginNeedsDependenciesPrefix, dependencies);
 }

@@ -132,6 +132,7 @@ describe('server plugins: loading', () => {
             description: 'A tiny server plugin installed at runtime (loader tests)',
             source: 'marketplace',
             settings: 'hello',
+            pluginId: 'hello',
         });
         // the plugin's require of the abstractions resolved to the server's copy
         const entry = require(join(dir, 'server-plugins', 'node_modules', HELLO, 'lib', 'plugin.js'));
