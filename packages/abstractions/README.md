@@ -61,6 +61,9 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `ICliConfigService` | The server's config service (`list`, `get`, `update`, `describeDefaultStore()`), served by the admin plugin |
 | `CliConfigProviderView`, `CliConfigSectionView`, `CliConfigEntryView`, `CliConfigListView`, `CliConfigUpdateRequest`, `CliConfigUpdateResponse` | The JSON of `GET /api/v1/qcli/config` (`{ defaultStore, providers }`, each stored provider with its `store`) and `PATCH /api/v1/qcli/config/{provider}/{section}` |
 | `ICliModule.configProviders` | Config providers a module brings, registered with it |
+| `CliPluginDependencyDeclaration`, `CliPluginDependencies` | A server plugin's dependencies on other plugins (`requires`, `optional`, `requiresCapability`, `provides`; on `CliServerPluginManifest` and `CliPluginEntryInfo`), as declared and normalized |
+| `CliPluginDependencyState` | One dependency and how it is doing: `{ kind, id, range?, order?, status, version?, providedBy?, message? }` (`status`: `ok`, `missing`, `incompatible`, `not-loaded`, `cycle`, `invalid`) |
+| `CliPluginGraphNode`, `CliPluginGraphHost`, `CliPluginResolution` | The input and output of `resolvePluginDependencies` |
 
 ### Classes
 
@@ -99,6 +102,10 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `parseCliConfigDuration(text)`, `formatCliConfigDuration(ms)` | `30m` ↔ 1800000 (`ms`, `s`, `m`, `h`, `d`) |
 | `createCustomConfigProvider(options?)` | The `custom` provider: one free key/value section (`store` option: its own store) |
 | `cliConfigContext(caller?, via?)`, `hasCliPermission(granted, required)` | A context from a caller's permissions (no caller: everything allowed); wildcard permission matching |
+| `normalizePluginVersion(v)`, `parsePluginVersion(v)`, `comparePluginVersions(a, b)` | Plugin versions on every platform (`1.0.0b35` -> `1.0.0-beta.35`), semver precedence |
+| `parsePluginVersionRange(r)`, `satisfiesPluginVersionRange(v, r)` | The plugin range grammar (`*`, `>=1.2 <2`, `^1.2`, `~1.2`, `1.2.3`, `1.2`); a comparator without a prerelease tag compares the release only |
+| `normalizePluginDependencies(...sources)`, `pluginIdOfPackage(pkg)` | Declarations merged field by field (the entry's `plugin` over the package's `qodalis`), a host package's plugin id |
+| `resolvePluginDependencies(plugins, host)`, `pluginDependenciesAtLoad(deps, isLoaded, isHost)` | The load order with dependencies (static check, cycles, effective order, stable topological sort) and the check before a plugin loads; pure, the same on the Python and .NET servers |
 
 ### `CliCommandProcessor` Members
 
