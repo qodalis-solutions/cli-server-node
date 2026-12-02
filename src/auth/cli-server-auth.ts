@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'http';
 import type { Request } from 'express';
-import type { ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { equivalentCliPermissions, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import type { CliPermissionCatalog } from '../permissions/cli-permission-catalog';
 
 /** Identity of an authenticated caller (HTTP request or WebSocket). */
@@ -23,7 +23,7 @@ export interface CliServerRuntimeOptions {
     /**
      * True when requests are authenticated by the host application rather than by
      * the CLI's own sign-in (set by an auth provider, e.g. the users plugin with an
-     * external auth adapter). The admin dashboard then signs in through the host
+     * external auth adapter). The Qodalis Console then signs in through the host
      * (`GET /api/v1/qcli/auth/mode`).
      */
     externalAuthentication: boolean;
@@ -140,6 +140,15 @@ export type CliServerSessionEvent =
     | { type: 'session-ended'; sessionId: string; userId?: string; reason?: string; revoked?: boolean }
     | { type: 'access-changed'; userId?: string };
 
+/**
+ * `auth.hasPermission` under every name of the permission: a renamed one (`console:install`, formerly
+ * `dashboard:install`) passes when the caller holds either, also with a host's auth adapter that matches names
+ * exactly. Every permission check of the server goes through it.
+ */
+export function authHasPermission(auth: Pick<ICliServerAuth, 'hasPermission'>, ctx: CliServerAuthContext, permission: string): boolean {
+    return equivalentCliPermissions(permission).some((p) => auth.hasPermission(ctx, p));
+}
+
 /** Server permissions enforced when the users plugin protects the server. */
 export const CliServerPermissions = {
     CommandsExecute: 'commands:execute',
@@ -154,6 +163,8 @@ export const CliServerPermissions = {
     ShellExecute: 'shell:execute',
     HttpRequest: 'http:request',
     AdminAccess: 'admin:access',
+    ConsoleInstall: 'console:install',
+    /** @deprecated Use `ConsoleInstall`; the old name, equivalent to it wherever a permission is checked. */
     DashboardInstall: 'dashboard:install',
     ServerRestart: 'server:restart',
 } as const;
@@ -273,7 +284,7 @@ export function requestOrigin(req: OriginCheckRequest, trustProxy?: boolean | nu
 
 /**
  * True when `origin` is the request's own origin (e.g. the bundled admin
- * dashboard served by this server). Same-origin requests are not cross-site
+ * Console served by this server). Same-origin requests are not cross-site
  * and always pass Origin/CSRF checks. Case-insensitive; default ports normalized.
  */
 export function isSameOrigin(origin: string | undefined, req: OriginCheckRequest, trustProxy?: boolean | number): boolean {

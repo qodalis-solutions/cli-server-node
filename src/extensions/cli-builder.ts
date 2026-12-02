@@ -6,11 +6,11 @@ import { DataExplorerBuilder, DataExplorerProviderFactory } from '@qodalis/cli-s
 import { CliCommandRegistry } from '../services';
 import type { McpToolProvider } from '../mcp/mcp-types';
 import {
-    CliDashboardExtension,
+    CliConsoleExtension,
     CliInstalledPlugin,
     installedPluginOf,
     readInstalledPlugin,
-    validateDashboardExtension,
+    validateConsoleExtension,
     type AuditEntry,
     type ICliAuditStore,
     type ICliConfigProvider,
@@ -90,14 +90,14 @@ export class CliBuilder {
     private _dataExplorerBuilder?: DataExplorerBuilder;
     private readonly _mcpToolProviders: McpToolProvider[] = [];
     private readonly _installedPlugins: CliInstalledPlugin[] = [];
-    private readonly _dashboardExtensions: CliDashboardExtension[] = [];
-    private readonly _dashboardModuleDirs = new Map<string, string | false>();
+    private readonly _consoleExtensions: CliConsoleExtension[] = [];
+    private readonly _consoleModuleDirs = new Map<string, string | false>();
     private _serverPlugins = new CliServerPlugins(resolveDataDir(), false);
 
     /**
      * Server-wide runtime options set by plugins (e.g. `externalAuthentication`,
      * set by the users plugin with an external auth adapter) and read by others
-     * (the admin dashboard's sign-in mode).
+     * (the Console's sign-in mode).
      */
     readonly serverOptions: CliServerRuntimeOptions = { externalAuthentication: false, jobsEnabled: false };
 
@@ -126,7 +126,7 @@ export class CliBuilder {
     readonly restart = new CliServerRestart();
 
     /**
-     * The server's system notifications (`GET /api/v1/qcli/notifications`, the dashboard's bell, `notifications`):
+     * The server's system notifications (`GET /api/v1/qcli/notifications`, the Console's bell, `notifications`):
      * `notify({ key, kind, severity, title, message, link?, requiredPermission? })` adds or updates the notification of
      * a key, `resolve(key)` removes it once the condition ended. Kept in `<dataDir>/notifications.json`.
      */
@@ -139,7 +139,7 @@ export class CliBuilder {
     });
 
     /**
-     * Where the server's own changes are audited (`config.update`, the admin plugin's `dashboard.plugin.*`):
+     * Where the server's own changes are audited (`config.update`, the admin plugin's `console.plugin.*`):
      * the store set with `setConfigAuditStore`, else the auth provider's log (the users plugin's). Undefined
      * when there is neither.
      */
@@ -179,7 +179,7 @@ export class CliBuilder {
     /**
      * Adds a plugin in code through its entry point, the same one the marketplace installs
      * (`import * as users from '@qodalis/cli-server-plugin-users/plugin'`): `options` are the defaults of its
-     * settings (shown with origin `code` on the dashboard's Config page and by `config get`; a saved setting
+     * settings (shown with origin `code` on the Console's Config page and by `config get`; a saved setting
      * overrides them), and values that are not settings (a pool, a store) are read by the entry. Loaded with the
      * plugins installed at runtime, in the order of their phases (`await serverPlugins.ready()` before listening).
      *
@@ -228,7 +228,7 @@ export class CliBuilder {
 
     /**
      * Lists a server plugin package among the installed plugins (once, in the order
-     * added), shown on the admin dashboard's plugins page
+     * added), shown on the Console's plugins page
      * (`GET /api/v1/qcli/plugins/installed`). The built-in plugins list themselves
      * when added (`mountPlugin`, `addModule`, `setFileStorageProvider`,
      * `addDataExplorerProvider`, ...); call it from a plugin of your own with its
@@ -244,58 +244,83 @@ export class CliBuilder {
     }
 
     /**
-     * Adds a page to the admin dashboard: the dashboard lists it in its navigation and loads
+     * Adds a page to the Qodalis Console: the Console lists it in its navigation and loads
      * `entry` (an ES module the plugin serves) when it is opened. Served by the admin plugin at
-     * `GET /api/v1/qcli/dashboard/extensions`, in registration order. Throws
-     * `invalid dashboard extension: <reason>` or `dashboard extension already registered: <id>`.
+     * `GET /api/v1/qcli/console/extensions`, in registration order. Throws
+     * `invalid Console extension: <reason>` or `Console extension already registered: <id>`.
      *
      * @example
      * ```ts
-     * builder.addDashboardExtension({
+     * builder.addConsoleExtension({
      *     id: 'billing', title: 'Billing', icon: '💳', group: 'data', permission: 'billing:read',
      *     entry: '/billing/admin/extension.js', styles: ['/billing/admin/extension.css'],
      * });
      * ```
      */
-    addDashboardExtension(extension: CliDashboardExtension): CliBuilder {
-        const valid = validateDashboardExtension(extension);
-        if (this._dashboardExtensions.some((e) => e.id === valid.id)) {
-            throw new Error(`dashboard extension already registered: ${valid.id}`);
+    addConsoleExtension(extension: CliConsoleExtension): CliBuilder {
+        const valid = validateConsoleExtension(extension);
+        if (this._consoleExtensions.some((e) => e.id === valid.id)) {
+            throw new Error(`Console extension already registered: ${valid.id}`);
         }
-        this._dashboardExtensions.push(valid);
+        this._consoleExtensions.push(valid);
         return this;
     }
 
     /**
-     * Removes a dashboard extension at runtime (the admin plugin's marketplace plugins); the list
-     * (`GET /api/v1/qcli/dashboard/extensions`) reads the registry on every request. False when no
+     * Removes a Console extension at runtime (the admin plugin's marketplace plugins); the list
+     * (`GET /api/v1/qcli/console/extensions`) reads the registry on every request. False when no
      * extension has that id.
      */
-    removeDashboardExtension(id: string): boolean {
-        const index = this._dashboardExtensions.findIndex((e) => e.id === id);
+    removeConsoleExtension(id: string): boolean {
+        const index = this._consoleExtensions.findIndex((e) => e.id === id);
         if (index < 0) return false;
-        this._dashboardExtensions.splice(index, 1);
+        this._consoleExtensions.splice(index, 1);
         return true;
     }
 
     /**
-     * Where the build of a dashboard page the server itself serves is (`filesystem`, `data-explorer`:
-     * `@qodalis/cli-dashboard-module-<id>`); by default the copy in the plugin package, else the installed module
+     * Where the build of a Console page the server itself serves is (`filesystem`, `data-explorer`:
+     * `@qodalis/console-module-<id>`, formerly `@qodalis/cli-dashboard-module-<id>`); by default the copy in the plugin package, else the installed module
      * package. `false` leaves the page out.
      */
-    setDashboardModuleDir(id: 'filesystem' | 'data-explorer', dir: string | false): CliBuilder {
-        this._dashboardModuleDirs.set(id, dir);
+    setConsoleModuleDir(id: 'filesystem' | 'data-explorer', dir: string | false): CliBuilder {
+        this._consoleModuleDirs.set(id, dir);
         return this;
     }
 
-    /** The build set with `setDashboardModuleDir` (undefined: the default). */
-    dashboardModuleDir(id: 'filesystem' | 'data-explorer'): string | false | undefined {
-        return this._dashboardModuleDirs.get(id);
+    /** The build set with `setConsoleModuleDir` (undefined: the default). */
+    consoleModuleDir(id: 'filesystem' | 'data-explorer'): string | false | undefined {
+        return this._consoleModuleDirs.get(id);
     }
 
-    /** The dashboard extensions registered so far, in registration order. */
-    get dashboardExtensions(): ReadonlyArray<CliDashboardExtension> {
-        return this._dashboardExtensions;
+    /** The Console extensions registered so far, in registration order. */
+    get consoleExtensions(): ReadonlyArray<CliConsoleExtension> {
+        return this._consoleExtensions;
+    }
+
+    /** @deprecated Use {@link addConsoleExtension}. */
+    addDashboardExtension(extension: CliConsoleExtension): CliBuilder {
+        return this.addConsoleExtension(extension);
+    }
+
+    /** @deprecated Use {@link removeConsoleExtension}. */
+    removeDashboardExtension(id: string): boolean {
+        return this.removeConsoleExtension(id);
+    }
+
+    /** @deprecated Use {@link setConsoleModuleDir}. */
+    setDashboardModuleDir(id: 'filesystem' | 'data-explorer', dir: string | false): CliBuilder {
+        return this.setConsoleModuleDir(id, dir);
+    }
+
+    /** @deprecated Use {@link consoleModuleDir}. */
+    dashboardModuleDir(id: 'filesystem' | 'data-explorer'): string | false | undefined {
+        return this.consoleModuleDir(id);
+    }
+
+    /** @deprecated Use {@link consoleExtensions}. */
+    get dashboardExtensions(): ReadonlyArray<CliConsoleExtension> {
+        return this.consoleExtensions;
     }
 
     /** The server plugin packages installed so far, the server itself (`Core`) first. */

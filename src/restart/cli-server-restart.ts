@@ -21,7 +21,7 @@ import { createLogger } from '../utils/logger';
 
 const logger = createLogger('Restart');
 
-/** The permission the restart events are published to (the dashboard's audience). */
+/** The permission the restart events are published to (the Console's audience). */
 const ADMIN_ACCESS = 'admin:access';
 /** The exit code of `exit` mode unless `exitCode` says otherwise (EX_TEMPFAIL: "try again"). */
 export const DEFAULT_RESTART_EXIT_CODE = 75;

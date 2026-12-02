@@ -4,7 +4,7 @@
  * them unless the host sets `createCliServer({ allowAnonymousAdmin: true })`: anyone who can reach the
  * server could otherwise install a plugin, which runs code in the server, or rewrite its settings.
  */
-export const ANONYMOUS_ADMIN_PERMISSIONS: readonly string[] = ['plugins:install', 'dashboard:install', 'config:write', 'server:restart'];
+export const ANONYMOUS_ADMIN_PERMISSIONS: readonly string[] = ['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart'];
 
 /** The option of `createCliServer` that lets anonymous callers use {@link ANONYMOUS_ADMIN_PERMISSIONS}. */
 export const ALLOW_ANONYMOUS_ADMIN_OPTION = 'allowAnonymousAdmin';

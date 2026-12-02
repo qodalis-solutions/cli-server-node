@@ -2,7 +2,7 @@ import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { runAsCliCaller } from './cli-caller';
 import { ICliCommandProcessor, commandMatches } from '../abstractions';
 import { ICliCommandRegistry } from '../services/cli-command-registry';
-import { CliServerAuthContext, CliServerPermissions as P, ICliServerAuth } from './cli-server-auth';
+import { authHasPermission, CliServerAuthContext, CliServerPermissions as P, ICliServerAuth } from './cli-server-auth';
 import { createLogger } from '../utils/logger';
 import { hostTokenRefusal } from './ws-upgrade-auth';
 
@@ -233,7 +233,7 @@ export function createServerAuthGate(
             gateAuth.authenticateRequest(req).then(
                 (ctx) => {
                     const missing = requiredServerPermissions(method, path, req.body, options).filter(
-                        (p) => !gateAuth.hasPermission(ctx, p),
+                        (p) => !authHasPermission(gateAuth, ctx, p),
                     );
                     if (missing.length > 0) {
                         res.status(403).json({ error: `forbidden: missing permission ${missing.join(', ')}` });

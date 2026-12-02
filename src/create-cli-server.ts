@@ -7,8 +7,8 @@ import { DATA_EXPLORER_POLICY_SERVICE } from './extensions/cli-builder';
 import { createCliController } from './controllers/cli-controller';
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
-import { OsFileStorageProvider, filesystemDashboardPage } from '@qodalis/cli-server-plugin-filesystem';
-import { DataExplorerExecutor, createDataExplorerController, dataExplorerDashboardPage } from '@qodalis/cli-server-plugin-data-explorer';
+import { OsFileStorageProvider, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
+import { DataExplorerExecutor, createDataExplorerController, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
 import { createLogger } from './utils/logger';
 import {
     CliServerAuthContext,
@@ -18,6 +18,7 @@ import {
     isOriginAllowed,
     isSameOrigin,
     trustedProxyHops,
+    authHasPermission,
 } from './auth/cli-server-auth';
 import { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
@@ -41,8 +42,8 @@ import {
 } from './mcp';
 import type { CliJobScheduler } from '@qodalis/cli-server-plugin-jobs';
 import {
-    CliDashboardExtension,
-    CliDashboardModulePage,
+    CliConsoleExtension,
+    CliConsoleModulePage,
     CliInstalledPlugin,
     ICliConfigProvider,
     ICliConfigStore,
@@ -85,12 +86,17 @@ import { CLI_NOTIFICATION_CHANGED_EVENT, CLI_SERVER_RESTART_REQUIRED_EVENT } fro
 /**
  * Generic interface for plugin results that can be auto-mounted.
  * Plugins expose a `prefix` and `router`; some also have a
- * `dashboardPrefix` / `dashboardRouter` pair.
+ * `consolePrefix` / `consoleRouter` pair.
  */
 export interface MountablePlugin {
     prefix: string;
     router: Router;
+    /** Where the plugin serves a UI (the admin plugin: the Qodalis Console at `/qcli/admin`). */
+    consolePrefix?: string;
+    consoleRouter?: Router;
+    /** @deprecated Use `consolePrefix`; read when `consolePrefix` is absent (plugins built before the rename). */
     dashboardPrefix?: string;
+    /** @deprecated Use `consoleRouter`; read when `consoleRouter` is absent. */
     dashboardRouter?: Router;
     /**
      * Auth provider exposed by the users plugin. Mounting such a plugin
@@ -126,16 +132,20 @@ export interface MountablePlugin {
     permissions?: CliPermissionInput[];
     /** Config providers the plugin brings (its settings), registered with `builder.addConfigProvider` when mounted. */
     configProviders?: ICliConfigProvider[];
-    /** Pages the plugin adds to the admin dashboard (`builder.addDashboardExtension`), registered when mounted. */
-    dashboardExtensions?: CliDashboardExtension[];
+    /** Pages the plugin adds to the Qodalis Console (`builder.addConsoleExtension`), registered when mounted. */
+    consoleExtensions?: CliConsoleExtension[];
+    /** @deprecated Use `consoleExtensions`; read when `consoleExtensions` is absent. */
+    dashboardExtensions?: CliConsoleExtension[];
     /**
-     * Dashboard modules the plugin serves itself (`dashboardModulePage`): each one's extension is registered and its
-     * files are served at its prefix (outside the API, so the dashboard loads them without a token).
+     * Console modules the plugin serves itself (`consoleModulePage`): each one's extension is registered and its
+     * files are served at its prefix (outside the API, so the Console loads them without a token).
      */
-    dashboardPages?: CliDashboardModulePage[];
+    consolePages?: CliConsoleModulePage[];
+    /** @deprecated Use `consolePages`; read when `consolePages` is absent. */
+    dashboardPages?: CliConsoleModulePage[];
     /**
      * Further files the plugin serves outside the API (no sign-in), each handler at its `prefix`; a handler calls
-     * `next()` for what it does not serve. The admin plugin serves its marketplace dashboard plugins this way
+     * `next()` for what it does not serve. The admin plugin serves its marketplace Console plugins this way
      * (`/qcli/modules/<id>/extension.js`), so pages installed at runtime need no new route.
      */
     assetRoutes?: Array<{ prefix: string; handler: (req: Request, res: Response, next: NextFunction) => void }>;
@@ -229,7 +239,7 @@ export interface CliServerOptions {
     /** Config providers: the stores of writable settings (default and per provider), what the `host` provider shows, the `config` command. */
     config?: CliServerConfigOptions;
     /**
-     * Restarting the server from the dashboard, `admin restart` or `POST /api/v1/qcli/server/restart`:
+     * Restarting the server from the Console, `admin restart` or `POST /api/v1/qcli/server/restart`:
      * `mode` `auto` (default: `exit` under a detected supervisor, else not supported), `exit` (exit with
      * `exitCode`, default 75, for Docker, systemd, PM2 or Kubernetes to start it again), `self` (start the same
      * command again, then exit: bare runs and development) or `handler` (the host's function).
@@ -238,8 +248,8 @@ export interface CliServerOptions {
     /**
      * Let callers without sign-in install code and change the configuration on a server no auth provider
      * protects (default false). Off, an anonymous caller (`/execute`, `/execute/stream`, the MCP endpoint)
-     * is refused `plugins:install` (`admin plugins install|update|remove`), `dashboard:install` (`admin
-     * dashboard install|update|remove`), `config:write` (`config set|reset`, the `config_set` MCP tool) and
+     * is refused `plugins:install` (`admin plugins install|update|remove`), `console:install` (`admin
+     * console install|update|remove`; its old name `dashboard:install` too), `config:write` (`config set|reset`, the `config_set` MCP tool) and
      * `server:restart`, with "sign-in required: protect the server (users plugin) or set allowAnonymousAdmin: true".
      * Reads (`config get`, `admin plugins search`) stay open, secrets stay masked. Only for a server nobody
      * else can reach (local development); a startup WARNING says it is on.
@@ -248,7 +258,7 @@ export interface CliServerOptions {
     /**
      * The server's data directory (default: the `QCLI_DATA_DIR` environment variable, else `./qcli-data`, from the
      * working directory): runtime-installed server plugins (`server-plugins/`), their own data (`plugin-data/<id>/`)
-     * and the admin plugin's dashboard plugins (`dashboard-plugins/`). It must be writable.
+     * and the admin plugin's Console plugins (`console-plugins/`, moved from `dashboard-plugins/` on the first start). It must be writable.
      */
     dataDir?: string;
     /**
@@ -257,7 +267,7 @@ export interface CliServerOptions {
      */
     serverPlugins?: CliServerPluginsOptions | false;
     /**
-     * System notifications (`/api/v1/qcli/notifications`, the `notifications` command, the dashboard's bell): kept in
+     * System notifications (`/api/v1/qcli/notifications`, the `notifications` command, the Console's bell): kept in
      * `<dataDir>/notifications.json` (`file`; `false` keeps them in memory), at most `maxItems` (500), `maxAgeDays`
      * (30) after their last change.
      */
@@ -313,7 +323,7 @@ export interface CliServerResult {
     /**
      * Mount a plugin using its built-in prefix.
      * Reads `prefix` and `router` from the plugin result, and optionally
-     * `dashboardPrefix` / `dashboardRouter` for plugins that serve a UI.
+     * `consolePrefix` / `consoleRouter` for plugins that serve a UI.
      *
      * @example
      * ```ts
@@ -378,7 +388,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     } else if (corsOption && typeof corsOption === 'object') {
         app.use(cors(corsOption));
     } else if (corsOption === undefined) {
-        // Same-origin requests (e.g. the bundled admin dashboard) are always allowed.
+        // Same-origin requests (e.g. the bundled Qodalis Console) are always allowed.
         const originsCors = cors((req, callback) => {
             const origin = req.headers.origin;
             callback(null, {
@@ -500,7 +510,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const notificationViewer = (ctx: CliServerAuthContext | undefined): CliNotificationViewer => {
         const auth = serverAuth;
         if (!auth?.protectServer || !ctx) return ANONYMOUS_NOTIFICATION_VIEWER;
-        return { userId: ctx.userId, can: (permission) => auth.hasPermission(ctx, permission) };
+        return { userId: ctx.userId, can: (permission) => authHasPermission(auth, ctx, permission) };
     };
     // Each socket gets its own unread count and read flag
     eventSocketManager.setPersonalizer(CLI_NOTIFICATION_CHANGED_EVENT, (message, auth) => {
@@ -592,11 +602,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions);
             mcpFeatureProviders.push(new FilesystemMcpToolProvider(fsProvider));
             mcpFeatures.add('filesystem');
-            // The dashboard's Filesystem page (@qodalis/cli-dashboard-module-filesystem)
-            const page = filesystemDashboardPage(builder.dashboardModuleDir('filesystem'));
-            // Not when the page is registered already (its dashboard plugin installed from the marketplace)
-            if (page && !builder.dashboardExtensions.some((e) => e.id === page.extension.id)) {
-                builder.addDashboardExtension(page.extension);
+            // The Console's Filesystem page (@qodalis/console-module-filesystem)
+            const page = filesystemConsolePage(builder.consoleModuleDir('filesystem'));
+            // Not when the page is registered already (its Console plugin installed from the marketplace)
+            if (page && !builder.consoleExtensions.some((e) => e.id === page.extension.id)) {
+                builder.addConsoleExtension(page.extension);
                 lateRouter.use(page.prefix, page.handler);
             }
         }
@@ -635,7 +645,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     userId: ctx?.userId,
                     userName: ctx?.userName,
                     remoteAddress,
-                    hasPermission: auth?.protectServer && ctx ? (p: string) => auth.hasPermission(ctx, p) : undefined,
+                    hasPermission: auth?.protectServer && ctx ? (p: string) => authHasPermission(auth, ctx, p) : undefined,
                 };
             };
             deRouter = createDataExplorerController(deBuilder.registry, deExecutor, {
@@ -647,11 +657,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 ),
             );
             mcpFeatures.add('data-explorer');
-            // The dashboard's Data explorer page (@qodalis/cli-dashboard-module-data-explorer)
-            const page = dataExplorerDashboardPage(builder.dashboardModuleDir('data-explorer'));
-            // Not when the page is registered already (its dashboard plugin installed from the marketplace)
-            if (page && !builder.dashboardExtensions.some((e) => e.id === page.extension.id)) {
-                builder.addDashboardExtension(page.extension);
+            // The Console's Data explorer page (@qodalis/console-module-data-explorer)
+            const page = dataExplorerConsolePage(builder.consoleModuleDir('data-explorer'));
+            // Not when the page is registered already (its Console plugin installed from the marketplace)
+            if (page && !builder.consoleExtensions.some((e) => e.id === page.extension.id)) {
+                builder.addConsoleExtension(page.extension);
                 lateRouter.use(page.prefix, page.handler);
             }
         }
@@ -854,29 +864,32 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         for (const bundled of plugin.installedPlugins ?? []) {
             builder.addInstalledPlugin(bundled);
         }
-        for (const extension of plugin.dashboardExtensions ?? []) {
-            builder.addDashboardExtension(extension);
+        // The UI members under their new names, else the old ones (plugins built before the Console rename)
+        const consolePrefix = plugin.consolePrefix ?? plugin.dashboardPrefix;
+        const consoleRouter = plugin.consoleRouter ?? plugin.dashboardRouter;
+        for (const extension of plugin.consoleExtensions ?? plugin.dashboardExtensions ?? []) {
+            builder.addConsoleExtension(extension);
         }
         // A module page once per id: a plugin mounted again, or one page two plugins serve (audit: the users plugin's
         // and the host's own audit plugin), keeps the first registration and its handler
-        const pages = (plugin.dashboardPages ?? []).filter((page) => !builder.dashboardExtensions.some((e) => e.id === page.extension.id));
-        for (const page of pages) builder.addDashboardExtension(page.extension);
+        const pages = (plugin.consolePages ?? plugin.dashboardPages ?? []).filter((page) => !builder.consoleExtensions.some((e) => e.id === page.extension.id));
+        for (const page of pages) builder.addConsoleExtension(page.extension);
         plugin.setEventBus?.(eventBus);
         if (!cliRoutes && !hostRoutes) {
             // Installed (events, catalog, auth hooks above) but its CLI routes are not served
             console.warn(`[qcli] CLI routes are turned off; ${plugin.prefix} is not mounted`);
-            if (plugin.dashboardPrefix) {
-                console.warn('[qcli] the CLI routes are turned off (cliRoutes: false); the admin dashboard is not served');
+            if (consolePrefix) {
+                console.warn('[qcli] the CLI routes are turned off (cliRoutes: false); the Qodalis Console is not served');
             }
         } else {
             // A host-route plugin's prefixes are not CLI routes: host tokens reach its routes
             if (!hostRoutes) {
                 cliRoutePrefixes.add(normalizePath(plugin.prefix));
-                if (plugin.dashboardPrefix) cliRoutePrefixes.add(normalizePath(plugin.dashboardPrefix));
+                if (consolePrefix) cliRoutePrefixes.add(normalizePath(consolePrefix));
             }
             use(plugin.prefix, plugin.router);
-            if (plugin.dashboardPrefix && plugin.dashboardRouter) {
-                use(plugin.dashboardPrefix, plugin.dashboardRouter);
+            if (consolePrefix && consoleRouter) {
+                use(consolePrefix, consoleRouter);
             }
             for (const page of pages) {
                 use(page.prefix, page.handler);
