@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { hasCliPermission } from '@qodalis/cli-server-abstractions';
-import { DashboardMarketplaceActor } from '../services/dashboard-marketplace';
+import { DashboardMarketplaceActor, DashboardMarketplaceError } from '../services/dashboard-marketplace';
 import { PLUGINS_INSTALL_PERMISSION, ServerPluginMarketplace } from '../services/server-plugin-marketplace';
 import { callerOf, intParam, nameBelow, sendError } from './dashboard-marketplace-controller';
 
@@ -14,10 +14,15 @@ import { callerOf, intParam, nameBelow, sendError } from './dashboard-marketplac
  *   ones with a Node package), `all`, `node`, `python` or `dotnet` (400 for anything else). Plugins without a Node
  *   package are not installable here.
  * - `GET /plugins/{name}` — one plugin with its platforms and versions
- * - `GET /installed` — the installed plugins and how they run (`status`, `loadedVersion`, `error`, `updateAvailable`)
- * - `POST /installed` `{ name, version? }` — 202, the installed plugin with `restartRequired`
- * - `PUT /installed/{name}` `{ version? }` — 202 (200 with `changed: false` when it already is that version)
- * - `DELETE /installed/{name}` — 202, the removed plugin
+ * - `GET /installed` — the installed plugins and how they run (`status`, `loadedVersion`, `error`, `updateAvailable`,
+ *   `requires`, `dependencies`, `dependents`)
+ * - `GET /plan?action=install|update|remove&name=&version=` — what the change does to the other plugins: installed
+ *   or updated with it, already there, conflicts, dependents (`ok` false when it cannot be done as is)
+ * - `POST /installed` `{ name, version?, dependencies? }` — 202, the installed plugin with `restartRequired` and
+ *   `installed` (its dependencies first); `dependencies: false` installs it alone; 409 `dependency-conflict` with the plan
+ * - `PUT /installed/{name}` `{ version?, force? }` — 202 (200 with `changed: false` when it already is that version);
+ *   409 `breaks-dependents` with the plan unless `force`
+ * - `DELETE /installed/{name}?force=true` — 202, the removed plugin; 409 `has-dependents` with them unless `force`
  */
 export function createServerMarketplaceController(marketplace: ServerPluginMarketplace): Router {
     const router = Router();
@@ -62,6 +67,15 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
         }
     });
 
+    router.get('/plan', async (req, res) => {
+        try {
+            const one = (v: unknown) => (typeof v === 'string' ? v : undefined);
+            res.json(await marketplace.plan(one(req.query.action), one(req.query.name), one(req.query.version)));
+        } catch (err) {
+            sendError(res, err);
+        }
+    });
+
     router.get('/installed', async (_req, res) => {
         try {
             res.json(await marketplace.installed({ checkUpdates: true }));
@@ -74,8 +88,9 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
         const actor = canInstall(req, res);
         if (!actor) return;
         try {
-            const body = (req.body ?? {}) as { name?: unknown; version?: unknown };
-            res.status(202).json(await marketplace.installPlugin(body.name, body.version, actor));
+            const body = (req.body ?? {}) as { name?: unknown; version?: unknown; dependencies?: unknown };
+            if (body.dependencies !== undefined && typeof body.dependencies !== 'boolean') throw new DashboardMarketplaceError(400, 'invalid dependencies (true or false)');
+            res.status(202).json(await marketplace.installPlugin(body.name, body.version, actor, { dependencies: body.dependencies !== false }));
         } catch (err) {
             sendError(res, err);
         }
@@ -85,8 +100,9 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
         const actor = canInstall(req, res);
         if (!actor) return;
         try {
-            const body = (req.body ?? {}) as { version?: unknown };
-            const result = await marketplace.updatePlugin(nameBelow(req, '/installed/'), body.version, actor);
+            const body = (req.body ?? {}) as { version?: unknown; force?: unknown };
+            if (body.force !== undefined && typeof body.force !== 'boolean') throw new DashboardMarketplaceError(400, 'invalid force (true or false)');
+            const result = await marketplace.updatePlugin(nameBelow(req, '/installed/'), body.version, actor, { force: body.force === true });
             res.status(result.changed === false ? 200 : 202).json(result);
         } catch (err) {
             sendError(res, err);
@@ -97,7 +113,9 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
         const actor = canInstall(req, res);
         if (!actor) return;
         try {
-            res.status(202).json(await marketplace.removePlugin(nameBelow(req, '/installed/'), actor));
+            const force = req.query.force;
+            if (force !== undefined && force !== 'true' && force !== 'false') throw new DashboardMarketplaceError(400, 'invalid force (true or false)');
+            res.status(202).json(await marketplace.removePlugin(nameBelow(req, '/installed/'), actor, { force: force === 'true' }));
         } catch (err) {
             sendError(res, err);
         }

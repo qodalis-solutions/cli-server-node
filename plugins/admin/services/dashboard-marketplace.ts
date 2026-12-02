@@ -89,6 +89,8 @@ export class DashboardMarketplaceError extends Error {
         readonly status: number,
         message: string,
         readonly errors?: CliConfigErrors,
+        /** More fields of the error's body (`code`, `plan`, `dependents`, `installed`). */
+        readonly details?: Record<string, unknown>,
     ) {
         super(message);
         this.name = 'DashboardMarketplaceError';

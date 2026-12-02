@@ -95,6 +95,8 @@ export interface FakePlatformVersion {
     npmQodalis?: Record<string, unknown>;
     /** The marketplace's dependency pins for the version (absent: none). */
     dependencies?: Array<{ id: string; version: string; integrity: string; range?: string }>;
+    /** The version's plugin dependencies as the marketplace lists them (`requires`, `optional`, `requiresCapability`, `provides`). */
+    plugin?: { requires?: Record<string, string>; optional?: Record<string, string>; requiresCapability?: string[]; provides?: string[] };
 }
 
 export interface FakeServerPlugin {
@@ -202,6 +204,7 @@ export class FakeServerNet {
                     publishedAt: '2026-11-23T10:00:00Z',
                     status: v.status ?? 'listed',
                     ...(v.dependencies ? { dependencies: v.dependencies } : {}),
+                    ...(v.plugin ?? {}),
                 });
             }
         }
@@ -253,8 +256,15 @@ export class FakeServerNet {
         if (path === '/plugins') {
             if (u.searchParams.get('kind') !== 'server') return response(200, { items: [], total: 0, page: 1, pageSize: 24 });
             const query = (u.searchParams.get('query') ?? '').toLowerCase();
+            const provides = u.searchParams.get('provides');
+            // `provides=`: the plugins whose newest version provides the capability
+            const providing = (p: Record<string, unknown>) => {
+                if (!provides) return true;
+                const listed = (p.versions as Array<Record<string, unknown>>).filter((v) => v.status === 'listed').sort((a, b) => cmp(String(b.version), String(a.version)));
+                return ((listed[0]?.provides as string[] | undefined) ?? []).includes(provides);
+            };
             const items = [...this.plugins.values()]
-                .filter((p) => String(p.name).includes(query) && (!platform || this.ignorePlatformFilter || (p.platforms as Record<string, unknown>)[platform]))
+                .filter((p) => String(p.name).includes(query) && providing(p) && (!platform || this.ignorePlatformFilter || (p.platforms as Record<string, unknown>)[platform]))
                 .map(({ versions: _v, ...summary }) => ({ ...summary, ...view(_v ? { ...summary, versions: _v } : summary) }));
             return response(200, { items, total: items.length, page: 1, pageSize: Number(u.searchParams.get('pageSize') ?? 24) });
         }
