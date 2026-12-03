@@ -5,6 +5,7 @@ import { withFileStorageEvents } from './filesystem/file-storage-events';
 import { CliBuilder } from './extensions';
 import { DATA_EXPLORER_POLICY_SERVICE } from './extensions/cli-builder';
 import { createCliController } from './controllers/cli-controller';
+import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
@@ -227,6 +228,12 @@ export interface CliServerOptions {
      * marked `page.truncated`, in `/execute`, `/execute/stream` and MCP command results.
      */
     maxTableRows?: number;
+    /**
+     * How long a prompt of an interactive `/execute/stream` (output v2: `confirm`, `select`, ...) waits for its
+     * answer before it is cancelled, in seconds (default 300). Prompts are in-process state: behind a load balancer
+     * with several instances, the answer must reach the instance holding the stream (sticky sessions).
+     */
+    promptTimeoutSeconds?: number;
     /**
      * Serve the CLI's routes and sockets (default true). False, for a service that only
      * hosts its own routes (e.g. a public API guarded by the users plugin in guard-only
@@ -679,12 +686,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         // System notifications: every signed-in user, each sees those whose permission they hold
         app.use('/api/v1/qcli/notifications', createNotificationsController(notifications, (req) => notificationViewer(req.qcliServerAuth)));
 
-        // API v1 routes
-        app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, eventBus }));
+        // API v1 routes (one set of interactive streams for both mounts)
+        const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
+        app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, eventBus, prompts }));
 
         // Custom basePath fallback (when user overrides the default)
         if (basePath !== '/api/v1/qcli') {
-            app.use(basePath, createCliController(registry, executor, { shellCapabilities, eventBus }));
+            app.use(basePath, createCliController(registry, executor, { shellCapabilities, eventBus, prompts }));
         }
 
         // Filesystem API — provider-based (also set by a plugin loaded at runtime: wired then)

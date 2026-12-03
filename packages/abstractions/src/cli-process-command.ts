@@ -19,4 +19,8 @@ export interface CliProcessCommand {
     positionals?: string[];
     /** Named arguments parsed from flags (e.g. { algorithm: "sha256" }). */
     args: Record<string, any>;
+    /** The highest output version the client renders (output v2); missing means 1. */
+    outputVersion?: number;
+    /** The client can answer prompts on this request (`/execute/stream` only); missing means false. */
+    interactive?: boolean;
 }

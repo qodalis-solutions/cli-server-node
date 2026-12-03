@@ -2,6 +2,8 @@ import { ICliCommandAuthor, DefaultLibraryAuthor } from './cli-command-author';
 import { ICliCommandParameterDescriptor } from './cli-command-parameter-descriptor';
 import { CliProcessCommand } from './cli-process-command';
 import { CliStructuredResponse } from './cli-structured-response';
+import { CliCollectingOutput, ICliOutput, runCliOutputMethod } from './cli-output';
+import { renderOutputText } from './cli-output-blocks';
 
 /** An example command line shown in a command's help. */
 export interface CliCommandExample {
@@ -67,11 +69,27 @@ export interface ICliCommandProcessor {
      * @returns Structured response containing exit code and typed outputs.
      */
     handleStructuredAsync?(command: CliProcessCommand, signal?: AbortSignal): Promise<CliStructuredResponse>;
+    /**
+     * Executes the command writing output v2 (typed tables, rich text, panels, prompts, live updates) to `out`.
+     * When implemented, takes precedence over every other method on every path (`/execute`, `/execute/stream`,
+     * MCP): output method, then stream, then structured, then text. `out` downgrades itself for v1 clients.
+     * @param command - Parsed command with arguments.
+     * @param out - Where the command writes its blocks and asks its prompts.
+     * @param signal - Optional AbortSignal to cancel the operation.
+     * @returns The exit code; nothing means 0.
+     */
+    handleOutputAsync?(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number | void>;
+}
+
+/** True when the processor writes output v2 ({@link ICliCommandProcessor.handleOutputAsync}). */
+export function hasOutputMethod(processor: unknown): processor is ICliCommandProcessor & Required<Pick<ICliCommandProcessor, 'handleOutputAsync'>> {
+    return typeof (processor as ICliCommandProcessor | undefined)?.handleOutputAsync === 'function';
 }
 
 /**
  * Abstract base class for CLI command processors with sensible defaults.
- * Extend this class and implement {@link handleAsync} to create a new command.
+ * Extend this class and implement {@link handleOutputAsync} (output v2; `handleAsync` then comes from it) or
+ * {@link handleAsync} to create a new command.
  */
 export abstract class CliCommandProcessor implements ICliCommandProcessor {
     abstract command: string;
@@ -90,8 +108,20 @@ export abstract class CliCommandProcessor implements ICliCommandProcessor {
     parameters?: ICliCommandParameterDescriptor[];
     requiredPermissions?: string[];
 
-    abstract handleAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<string>;
+    /**
+     * The plain-text result. A processor that only writes {@link handleOutputAsync} gets it from there: the text of
+     * the blocks a v1 client receives (not interactive, so prompts take their default or fail).
+     */
+    async handleAsync(command: CliProcessCommand, signal?: AbortSignal): Promise<string> {
+        if (!this.handleOutputAsync) {
+            throw new Error(`The command ${this.command} implements neither handleAsync nor handleOutputAsync`);
+        }
+        const out = new CliCollectingOutput({ version: 1, command });
+        await runCliOutputMethod(() => this.handleOutputAsync!(command, out, signal), out);
+        return renderOutputText(out.blocks);
+    }
     handleStructuredAsync?(command: CliProcessCommand, signal?: AbortSignal): Promise<CliStructuredResponse>;
+    handleOutputAsync?(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number | void>;
 }
 
 /** Whether `name` is the processor's command or one of its aliases (ignoring case). */

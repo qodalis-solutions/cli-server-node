@@ -7,9 +7,10 @@ import { CliMathCommandProcessor } from './processors/cli-math-command-processor
 import { CliSystemCommandProcessor } from './processors/cli-system-command-processor';
 import { CliHashCommandProcessor } from './processors/cli-hash-command-processor';
 import { CliBase64CommandProcessor } from './processors/cli-base64-command-processor';
+import { CliDemoCommandProcessor } from './processors/cli-demo-command-processor';
 
 /**
- * The demo's own example commands (echo, status, time, hello, math, system, hash, base64) as one module: `GET /commands` lists them
+ * The demo's own example commands (echo, status, time, hello, math, system, hash, base64, demo) as one module: `GET /commands` lists them
  * with `module: "demo"`, and the Console's plugins page shows them as the demo plugin (enable/disable).
  */
 export class DemoModule extends CliModule {
@@ -26,5 +27,6 @@ export class DemoModule extends CliModule {
         new CliSystemCommandProcessor(),
         new CliHashCommandProcessor(),
         new CliBase64CommandProcessor(),
+        new CliDemoCommandProcessor(),
     ];
 }
