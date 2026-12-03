@@ -17,8 +17,11 @@ export interface WeatherCurrent {
     windDirection: string | null;
     visibilityKm: number | null;
     pressureHpa: number | null;
-    /** When the answer was received, ISO 8601 UTC without fractions (`2026-12-03T10:15:00Z`). */
-    observedAt: string;
+    /**
+     * When the answer was received, ISO 8601 UTC without fractions (`2026-12-03T10:15:00Z`); null when wttr.in gave no
+     * observation time that can be parsed (`localObsDateTime`, `2026-12-03 11:15 AM`, has no zone: only its presence counts).
+     */
+    observedAt: string | null;
 }
 
 /** One day of the forecast: the condition and chance of rain at noon, as `weather forecast` shows them. */
@@ -101,6 +104,15 @@ function isoSeconds(date: Date): string {
     return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
+/** True for wttr.in's `localObsDateTime` (`2026-12-03 11:15 AM`) when it names a real date and time. */
+function isObservationTime(value: unknown): boolean {
+    const m = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2}) (\d{1,2}):(\d{2}) (AM|PM)$/i.exec(value.trim()) : null;
+    if (!m) return false;
+    const [year, month, day, hour, minute] = m.slice(1, 6).map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCMonth() === month - 1 && date.getUTCDate() === day && hour >= 1 && hour <= 12 && minute <= 59;
+}
+
 /** The current conditions of an answer. */
 export function mapCurrentWeather(answer: WeatherAnswer, query: string): WeatherCurrent {
     const current = first(answer.data?.current_condition) ?? {};
@@ -115,7 +127,7 @@ export function mapCurrentWeather(answer: WeatherAnswer, query: string): Weather
         windDirection: text(current.winddir16Point),
         visibilityKm: num(current.visibility),
         pressureHpa: num(current.pressure),
-        observedAt: isoSeconds(answer.fetchedAt),
+        observedAt: isObservationTime(current.localObsDateTime) ? isoSeconds(answer.fetchedAt) : null,
     };
 }
 

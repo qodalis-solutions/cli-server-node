@@ -42,11 +42,11 @@ export function createWeatherController(cache: WeatherCache, defaultLocation: ()
     router.get('/forecast', async (req, res) => {
         const query = placeOf(req, res);
         if (query === undefined) return;
+        // Missing: 3; anything else must be 1 to 3 in digits (blank, `1.5` or a repeated `days` is 400)
         const raw = req.query.days;
-        const asked = typeof raw === 'string' ? raw.trim() : raw === undefined ? '' : undefined;
         let days = WEATHER_FORECAST_DAYS;
-        if (asked !== '') {
-            const n = asked !== undefined && /^\d+$/.test(asked) ? Number(asked) : NaN;
+        if (raw !== undefined) {
+            const n = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
             if (!(n >= 1 && n <= WEATHER_FORECAST_DAYS)) {
                 res.status(400).json({ error: `days must be a number from 1 to ${WEATHER_FORECAST_DAYS}` });
                 return;

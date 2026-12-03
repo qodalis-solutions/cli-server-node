@@ -104,7 +104,11 @@ describe('weather mapping', () => {
     it('current: missing values are null', () => {
         const data = { ...WTTR, current_condition: [{ temp_C: '', humidity: 'x' }] };
         const current = mapCurrentWeather({ data, fetchedAt: answer.fetchedAt }, 'paris');
-        expect(current).toMatchObject({ condition: null, temperatureC: null, humidity: null, windDirection: null, pressureHpa: null });
+        expect(current).toMatchObject({ condition: null, temperatureC: null, humidity: null, windDirection: null, pressureHpa: null, observedAt: null });
+        for (const localObsDateTime of ['', 'yesterday', '2026-13-03 11:15 AM', '2026-12-03 13:15 PM']) {
+            const odd = { ...WTTR, current_condition: [{ ...WTTR.current_condition[0], localObsDateTime }] };
+            expect(mapCurrentWeather({ data: odd, fetchedAt: answer.fetchedAt }, 'paris').observedAt).toBeNull();
+        }
     });
 
     it('forecast: the noon condition and rain per day, null when unknown, limited to days', () => {
@@ -169,7 +173,7 @@ describe('weather API', () => {
     it('400 for days not 1-3 and a location over 100 characters', async () => {
         const { fn } = fakeFetch();
         const cli = server(new CliWeatherBuilder().setFetch(fn));
-        for (const days of ['0', '4', '1.5', 'two', '-1']) {
+        for (const days of ['0', '4', '1.5', 'two', '-1', '', ' ']) {
             const res = await request(cli.app).get(`${V1}/weather/forecast`).query({ location: 'paris', days });
             expect(res.status).toBe(400);
             expect(res.body).toEqual({ error: 'days must be a number from 1 to 3' });
