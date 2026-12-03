@@ -704,7 +704,9 @@ The plugin brings the `admin` command (registered by `mountPlugin`). It reads th
 On a protected server every sub-command needs `admin:access`; `admin logs` also needs `logs:read`, `admin console
 install|update|remove` also `console:install`, `admin plugins install|update|remove` `plugins:install`, `admin restart` (but not `admin restart status`) `server:restart`. Server settings are
 the core [`config`](../../README.md#terminal-commands) command; a Console plugin's settings are changed after its install with
-`config set console-plugins.<id>.<key> <value>` (`config:write`). Lists take `--json` (the payload of the matching route). `admin dashboard ...`, the command's name before the rename, is an alias of `admin console ...`.
+`config set console-plugins.<id>.<key> <value>` (`config:write`). Lists take `--json` (the payload of the matching route). `status`, `plugins` (list, deps, installed) and `restart`
+write output v2: typed tables and key-values (statuses, dates, durations, numbers), callouts and follow-up actions; an
+older web CLI or MCP gets the same information as text and tables. `admin dashboard ...`, the command's name before the rename, is an alias of `admin console ...`.
 
 | Command | Permission | Does |
 |---|---|---|
@@ -726,7 +728,7 @@ the core [`config`](../../README.md#terminal-commands) command; a Console plugin
 | `admin console install <name>[@version] [--config '<json>']` | `admin:access`, `console:install` | Installs the newest version this Console runs, or the one given, with values for its settings, with the API's checks (`POST /console/marketplace/installed`) |
 | `admin console update <name> [--config '<json>']` | `admin:access`, `console:install` | Updates to the newest version, reporting the settings it drops (`PUT /console/marketplace/installed/{name}`) |
 | `admin console remove <name>` | `admin:access`, `console:install` | Removes the page and its files (`DELETE /console/marketplace/installed/{name}`) |
-| `admin restart [--yes] [--reason <text>]` | `admin:access`, `server:restart` | Without `--yes` (server commands cannot ask): the changes waiting for a restart and how to confirm; with it, restarts the server like `POST /server/restart` (audited with `via: command`) |
+| `admin restart [--yes] [--reason <text>]` | `admin:access`, `server:restart` | The changes waiting for a restart and the mode, then asks `Restart the server now?` (`--yes` / `-y` answers it; where the command cannot ask, MCP or a script, it ends with exit code 1 and asks for `--yes`); restarts the server like `POST /server/restart` (audited with `via: command`) |
 | `admin restart status [--json]` | `admin:access` | Start time, restart mode and supervisor (or why it cannot restart), the pending changes (`GET /server/restart`) |
 
 On a server without the users plugin, `/execute` is open, and so are these commands. To follow the log live, use
@@ -734,27 +736,33 @@ On a server without the users plugin, `/execute` is open, and so are these comma
 
 ```text
 $ admin status
-Server      @qodalis/cli-server-node 1.0.0-beta.31
-Platform    node v22.12.0 (linux)
-Uptime      2 h 5 min (since 2026-11-25 08:00:00)
-Memory      84.2 MB (process) · machine 9.8 GB of 16 GB used (61%)
-CPU         1.3%
-Connections 2 WebSocket, 0 shell
-Commands    41
-Jobs        1
-Features    filesystem, jobs, audit
+Server       @qodalis/cli-server-node 1.0.0-beta.31
+Platform     node v22.12.0 (linux)
+Uptime       2h 5m
+Started      2 hours ago
+Memory       84.2 MB (process) · machine 9.8 GB of 16 GB used (61%)
+CPU          1.3%
+Connections  2 WebSocket, 0 shell
+Commands     41
+Jobs         1
+Features     [filesystem] [jobs] [audit]
+1 History · 2 Logs
 
 $ admin status --history --minutes 15
-Last 15 min: 60 sample(s) every 15 s, 2026-11-25 09:50:00 to 2026-11-25 10:04:45
-Memory      min 80.1 MB  avg 82.4 MB  max 85.3 MB
-CPU         min 0.2%  avg 1.1%  max 5.4%
-Peak        3 WebSocket, 1 shell
+Last 15 min
+Samples   60
+Interval  15 s
+From      15 min ago
+To        just now
+Memory    min 80.1 MB  avg 82.4 MB  max 85.3 MB
+CPU       min 0.2%  avg 1.1%  max 5.4%
+Peak      3 WebSocket, 1 shell
 
 $ admin plugins
-ID         Name       Version  Status    Commands
-weather    weather    1.0.0    enabled   1
-databases  databases  1.0.0    enabled   1
-admin      admin      1.0.0    enabled   1
+ID         Name       Version  Status      Commands
+weather    weather    1.0.0    ● enabled          1
+databases  databases  1.0.0    ● enabled          1
+admin      admin      1.0.0    ● enabled          1
 
 $ admin plugins disable weather
 Disabled weather (1 command).
@@ -816,17 +824,20 @@ $ admin console install @acme/cli-dashboard-tickets
 Error: publisher not verified
 
 $ admin restart
-1 change(s) take effect after a restart:
-  - CORS: Mode changed (config, since 2026-11-25 10:04:05)
-Restart mode: self (starts itself again)
-Run admin restart --yes [--reason "<why>"] to restart the server now.
+1 change(s) take effect after a restart
+Change              Source  Since
+CORS: Mode changed  config  2 min ago
+Mode  self (starts itself again)
+? Restart the server now? (y/N)
 
 $ admin restart --yes --reason "apply CORS"
-Restarting the server to apply 1 pending change(s) (self mode). The connection drops and comes back once it runs again.
+⚠ Restarting the server to apply 1 pending change(s) (self mode)
+  The connection drops and comes back once it runs again.
 
 $ admin restart status
-Running since 2026-11-25 10:06:12
-Restart mode: exit (exits for docker to start it again)
+Running since  5 min ago
+Mode           exit (exits for docker to start it again)
+Supported      ✓
 No changes are waiting for a restart.
 ```
 
