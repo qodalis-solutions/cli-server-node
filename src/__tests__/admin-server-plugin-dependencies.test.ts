@@ -299,14 +299,23 @@ describe('the dependency graph and the commands', () => {
 
         // admin plugins deps
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
-        expect(await run('admin plugins deps store')).toBe(
-            ['store 1.0.0 (loaded, code)', 'Requires:', '  contacts >=1.2  ok (1.3.0)', 'Optional:', '  search          missing: needs search: not installed', 'Required by: none'].join('\n'),
+        const plain = (line: string) => runCommand(h.cli, line).then((r) => r.plain);
+        expect(await plain('admin plugins deps store')).toBe(
+            [
+                'store 1.0.0',
+                'Status: loaded',
+                'Source: code',
+                'Required by: none',
+                'Dependency | Kind | Status | Detail',
+                'contacts >=1.2 | requires | ok | 1.3.0',
+                'search | optional | missing | needs search: not installed',
+            ].join('\n'),
         );
-        expect(await run('admin plugins deps users')).toBe(['users 1.0.0 (loaded, code)', 'Requires nothing.', 'Required by: users-postgres'].join('\n'));
-        const all = await run('admin plugins deps');
+        expect(await plain('admin plugins deps users')).toBe(['users 1.0.0', 'Status: loaded', 'Source: code', 'Required by: users-postgres', 'Requires nothing.'].join('\n'));
+        const all = await plain('admin plugins deps');
         expect(all).toContain('store');
         expect(all).toContain('users-postgres');
-        expect(all).toContain('1 plugin(s) need other plugins:\n  mailer: messaging.email (missing)');
+        expect(all).toContain('1 plugin(s) need other plugins: mailer: messaging.email (missing)');
         const unknown = await runCommand(h.cli, 'admin plugins deps nope');
         expect(unknown.text).toBe('Error: unknown plugin: nope (admin plugins deps lists them)');
         expect(unknown.exitCode).toBe(1);

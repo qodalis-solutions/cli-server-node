@@ -3,7 +3,7 @@
  * terminal sends it, and set up a protected server with users holding chosen permissions.
  */
 import request from 'supertest';
-import { commandMatches, splitShellWords, type ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
+import { commandMatches, renderOutputText, splitShellWords, type ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
 import type { CliServerResult } from '../create-cli-server';
 import { CliUsersBuilder, type UsersPluginResult } from '../../plugins/users/index';
 
@@ -14,6 +14,8 @@ export interface CommandResult {
     status: number;
     /** The text outputs joined by new lines. */
     text: string;
+    /** The outputs as plain text, as a v1 client or MCP prints them (`renderOutputText`). */
+    plain: string;
     exitCode?: number;
     body: any;
 }
@@ -54,7 +56,7 @@ export async function runCommand(cli: CliServerResult, line: string, token?: str
     const res = await req.send({ command, chainCommands, rawCommand: line, value: positionals.join(' ') || undefined, positionals, args });
     // text outputs as they are, structured ones (tables, key-value, json) as JSON
     const text = (res.body?.outputs ?? []).map((o: any) => (typeof o.value === 'string' ? o.value : JSON.stringify(o))).join('\n');
-    return { status: res.status, text, exitCode: res.body?.exitCode, body: res.body };
+    return { status: res.status, text, plain: renderOutputText(res.body?.outputs ?? []), exitCode: res.body?.exitCode, body: res.body };
 }
 
 /** The sub-commands of a registered command and their permissions, `{ list: ['x:read'], ... }`. */

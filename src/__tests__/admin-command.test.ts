@@ -79,20 +79,24 @@ describe('admin command: registration', () => {
 describe('admin status', () => {
     it('prints version, platform, uptime, memory, CPU, connections, commands, jobs and features', async () => {
         const { cli } = start();
-        const { text, exitCode } = await run(cli, 'admin status');
+        const { plain, exitCode, body } = await run(cli, 'admin status');
         expect(exitCode).toBe(0);
-        const lines = text.split('\n');
-        expect(lines[0]).toMatch(/^Server {6}@qodalis\/cli-server-node \S+/);
-        expect(lines[1]).toBe(`Platform    node ${process.version} (${process.platform})`);
-        expect(lines[2]).toMatch(/^Uptime {6}\d+ (s|min|h \d+ min|d \d+ h) \(since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\)$/);
-        expect(lines[3]).toMatch(/^Memory {6}[\d.]+ MB( \(process\) · (machine|container) .+)?$/);
-        expect(lines[4]).toBe('CPU         n/a');
-        expect(lines[5]).toBe('Connections 0 WebSocket, 0 shell');
-        expect(lines[6]).toMatch(/^Commands {4}\d+$/);
-        expect(lines[7]).toBe('Jobs        0');
-        expect(lines[8]).toBe('Features    none');
+        const lines = plain.split('\n');
+        expect(lines[0]).toMatch(/^Server: @qodalis\/cli-server-node \S+/);
+        expect(lines[1]).toBe(`Platform: node ${process.version} (${process.platform})`);
+        expect(lines[2]).toMatch(/^Uptime: (\d+ ms|\d+(\.\d)? s|\d+m \d+s)$/);
+        expect(lines[3]).toMatch(/^Started: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+        expect(lines[4]).toMatch(/^Memory: [\d.]+ MB( \(process\) · (machine|container) .+)?$/);
+        expect(lines[5]).toBe('CPU: n/a');
+        expect(lines[6]).toBe('Connections: 0 WebSocket, 0 shell');
+        expect(lines[7]).toMatch(/^Commands: \d+$/);
+        expect(lines[8]).toBe('Jobs: 0');
+        expect(lines[9]).toBe('Features: ');
+        // v1: a key-value, and the actions as a list
+        expect(body.outputs.map((o: any) => o.type)).toEqual(['key-value', 'list']);
+        expect(body.outputs[1].items).toEqual(['History: admin status --history', 'Logs: admin logs']);
         // admin alone is the status
-        expect((await run(cli, 'admin')).text.split('\n')[0]).toBe(lines[0]);
+        expect((await run(cli, 'admin')).plain.split('\n')[0]).toBe(lines[0]);
     });
 
     it('--json prints the GET /status payload with the server package', async () => {
@@ -111,26 +115,26 @@ describe('admin status', () => {
         vi.spyOn(defaultSystemMemoryReaders, 'totalBytes').mockReturnValue(16 * GB);
         vi.spyOn(defaultSystemMemoryReaders, 'availableBytes').mockReturnValue(6 * GB);
         vi.spyOn(defaultSystemMemoryReaders, 'limitBytes').mockReturnValue(0);
-        expect((await run(cli, 'admin status')).text).toMatch(/^Memory {6}[\d.]+ MB \(process\) · machine 10 GB of 16 GB used \(63%\)$/m);
+        expect((await run(cli, 'admin status')).plain).toMatch(/^Memory: [\d.]+ MB \(process\) · machine 10 GB of 16 GB used \(63%\)$/m);
         expect(JSON.parse((await run(cli, 'admin status --json')).text)).toMatchObject({ systemMemoryTotalMb: 16384, systemMemoryUsedMb: 10240, memoryLimited: false });
 
         vi.spyOn(defaultSystemMemoryReaders, 'limitBytes').mockReturnValue(512 * 1024 ** 2);
         vi.spyOn(defaultSystemMemoryReaders, 'cgroupUsageBytes').mockReturnValue(300 * 1024 ** 2);
-        expect((await run(cli, 'admin status')).text).toMatch(/^Memory {6}[\d.]+ MB \(process\) · container 300 MB of 512 MB used \(59%\)$/m);
+        expect((await run(cli, 'admin status')).plain).toMatch(/^Memory: [\d.]+ MB \(process\) · container 300 MB of 512 MB used \(59%\)$/m);
         expect(JSON.parse((await run(cli, 'admin status --json')).text)).toMatchObject({ systemMemoryTotalMb: 512, systemMemoryUsedMb: 300, memoryLimited: true });
 
         vi.spyOn(defaultSystemMemoryReaders, 'totalBytes').mockImplementation(() => {
             throw new Error('unreadable');
         });
         vi.spyOn(defaultSystemMemoryReaders, 'limitBytes').mockReturnValue(0);
-        expect((await run(cli, 'admin status')).text).toMatch(/^Memory {6}[\d.]+ MB$/m);
+        expect((await run(cli, 'admin status')).plain).toMatch(/^Memory: [\d.]+ MB$/m);
         expect(JSON.parse((await run(cli, 'admin status --json')).text)).toMatchObject({ systemMemoryTotalMb: null, systemMemoryUsedMb: null, memoryLimited: null });
     });
 
     it('shows the latest CPU sample when there is one', async () => {
         const { cli, admin } = start();
         admin.statusSampler.add({ timestamp: new Date().toISOString(), memoryMb: 10, cpuPercent: 3.5, activeWsConnections: 0, activeShellSessions: 0 });
-        expect((await run(cli, 'admin status')).text).toContain('CPU         3.5%');
+        expect((await run(cli, 'admin status')).plain).toContain('CPU: 3.5%');
     });
 
     it('--history: count, time span, min/avg/max memory and CPU, peak connections', async () => {
@@ -141,12 +145,16 @@ describe('admin status', () => {
         admin.statusSampler.add({ timestamp: at(30), memoryMb: 100, cpuPercent: null, activeWsConnections: 1, activeShellSessions: 0 });
         admin.statusSampler.add({ timestamp: at(20), memoryMb: 110, cpuPercent: 2, activeWsConnections: 3, activeShellSessions: 1 });
         admin.statusSampler.add({ timestamp: at(10), memoryMb: 120, cpuPercent: 4, activeWsConnections: 2, activeShellSessions: 0 });
-        const lines = (await run(cli, 'admin status --history')).text.split('\n');
-        expect(lines[0]).toMatch(/^Last 60 min: 3 sample\(s\) every 15 s, \S+ \S+ to \S+ \S+$/);
-        expect(lines[1]).toBe('Memory      min 100 MB  avg 110 MB  max 120 MB');
-        expect(lines[2]).toBe('CPU         min 2%  avg 3%  max 4%');
-        expect(lines[3]).toBe('Peak        3 WebSocket, 1 shell');
-        expect((await run(cli, 'admin status --history --minutes 180')).text).toContain('4 sample(s)');
+        const lines = (await run(cli, 'admin status --history')).plain.split('\n');
+        expect(lines[0]).toBe('Last 60 min');
+        expect(lines[1]).toBe('Samples: 3');
+        expect(lines[2]).toBe('Interval: 15 s');
+        expect(lines[3]).toMatch(/^From: \d{4}-\S+$/);
+        expect(lines[4]).toMatch(/^To: \d{4}-\S+$/);
+        expect(lines[5]).toBe('Memory: min 100 MB  avg 110 MB  max 120 MB');
+        expect(lines[6]).toBe('CPU: min 2%  avg 3%  max 4%');
+        expect(lines[7]).toBe('Peak: 3 WebSocket, 1 shell');
+        expect((await run(cli, 'admin status --history --minutes 180')).plain).toContain('Samples: 4');
         const json = JSON.parse((await run(cli, 'admin status --history --minutes 15 --json')).text);
         expect(json).toMatchObject({ minutes: 15, intervalSeconds: 15, count: 1, memoryMb: { min: 120, avg: 120, max: 120 } });
     });
@@ -155,7 +163,7 @@ describe('admin status', () => {
         const { cli, admin } = start({ noRecentSample: true });
         expect((await run(cli, 'admin status --history')).text).toBe('No status samples in the last 60 min.');
         admin.statusSampler.add({ timestamp: new Date().toISOString(), memoryMb: 50, cpuPercent: null, activeWsConnections: 0, activeShellSessions: 0 });
-        expect((await run(cli, 'admin status --history')).text).toContain('CPU         n/a');
+        expect((await run(cli, 'admin status --history')).plain).toContain('CPU: n/a');
     });
 
     it('refuses bad --minutes and --minutes without --history', async () => {
@@ -170,12 +178,12 @@ describe('admin status', () => {
 describe('admin plugins', () => {
     it('lists the modules in columns, and as JSON', async () => {
         const { cli } = start();
-        const text = (await run(cli, 'admin plugins')).text;
+        const text = (await run(cli, 'admin plugins')).plain;
         const lines = text.split('\n');
-        expect(lines[0]).toMatch(/^ID\s+Name\s+Version\s+Status\s+Commands$/);
-        expect(lines.find((l) => l.startsWith('weather'))).toMatch(/^weather\s+weather\s+2\.0\.0\s+enabled\s+1$/);
-        expect(lines.find((l) => l.startsWith('admin'))).toMatch(/^admin\s+admin\s+\S+\s+enabled\s+1$/);
-        expect((await run(cli, 'admin plugins list')).text).toBe(text);
+        expect(lines[0]).toBe('ID | Name | Version | Status | Commands');
+        expect(lines.find((l) => l.startsWith('weather'))).toBe('weather | weather | 2.0.0 | enabled | 1');
+        expect(lines.find((l) => l.startsWith('admin'))).toMatch(/^admin \| admin \| \S+ \| enabled \| 1$/);
+        expect((await run(cli, 'admin plugins list')).plain).toBe(text);
         const json = JSON.parse((await run(cli, 'admin plugins --json')).text);
         expect(json.find((m: any) => m.id === 'weather')).toMatchObject({ enabled: true, processors: ['forecast'] });
     });
@@ -185,7 +193,7 @@ describe('admin plugins', () => {
         expect((await run(cli, 'forecast')).text).toBe('sunny');
         expect((await run(cli, 'admin plugins disable Weather')).text).toBe('Disabled weather (1 command).');
         expect((await run(cli, 'admin plugins disable weather')).text).toBe('weather is already disabled.');
-        expect((await run(cli, 'admin plugins')).text).toMatch(/weather\s+weather\s+2\.0\.0\s+disabled/);
+        expect((await run(cli, 'admin plugins')).plain).toContain('weather | weather | 2.0.0 | disabled');
         const blocked = await run(cli, 'forecast');
         expect(blocked.exitCode).toBe(1);
         expect(blocked.text).toContain('disabled');

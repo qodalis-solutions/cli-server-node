@@ -222,8 +222,8 @@ describe('CliRedisConfigStore for one provider of a server', () => {
         expect(JSON.parse(redis.hashes.get('qcli:config:history:main')!.get('values')!)).toEqual({ maxAge: '7d' });
         expect(await fallback.read('history', 'main')).toEqual({ values: {}, version: 0 });
         const res = await request(cli.app).post('/api/v1/qcli/execute').send({ command: 'config', chainCommands: ['list'], rawCommand: 'config list' });
-        const text = (res.body?.outputs ?? []).map((o: any) => o.value).join('\n');
-        expect(text).toContain('history  History  · Redis (cache:6379/0, prefix qcli:config)');
+        const table = res.body.outputs[1];
+        expect(table.rows.find((r: string[]) => r[0] === 'history')).toEqual(['history', 'History', 'main', expect.any(String), expect.any(String), 'yes', 'Redis (cache:6379/0, prefix qcli:config)', '']);
     });
 });
 

@@ -1,4 +1,5 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, getCliCaller, getPositionals } from '@qodalis/cli-server-abstractions';
+import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getCliCaller, getPositionals, type ICliOutput } from '@qodalis/cli-server-abstractions';
+import { PLUGIN_STATUS_TONES } from './admin-plugin-deps-command';
 import { ConsoleMarketplaceActor, ConsoleMarketplaceError } from '../services/console-marketplace';
 import { formatTable } from './format-table';
 import { PLUGINS_INSTALL_PERMISSION, SERVER_PLUGIN_PLATFORM, SERVER_PLUGIN_PLATFORM_FILTERS, ServerPluginChangeResult, ServerPluginMarketplace } from '../services/server-plugin-marketplace';
@@ -93,22 +94,46 @@ class InstalledProcessor extends CliCommandProcessor {
         super();
     }
 
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return call(async () => {
+    /**
+     * Output v2: an info line (count, plugin store, install mode), a table Plugin, Package, Version, Update (bool:
+     * update available), Status (status), Error, Installed (datetime), By; actions Update <name> for each update.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
             const plugins = await this.marketplace.installed({ checkUpdates: true });
-            if (command.args?.json) return json(plugins);
+            if (command.args?.json) {
+                out.text(json(plugins));
+                return 0;
+            }
             const { marketplaceUrl, install } = this.marketplace.info();
-            if (plugins.length === 0) return `No server plugins installed from the plugin store (${marketplaceUrl}, install: ${install}; admin plugins search <query> finds some).`;
-            const statusText = (p: (typeof plugins)[number]) =>
-                p.status === 'pending' ? 'pending restart' : p.status === 'removed' ? 'removed, running until a restart' : p.error ? `${p.status}: ${p.error}` : p.status;
-            return [
-                `${plugins.length} server plugin(s) from ${marketplaceUrl} (install: ${install})`,
-                formatTable(
-                    ['Plugin', 'Package', 'Version', 'Status', 'Installed', 'By'],
-                    plugins.map((p) => [p.name, p.package, `${p.version}${p.updateAvailable ? ' (update available)' : ''}`, statusText(p), shortTime(p.installedAt), p.installedBy || '-']),
-                ),
-            ].join('\n');
-        });
+            if (plugins.length === 0) {
+                out.info(`No server plugins installed from the plugin store (${marketplaceUrl}, install: ${install}; admin plugins search <query> finds some).`);
+                return 0;
+            }
+            out.info(`${plugins.length} server plugin(s) from ${marketplaceUrl} (install: ${install})`);
+            out.table(
+                plugins.map((p) => [p.name, p.package, p.version, !!p.updateAvailable, p.status, p.error ?? '', p.installedAt || null, p.installedBy || '-']),
+                [
+                    col.text('Plugin'),
+                    col.text('Package'),
+                    col.text('Version'),
+                    col.bool('Update'),
+                    col.status('Status', PLUGIN_STATUS_TONES),
+                    col.text('Error'),
+                    col.datetime('Installed'),
+                    col.text('By'),
+                ],
+            );
+            const updates = plugins.filter((p) => p.updateAvailable);
+            if (updates.length) out.actions(updates.map((p) => ({ label: `Update ${p.name}`, command: `admin plugins update ${p.name}` })));
+            return 0;
+        } catch (err) {
+            if (err instanceof ConsoleMarketplaceError) {
+                out.error(`Error: ${err.message}`);
+                return 1;
+            }
+            throw err;
+        }
     }
 }
 

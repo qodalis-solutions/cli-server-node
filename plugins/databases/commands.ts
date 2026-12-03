@@ -2,9 +2,12 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliProcessCommand,
+    col,
     getCliCaller,
     getPositionalText,
     ICliCommandProcessor,
+    type CliOutputTone,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import { CliMigrationError, type CliMigrationRun } from './runner';
 import type { CliDatabases } from './databases';
@@ -13,6 +16,7 @@ import { DatabasesPermissions } from './controller';
 const toParam = new CliCommandParameterDescriptor('to', 'Migration to stop at (id or source:id; down: base for everything)', false, 'string');
 const dryRunParam = new CliCommandParameterDescriptor('dry-run', 'Show the SQL instead of running it', false, 'boolean');
 const forceParam = new CliCommandParameterDescriptor('force', 'Run although migrations changed or went missing', false, 'boolean');
+const yesParam = new CliCommandParameterDescriptor('yes', 'Roll back without asking', false, 'boolean');
 
 function databaseOf(databases: CliDatabases, command: CliProcessCommand): string {
     const name = getPositionalText(command) || (databases.databases.length === 1 ? databases.databases[0].name : '');
@@ -32,14 +36,33 @@ export function formatBytes(bytes: number): string {
     return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
 }
 
-function describeRun(run: CliMigrationRun): string {
-    const lines = [`${run.direction === 'up' ? 'Applied' : 'Rolled back'} ${run.applied.length} migration(s) (${run.status})`];
-    for (const a of run.applied) lines.push(`  ${a.source}:${a.id}  ${a.name}  ${a.durationMs} ms`);
-    if (run.error) lines.push(`Failed: ${run.error}`);
-    return lines.join('\n');
+/** Tones of a migration's status. */
+const MIGRATION_TONES: Record<string, CliOutputTone> = { applied: 'success', pending: 'warning', changed: 'error', missing: 'error', failed: 'error' };
+/** Tones of a run's status. */
+const RUN_TONES: Record<string, CliOutputTone> = { succeeded: 'success', running: 'info', failed: 'error' };
+
+/** A run: a success (or error) text with the count and status, a table Migration (code), Name, Took (duration), a callout danger with the error. */
+function writeRun(out: ICliOutput, run: CliMigrationRun): number {
+    const summary = `${run.direction === 'up' ? 'Applied' : 'Rolled back'} ${run.applied.length} migration(s) (${run.status})`;
+    if (run.status === 'failed') out.error(summary);
+    else out.success(summary);
+    if (run.applied.length) {
+        out.table(
+            run.applied.map((a) => [`${a.source}:${a.id}`, a.name, a.durationMs]),
+            [col.code('Migration'), col.text('Name'), col.duration('Took')],
+        );
+    }
+    if (run.error) out.callout('danger', run.error, { title: 'Failed' });
+    return run.status === 'failed' ? 1 : 0;
 }
 
 const errorText = (err: unknown) => `Error: ${err instanceof Error ? err.message : String(err)}`;
+
+/** An error as one error text (exit code 1). */
+function writeError(out: ICliOutput, err: unknown): number {
+    out.error(typeof err === 'string' ? err : errorText(err));
+    return 1;
+}
 
 const limitParam = new CliCommandParameterDescriptor('limit', 'How many runs to show (1-100, default 20)', false, 'number', ['n'], 20);
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the runs as JSON', false, 'boolean');
@@ -74,16 +97,20 @@ class DatabasesListProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(): Promise<string> {
+    /**
+     * Output v2: a table Name, Dialect, Size (bytes), Applied, Pending, Problems (numbers), Error; each row opens
+     * `databases stats <name>`; an action Apply <name> per database with pending migrations.
+     */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<void> {
         const databases = await this.databases.overview();
-        if (databases.length === 0) return 'No databases registered.';
-        return databases
-            .map((d) =>
-                d.error
-                    ? `${d.name} (${d.dialect}): ${d.error}`
-                    : `${d.name} (${d.dialect})${d.sizeBytes !== undefined ? ` ${formatBytes(d.sizeBytes)}` : ''}: ${d.applied} applied, ${d.pending} pending${d.problems ? `, ${d.problems} to look at` : ''}`,
-            )
-            .join('\n');
+        if (databases.length === 0) return out.info('No databases registered.');
+        out.table(
+            databases.map((d) => [d.name, d.dialect, d.sizeBytes ?? null, d.error ? null : d.applied, d.error ? null : d.pending, d.error ? null : d.problems, d.error ?? '']),
+            [col.text('Name'), col.text('Dialect'), col.bytes('Size'), col.number('Applied'), col.number('Pending'), col.number('Problems'), col.text('Error')],
+            { rowCommand: databases.map((d) => `databases stats ${d.name}`) },
+        );
+        const pending = databases.filter((d) => !d.error && d.pending > 0);
+        if (pending.length) out.actions(pending.map((d) => ({ label: `Apply ${d.name}`, command: `databases up ${d.name}` })));
     }
 }
 
@@ -98,38 +125,42 @@ class DatabasesStatsProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: a heading (name, dialect, server version), a typed key-value Uptime (duration), Size, Data, Indexes,
+     * Log (bytes), Connections, Counters, Cache hits; a table Table, Size (bytes), Rows (number) under a heading
+     * Largest tables; a callout warning listing the metrics that were unavailable.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const s = await this.databases.stats(databaseOf(this.databases, command));
-            const lines = [`${s.name} (${s.dialect})${s.server?.version ? `  ${s.server.version}` : ''}`];
-            if (s.server?.uptimeSeconds !== undefined) lines.push(`  Uptime        ${Math.floor(s.server.uptimeSeconds / 3600)} h ${Math.floor((s.server.uptimeSeconds % 3600) / 60)} min`);
-            if (s.size?.bytes !== undefined) {
-                const parts = [
-                    s.size.dataBytes !== undefined ? `data ${formatBytes(s.size.dataBytes)}` : '',
-                    s.size.indexBytes !== undefined ? `indexes ${formatBytes(s.size.indexBytes)}` : '',
-                    s.size.logBytes !== undefined ? `log ${formatBytes(s.size.logBytes)}` : '',
-                ].filter(Boolean);
-                lines.push(`  Size          ${formatBytes(s.size.bytes)}${parts.length ? ` (${parts.join(', ')})` : ''}`);
-            }
+            out.heading(`${s.name} (${s.dialect})${s.server?.version ? `  ${s.server.version}` : ''}`, { icon: 'db' });
+            const entries: Array<{ key: string; value: unknown; type?: 'duration' | 'bytes' }> = [];
+            if (s.server?.uptimeSeconds !== undefined) entries.push({ key: 'Uptime', value: Math.floor(s.server.uptimeSeconds) * 1000, type: 'duration' });
+            if (s.size?.bytes !== undefined) entries.push({ key: 'Size', value: s.size.bytes, type: 'bytes' });
+            if (s.size?.dataBytes !== undefined) entries.push({ key: 'Data', value: s.size.dataBytes, type: 'bytes' });
+            if (s.size?.indexBytes !== undefined) entries.push({ key: 'Indexes', value: s.size.indexBytes, type: 'bytes' });
+            if (s.size?.logBytes !== undefined) entries.push({ key: 'Log', value: s.size.logBytes, type: 'bytes' });
             if (s.connections) {
                 const c = s.connections;
-                lines.push(`  Connections   ${c.active ?? '?'} active, ${c.open ?? '?'} open${c.max !== undefined ? ` of ${c.max}` : ''}`);
+                entries.push({ key: 'Connections', value: `${c.active ?? '?'} active, ${c.open ?? '?'} open${c.max !== undefined ? ` of ${c.max}` : ''}` });
             }
             if (s.counters) {
                 const counters = Object.entries(s.counters).filter(([, v]) => v !== undefined).map(([k, v]) => `${k} ${v}`);
-                if (counters.length) lines.push(`  Counters      ${counters.join(', ')}${s.countersScope === 'server' ? ' (server)' : ''}`);
+                if (counters.length) entries.push({ key: 'Counters', value: `${counters.join(', ')}${s.countersScope === 'server' ? ' (server)' : ''}` });
             }
-            if (s.cacheHitRatio !== undefined) lines.push(`  Cache hits    ${(s.cacheHitRatio * 100).toFixed(1)}%`);
+            if (s.cacheHitRatio !== undefined) entries.push({ key: 'Cache hits', value: `${(s.cacheHitRatio * 100).toFixed(1)}%` });
+            if (entries.length) out.keyValue(entries);
             if (s.tables?.length) {
-                lines.push('  Largest tables');
-                for (const t of s.tables) {
-                    lines.push(`    ${(t.schema ? `${t.schema}.${t.name}` : t.name).padEnd(32)} ${t.bytes !== undefined ? formatBytes(t.bytes).padStart(9) : ''}  ${t.rows ?? ''} rows`);
-                }
+                out.heading('Largest tables', { level: 2 });
+                out.table(
+                    s.tables.map((t) => [t.schema ? `${t.schema}.${t.name}` : t.name, t.bytes ?? null, t.rows ?? null]),
+                    [col.text('Table'), col.bytes('Size'), col.number('Rows')],
+                );
             }
-            for (const u of s.unavailable) lines.push(`  (${u.metric} unavailable: ${u.error})`);
-            return lines.join('\n');
+            if (s.unavailable.length) out.callout('warning', s.unavailable.map((u) => `${u.metric}: ${u.error}`).join('\n'), { title: 'Unavailable' });
+            return 0;
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -145,15 +176,25 @@ class MigrationsStatusProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: a heading (name, dialect), a table Status (status), Migration (code), Name, Applied (datetime); action Apply when some are pending. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const db = this.databases.database(databaseOf(this.databases, command));
-            if (!db) return 'Error: unknown database';
+            if (!db) return writeError(out, 'Error: unknown database');
             const states = await db.status();
-            if (states.length === 0) return `${db.name}: no migrations`;
-            return [`${db.name} (${db.dialect})`, ...states.map((s) => `  ${s.status.padEnd(8)} ${s.source}:${s.id}  ${s.name}${s.appliedAt ? `  ${s.appliedAt}` : ''}`)].join('\n');
+            if (states.length === 0) {
+                out.info(`${db.name}: no migrations`);
+                return 0;
+            }
+            out.heading(`${db.name} (${db.dialect})`, { icon: 'db' });
+            out.table(
+                states.map((s) => [s.status, `${s.source}:${s.id}`, s.name, s.appliedAt ?? null]),
+                [col.status('Status', MIGRATION_TONES), col.code('Migration'), col.text('Name'), col.datetime('Applied')],
+            );
+            if (states.some((s) => s.status === 'pending')) out.actions([{ label: 'Apply', command: `databases up ${db.name}` }]);
+            return 0;
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -169,6 +210,7 @@ class MigrationsRunProcessor extends CliCommandProcessor {
     ) {
         super();
         this.command = direction;
+        if (direction === 'down') this.parameters = [toParam, dryRunParam, forceParam, yesParam];
         this.description = direction === 'up' ? 'Applies the pending migrations of a database' : 'Rolls back migrations of a database to --to';
         this.examples =
             direction === 'up'
@@ -176,29 +218,39 @@ class MigrationsRunProcessor extends CliCommandProcessor {
                       { command: 'databases up main', description: 'Apply every pending migration' },
                       { command: 'databases up main --dry-run', description: 'Show the SQL first' },
                   ]
-                : [{ command: 'databases down main --to 0003', description: 'Roll back what came after 0003' }];
+                : [{ command: 'databases down main --to 0003 --yes', description: 'Roll back what came after 0003 (without --yes it asks)' }];
     }
 
     command: string;
     description: string;
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: `--dry-run` a code block (sql, title SQL); `down` first asks `Roll back <db> to <to>?` (flag `yes`);
+     * the run as {@link writeRun} writes it.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const name = databaseOf(this.databases, command);
             const to = command.args?.to !== undefined ? String(command.args.to) : undefined;
-            if (this.direction === 'down' && !to) return 'Error: --to is required to roll back (an id, or base for everything)';
+            if (this.direction === 'down' && !to) return writeError(out, 'Error: --to is required to roll back (an id, or base for everything)');
             if (command.args?.['dry-run']) {
                 const db = this.databases.database(name);
-                if (!db) return `Error: unknown database: ${name}`;
+                if (!db) return writeError(out, `Error: unknown database: ${name}`);
                 const result = (this.direction === 'up' ? await db.up({ to, dryRun: true }) : await db.down({ to: to!, dryRun: true })) as { sql: string };
-                return result.sql || 'Nothing to run.';
+                if (result.sql) out.code(result.sql, { language: 'sql', title: 'SQL' });
+                else out.info('Nothing to run.');
+                return 0;
+            }
+            if (this.direction === 'down' && !(await out.confirm(`Roll back ${name} to ${to}?`, { flag: 'yes' }))) {
+                out.info('Nothing rolled back.');
+                return 0;
             }
             // The signed-in user (protected servers): the run history and the audit say who ran it
             const actor = getCliCaller()?.userName;
             const run = await this.databases.run(name, this.direction, { to, force: command.args?.force === true, trigger: 'terminal', ...(actor ? { actor } : {}) });
-            return describeRun(run);
+            return writeRun(out, run);
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -218,23 +270,34 @@ class MigrationRunsProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: a heading (name, dialect), a table Started (datetime), Direction, Status (status), Count (number),
+     * Trigger, Target, Error.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const limit = limitOf(command, 20, 100);
-            if (typeof limit === 'string') return limit;
+            if (typeof limit === 'string') return writeError(out, limit);
             const name = databaseOf(this.databases, command);
             const db = this.databases.database(name);
-            if (!db) return `Error: unknown database: ${name}`;
+            if (!db) return writeError(out, `Error: unknown database: ${name}`);
             const { items, total } = await db.runs(limit, 0);
-            if (command.args?.json) return JSON.stringify({ database: db.name, items, total }, null, 2);
-            if (items.length === 0) return `${db.name}: no migration runs yet`;
-            return [
-                `${db.name} (${db.dialect}): ${items.length} of ${total} run(s)`,
-                `${'Started'.padEnd(19)} Dir  Status    Count Trigger`,
-                ...items.map(formatRunLine),
-            ].join('\n');
+            if (command.args?.json) {
+                out.text(JSON.stringify({ database: db.name, items, total }, null, 2));
+                return 0;
+            }
+            if (items.length === 0) {
+                out.info(`${db.name}: no migration runs yet`);
+                return 0;
+            }
+            out.heading(`${db.name} (${db.dialect}): ${items.length} of ${total} run(s)`, { icon: 'db' });
+            out.table(
+                items.map((r) => [r.startedAt, r.direction, r.status, r.applied.length, r.actor ? `${r.trigger} (${r.actor})` : r.trigger, r.target ?? '', r.error ?? '']),
+                [col.datetime('Started'), col.text('Direction'), col.status('Status', RUN_TONES), col.number('Count'), col.text('Trigger'), col.text('Target'), col.text('Error')],
+            );
+            return 0;
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -263,7 +326,7 @@ export class CliDatabasesCommandProcessor extends CliCommandProcessor {
         ];
     }
 
-    handleAsync(): Promise<string> {
-        return this.list.handleAsync();
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
+        return this.list.handleOutputAsync(command, out);
     }
 }

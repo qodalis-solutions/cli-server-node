@@ -397,20 +397,23 @@ describe('admin restart', () => {
         hosts.push({ cli, dispose: () => plugin.dispose() });
         cli.restart.markRequired({ id: 'config:cors.cors.mode', source: 'config', description: 'CORS: Mode changed' });
 
+        // Not interactive (/execute) without --yes: what is pending, then the confirm cannot be asked
         const preview = await runCommand(cli, 'admin restart', tokens.root);
-        expect(preview.text).toContain('1 change(s) take effect after a restart:');
-        expect(preview.text).toContain('  - CORS: Mode changed (config, since ');
-        expect(preview.text).toContain('Restart mode: self (starts itself again)');
-        expect(preview.text).toContain('Run admin restart --yes [--reason "<why>"] to restart the server now.');
+        expect(preview.exitCode).toBe(1);
+        expect(preview.plain).toContain('1 change(s) take effect after a restart\nChange | Source | Since\nCORS: Mode changed | config | ');
+        expect(preview.plain).toContain('Mode: self (starts itself again)');
+        expect(preview.plain).toContain('This command needs an answer: Restart the server now?. Run it in an interactive terminal, or pass --yes');
         expect(calls).toEqual([]);
 
         const status = await runCommand(cli, 'admin restart status', tokens.root);
-        expect(status.text).toMatch(/^Running since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\nRestart mode: self/);
+        expect(status.plain).toMatch(/^Running since: \d{4}-\d\d-\d\dT\S+\nMode: self \(starts itself again\)\nSupported: yes\n/);
+        expect(status.plain).toContain('Restart: admin restart');
         const json = JSON.parse((await runCommand(cli, 'admin restart status --json', tokens.root)).text);
         expect(json).toMatchObject({ supported: true, mode: 'self', pending: [{ id: 'config:cors.cors.mode' }] });
 
         const done = await runCommand(cli, 'admin restart --yes --reason "apply CORS"', tokens.root);
-        expect(done.text).toBe('Restarting the server to apply 1 pending change(s) (self mode). The connection drops and comes back once it runs again.');
+        expect(done.exitCode).toBe(0);
+        expect(done.plain.split('\n').at(-1)).toBe('Restarting the server to apply 1 pending change(s) (self mode): The connection drops and comes back once it runs again.');
         await cli.restart.completion;
         expect(calls).toEqual(['spawn', 'exit 0']);
         const [entry] = await plugin.auditStore.getEntries({ event: 'server.restart' });
@@ -433,6 +436,6 @@ describe('admin restart', () => {
         hosts.push({ cli, dispose: () => plugin.dispose() });
         const res = await runCommand(cli, 'admin restart --yes', tokens.root);
         expect(res.text).toContain('Error: restart not supported: no supervisor detected; set restart.mode');
-        expect((await runCommand(cli, 'admin restart status', tokens.root)).text).toContain('Restart from here: not supported');
+        expect((await runCommand(cli, 'admin restart status', tokens.root)).plain).toContain('Mode: not supported (');
     });
 });

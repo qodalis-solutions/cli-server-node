@@ -473,20 +473,22 @@ describe('a server with providers in several stores', () => {
             .post(`${V1}/execute`)
             .set({ Authorization: `Bearer ${token}` })
             .send({ command: 'config', chainCommands: ['list'], rawCommand: 'config list' });
-        const text: string = (res.body?.outputs ?? []).map((o: any) => o.value).join('\n');
-        const heads = text.split('\n').filter((l) => !l.startsWith('  '));
-        expect(heads).toEqual([
-            'Default store: JSON file (app.json, section qcli), kept across restarts',
-            'server  Server  (read-only)',
-            'auth  Authentication  (read-only)',
-            'host  Host  (read-only; from Server options, Environment variables)',
-            'cors  CORS  · JSON file (app.json, section qcli)',
-            'mcp  MCP  · JSON file (app.json, section qcli)',
-            'jobs  Jobs  · Database (SQLite database qcli-demo.sqlite, table QcliConfig)',
-            'logs  Logs  · logs-store (logs-store-detail)',
-            'console-plugins  Console plugins  · JSON file (app.json, section qcli)',
-            'billing  Billing  · Redis (Redis-detail)',
-            'custom  Custom  · Redis (Redis-detail)',
+        const [kv, table] = res.body.outputs;
+        expect(kv).toEqual({ type: 'key-value', entries: [{ key: 'Default store', value: 'JSON file (app.json, section qcli), kept across restarts' }] });
+        // One row per section: provider, store; the first row of each provider
+        const stores = new Map<string, string>();
+        for (const row of table.rows) if (!stores.has(row[0])) stores.set(row[0], row[6]);
+        expect([...stores]).toEqual([
+            ['server', ''],
+            ['auth', ''],
+            ['host', ''],
+            ['cors', 'JSON file (app.json, section qcli)'],
+            ['mcp', 'JSON file (app.json, section qcli)'],
+            ['jobs', 'Database (SQLite database qcli-demo.sqlite, table QcliConfig)'],
+            ['logs', 'logs-store (logs-store-detail)'],
+            ['console-plugins', 'JSON file (app.json, section qcli)'],
+            ['billing', 'Redis (Redis-detail)'],
+            ['custom', 'Redis (Redis-detail)'],
         ]);
     });
 });

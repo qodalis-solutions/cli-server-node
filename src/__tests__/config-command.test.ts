@@ -10,7 +10,7 @@ import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CliStoredConfigProvider, InMemoryConfigStore, JsonFileConfigStore, splitShellWords } from '@qodalis/cli-server-abstractions';
+import { CliStoredConfigProvider, InMemoryConfigStore, JsonFileConfigStore, renderOutputText, splitShellWords } from '@qodalis/cli-server-abstractions';
 import { formatConfigValue } from '../config/config-command';
 
 const V1 = '/api/v1/qcli';
@@ -61,7 +61,8 @@ async function run(cli: CliServerResult, line: string, token?: string): Promise<
         positionals,
         args,
     });
-    const text = (res.body?.outputs ?? []).map((o: any) => o.value).join('\n');
+    // As a v1 client or MCP prints it
+    const text = renderOutputText(res.body?.outputs ?? []);
     return { status: res.status, text, body: res.body };
 }
 
@@ -81,21 +82,22 @@ describe('config command (open server)', () => {
     it('config / config list: providers and sections', async () => {
         const { text } = await run(cli, 'config list');
         expect(text.split('\n')[0]).toBe('Default store: In memory, changes are lost on restart');
-        expect(text).toContain('server  Server  (read-only)');
-        expect(text).toContain('host  Host  (read-only; from Server options, Environment variables)');
-        expect(text).toMatch(/app {2}App {2}· In memory\n {2}main +7 setting\(s\) {2}version 0\n {2}main\.extra +1 setting\(s\) {2}version 0/);
-        expect(text).toContain('custom  Custom  · In memory');
+        expect(text.split('\n')[1]).toBe('Provider | Title | Section | Settings | Version | Writable | Store | From');
+        expect(text).toContain('server | Server | runtime | 9 |  | no |  | ');
+        expect(text).toContain('host | Host | options | 7 |  | no |  | Server options, Environment variables');
+        expect(text).toContain('app | App | main | 7 | 0 | yes | In memory | \napp | App | main.extra | 1 | 0 | yes | In memory | ');
+        expect(text).toContain('custom | Custom | custom | 0 | 0 | yes | In memory | ');
         expect((await run(cli, 'config')).text).toBe(text);
     });
 
     it('config get <provider>: every section; <provider>.<section>; <provider>.<section>.<key>', async () => {
         const provider = await run(cli, 'config get app');
-        expect(provider.text).toContain('app  App  The app');
-        expect(provider.text).toContain('app.main  Main  (version 0)');
-        expect(provider.text).toMatch(/limit +5 {2}\[number, default\]/);
-        expect(provider.text).toMatch(/apiKey +\(not set\) {2}\[secret, default\]/);
-        expect(provider.text).toMatch(/fixed +x {2}\[string, default, read-only\]/);
-        expect(provider.text).toMatch(/timeout +30s {2}\[duration, default, restart\]/);
+        expect(provider.text).toContain('app  App\nThe app');
+        expect(provider.text).toContain('app.main  Main  (version 0)\nKey | Value | Type | Source | Mutable | Restart');
+        expect(provider.text).toContain('limit | 5 | number | default | yes | no');
+        expect(provider.text).toContain('apiKey | (not set) | secret | default | yes | no');
+        expect(provider.text).toContain('fixed | x | string | default | no | no');
+        expect(provider.text).toContain('timeout | 30s | duration | default | yes | yes');
 
         const section = await run(cli, 'config get app.main.extra');
         expect(section.text).toContain('app.main.extra');
@@ -105,19 +107,21 @@ describe('config command (open server)', () => {
         expect(entry.text).toBe(
             [
                 'app.main.limit',
-                '  Label         limit',
-                '  Description   How many',
-                '  Type          number',
-                '  Value         5',
-                '  Default       5',
-                '  Source        default',
-                '  Origin        default',
-                '  Mutable       yes',
-                '  Validation    min 1; max 10',
-                '  Version       0',
+                'Label: limit',
+                'Description: How many',
+                'Type: number',
+                'Value: 5',
+                'Default: 5',
+                'Source: default',
+                'Origin: default',
+                'Mutable: yes',
+                'Restart required: no',
+                'Validation: min 1; max 10',
+                'Version: 0',
+                'Reset: config reset app.main.limit',
             ].join('\n'),
         );
-        expect((await run(cli, 'config get app.main.extra.deep.key')).text).toContain('Value         d');
+        expect((await run(cli, 'config get app.main.extra.deep.key')).text).toContain('Value: d');
     });
 
     it('get: errors for unknown providers, sections and keys, and usage', async () => {
@@ -131,7 +135,7 @@ describe('config command (open server)', () => {
         expect((await run(cli, 'config set app.main.tags a,b, c')).text).toBe('Updated app.main.tags = ["a","b","c"] (version 2)');
         expect((await run(cli, 'config set app.main.beta yes')).text).toBe('Updated app.main.beta = true (version 3)');
         expect((await run(cli, 'config set app.main.mode b')).text).toBe('Updated app.main.mode = b (version 4)');
-        expect((await run(cli, 'config get app.main.tags')).text).toContain('Value         ["a","b","c"]');
+        expect((await run(cli, 'config get app.main.tags')).text).toContain('Value: ["a","b","c"]');
     });
 
     it('set: a change that needs a restart says so', async () => {
@@ -162,7 +166,7 @@ describe('config command (open server)', () => {
         expect(set.text).toMatch(/^Updated app\.main\.apiKey = \(set\) \(version \d+\)$/);
         const all = [await run(cli, 'config get app'), await run(cli, 'config get app.main.apiKey'), await run(cli, 'config list')].map((r) => r.text).join('\n');
         expect(all).not.toContain('sk_cmd_secret');
-        expect((await run(cli, 'config get app.main.apiKey')).text).toContain('Value         (set)');
+        expect((await run(cli, 'config get app.main.apiKey')).text).toContain('Value: (set)');
         expect((await run(cli, 'config get app.main.apiKey')).text).not.toContain('Default');
         expect((await run(cli, 'config reset app.main.apiKey')).text).toMatch(/^Reset app\.main\.apiKey = \(not set\)/);
     });
@@ -172,7 +176,7 @@ describe('config command (open server)', () => {
         expect((await run(cli, 'config reset app.main.limit')).text).toMatch(/^Reset app\.main\.limit = 5 \(version \d+\)$/);
         expect((await run(cli, 'config set custom.custom.motd Hello there')).text).toBe('Updated custom.custom.motd = Hello there (version 1)');
         expect((await run(cli, 'config set custom.custom.retries 3')).text).toBe('Updated custom.custom.retries = 3 (version 2)');
-        expect((await run(cli, 'config get custom.custom.retries')).text).toContain('Type          number');
+        expect((await run(cli, 'config get custom.custom.retries')).text).toContain('Type: number');
         expect((await run(cli, 'config reset custom.custom.motd')).text).toBe('Reset custom.custom.motd (version 3)');
         expect((await run(cli, 'config reset app.main.limit --expected-version 0')).text).toMatch(/^Error: version conflict/);
         expect((await run(cli, 'config reset')).text).toContain('usage: config reset');
@@ -246,7 +250,7 @@ describe('config command (protected server)', () => {
         expect((await run(cli, 'config list', tokens.runner)).status).toBe(403);
         const ok = await run(cli, 'config get app.main.limit', tokens.reader);
         expect(ok.status).toBe(200);
-        expect(ok.text).toContain('Value         5');
+        expect(ok.text).toContain('Value: 5');
     });
 
     it('config:write for set and reset', async () => {

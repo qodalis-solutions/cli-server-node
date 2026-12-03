@@ -2,9 +2,11 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliProcessCommand,
+    col,
     getCliCaller,
     getPositionals,
     ICliCommandProcessor,
+    ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import {
     CONSOLE_INSTALL_PERMISSION,
@@ -16,7 +18,7 @@ import { ADMIN_ACCESS_PERMISSION } from '../auth/auth-provider';
 import { DEFAULT_HISTORY_MINUTES, MAX_HISTORY_MINUTES, StatusDeps, statusSnapshot } from '../controllers/status-controller';
 import type { WsClientsDeps } from '../controllers/ws-clients-controller';
 import { LOG_LEVELS, LogEntry, LogRingBuffer } from '../services/log-ring-buffer';
-import { ModuleInfo, ModuleRegistry } from '../services/module-registry';
+import { ModuleRegistry } from '../services/module-registry';
 import type { CliInstalledPlugin } from '../services/package-info';
 import { QueryError, parseSince } from '../services/query-time';
 import { StatusSampler, summarizeStatusHistory } from '../services/status-sampler';
@@ -126,46 +128,73 @@ class AdminStatusProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        if (command.args?.history) return this.history(command);
-        if (command.args?.minutes !== undefined) return 'Error: --minutes goes with --history';
+    /**
+     * Output v2: one typed key-value (uptime as a duration, start as a datetime, commands and jobs as numbers,
+     * features as tags) and the actions History and Logs; `--history` a typed key-value of the samples.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        if (command.args?.history) return this.history(command, out);
+        if (command.args?.minutes !== undefined) {
+            out.error('Error: --minutes goes with --history');
+            return 1;
+        }
         const status = statusSnapshot(this.deps.statusDeps, this.deps.sampler);
         const server = this.deps.installedPlugins()[0];
-        if (command.args?.json) return json({ server: server ? { id: server.id, version: server.version ?? null } : null, ...status });
-        const rows: Array<[string, string]> = [
-            ['Server', server ? `${server.id}${server.version ? ` ${server.version}` : ''}` : 'unknown'],
-            ['Platform', `${status.platform} ${status.platformVersion} (${status.os})`],
-            ['Uptime', `${formatDuration(status.uptimeSeconds)} (since ${shortTime(status.startedAt)})`],
-            ['Memory', formatMemoryLine(status)],
-            ['CPU', status.cpuUsagePercent === null ? 'n/a' : pct(status.cpuUsagePercent)],
-            ['Connections', `${status.activeWsConnections} WebSocket, ${status.activeShellSessions} shell`],
-            ['Commands', String(status.registeredCommands)],
-            ['Jobs', String(status.registeredJobs)],
-            ['Features', status.enabledFeatures.length ? status.enabledFeatures.join(', ') : 'none'],
-        ];
-        return rows.map(([k, v]) => `${k.padEnd(12)}${v}`).join('\n');
+        if (command.args?.json) {
+            out.text(json({ server: server ? { id: server.id, version: server.version ?? null } : null, ...status }));
+            return 0;
+        }
+        out.keyValue([
+            { key: 'Server', value: server ? `${server.id}${server.version ? ` ${server.version}` : ''}` : 'unknown' },
+            { key: 'Platform', value: `${status.platform} ${status.platformVersion} (${status.os})` },
+            { key: 'Uptime', value: Math.max(0, Math.floor(status.uptimeSeconds)) * 1000, type: 'duration' },
+            { key: 'Started', value: status.startedAt, type: 'datetime' },
+            { key: 'Memory', value: formatMemoryLine(status) },
+            { key: 'CPU', value: status.cpuUsagePercent === null ? 'n/a' : pct(status.cpuUsagePercent) },
+            { key: 'Connections', value: `${status.activeWsConnections} WebSocket, ${status.activeShellSessions} shell` },
+            { key: 'Commands', value: status.registeredCommands, type: 'number' },
+            { key: 'Jobs', value: status.registeredJobs, type: 'number' },
+            { key: 'Features', value: [...status.enabledFeatures], type: 'tags' },
+        ]);
+        out.actions([
+            { label: 'History', command: 'admin status --history' },
+            { label: 'Logs', command: 'admin logs' },
+        ]);
+        return 0;
     }
 
-    private history(command: CliProcessCommand): string {
+    private history(command: CliProcessCommand, out: ICliOutput): number {
         const minutes = intArg(command, ['minutes'], DEFAULT_HISTORY_MINUTES, MAX_HISTORY_MINUTES, '--minutes');
-        if (typeof minutes === 'string') return minutes;
+        if (typeof minutes === 'string') {
+            out.error(minutes);
+            return 1;
+        }
         const samples = this.deps.sampler.history(minutes);
         const summary = summarizeStatusHistory(samples);
-        if (command.args?.json) return json({ minutes, intervalSeconds: this.deps.sampler.intervalSeconds, ...summary });
-        if (summary.count === 0) return `No status samples in the last ${minutes} min.`;
+        if (command.args?.json) {
+            out.text(json({ minutes, intervalSeconds: this.deps.sampler.intervalSeconds, ...summary }));
+            return 0;
+        }
+        if (summary.count === 0) {
+            out.info(`No status samples in the last ${minutes} min.`);
+            return 0;
+        }
         const r = (x: { min: number; avg: number; max: number }, unit: (n: number) => string) => `min ${unit(x.min)}  avg ${unit(x.avg)}  max ${unit(x.max)}`;
-        return [
-            `Last ${minutes} min: ${summary.count} sample(s) every ${this.deps.sampler.intervalSeconds} s, ${shortTime(summary.from!)} to ${shortTime(summary.to!)}`,
-            `${'Memory'.padEnd(12)}${r(summary.memoryMb!, mb)}`,
-            `${'CPU'.padEnd(12)}${summary.cpuPercent ? r(summary.cpuPercent, pct) : 'n/a'}`,
-            `${'Peak'.padEnd(12)}${summary.maxWsConnections} WebSocket, ${summary.maxShellSessions} shell`,
-        ].join('\n');
+        out.heading(`Last ${minutes} min`, { level: 2, icon: 'clock' });
+        out.keyValue([
+            { key: 'Samples', value: summary.count, type: 'number' },
+            { key: 'Interval', value: this.deps.sampler.intervalSeconds * 1000, type: 'duration' },
+            { key: 'From', value: summary.from!, type: 'datetime' },
+            { key: 'To', value: summary.to!, type: 'datetime' },
+            { key: 'Memory', value: r(summary.memoryMb!, mb) },
+            { key: 'CPU', value: summary.cpuPercent ? r(summary.cpuPercent, pct) : 'n/a' },
+            { key: 'Peak', value: `${summary.maxWsConnections} WebSocket, ${summary.maxShellSessions} shell` },
+        ]);
+        return 0;
     }
 }
 
-function pluginRows(modules: ModuleInfo[]): string[][] {
-    return modules.map((m) => [m.id, m.name, m.version || '-', m.enabled ? 'enabled' : 'disabled', String(m.processorCount)]);
-}
+const MODULE_TONES = { enabled: 'success', disabled: 'muted' } as const;
 
 class AdminPluginsListProcessor extends CliCommandProcessor {
     command = 'list';
@@ -177,11 +206,15 @@ class AdminPluginsListProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: a table ID, Name, Version, Status (enabled/disabled), Commands (number). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
         const modules = this.registry.list();
-        if (command.args?.json) return json(modules);
-        if (modules.length === 0) return 'No command modules registered.';
-        return formatTable(['ID', 'Name', 'Version', 'Status', 'Commands'], pluginRows(modules));
+        if (command.args?.json) return out.text(json(modules));
+        if (modules.length === 0) return out.info('No command modules registered.');
+        out.table(
+            modules.map((m) => [m.id, m.name, m.version || '-', m.enabled ? 'enabled' : 'disabled', m.processorCount]),
+            [col.text('ID'), col.text('Name'), col.text('Version'), col.status('Status', MODULE_TONES), col.number('Commands')],
+        );
     }
 }
 
@@ -234,8 +267,8 @@ class AdminPluginsProcessor extends CliCommandProcessor {
         if (serverMarketplace) this.processors.push(...serverPluginProcessors(serverMarketplace));
     }
 
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return this.list.handleAsync(command);
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
+        return this.list.handleOutputAsync(command, out);
     }
 }
 
@@ -623,7 +656,7 @@ export class CliAdminCommandProcessor extends CliCommandProcessor {
     }
 
     /** `admin` alone: the status. */
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return this.status.handleAsync(command);
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.status.handleOutputAsync(command, out);
     }
 }

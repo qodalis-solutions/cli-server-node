@@ -4,6 +4,7 @@ import {
     CliConfigPermissions,
     CliProcessCommand,
     cliConfigContext,
+    col,
     describeCliConfigStoreLine,
     describeCliConfigStoreName,
     getCliCaller,
@@ -16,6 +17,7 @@ import {
     type CliConfigValue,
     type ICliCommandProcessor,
     type ICliConfigService,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 
 /**
@@ -75,42 +77,57 @@ async function resolvePath(service: ICliConfigService, path: string): Promise<Co
     return { provider, section, ...(key ? { key } : {}) };
 }
 
-function describeSection(provider: string, section: CliConfigSectionView): string[] {
-    const lines = [`${provider}.${section.id}${section.title !== section.id ? `  ${section.title}` : ''}${section.version !== null ? `  (version ${section.version})` : '  (read-only)'}`];
-    const width = Math.min(32, Math.max(0, ...section.entries.map((e) => e.key.length)));
-    for (const e of section.entries) {
-        const flags = [e.type, e.source, ...(e.mutable ? [] : ['read-only']), ...(e.requiresRestart ? ['restart'] : [])].join(', ');
-        lines.push(`  ${e.key.padEnd(width)}  ${formatConfigValue(e)}  [${flags}]`);
-    }
-    if (section.entries.length === 0) lines.push('  (no settings)');
-    return lines;
+/** A section's title: `cors.cors  CORS  (version 3)`, `(read-only)` without a version. */
+function sectionTitle(provider: string, section: CliConfigSectionView): string {
+    return `${provider}.${section.id}${section.title !== section.id ? `  ${section.title}` : ''}${section.version !== null ? `  (version ${section.version})` : '  (read-only)'}`;
 }
 
-function describeEntry(provider: string, section: CliConfigSectionView, e: CliConfigEntryView): string {
-    const lines = [
-        `${provider}.${section.id}.${e.key}`,
-        `  Label         ${e.label}`,
-        ...(e.description ? [`  Description   ${e.description}`] : []),
-        `  Type          ${e.type}`,
-        `  Value         ${formatConfigValue(e)}`,
-        ...(e.sensitive ? [] : [`  Default       ${formatConfigValue({ value: e.default, sensitive: false })}`]),
-        `  Source        ${e.source}`,
-        `  Origin        ${e.origin ?? 'default'}`,
-        `  Mutable       ${e.mutable ? 'yes' : 'no'}${e.requiresRestart ? ' (restart required)' : ''}`,
-    ];
+/** A section as a panel: a table Key, Value, Type, Source, Mutable (bool), Restart (bool); `(no settings)` when empty. */
+function writeSection(out: ICliOutput, provider: string, section: CliConfigSectionView): void {
+    out.panel(sectionTitle(provider, section), (inner) => {
+        if (section.entries.length === 0) return inner.text('(no settings)');
+        inner.table(
+            section.entries.map((e) => [e.key, formatConfigValue(e), e.type, e.source, e.mutable, e.requiresRestart]),
+            [col.code('Key'), col.text('Value'), col.text('Type'), col.text('Source'), col.bool('Mutable'), col.bool('Restart')],
+            { rowCommand: section.entries.map((e) => `config get ${provider}.${section.id}.${e.key}`) },
+        );
+    });
+}
+
+/** One setting: a heading (its path), a typed key-value, the action Reset when it can change. */
+function writeEntry(out: ICliOutput, provider: string, section: CliConfigSectionView, e: CliConfigEntryView): void {
+    const path = `${provider}.${section.id}.${e.key}`;
+    out.heading(path, { icon: e.sensitive ? 'key' : undefined });
     const v = e.validation;
-    if (v) {
-        const rules = [
-            v.required ? 'required' : '',
-            v.min !== undefined ? `min ${v.min}` : '',
-            v.max !== undefined ? `max ${v.max}` : '',
-            v.pattern !== undefined ? `pattern ${v.pattern}` : '',
-            v.options?.length ? `one of ${v.options.join(', ')}` : '',
-        ].filter(Boolean);
-        if (rules.length) lines.push(`  Validation    ${rules.join('; ')}`);
-    }
-    if (section.version !== null) lines.push(`  Version       ${section.version}`);
-    return lines.join('\n');
+    const rules = v
+        ? [
+              v.required ? 'required' : '',
+              v.min !== undefined ? `min ${v.min}` : '',
+              v.max !== undefined ? `max ${v.max}` : '',
+              v.pattern !== undefined ? `pattern ${v.pattern}` : '',
+              v.options?.length ? `one of ${v.options.join(', ')}` : '',
+          ].filter(Boolean)
+        : [];
+    out.keyValue([
+        { key: 'Label', value: e.label },
+        ...(e.description ? [{ key: 'Description', value: e.description }] : []),
+        { key: 'Type', value: e.type },
+        { key: 'Value', value: formatConfigValue(e) },
+        ...(e.sensitive ? [] : [{ key: 'Default', value: formatConfigValue({ value: e.default, sensitive: false }) }]),
+        { key: 'Source', value: e.source },
+        { key: 'Origin', value: e.origin ?? 'default' },
+        { key: 'Mutable', value: e.mutable, type: 'bool' as const },
+        { key: 'Restart required', value: !!e.requiresRestart, type: 'bool' as const },
+        ...(rules.length ? [{ key: 'Validation', value: rules.join('; ') }] : []),
+        ...(section.version !== null ? [{ key: 'Version', value: section.version }] : []),
+    ]);
+    if (e.mutable && section.version !== null) out.actions([{ label: 'Reset', command: `config reset ${path}` }]);
+}
+
+/** A config error as one error text (exit code 1). */
+function writeError(out: ICliOutput, err: unknown): number {
+    out.error(errorText(err));
+    return 1;
 }
 
 class ConfigListProcessor extends CliCommandProcessor {
@@ -122,23 +139,37 @@ class ConfigListProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(): Promise<string> {
+    /**
+     * Output v2: a key-value Default store, then a table Provider, Title, Section, Settings (number), Version, Writable
+     * (bool), Store, From; one row per section (a provider without sections has one row), each opening `config get`.
+     */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const providers = await this.service.list(contextOf());
-            const lines: string[] = [`Default store: ${describeCliConfigStoreLine(this.service.describeDefaultStore())}`];
-            if (providers.length === 0) return [...lines, 'No config providers.'].join('\n');
+            out.keyValue([{ key: 'Default store', value: describeCliConfigStoreLine(this.service.describeDefaultStore()) }]);
+            if (providers.length === 0) {
+                out.info('No config providers.');
+                return 0;
+            }
+            const rows: unknown[][] = [];
+            const commands: string[] = [];
             for (const p of providers) {
-                const from = p.storage?.sources?.length ? `from ${p.storage.sources.join(', ')}` : '';
-                const notes = [p.writable ? '' : 'read-only', from].filter(Boolean).join('; ');
-                const store = p.store ? `  · ${describeCliConfigStoreName(p.store)}` : '';
-                lines.push(`${p.id}  ${p.title}${notes ? `  (${notes})` : ''}${store}`);
-                for (const s of p.sections) {
-                    lines.push(`  ${s.id.padEnd(16)} ${String(s.entries.length).padStart(3)} setting(s)${s.version !== null ? `  version ${s.version}` : ''}`);
+                const store = p.store ? describeCliConfigStoreName(p.store) : '';
+                const from = p.storage?.sources?.length ? p.storage.sources.join(', ') : '';
+                const sections = p.sections.length ? p.sections : [undefined];
+                for (const s of sections) {
+                    rows.push([p.id, p.title, s?.id ?? '', s ? s.entries.length : null, s && s.version !== null ? String(s.version) : '', p.writable, store, from]);
+                    commands.push(s ? `config get ${p.id}.${s.id}` : `config get ${p.id}`);
                 }
             }
-            return lines.join('\n');
+            out.table(
+                rows,
+                [col.text('Provider'), col.text('Title'), col.text('Section'), col.number('Settings'), col.text('Version'), col.bool('Writable'), col.text('Store'), col.text('From')],
+                { rowCommand: commands },
+            );
+            return 0;
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -158,22 +189,31 @@ class ConfigGetProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: a provider: a heading (id and title), its description, a panel per section; a section: its panel;
+     * a setting: a heading, a typed key-value and the action Reset.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const [path] = getPositionals(command);
-            if (!path) return 'Error: usage: config get <provider>[.<section>[.<key>]]';
+            if (!path) return writeError(out, new Error('usage: config get <provider>[.<section>[.<key>]]'));
             const { provider, section, key } = await resolvePath(this.service, path);
             if (!section) {
-                const lines = [`${provider.id}  ${provider.title}${provider.description ? `  ${provider.description}` : ''}`];
-                for (const s of provider.sections) lines.push(...describeSection(provider.id, s));
-                return lines.join('\n');
+                out.heading(`${provider.id}  ${provider.title}`);
+                if (provider.description) out.text(provider.description);
+                for (const s of provider.sections) writeSection(out, provider.id, s);
+                return 0;
             }
-            if (!key) return describeSection(provider.id, section).join('\n');
+            if (!key) {
+                writeSection(out, provider.id, section);
+                return 0;
+            }
             const entry = section.entries.find((e) => e.key === key);
-            if (!entry) return `Error: unknown setting: ${provider.id}.${section.id}.${key}`;
-            return describeEntry(provider.id, section, entry);
+            if (!entry) return writeError(out, new Error(`unknown setting: ${provider.id}.${section.id}.${key}`));
+            writeEntry(out, provider.id, section, entry);
+            return 0;
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -195,12 +235,13 @@ class ConfigSetProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: a success text, and a callout warning when the change needs a restart. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const [path, ...words] = getPositionals(command);
-            if (!path || words.length === 0) return 'Error: usage: config set <provider>.<section>.<key> <value> [--expected-version v]';
+            if (!path || words.length === 0) return writeError(out, new Error('usage: config set <provider>.<section>.<key> <value> [--expected-version v]'));
             const { provider, section, key } = await resolvePath(this.service, path);
-            if (!section || !key) return 'Error: name a setting: <provider>.<section>.<key>';
+            if (!section || !key) return writeError(out, new Error('name a setting: <provider>.<section>.<key>'));
             const text = words.join(' ');
             const entry = section.entries.find((e) => e.key === key);
             let value: CliConfigValue;
@@ -216,18 +257,18 @@ class ConfigSetProcessor extends CliCommandProcessor {
                     }
                 }
             } catch (err) {
-                return `Error: validation failed\n  ${key}: ${(err as Error).message}`;
+                out.error(`Error: validation failed\n  ${key}: ${(err as Error).message}`);
+                return 1;
             }
             const version = expectedVersionOf(command);
             const result = await this.service.update(provider.id, section.id, { changes: { [key]: value }, ...(version ? { version } : {}) }, contextOf());
             const updated = result.section.entries.find((e) => e.key === key);
             const shown = updated ? formatConfigValue(updated) : '';
-            return [
-                `Updated ${provider.id}.${section.id}.${key}${shown ? ` = ${shown}` : ''} (version ${result.version})`,
-                ...(result.requiresRestart ? ['Restart the server for the change to take effect.'] : []),
-            ].join('\n');
+            out.success(`Updated ${provider.id}.${section.id}.${key}${shown ? ` = ${shown}` : ''} (version ${result.version})`);
+            if (result.requiresRestart) out.callout('warning', 'Restart the server for the change to take effect.');
+            return 0;
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -245,21 +286,21 @@ class ConfigResetProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: a success text, and a callout warning when the change needs a restart. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const [path] = getPositionals(command);
-            if (!path) return 'Error: usage: config reset <provider>.<section>.<key>';
+            if (!path) return writeError(out, new Error('usage: config reset <provider>.<section>.<key>'));
             const { provider, section, key } = await resolvePath(this.service, path);
-            if (!section || !key) return 'Error: name a setting: <provider>.<section>.<key>';
+            if (!section || !key) return writeError(out, new Error('name a setting: <provider>.<section>.<key>'));
             const version = expectedVersionOf(command);
             const result = await this.service.update(provider.id, section.id, { changes: { [key]: null }, ...(version ? { version } : {}) }, contextOf());
             const updated = result.section.entries.find((e) => e.key === key);
-            return [
-                `Reset ${provider.id}.${section.id}.${key}${updated ? ` = ${formatConfigValue(updated)}` : ''} (version ${result.version})`,
-                ...(result.requiresRestart ? ['Restart the server for the change to take effect.'] : []),
-            ].join('\n');
+            out.success(`Reset ${provider.id}.${section.id}.${key}${updated ? ` = ${formatConfigValue(updated)}` : ''} (version ${result.version})`);
+            if (result.requiresRestart) out.callout('warning', 'Restart the server for the change to take effect.');
+            return 0;
         } catch (err) {
-            return errorText(err);
+            return writeError(out, err);
         }
     }
 }
@@ -284,7 +325,7 @@ export class CliConfigCommandProcessor extends CliCommandProcessor {
         this.processors = [this.list, new ConfigGetProcessor(service), new ConfigSetProcessor(service), new ConfigResetProcessor(service)];
     }
 
-    handleAsync(): Promise<string> {
-        return this.list.handleAsync();
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.list.handleOutputAsync(command, out);
     }
 }

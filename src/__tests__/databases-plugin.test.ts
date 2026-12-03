@@ -116,14 +116,17 @@ describe('databases plugin', () => {
         expect(cli.builder.permissions.all().map((p) => p.name)).toEqual(expect.arrayContaining(['databases:read', 'databases:migrate']));
         expect(cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/cli-server-plugin-databases');
 
-        expect(await execute(cli, 'databases')).toMatch(/main \(sqlite\) [\d.]+ K?B: 0 applied, 2 pending/);
-        expect(await execute(cli, 'databases list')).toContain('0 applied, 2 pending');
+        // v1: the table as text (Name, Dialect, Size, Applied, Pending, Problems, Error)
+        expect(await execute(cli, 'databases')).toMatch(/\["main","sqlite","[\d.]+ K?B","0","2","0",""\]/);
+        expect(await execute(cli, 'databases list')).toContain('"Apply main: databases up main"');
         expect(await execute(cli, 'databases up --dry-run')).toContain('CREATE TABLE');
         expect(await execute(cli, 'databases up main --to 1')).toContain('Applied 1 migration(s) (succeeded)');
-        expect(await execute(cli, 'databases migrations main')).toMatch(/applied\s+app:1\s+create notes/);
+        expect(await execute(cli, 'databases migrations main')).toMatch(/\["applied","app:1","create notes","\d{4}-/);
         expect(await execute(cli, 'databases stats main')).toMatch(/Largest tables.*Notes/);
         expect(await execute(cli, 'databases down main')).toContain('--to is required');
-        expect(await execute(cli, 'databases down main --to base')).toContain('Rolled back 1 migration(s)');
+        // Rolling back asks; not interactive here, so --yes answers it
+        expect(await execute(cli, 'databases down main --to base')).toContain('This command needs an answer: Roll back main to base?. Run it in an interactive terminal, or pass --yes');
+        expect(await execute(cli, 'databases down main --to base --yes')).toContain('Rolled back 1 migration(s)');
     });
 
     it('on a protected server, reading needs databases:read and running databases:migrate', async () => {

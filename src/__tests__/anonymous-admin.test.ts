@@ -124,10 +124,10 @@ describe('anonymous callers on a server without sign-in', () => {
         expect((await runCommand(cli, 'config reset app.main.limit')).text).toMatch(REFUSAL);
 
         const get = await runCommand(cli, 'config get app');
-        expect(get.text).toMatch(/limit +5/);
-        expect(get.text).toMatch(/apiKey +\(set\)/);
+        expect(get.plain).toMatch(/^limit \| 5 \|/m);
+        expect(get.plain).toMatch(/^apiKey \| \(set\) \|/m);
         expect(get.text).not.toContain('top-secret');
-        expect((await runCommand(cli, 'config list')).text).toContain('app  App');
+        expect((await runCommand(cli, 'config list')).plain).toContain('app | App | main');
         expect((await cli.config.get('app', { hasPermission: () => true })).sections[0].entries.find((e) => e.key === 'limit')!.value).toBe(5);
     });
 

@@ -496,9 +496,11 @@ describe('server marketplace: admin plugins command', () => {
         expect(await run('admin plugins install kanban')).toBe('Error: publisher not verified');
         expect(await run('admin plugins install ../../etc')).toBe('Error: invalid plugin name');
         expect(await run('admin plugins install')).toBe('Error: name one plugin: admin plugins install <name>[@version]');
-        const installed = (await run('admin plugins installed')).split('\n');
+        const installed = (await runCommand(h.cli, 'admin plugins installed')).plain.split('\n');
         expect(installed[0]).toBe(`1 server plugin(s) from ${MARKET} (install: verified)`);
-        expect(installed[2]).toMatch(/^weather  @qodalis\/cli-server-plugin-weather  1\.0\.0 \(update available\)  pending restart  \d{4}-\d\d-\d\d \d\d:\d\d:\d\d  anonymous$/);
+        expect(installed[1]).toBe('Plugin | Package | Version | Update | Status | Error | Installed | By');
+        expect(installed[2]).toMatch(/^weather \| @qodalis\/cli-server-plugin-weather \| 1\.0\.0 \| yes \| pending \|  \| \d{4}-\d\d-\d\dT\S+ \| anonymous$/);
+        expect(installed[3]).toBe('Update weather: admin plugins update weather');
         expect(JSON.parse(await run('admin plugins installed --json'))).toEqual([expect.objectContaining({ name: 'weather', status: 'pending' })]);
         expect(await run('admin plugins update weather')).toBe('Updated weather from 1.0.0 to 1.1.0.\nRestart the server to apply it: admin restart (or the Console).');
         expect(await run('admin plugins update weather')).toBe('weather is already at 1.1.0.');
