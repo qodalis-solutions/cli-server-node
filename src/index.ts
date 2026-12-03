@@ -198,6 +198,56 @@ export {
     cliConfigContext,
 } from '@qodalis/cli-server-abstractions';
 
+// Output v2: typed blocks, the output object of `handleOutputAsync`, prompts, the downgrade to v1
+export {
+    CliOutputTone,
+    CliOutputIconName,
+    CliOutputSpan,
+    CliOutputColumn,
+    CliOutputColumnType,
+    CliOutputCellValue,
+    CliOutputLinkValue,
+    CliOutputKeyValueEntry,
+    CliOutputTreeNode,
+    CliOutputBadge,
+    CliOutputBarItem,
+    CliOutputAction,
+    CliOutputCalloutTone,
+    CliOutputBlock,
+    CliOutputTextBlock,
+    CliOutputTableBlock,
+    CliOutputProgressBlock,
+    CLI_OUTPUT_VERSION,
+    formatCell,
+    downgradeOutput,
+    downgradeSequence,
+    collectOutputBlocks,
+    CliOutputV1Filter,
+    renderOutputText,
+    describeTablePage,
+    ICliOutput,
+    ICliOutputProgress,
+    CliOutput,
+    CliOutputOptions,
+    CliOutputTableOptions,
+    CliOutputKeyValueInput,
+    CliCollectingOutput,
+    CliStreamingOutput,
+    CliPromptKind,
+    CliPromptOption,
+    CliPromptRequest,
+    CliPromptAnswer,
+    CliPromptAsker,
+    CliPromptUnavailableError,
+    runCliOutputMethod,
+    hasOutputMethod,
+    col,
+    span,
+    icon,
+    columnKey,
+} from '@qodalis/cli-server-abstractions';
+export { CliPromptStreams, CliPromptStream, DEFAULT_PROMPT_TIMEOUT_SECONDS } from './services/cli-prompt-streams';
+
 // Controllers
 export { createCliController, CliControllerOptions } from './controllers/cli-controller';
 export { createCliVersionController } from './controllers/cli-version-controller';

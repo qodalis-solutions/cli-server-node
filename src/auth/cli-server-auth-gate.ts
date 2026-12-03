@@ -130,6 +130,10 @@ export function requiredServerPermissions(method: string, path: string, body: an
         if (path === `${prefix}/execute` || path === `${prefix}/execute/stream`) {
             return [P.CommandsExecute, ...processorPermissions(options.registry, body?.command, body?.chainCommands)];
         }
+        // The answer to a prompt: the stream it belongs to was checked when it started (and is bound to its caller)
+        if (path === `${prefix}/execute/stream/answer`) {
+            return [P.CommandsExecute];
+        }
     }
     if (options.mcpPaths?.includes(path)) {
         return [P.CommandsExecute];

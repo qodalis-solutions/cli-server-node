@@ -1,6 +1,15 @@
 import { Router } from 'express';
 import * as os from 'os';
 import { CliStructuredOutput, ICliCommandProcessor, isStreamCapable } from '../abstractions';
+import {
+    CLI_OUTPUT_VERSION,
+    CliOutputBlock,
+    CliStreamingOutput,
+    hasOutputMethod,
+    runCliOutputMethod,
+} from '@qodalis/cli-server-abstractions';
+import { CliPromptStreams, CliPromptStream } from '../services/cli-prompt-streams';
+import { requestOutputVersion } from '../services/cli-command-executor-service';
 import { CliServerCommandDescriptor, CliServerCommandParameterDescriptorDto } from '../models';
 import { ICliCommandRegistry, ICliCommandExecutorService, CliOutputLimits, DEFAULT_MAX_TABLE_ROWS, CliCommandUsageStats } from '../services';
 import { publishCommandExecuted } from '../services/cli-command-events';
@@ -15,6 +24,13 @@ const SERVER_VERSION = '1.0.0';
 export interface CliControllerOptions extends CapabilitiesOptions {
     /** Publishes `command:executed` after each `/execute` and `/execute/stream`. */
     eventBus?: ICliEventBus;
+    /**
+     * The interactive streams (prompts) answered by `POST /execute/stream/answer`. Share one between the routers of
+     * a server (`createCliServer` does); a new one (with {@link promptTimeoutSeconds}) when absent.
+     */
+    prompts?: CliPromptStreams;
+    /** How long a prompt waits for its answer before it is cancelled (default 300). Ignored with {@link prompts}. */
+    promptTimeoutSeconds?: number;
 }
 
 /**
@@ -31,6 +47,7 @@ export function createCliController(
     const router = Router();
     // Executors without counters (custom implementations) get their own
     const usage = executor.usage ?? new CliCommandUsageStats();
+    const prompts = options?.prompts ?? new CliPromptStreams(options?.promptTimeoutSeconds);
 
     router.get('/version', (_req, res) => {
         res.json({ version: SERVER_VERSION });
@@ -54,6 +71,8 @@ export function createCliController(
             shellPath,
             version: SERVER_VERSION,
             streaming: true,
+            outputVersion: CLI_OUTPUT_VERSION,
+            prompts: true,
         });
     });
 
@@ -105,7 +124,10 @@ export function createCliController(
         logger.debug('Stream executing command: %s', command.command);
 
         const abortController = new AbortController();
-        req.on('close', () => abortController.abort());
+        // The response's close: the request's fires once its body is read (Node 16+), which would cancel a prompt at once
+        res.on('close', () => {
+            if (!res.writableEnded) abortController.abort();
+        });
         const signal = abortController.signal;
 
         // SSE headers
@@ -119,10 +141,11 @@ export function createCliController(
         const started = Date.now();
         let known = false;
         let failed = true;
-        const emit = (output: CliStructuredOutput) => {
-            const limited = CliOutputLimits.apply(output, maxTableRows);
-            res.write(`event: output\ndata: ${JSON.stringify(limited)}\n\n`);
+        let promptStream: CliPromptStream | undefined;
+        const write = (output: CliStructuredOutput | CliOutputBlock) => {
+            if (!res.writableEnded) res.write(`event: output\ndata: ${JSON.stringify(output)}\n\n`);
         };
+        const emit = (output: CliStructuredOutput) => write(CliOutputLimits.apply(output, maxTableRows));
 
         try {
             const processor = registry.findProcessor(
@@ -152,7 +175,28 @@ export function createCliController(
 
             let exitCode: number;
 
-            if (isStreamCapable(processor)) {
+            if (hasOutputMethod(processor)) {
+                // Prompts only when the client said it can answer them; the stream is bound to the signed-in caller
+                if (command.interactive === true) {
+                    promptStream = prompts.open(req.qcliServerAuth?.userId);
+                    signal.addEventListener('abort', () => promptStream?.close(), { once: true });
+                }
+                const stream = promptStream;
+                const out = new CliStreamingOutput(write, {
+                    version: requestOutputVersion(command),
+                    command,
+                    transform: (block) => CliOutputLimits.apply(block, maxTableRows),
+                    ...(stream
+                        ? {
+                              ask: (prompt) =>
+                                  stream.ask(prompt, (data) => {
+                                      if (!res.writableEnded) res.write(`event: prompt\ndata: ${JSON.stringify(data)}\n\n`);
+                                  }, signal),
+                          }
+                        : {}),
+                });
+                exitCode = await runCliOutputMethod(() => processor.handleOutputAsync(command, out, signal), out);
+            } else if (isStreamCapable(processor)) {
                 exitCode = await processor.handleStreamAsync(command, emit, signal);
             } else if (processor.handleStructuredAsync) {
                 const response = await processor.handleStructuredAsync(command, signal);
@@ -176,11 +220,22 @@ export function createCliController(
                 res.write(`event: error\ndata: ${JSON.stringify({ message: `Error executing command: ${err.message ?? err}` })}\n\n`);
             }
         } finally {
+            promptStream?.close();
             usage.record(command?.command, known, Date.now() - started, failed);
             await publishCommandExecuted(options?.eventBus, registry, command?.command, !failed, Date.now() - started, req.qcliServerAuth?.userId);
         }
 
         res.end();
+    });
+
+    // The answer to a prompt of an interactive `/execute/stream` (same authentication as /execute)
+    router.post('/execute/stream/answer', (req, res) => {
+        const error = prompts.answer(req.body ?? {}, req.qcliServerAuth?.userId);
+        if (error) {
+            res.status(404).json({ error });
+            return;
+        }
+        res.status(204).end();
     });
 
     return router;

@@ -1,4 +1,5 @@
 import { CliProcessCommand, ICliCommandProcessor, ICliProcessorFilter } from '../abstractions';
+import { CliCollectingOutput, hasOutputMethod, runCliOutputMethod } from '@qodalis/cli-server-abstractions';
 import { CliServerResponse } from '../models';
 import { ICliCommandRegistry } from './cli-command-registry';
 import { createLogger } from '../utils/logger';
@@ -64,6 +65,12 @@ export interface CliCommandExecutorOptions {
      * permissions with it on a server without sign-in (see `allowAnonymousAdmin`).
      */
     refuse?: (permissions: string[]) => string | undefined;
+}
+
+/** The output version a request asks for: 2 when `outputVersion >= 2`, else 1 (missing means 1). */
+export function requestOutputVersion(command: Pick<CliProcessCommand, 'outputVersion'> | undefined): 1 | 2 {
+    const version = command?.outputVersion;
+    return typeof version === 'number' && version >= 2 ? 2 : 1;
 }
 
 /** Default executor that resolves processors from the registry and delegates command handling. */
@@ -153,6 +160,19 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
         }
 
         try {
+            // Output method first: collected (last version of each id), downgraded for a v1 request; never interactive
+            if (hasOutputMethod(processor)) {
+                const out = new CliCollectingOutput({
+                    version: requestOutputVersion(command),
+                    command,
+                    transform: (block) => CliOutputLimits.apply(block, this.maxTableRows),
+                });
+                const exitCode = await runCliOutputMethod(() => processor.handleOutputAsync(command, out, signal), out);
+                logger.debug('Command completed: %s (exitCode=%d)', command.command, exitCode);
+                // v2 blocks only reach a client that asked for them (outputVersion 2); v1 callers (MCP) get v1 blocks
+                return { exitCode, outputs: out.blocks as CliServerResponse['outputs'] };
+            }
+
             if (processor.handleStructuredAsync) {
                 const response = await processor.handleStructuredAsync(command, signal);
                 logger.debug('Command completed: %s (exitCode=%d)', command.command, response.exitCode);
