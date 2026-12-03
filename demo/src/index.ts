@@ -5,7 +5,7 @@ import {
     JsonFileConfigStore,
 } from '@qodalis/cli-server-node';
 import { DemoModule } from './demo-module';
-import { WeatherModule } from '@qodalis/cli-server-plugin-weather';
+import { weatherPluginEntry } from '@qodalis/cli-server-plugin-weather';
 import { SqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-sql';
 import { PostgresDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-postgres';
 import { MysqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mysql';
@@ -131,10 +131,12 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
     },
     configure: (builder) => {
         builder.addConfigProvider(demoConfig);
+        // The weather plugin through its entry point, as the plugin store installs it: the commands, its API
+        // (/api/v1/qcli/weather), the Console's Weather page and the `weather` settings (default location)
+        builder.addPlugin(weatherPluginEntry);
         builder
             .addModule(new DemoModule())
             .addProcessor(new CliHttpCommandProcessor())
-            .addModule(new WeatherModule())
             .addModule(new AwsModule())
             .addFileSystem({ allowedPaths: ['/tmp', '/app', '/home'] });
 
@@ -433,6 +435,7 @@ const server = app.listen(port, () => {
     console.log(`  Commands:  http://localhost:${port}/api/qcli/commands`);
     console.log(`  Execute:   http://localhost:${port}/api/qcli/execute`);
     console.log(`  Jobs:      http://localhost:${port}/api/v1/qcli/jobs`);
+    console.log(`  Weather:   http://localhost:${port}/api/v1/qcli/weather/current`);
     console.log(`  Admin API: http://localhost:${port}/api/v1/qcli/status`);
     console.log(`  Console:   http://localhost:${port}/qcli/admin/`);
     console.log(`  Users API: http://localhost:${port}/api/v1/qcli/users`);

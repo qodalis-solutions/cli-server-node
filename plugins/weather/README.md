@@ -1,6 +1,6 @@
 # @qodalis/cli-server-plugin-weather
 
-Weather information plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides current weather conditions and 3-day forecast commands using the wttr.in API.
+Weather information plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides current weather conditions and 3-day forecast commands using the wttr.in API, the same data as a REST API (`/api/v1/qcli/weather`) and a page of the Qodalis Console.
 
 ## Install
 
@@ -12,14 +12,23 @@ npm install @qodalis/cli-server-plugin-weather
 
 ```typescript
 import { createCliServer } from '@qodalis/cli-server-node';
-import { WeatherModule } from '@qodalis/cli-server-plugin-weather';
+import { CliWeatherBuilder } from '@qodalis/cli-server-plugin-weather';
 
-const { app } = createCliServer({
-    configure: (builder) => {
-        builder.addModule(new WeatherModule());
-    },
-});
+const { mountPlugin } = createCliServer();
+// The commands, the REST API and the Console's Weather page
+mountPlugin(new CliWeatherBuilder().setDefaultLocation('Paris').build());
 ```
+
+Through its entry point, as the plugin store installs it (the default place becomes a setting of the Config page):
+`builder.addPlugin(weatherPluginEntry, { defaultLocation: 'Paris' })`. The commands alone, without the API and the
+page: `builder.addModule(new WeatherModule())`.
+
+| Builder method | |
+|---|---|
+| `setDefaultLocation(place \| () => place)` | The place when a command or request names none (default London; a function is read on every use) |
+| `setConsoleDir(dir \| false)` | Where the Console page's build is; `false` leaves the page out |
+| `setFetch(fetch)` | What wttr.in is called with (tests) |
+| `setCache({ ttlMs, maxEntries })` | The API's cache (default 10 minutes, 100 places) |
 
 ## Commands
 
@@ -63,11 +72,59 @@ Pressure (hPa): 1015
 `weather forecast Paris` prints a table Date, Condition, Min (°C), Max (°C), Rain (%). A failed fetch is an error
 (`Error: failed to fetch weather data: <message>`), exit code 1.
 
+## REST API
+
+Mounted at `/api/v1/qcli/weather`. Data from wttr.in, mapped by the same function the commands use. On a protected
+server (users plugin, `protectServer`) the routes need a signed-in caller (session or API token) and no specific
+permission, like the commands.
+
+`GET /api/v1/qcli/weather/current?location=<place>`: `location` is optional (missing or blank: `defaultLocation`).
+
+```json
+{ "query": "paris", "location": "Paris, France", "condition": "Partly cloudy", "temperatureC": 12,
+  "feelsLikeC": 10, "humidity": 71, "windKmh": 14, "windDirection": "WSW", "visibilityKm": 10,
+  "pressureHpa": 1016, "observedAt": "2026-12-03T10:15:00Z" }
+```
+
+`query` is the place asked for (trimmed, after the default), `location` the place wttr.in found. Numbers are `null`
+(and texts `null`) when wttr.in sent no usable value. `observedAt` is when the server received wttr.in's answer, in
+UTC (wttr.in's local observation time has no zone).
+
+`GET /api/v1/qcli/weather/forecast?location=<place>&days=<1-3>`: `days` is optional (default 3).
+
+```json
+{ "query": "paris", "location": "Paris, France",
+  "days": [ { "date": "2026-12-03", "condition": "Light rain", "minC": 6, "maxC": 11, "rain": 80 } ] }
+```
+
+The condition and `rain` (chance of rain, %) are the noon values the `weather forecast` command shows.
+
+| Status | Body |
+|---|---|
+| 400 | `{ "error": "location is too long (100 characters at most)" }` |
+| 400 | `{ "error": "days must be a number from 1 to 3" }` |
+| 502 | `{ "error": "failed to fetch weather data: <message>" }` (wttr.in failed or answered something unusable) |
+
+Answers are cached in memory per place (lower-cased, trimmed) for 10 minutes, at most 100 places (the oldest is
+dropped), shared by both routes: one wttr.in call serves both, and concurrent requests for a place wait for the same
+call. Failures are not cached. The commands always fetch live.
+
+## Console page
+
+The Qodalis Console's Weather page (`@qodalis/console-module-weather`, served at `/qcli/modules/weather`): a place
+field, current conditions, the 3-day forecast and an Overview card for the default place. Module info: id `weather`,
+group `data` (order 30, after the Filesystem, Data explorer and Databases pages), no permission, widgets `overview`.
+
+The plugin serves the page when it finds a build: `setConsoleDir(dir)`, else the copy next to the package (`npm run
+copy-console`, run by `prebuild` and `prepublishOnly`: the sibling `../qodalis-console/modules/weather/dist`, else the
+installed npm package), else the installed `@qodalis/console-module-weather`. The published package carries the copy;
+without a build the page is left out.
+
 ## Install from the Console
 
 Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install weather`
 ([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
-start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) returns the weather module; the place used when a command names none is a setting, read on every command (no restart).
+start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) returns the plugin (commands, REST API and the Console page it carries); the place used when a command or request names none is a setting, read on every use (no restart).
 
 | Setting | Type | Default | |
 |---|---|---|---|

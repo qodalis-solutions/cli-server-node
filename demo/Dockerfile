@@ -39,7 +39,7 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../filesystem-json && npx tsc \
     && cd ../filesystem-sqlite && (npx tsc || true) \
     && cd ../filesystem-s3 && (npx tsc || true) \
-    && cd ../weather && npx tsc \
+    && cd ../weather && node scripts/copy-console.js && npx tsc \
     && cd ../jobs && node scripts/copy-console.js && npx tsc \
     && cd ../audit && node scripts/copy-console.js && npx tsc \
     && cd ../users && node scripts/copy-console.js && npx tsc \

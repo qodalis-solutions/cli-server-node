@@ -1,16 +1,20 @@
 {
     "name": "@qodalis/cli-server-plugin-weather",
     "version": "1.0.0-beta.37",
-    "description": "Weather information plugin for Qodalis CLI server — provides current weather and forecast commands",
+    "description": "Weather information plugin for Qodalis CLI server — current weather and forecast commands, a REST API and a Qodalis Console page",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
         "dist",
+        "console",
         "LICENSE",
         "README.md"
     ],
     "scripts": {
-        "build": "tsc"
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
+        "build": "tsc",
+        "prepublishOnly": "npm run copy-console"
     },
     "keywords": [
         "cli",
@@ -27,9 +31,11 @@
         "directory": "plugins/weather"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "^1.0.0-beta.8"
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "express": "^4.21.0"
     },
     "devDependencies": {
+        "@types/express": "^4.17.21",
         "typescript": "^5.6.0"
     },
     "qodalis": {
