@@ -551,6 +551,8 @@ export class CliAdminBuilder {
             marketplace,
             serverMarketplace,
             restart: builder.restart,
+            pluginStates: () => builder.serverPlugins?.states() ?? [],
+            updates,
         });
 
         return {

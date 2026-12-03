@@ -1,5 +1,6 @@
 import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputTone, type ICliOutput } from '@qodalis/cli-server-abstractions';
 import type { PluginDependencyGraph, PluginDependencyGraphEdge } from '../services/plugin-dependency-graph';
+import { sourceText } from './admin-output';
 
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
 const json = (value: unknown) => JSON.stringify(value, null, 2);
@@ -93,7 +94,7 @@ export class AdminPluginsDepsProcessor extends CliCommandProcessor {
         out.heading(`${node.id}${node.version ? ` ${node.version}` : ''}`, { icon: 'plug' });
         out.keyValue([
             { key: 'Status', value: node.status, type: 'status', tones: PLUGIN_STATUS_TONES },
-            { key: 'Source', value: node.source ?? '-' },
+            { key: 'Source', value: sourceText(node.source) },
             { key: 'Required by', value: dependents.length ? dependents.join(', ') : 'none' },
         ]);
         // Requires, then capabilities, then optional ones

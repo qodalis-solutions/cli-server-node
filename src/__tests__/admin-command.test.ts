@@ -72,7 +72,7 @@ describe('admin command: registration', () => {
         expect(cli.builder.modules.some((m) => m.name === 'admin')).toBe(true);
         const plugins = root.processors!.find((p) => p.command === 'plugins')!;
         // Modules, the dependencies, then server plugins from the marketplace
-        expect(plugins.processors!.map((p) => p.command)).toEqual(['list', 'enable', 'disable', 'deps', 'search', 'installed', 'install', 'update', 'remove']);
+        expect(plugins.processors!.map((p) => p.command)).toEqual(['list', 'show', 'enable', 'disable', 'deps', 'search', 'info', 'installed', 'install', 'update', 'remove']);
     });
 });
 
@@ -191,7 +191,13 @@ describe('admin plugins', () => {
     it('disable blocks the commands, enable brings them back; both are idempotent; ids are case-insensitive', async () => {
         const { cli } = start();
         expect((await run(cli, 'forecast')).text).toBe('sunny');
-        expect((await run(cli, 'admin plugins disable Weather')).text).toBe('Disabled weather (1 command).');
+        // Not interactive without --yes: the confirm cannot be asked, nothing changes
+        const asked = await run(cli, 'admin plugins disable Weather');
+        expect(asked.exitCode).toBe(1);
+        expect(asked.text).toBe('This command needs an answer (Disable weather? Its 1 command is refused until it is enabled again.). Run it in an interactive terminal, or pass --yes');
+        expect((await run(cli, 'forecast')).text).toBe('sunny');
+        expect((await run(cli, 'admin plugins disable Weather --yes')).text).toBe('Disabled weather (1 command).');
+        // Already disabled: nothing to confirm
         expect((await run(cli, 'admin plugins disable weather')).text).toBe('weather is already disabled.');
         expect((await run(cli, 'admin plugins')).plain).toContain('weather | weather | 2.0.0 | disabled');
         const blocked = await run(cli, 'forecast');
@@ -204,7 +210,7 @@ describe('admin plugins', () => {
 
     it('the same state as the Console toggle', async () => {
         const { cli, admin } = start();
-        await run(cli, 'admin plugins disable weather');
+        await run(cli, 'admin plugins disable weather -y');
         const request = (await import('supertest')).default;
         const token = (await request(cli.app).post('/api/v1/qcli/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
         const res = await request(cli.app).get('/api/v1/qcli/plugins/weather').set('Authorization', `Bearer ${token}`);
@@ -236,9 +242,13 @@ describe('admin clients', () => {
             { id: 'c1', connectedAt: '2026-11-25T10:00:00.000Z', remoteAddress: '127.0.0.1', type: 'events' },
             { id: 'client-2', connectedAt: '2026-11-25T11:30:15.500Z', remoteAddress: '', type: 'events' },
         ]);
-        expect((await run(cli, 'admin clients')).text).toBe(
-            ['2 client(s)', 'ID        Type    Connected            Address', 'c1        events  2026-11-25 10:00:00  127.0.0.1', 'client-2  events  2026-11-25 11:30:15  -'].join('\n'),
+        const res = await run(cli, 'admin clients');
+        expect(res.plain).toBe(
+            ['2 client(s)', 'ID | Type | Connected | Address', 'c1 | events | 2026-11-25T10:00:00.000Z | 127.0.0.1', 'client-2 | events | 2026-11-25T11:30:15.500Z | -'].join('\n'),
         );
+        const v2 = await runCommand(cli, 'admin clients', undefined, { outputVersion: 2 });
+        expect(v2.body.outputs[0]).toEqual({ type: 'text', value: '2 client(s)', style: 'info' });
+        expect(v2.body.outputs[1].columns.map((c: { title: string; type: string }) => `${c.title}:${c.type}`)).toEqual(['ID:text', 'Type:text', 'Connected:datetime', 'Address:text']);
         expect(JSON.parse((await run(cli, 'admin clients --json')).text)).toHaveLength(2);
     });
 });
@@ -262,30 +272,40 @@ describe('admin logs', () => {
 
     it('prints the latest entries oldest first: time, level, [source], message', async () => {
         const { cli } = withLogs();
-        const lines = (await run(cli, 'admin logs')).text.split('\n');
-        expect(lines).toHaveLength(5);
-        expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d INFO  \[server\] started$/);
-        expect(lines[3]).toMatch(/ERROR \[db\] connection timeout$/);
+        const res = await run(cli, 'admin logs');
+        const lines = res.plain.split('\n');
+        expect(lines).toHaveLength(6);
+        expect(lines[0]).toBe('Time | Level | Source | Message');
+        expect(lines[1]).toMatch(/^\d{4}-\d\d-\d\dT\S+Z \| INFO \| server \| started$/);
+        expect(lines[4]).toMatch(/ \| ERROR \| db \| connection timeout$/);
+        const table = (await runCommand(cli, 'admin logs', undefined, { outputVersion: 2 })).body.outputs[0];
+        expect(table.columns).toEqual([
+            { key: 'time', title: 'Time', type: 'datetime' },
+            { key: 'level', title: 'Level', type: 'status', tones: { DEBUG: 'muted', INFO: 'info', WARN: 'warning', ERROR: 'error' } },
+            { key: 'source', title: 'Source', type: 'text' },
+            { key: 'message', title: 'Message', type: 'text' },
+        ]);
     });
 
     it('-n / --limit keeps the newest and says how many there were', async () => {
         const { cli } = withLogs();
-        const lines = (await run(cli, 'admin logs -n 2')).text.split('\n');
+        const lines = (await run(cli, 'admin logs -n 2')).plain.split('\n');
         expect(lines[0]).toBe('Last 2 of 5 entries');
-        expect(lines[1]).toContain('connection timeout');
-        expect(lines[2]).toContain('request served');
-        expect((await run(cli, 'admin logs --limit 5')).text.split('\n')).toHaveLength(5);
+        expect(lines[2]).toContain('connection timeout');
+        expect(lines[3]).toContain('request served');
+        expect((await run(cli, 'admin logs --limit 5')).plain.split('\n')).toHaveLength(6);
     });
 
     it('filters by level (comma-separated, warning = warn), search, service and --since', async () => {
         const { cli } = withLogs();
-        expect((await run(cli, 'admin logs --level warn,error')).text.split('\n')).toHaveLength(2);
-        expect((await run(cli, 'admin logs --level WARNING')).text).toContain('slow job cleanup');
-        expect((await run(cli, 'admin logs --search TIMEOUT')).text).toContain('connection timeout');
-        expect((await run(cli, 'admin logs --service jobs')).text.split('\n')).toHaveLength(2);
-        expect((await run(cli, 'admin logs --since 30m')).text.split('\n')).toHaveLength(2);
+        const rows = async (line: string) => (await run(cli, line)).plain.split('\n').length - 1;
+        expect(await rows('admin logs --level warn,error')).toBe(2);
+        expect((await run(cli, 'admin logs --level WARNING')).plain).toContain('slow job cleanup');
+        expect((await run(cli, 'admin logs --search TIMEOUT')).plain).toContain('connection timeout');
+        expect(await rows('admin logs --service jobs')).toBe(2);
+        expect(await rows('admin logs --since 30m')).toBe(2);
         const iso = new Date(Date.now() - 65 * 60_000).toISOString();
-        expect((await run(cli, `admin logs --since ${iso}`)).text.split('\n')).toHaveLength(3);
+        expect(await rows(`admin logs --since ${iso}`)).toBe(3);
         expect((await run(cli, 'admin logs --search nothing-like-this')).text).toBe('No log entries match.');
     });
 
@@ -303,7 +323,10 @@ describe('admin logs', () => {
 
     it('refuses bad arguments', async () => {
         const { cli } = withLogs();
-        expect((await run(cli, 'admin logs --level fatal,info')).text).toBe('Error: unknown level fatal (debug, info, warn, error)');
+        const bad = await run(cli, 'admin logs --level fatal,info');
+        expect(bad.text).toBe('Error: unknown level fatal (debug, info, warn, error)');
+        expect(bad.exitCode).toBe(1);
+        expect(bad.body.outputs).toEqual([{ type: 'text', value: 'Error: unknown level fatal (debug, info, warn, error)', style: 'error' }]);
         expect((await run(cli, 'admin logs -n 0')).text).toBe('Error: --limit must be a whole number from 1 to 1000');
         expect((await run(cli, 'admin logs --limit 1001')).text).toBe('Error: --limit must be a whole number from 1 to 1000');
         expect((await run(cli, 'admin logs --since yesterday')).text).toBe('Error: --since must be a duration (30s, 5m, 1h, 7d) or an ISO 8601 date');

@@ -570,7 +570,7 @@ the plugin store's version records (an older plugin store without them: no depen
 
 **Commands.** `admin plugins deps [id]`: what a plugin requires (a status per line) and what requires it; without an
 id, every plugin with dependencies and the problems. `admin plugins install <name> [--no-deps]` installs the plugins it
-requires with it; `admin plugins remove|update <name> [--force]` refuse while installed plugins need it.
+requires with it (`--dry-run` shows the plan); `admin plugins remove|update <name> [--force]` refuse while installed plugins need it.
 
 **Official plugins.** `users-postgres` requires `users` (`before:*`). The data explorer sources declare
 `data-explorer` optional (a source works without it; with it, its rules apply), `public-api` declares `users` optional
@@ -810,12 +810,12 @@ On a server no auth provider protects (no users plugin, or `protectServer` off),
 
 | Permission | Commands and tools |
 |---|---|
-| `plugins:install` | `admin plugins install|update|remove` |
+| `plugins:install` | `admin plugins install|update|remove` (and `admin updates`) |
 | `console:install` | `admin console install|update|remove` (with `--config`) |
 | `config:write` | `config set|reset`, the `config_set` MCP tool |
 | `server:restart` | `admin restart`, `POST /api/v1/qcli/server/restart` |
 
-The answer is `sign-in required: protect the server (users plugin) or set allowAnonymousAdmin: true (<permissions>)`. Reads stay open (`config list|get`, `config_list`, `config_get`, `admin plugins search|installed`, `admin console search|info`), secrets stay masked. A server nobody else can reach (local development) may opt in with `createCliServer({ allowAnonymousAdmin: true })`; it logs a startup WARNING. `restart.allowAnonymous` still allows restarting alone. The admin plugin's own routes are not affected: its Console signs in.
+The answer is `sign-in required: protect the server (users plugin) or set allowAnonymousAdmin: true (<permissions>)`. Reads stay open (`config list|get`, `config_list`, `config_get`, `admin plugins search|info|installed|show`, `admin console search|info|config`, `admin updates`), secrets stay masked. A server nobody else can reach (local development) may opt in with `createCliServer({ allowAnonymousAdmin: true })`; it logs a startup WARNING. `restart.allowAnonymous` still allows restarting alone. The admin plugin's own routes are not affected: its Console signs in.
 
 ### Remote shell
 
@@ -1447,7 +1447,7 @@ or `addModule`; permissions enforced on a protected server, along the command ch
 
 | Plugin | Commands | Permission |
 |---|---|---|
-| [admin](plugins/admin/README.md#terminal-commands) | `admin status [--history]`, `admin plugins [list\|enable\|disable <id>]`, `admin clients`, `admin logs [--level] [--search] [--service] [--since] [-n]`, `admin restart [--yes]` (asks first) | `admin:access`; `logs` also `logs:read`; `restart` also `server:restart` |
+| [admin](plugins/admin/README.md#terminal-commands) | `admin status [--history]`, `admin plugins [list\|show\|enable\|disable <id>\|deps\|search\|info\|installed\|install\|update\|remove]` (plan with `--dry-run`; disable and remove ask first), `admin updates [check]`, `admin console [list\|search\|info\|config\|install\|update\|remove]` (remove asks first), `admin clients`, `admin logs [--level] [--search] [--service] [--since] [-n]`, `admin restart [--yes]` (asks first) | `admin:access`; `logs` also `logs:read`; `restart` also `server:restart`; plugin changes `plugins:install`, Console plugin changes `console:install`; `updates` `updates:read` or `plugins:install` |
 | [databases](plugins/databases/README.md#terminal-commands) | `databases list\|stats\|migrations\|runs\|up\|down` (`down` asks first; `--yes`) | `databases:read`; `up`/`down` `databases:migrate` |
 | [docs](plugins/docs/README.md#terminal-commands) | `docs list [--group]`, `docs read <slug>` | none |
 | [public-api](plugins/public-api/README.md#terminal-commands) | `api usage [--user <name\|id>] [--days N]` | none for your own; `tokens:read` for another account |

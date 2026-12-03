@@ -328,22 +328,89 @@ describe('the dependency graph and the commands', () => {
         const net = shop();
         const h = await startServer({ net });
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
-        expect(await run('admin plugins install store@1.0.0')).toBe(
+        const plain = (line: string) => runCommand(h.cli, line).then((r) => r.plain);
+        const planned = [
+            'Plugin | Action | Version | From | Detail',
+            'store | install | 1.0.0 |  | ',
+            'contacts | install | 1.3.0 |  | required by store (>=1.2)',
+            'media | install | 1.0.0 |  | required by store (*)',
+            'search | optional |  |  | not installed (*)',
+        ];
+        // --dry-run: the plan, nothing installed
+        const dry = await runCommand(h.cli, 'admin plugins install store@1.0.0 --dry-run');
+        expect(dry.exitCode).toBe(0);
+        expect(dry.plain).toBe([...planned, 'The plan can be carried out: Nothing was changed (--dry-run).'].join('\n'));
+        expect(JSON.parse((await runCommand(h.cli, 'admin plugins install store@1.0.0 --dry-run --json')).text)).toMatchObject({ action: 'install', ok: true, plugin: { name: 'store' } });
+        expect(net.calls.some((c) => c.endsWith('.tgz'))).toBe(false);
+        const v2 = (await runCommand(h.cli, 'admin plugins install store@1.0.0 --dry-run', undefined, { outputVersion: 2 })).body.outputs;
+        expect(v2[0].columns).toEqual([
+            { key: 'plugin', title: 'Plugin', type: 'text' },
+            { key: 'action', title: 'Action', type: 'status', tones: { install: 'info', update: 'info', remove: 'warning', keep: 'success', capability: 'muted', optional: 'muted', 'requires it': 'warning', conflict: 'error' } },
+            { key: 'version', title: 'Version', type: 'text' },
+            { key: 'from', title: 'From', type: 'text' },
+            { key: 'detail', title: 'Detail', type: 'text' },
+        ]);
+        expect(v2[1]).toEqual({ type: 'callout', tone: 'info', title: 'The plan can be carried out', value: 'Nothing was changed (--dry-run).' });
+        // Not interactive: the plan, then the confirm's default (yes) installs
+        expect(await plain('admin plugins install store@1.0.0')).toBe(
             [
+                ...planned,
                 'Installed store: @qodalis/cli-server-plugin-store@1.0.0.',
                 'With the plugins it requires: contacts 1.3.0, media 1.0.0.',
-                'Restart the server to apply it: admin restart (or the Console).',
+                'Restart required: Restart the server to apply it: admin restart (or the Console).',
+                'Restart: admin restart',
             ].join('\n'),
         );
-        expect(await run('admin plugins install site --no-deps')).toBe(
-            ['Installed site: @qodalis/cli-server-plugin-site@1.0.0.', 'Not installed with it (--no-deps): store.', 'Restart the server to apply it: admin restart (or the Console).'].join('\n'),
+        expect(await plain('admin plugins install site --no-deps')).toBe(
+            [
+                'Installed site: @qodalis/cli-server-plugin-site@1.0.0.',
+                'Not installed with it (--no-deps): store.',
+                'Restart required: Restart the server to apply it: admin restart (or the Console).',
+                'Restart: admin restart',
+            ].join('\n'),
         );
         expect(await run('admin plugins install orphan')).toBe(
             'Error: dependency conflict: orphan needs nowhere *: the plugin store has no such plugin\nInstall it alone with --no-deps (it then waits for its dependencies).',
         );
+        const orphan = await runCommand(h.cli, 'admin plugins install orphan --dry-run');
+        expect(orphan.exitCode).toBe(1);
+        expect(orphan.plain.split('\n').slice(-2)).toEqual([
+            'nowhere | conflict |  |  | orphan needs nowhere *: the plugin store has no such plugin',
+            'The plan cannot be carried out as is: orphan needs nowhere *: the plugin store has no such plugin',
+        ]);
+        // Refused without --force: no confirm asked (nothing would be done), the service says why
         expect(await run('admin plugins remove contacts')).toBe('Error: has dependents: store require contacts (force to remove it anyway)');
+        expect((await plain('admin plugins remove contacts --dry-run')).split('\n')).toEqual([
+            'Plugin | Action | Version | From | Detail',
+            'contacts | remove | 1.3.0 |  | ',
+            'store | requires it | 1.0.0 |  | >=1.2',
+            'The plan cannot be carried out as is: Installed plugins require it: store (>=1.2); --force removes it anyway.',
+        ]);
         expect(await run('admin plugins update store')).toBe('Error: breaks dependents: site needs store ^1.0, not 2.0.0 (force to update anyway)');
-        expect(await run('admin plugins update store --force')).toContain('Updated store from 1.0.0 to 2.0.0.');
+        const forced = await plain('admin plugins update store --force');
+        expect(forced.split('\n').slice(0, 2)).toEqual(['Plugin | Action | Version | From | Detail', 'store | update | 2.0.0 | 1.0.0 | ']);
+        expect(forced).toContain('Updated store from 1.0.0 to 2.0.0.');
+        // show: the plugin, its dependencies, the restart it waits for
+        const shown = (await plain('admin plugins show store')).split('\n');
+        expect(shown.slice(0, 9)).toEqual([
+            'store 2.0.0',
+            'Title: Store',
+            'Status: pending',
+            'Source: plugin store',
+            'Package: @qodalis/cli-server-plugin-store',
+            'Description: The store plugin',
+            'Settings: none',
+            'Requires: contacts >=1.2',
+            'Required by: site',
+        ]);
+        expect(shown.slice(-4)).toEqual([
+            'Restart required: Installed or updated: 2.0.0 runs after a restart (admin restart, or the Console).',
+            'Dependencies: admin plugins deps store',
+            'Restart: admin restart',
+            'Remove: admin plugins remove store',
+        ]);
+        // --force also answers the confirm
         expect(await run('admin plugins remove contacts --force')).toContain('Removed contacts');
     });
 });
+

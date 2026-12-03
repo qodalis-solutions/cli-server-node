@@ -168,7 +168,7 @@ describe('Console marketplace: browsing', () => {
         expect((await request(h.cli.app).put(`${BASE}/installed/${JOBS}`).set(auth(h.token)).send({})).status).toBe(404);
         expect((await request(h.cli.app).delete(`${BASE}/installed/${JOBS}`).set(auth(h.token))).status).toBe(404);
         // the command says so too
-        expect((await runCommand(h.cli, 'admin console search')).text).toContain('added in code 1.0.0, newer version in the plugin store');
+        expect((await runCommand(h.cli, 'admin console search')).plain).toContain('| in code | added in code 1.0.0, newer version in the plugin store');
     });
 
     it('requires.installed follows the server plugins the server has (GET /plugins/installed)', async () => {
@@ -658,7 +658,7 @@ describe('Console marketplace: permissions on a protected server', () => {
         expect((await runCommand(h.cli, 'admin console search', h.tokens.viewer)).status).toBe(200);
         expect((await runCommand(h.cli, `admin console install ${TICKETS}`, h.tokens.viewer)).status).toBe(403);
         const installed = await runCommand(h.cli, `admin console install ${TICKETS}`, h.tokens.installer);
-        expect(installed.text).toBe(`Installed ${TICKETS}@1.0.0: the Console page "cli-dashboard-tickets" (/x/tickets).`);
+        expect(installed.plain.split('\n')[0]).toBe(`Installed ${TICKETS}@1.0.0: the Console page "cli-dashboard-tickets" (/x/tickets).`);
         expect((await request(h.cli.app).get(`${BASE}/installed`).set(auth(h.tokens.root))).body[0].installedBy).toBe('installer');
     });
 });
@@ -672,32 +672,49 @@ describe('Console marketplace: admin console command', () => {
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
 
         expect(await run('admin console')).toBe(`No Console plugins installed (plugin store ${MARKET}, install: verified; admin console search <query> finds some).`);
-        expect(await run('admin console search')).toBe(
+        const plain = (line: string) => runCommand(h.cli, line).then((r) => r.plain);
+        expect(await plain('admin console search')).toBe(
             [
-                'Package                      Version  Publisher         Status',
-                `${TICKETS}  1.1.0    @acme (verified)  installable; needs server plugin @acme/cli-server-plugin-tickets`,
-                '@other/cli-dashboard-crm     0.1.0    @other            blocked: unverified publisher',
+                'Package | Version | Publisher | Verified | Status | Detail',
+                `${TICKETS} | 1.1.0 | @acme | yes | installable | needs server plugin @acme/cli-server-plugin-tickets`,
+                '@other/cli-dashboard-crm | 0.1.0 | @other | no | blocked | unverified publisher',
             ].join('\n'),
         );
+        const searched = (await runCommand(h.cli, 'admin console search', undefined, { outputVersion: 2 })).body.outputs[0];
+        expect(searched.columns.map((c: { title: string; type: string }) => `${c.title}:${c.type}`)).toEqual([
+            'Package:text',
+            'Version:text',
+            'Publisher:text',
+            'Verified:bool',
+            'Status:status',
+            'Detail:text',
+        ]);
+        expect(searched.rowCommands).toEqual([`admin console info ${TICKETS} --store`, 'admin console info @other/cli-dashboard-crm --store']);
         expect(await run('admin console search nothing-like-this')).toBe('No Console plugins match "nothing-like-this".');
 
-        expect(await run(`admin console install ${TICKETS}@1.0.0`)).toBe(`Installed ${TICKETS}@1.0.0: the Console page "Tickets" (/x/tickets).`);
+        expect(await plain(`admin console install ${TICKETS}@1.0.0`)).toBe(`Installed ${TICKETS}@1.0.0: the Console page "Tickets" (/x/tickets).\nInfo: admin console info ${TICKETS}`);
         expect(await run(`admin console install ${TICKETS}`)).toBe(`Error: already installed: ${TICKETS}@1.0.0`);
         expect(await run('admin console install @other/cli-dashboard-crm')).toBe('Error: publisher not verified');
         expect(await run('admin console install ../../etc')).toBe('Error: invalid package name');
         expect(await run('admin console install')).toBe('Error: name one package: admin console install <name>[@version]');
 
-        const list = await run('admin console list');
-        expect(list.split('\n')[0]).toBe(`1 Console plugin(s) from ${MARKET} (install: verified)`);
-        expect(list.split('\n')[1]).toBe('ID       Package                      Version                   Installed            By');
-        expect(list.split('\n')[2]).toMatch(new RegExp(`^tickets  ${TICKETS.replace(/\//g, "\\/")}  1\\.0\\.0 \\(update available\\)  \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d  anonymous$`));
+        const list = (await plain('admin console list')).split('\n');
+        expect(list[0]).toBe(`1 Console plugin(s) from ${MARKET} (install: verified)`);
+        expect(list[1]).toBe('ID | Package | Version | Update | Installed | By');
+        expect(list[2]).toMatch(new RegExp(`^tickets \\| ${TICKETS.replace(/\//g, '\\/')} \\| 1\\.0\\.0 \\| yes \\| \\d{4}-\\d\\d-\\d\\dT\\S+ \\| anonymous$`));
+        expect(list[3]).toBe(`Update ${TICKETS}: admin console update ${TICKETS}`);
         expect(JSON.parse(await run('admin console --json'))).toEqual([expect.objectContaining({ name: TICKETS, version: '1.0.0', updateAvailable: true })]);
-        expect(await run('admin console search tickets')).toContain('installed 1.0.0, update available');
+        expect(await plain('admin console search tickets')).toContain('| update available | installed 1.0.0; needs server plugin');
 
         expect(await run(`admin console update ${TICKETS}`)).toBe(`Updated ${TICKETS} from 1.0.0 to 1.1.0.`);
         expect(await run(`admin console update ${TICKETS}`)).toBe(`${TICKETS} is already at 1.1.0, the newest version.`);
         expect(await run('admin console update @acme/none')).toBe('Error: not installed: @acme/none');
-        expect(await run(`admin console remove ${TICKETS}`)).toBe(`Removed ${TICKETS}@1.1.0 (the page tickets).`);
+        // Not interactive: removing needs --yes
+        const asked = await runCommand(h.cli, `admin console remove ${TICKETS}`);
+        expect(asked.exitCode).toBe(1);
+        expect(asked.text).toBe(`This command needs an answer (Remove the Console plugin ${TICKETS}@1.1.0 (the page tickets) and its settings?). Run it in an interactive terminal, or pass --yes`);
+        expect(await run(`admin console remove ${TICKETS} --yes`)).toBe(`Removed ${TICKETS}@1.1.0 (the page tickets).`);
+        // Not installed: nothing to confirm, the removal says why
         expect(await run(`admin console remove ${TICKETS}`)).toBe(`Error: not installed: ${TICKETS}`);
         expect(h.audit.map((a) => [a.event, a.username])).toEqual([
             ['console.plugin.install', 'anonymous'],
