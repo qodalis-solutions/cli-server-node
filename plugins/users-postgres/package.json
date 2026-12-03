@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-users-postgres",
-    "version": "1.0.0-beta.36",
+    "version": "1.0.0-beta.37",
     "description": "PostgreSQL stores for the Qodalis CLI server users plugin: users, groups, passwords, sessions, API tokens and the audit log survive restarts; the schema is versioned with the migrations plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -29,7 +29,7 @@
         "directory": "plugins/users-postgres"
     },
     "dependencies": {
-        "@qodalis/cli-server-abstractions": "^1.0.0-beta.29",
+        "@qodalis/cli-server-abstractions": "^1.0.0-beta.36",
         "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29",
         "@qodalis/cli-server-plugin-users": "^1.0.0-beta.29",
         "pg": "^8.13.0"
