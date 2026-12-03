@@ -373,7 +373,7 @@ export class CliAdminBuilder {
         const explicitConsoleDir = this._marketplace !== false ? this._marketplace.dir : undefined;
         // The default folder moves from <dataDir>/dashboard-plugins to <dataDir>/console-plugins on the first start
         const consolePluginsDir = explicitConsoleDir ?? (this._marketplace !== false ? resolveConsolePluginsDir(dataDir) : undefined);
-        const consoleFolderHint = explicitConsoleDir ? "Set the marketplace's dir to a writable folder" : DATA_DIR_HINT;
+        const consoleFolderHint = explicitConsoleDir ? "Set the plugin store's dir to a writable folder" : DATA_DIR_HINT;
         // The builder's methods under their new names, else the old ones (a server built before the Console rename)
         const addExtension = builder.addConsoleExtension ?? builder.addDashboardExtension;
         const removeExtension = builder.removeConsoleExtension ?? builder.removeDashboardExtension;
@@ -630,7 +630,7 @@ function updatesMcpProvider(checker: UpdateChecker): { name: string; getTools():
             {
                 name: 'updates_list',
                 description:
-                    'List the available updates: Console and server plugins installed from the marketplace with a newer version, plugins added in code with a newer package, and the server package; check: true asks the marketplace first',
+                    'List the available updates: Console and server plugins installed from the plugin store with a newer version, plugins added in code with a newer package, and the server package; check: true asks the plugin store first',
                 inputSchema: {
                     type: 'object' as const,
                     properties: { check: { type: 'boolean' as const, description: 'Check now instead of answering the last result' } },

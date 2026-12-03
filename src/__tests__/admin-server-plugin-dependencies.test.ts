@@ -77,10 +77,10 @@ describe('server marketplace: the plan', () => {
         const mailer = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'mailer' }).set(bearer(h.token))).body;
         expect(mailer).toMatchObject({
             ok: false,
-            conflicts: [{ id: 'messaging.email', kind: 'capability', reason: 'capability', message: 'mailer needs a plugin that provides messaging.email: none is installed (the marketplace has: smtp)', requiredBy: ['mailer'] }],
+            conflicts: [{ id: 'messaging.email', kind: 'capability', reason: 'capability', message: 'mailer needs a plugin that provides messaging.email: none is installed (the plugin store has: smtp)', requiredBy: ['mailer'] }],
         });
         const orphan = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'orphan' }).set(bearer(h.token))).body;
-        expect(orphan.conflicts).toEqual([{ id: 'nowhere', kind: 'requires', reason: 'missing', range: '*', message: 'orphan needs nowhere *: the marketplace has no such plugin', requiredBy: ['orphan'] }]);
+        expect(orphan.conflicts).toEqual([{ id: 'nowhere', kind: 'requires', reason: 'missing', range: '*', message: 'orphan needs nowhere *: the plugin store has no such plugin', requiredBy: ['orphan'] }]);
         const secure = (await request(h.cli.app).get(`${SBASE}/plan`).query({ action: 'install', name: 'secure' }).set(bearer(h.token))).body;
         expect(secure.conflicts).toMatchObject([{ id: 'vault', reason: 'needs-setup' }]);
 
@@ -159,7 +159,7 @@ describe('server marketplace: installing with dependencies', () => {
         const h = await startServer({ net: shop() });
         const res = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'orphan' });
         expect(res.status).toBe(409);
-        expect(res.body).toMatchObject({ error: 'dependency conflict: orphan needs nowhere *: the marketplace has no such plugin', code: 'dependency-conflict', plan: { ok: false, conflicts: [{ id: 'nowhere', reason: 'missing' }] } });
+        expect(res.body).toMatchObject({ error: 'dependency conflict: orphan needs nowhere *: the plugin store has no such plugin', code: 'dependency-conflict', plan: { ok: false, conflicts: [{ id: 'nowhere', reason: 'missing' }] } });
         expect(h.cli.restart.pending()).toEqual([]);
     });
 
@@ -261,7 +261,7 @@ describe('the dependency graph and the commands', () => {
         },
     });
 
-    it('GET /plugins/dependencies: nodes (code, marketplace, host, missing) and edges with their status', async () => {
+    it('GET /plugins/dependencies: nodes (code, plugin store, host, missing) and edges with their status', async () => {
         const h = await startServer({
             net: shop(),
             configure: (cli) =>
@@ -330,7 +330,7 @@ describe('the dependency graph and the commands', () => {
             ['Installed site: @qodalis/cli-server-plugin-site@1.0.0.', 'Not installed with it (--no-deps): store.', 'Restart the server to apply it: admin restart (or the Console).'].join('\n'),
         );
         expect(await run('admin plugins install orphan')).toBe(
-            'Error: dependency conflict: orphan needs nowhere *: the marketplace has no such plugin\nInstall it alone with --no-deps (it then waits for its dependencies).',
+            'Error: dependency conflict: orphan needs nowhere *: the plugin store has no such plugin\nInstall it alone with --no-deps (it then waits for its dependencies).',
         );
         expect(await run('admin plugins remove contacts')).toBe('Error: has dependents: store require contacts (force to remove it anyway)');
         expect(await run('admin plugins update store')).toBe('Error: breaks dependents: site needs store ^1.0, not 2.0.0 (force to update anyway)');

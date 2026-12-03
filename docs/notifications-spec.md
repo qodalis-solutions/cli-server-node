@@ -141,11 +141,11 @@ Every source uses a stable key and resolves it when the condition ends. The serv
 |---|---|---|---|
 | `server.restart-required` | `restart` / `warning` | Changes wait for a restart (sync on every `server:restart-required` and at startup). Title `Restart required: 1 change waits for a restart` / `… N changes wait for a restart`; message: the descriptions, one per line; link `/`; `data.pending`: the ids. | Nothing pending (so after every restart). |
 | `security.anonymous-admin` | `security` / `warning` | `allowAnonymousAdmin` is on (at startup). Title `Anyone can administer this server`; link `/config`. | At startup when off. |
-| `plugin.failed:<name>` | `plugin` / `error` | A plugin (code or marketplace) failed to load at this start. Title `Plugin <name> failed to load`; message `<package>@<version>: <error>`; link `/plugins/<url-encoded package>`; `data`: plugin, package, version, source, error. | At the next start when it loads (`resolveMissing` over the states of this start). |
+| `plugin.failed:<name>` | `plugin` / `error` | A plugin (code or plugin store) failed to load at this start. Title `Plugin <name> failed to load`; message `<package>@<version>: <error>`; link `/plugins/<url-encoded package>`; `data`: plugin, package, version, source, error. | At the next start when it loads (`resolveMissing` over the states of this start). |
 | `plugin.needs-configuration:<name>` | `plugin` / `warning` | Required settings without a value. Title `Plugin <name> needs configuration`; message `Set <a, b>, then restart the server.`; link `/config?provider=<settings provider id>`; `data.missing`. | Same as above. |
-| `update:dashboard:<name>` | `update` / `info` | A Console plugin installed from the marketplace has a newer version. Title `Update available: <title> <latest>`. | When the check no longer finds it, or right after it is updated or removed. |
-| `update:server:<name>` | `update` / `info` | A server plugin installed from the marketplace has a newer compatible version. | Same. |
-| `update:code:dashboard:<package>`, `update:code:server:<package>` | `update` / `info` | A plugin the host adds in code has a newer version in the marketplace. Title `Update in code: <title> <latest>`; the message names the install command. | When the check no longer finds it. |
+| `update:dashboard:<name>` | `update` / `info` | A Console plugin installed from the plugin store has a newer version. Title `Update available: <title> <latest>`. | When the check no longer finds it, or right after it is updated or removed. |
+| `update:server:<name>` | `update` / `info` | A server plugin installed from the plugin store has a newer compatible version. | Same. |
+| `update:code:dashboard:<package>`, `update:code:server:<package>` | `update` / `info` | A plugin the host adds in code has a newer version in the plugin store. Title `Update in code: <title> <latest>`; the message names the install command. | When the check no longer finds it. |
 | `update:core:<package>` | `update` / `info` | The server package has a newer version. Title `Server update available: <latest>`. | When the check finds none. |
 
 Update notifications link to `/plugins?tab=updates`; their `data` is `{ kind, name, package, current, latest, source,
@@ -154,30 +154,30 @@ security and restart syncs at creation.
 
 ## 6. Update checker (admin plugin)
 
-Lives in the admin plugin (it owns the marketplace clients); only when the marketplace is on.
+Lives in the admin plugin (it owns the plugin store clients); only when the plugin store is on.
 
 - **Schedule:** every 6 hours. With the jobs plugin mounted, a job `updates:check` (name `updates:check`, group
   `system`, tags `system`, `updates`, interval `21600s`); else a timer. The first check runs 60 s after startup, or
   when the last result becomes 6 hours old if that is later. `setUpdateChecks({ enabled, intervalMs, initialDelayMs })`
   (`false`: no periodic checks; Check now still works). A check already running is joined, never run twice.
 - **What it checks:**
-  - Console plugins: the marketplace's `kind=dashboard` list (pages of 100, at most 10), as annotated by the
-    Console marketplace (`installed`, `updateAvailable`, `allowed`, `blockedReason`). `installed.source` `marketplace`
+  - Console plugins: the plugin store's `kind=dashboard` list (pages of 100, at most 10), as annotated by the
+    Console plugin store (`installed`, `updateAvailable`, `allowed`, `blockedReason`). `installed.source` `marketplace`
     → `consolePlugins` (also sent as `dashboardPlugins`, the same list); `code` → `codePlugins` with `install.node: npm install <name>@<latest>`.
   - Server plugins: `kind=server&platform=<this>` with `serverVersion` (the newest compatible version), annotated the
-    same way. Marketplace installs → `serverPlugins`, `canUpdate` = `allowed`, `reason` = `blockedReason`. Code-added →
+    same way. Plugin store installs → `serverPlugins`, `canUpdate` = `allowed`, `reason` = `blockedReason`. Code-added →
     `codePlugins` with `install` per platform: this platform's command first (`npm install <pkg>@<latest>`,
     `pip install --upgrade <pkg>==<latest>`, `dotnet add package <pkg> --version <latest>`), then the other platforms'
-    from the marketplace item's `platforms` (their `install` when given, else the same patterns).
+    from the plugin store item's `platforms` (their `install` when given, else the same patterns).
   - The server package: `<npmRegistry>/<package>/latest` (Node `@qodalis/cli-server-node`; Python PyPI
     `https://pypi.org/pypi/qodalis-cli-server/json` → `info.version`; .NET NuGet flat container
     `https://api.nuget.org/v3-flatcontainer/qodalis.cli/index.json` → the newest version) compared with the running
     version (prereleases compare as semver).
 - **Failures:** a category that does not answer keeps its last items and notifications; `error` lists what failed,
-  e.g. `Console plugins: marketplace unreachable; server package: npm registry unreachable`.
-- **After an install, update or removal** (the marketplaces' `server:plugins-changed` / `console:extensions-changed`),
+  e.g. `Console plugins: plugin store unreachable; server package: npm registry unreachable`.
+- **After an install, update or removal** (the plugin stores' `server:plugins-changed` / `console:extensions-changed`),
   updates whose installed version caught up, or that were removed, are dropped and their notifications resolved
-  without asking the marketplace.
+  without asking the plugin store.
 - **Persistence:** the last result in `<dataDir>/updates.json` (without `checking`); on load the server item's
   `current` and `updateAvailable` are recomputed from the running version.
 
@@ -191,7 +191,7 @@ Behind the admin sign-in; on a protected server `updates:read` or `plugins:insta
 {
   "checkedAt": "2026-11-26T10:00:00.000Z",
   "checking": false,
-  "error": "Console plugins: marketplace unreachable",
+  "error": "Console plugins: plugin store unreachable",
   "server": {
     "kind": "core", "name": "@qodalis/cli-server-node", "package": "@qodalis/cli-server-node", "title": "Server",
     "current": "1.0.0-beta.33", "latest": "1.0.0-beta.34", "source": "npm", "updateAvailable": true, "canUpdate": false,
@@ -220,8 +220,8 @@ Behind the admin sign-in; on a protected server `updates:read` or `plugins:insta
 - Before the first check: `checkedAt: null`, `server: null`, empty lists, `count: 0`.
 - Lists hold only packages with a newer version; `server` is always present once checked (`updateAvailable` false when
   current). `count` = the three lists plus 1 when the server has an update (the Console's Updates badge).
-- `name` is the marketplace name (the key of the update routes), `package` this platform's package.
-- Updating a marketplace item uses the existing routes (`PUT /console/marketplace/installed/{name}`,
+- `name` is the plugin store name (the key of the update routes), `package` this platform's package.
+- Updating a plugin store item uses the existing routes (`PUT /console/marketplace/installed/{name}`,
   `PUT /server/marketplace/installed/{name}`) with their confirmation and restart flow.
 
 ## 7. Tests a port should have
@@ -231,6 +231,6 @@ Dedupe (same key → same id, identical content is a no-op, changed content unre
 dismiss state, clear for everyone with `notifications:manage`, persistence across a restart (read state included),
 retention (cap and age), invalid input, the WS event with its per-socket `unreadCount`, the command, the MCP tool, the
 four server sources (restart, security, plugin failed, needs configuration) with their resolution at the next start,
-and the update checker against a fake marketplace and registry (marketplace vs code items, install commands, the
+and the update checker against a fake plugin store and registry (plugin store vs code items, install commands, the
 server package, resolution, failures keeping the last items, joining a running check, persistence, schedule via the
 jobs plugin or a timer) plus `/updates` permissions.

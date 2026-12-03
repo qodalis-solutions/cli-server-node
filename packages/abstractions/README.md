@@ -90,7 +90,7 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `CliEventPermissions` | The read permissions of the server events' audiences (`jobs:read`, `users:read`, ...) |
 | `CliConfigPermissions` | `config:read`, `config:write` |
 | `CLI_CONFIG_CHANGED_EVENT`, `CLI_CONFIG_AUDIT_EVENT` | `config:changed` (event, audience `config:read`), `config.update` (audit) |
-| `CONSOLE_INSTALL_PERMISSION` | `console:install`: install Console plugins from the marketplace (`dashboard:install`, its old name, is equivalent) |
+| `CONSOLE_INSTALL_PERMISSION` | `console:install`: install Console plugins from the plugin store (`dashboard:install`, its old name, is equivalent) |
 | `CONSOLE_EXTENSION_GROUPS`, `CONSOLE_MODULES_PREFIX` | The navigation groups of a Console page; `/qcli/modules`, where module files are served |
 | `CONSOLE_MODULE_PACKAGE_PREFIX`, `LEGACY_CONSOLE_MODULE_PACKAGE_PREFIX` | `@qodalis/console-module-` and the old `@qodalis/cli-dashboard-module-` |
 

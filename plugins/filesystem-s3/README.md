@@ -56,8 +56,8 @@ None of its own: the storage is reached through the [filesystem plugin](../files
 
 ## Install from the Console
 
-Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install filesystem-s3`
-([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
+Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install filesystem-s3`
+([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
 start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) sets the filesystem API's storage to an S3 (or S3-compatible) bucket, read-only unless `readOnly` is off.
 
 | Setting | Type | Default | |

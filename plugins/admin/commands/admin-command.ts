@@ -221,7 +221,7 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
 class AdminPluginsProcessor extends CliCommandProcessor {
     command = 'plugins';
     aliases = ['modules'];
-    description = 'Command modules: list them, enable or disable one; plugin dependencies (deps); server plugins from the marketplace: search, installed, install, update, remove';
+    description = 'Command modules: list them, enable or disable one; plugin dependencies (deps); server plugins from the plugin store: search, installed, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];
     private readonly list: AdminPluginsListProcessor;
@@ -386,7 +386,7 @@ function afterChange(name: string, hasConfig: boolean, warnings: string[] | unde
 class AdminConsoleListProcessor extends CliCommandProcessor {
     command = 'list';
     aliases = ['ls'];
-    description = 'Lists the Console plugins installed from the marketplace: page id, package, version, who installed them';
+    description = 'Lists the Console plugins installed from the plugin store: page id, package, version, who installed them';
     parameters = [jsonParam];
 
     constructor(private readonly marketplace: ConsoleMarketplace) {
@@ -397,7 +397,7 @@ class AdminConsoleListProcessor extends CliCommandProcessor {
         const plugins = await this.marketplace.installed({ checkUpdates: true });
         if (command.args?.json) return json(plugins);
         const { marketplaceUrl, install } = this.marketplace.info();
-        if (plugins.length === 0) return `No Console plugins installed (marketplace ${marketplaceUrl}, install: ${install}; admin console search <query> finds some).`;
+        if (plugins.length === 0) return `No Console plugins installed (plugin store ${marketplaceUrl}, install: ${install}; admin console search <query> finds some).`;
         return [
             `${plugins.length} Console plugin(s) from ${marketplaceUrl} (install: ${install})`,
             formatTable(
@@ -410,7 +410,7 @@ class AdminConsoleListProcessor extends CliCommandProcessor {
 
 class AdminConsoleSearchProcessor extends CliCommandProcessor {
     command = 'search';
-    description = "Searches the marketplace's Console plugins: package, version, publisher, whether it can be installed";
+    description = "Searches the plugin store's Console plugins: package, version, publisher, whether it can be installed";
     acceptsValue = true;
     parameters = [jsonParam];
     examples = [{ command: 'admin console search tickets', description: 'Console plugins about tickets' }];
@@ -424,9 +424,9 @@ class AdminConsoleSearchProcessor extends CliCommandProcessor {
             const query = getPositionals(command).join(' ');
             const result = await this.marketplace.search({ query, pageSize: 50 });
             if (command.args?.json) return json(result);
-            if (result.items.length === 0) return query ? `No Console plugins match "${query}".` : 'The marketplace lists no Console plugins.';
+            if (result.items.length === 0) return query ? `No Console plugins match "${query}".` : 'The plugin store lists no Console plugins.';
             const status = (p: (typeof result.items)[number]): string => {
-                if (p.installed?.source === 'code') return `added in code${p.installed.version ? ` ${p.installed.version}` : ''}${p.updateAvailable ? ', newer version in the marketplace' : ''}`;
+                if (p.installed?.source === 'code') return `added in code${p.installed.version ? ` ${p.installed.version}` : ''}${p.updateAvailable ? ', newer version in the plugin store' : ''}`;
                 if (p.installed) return p.updateAvailable ? `installed ${p.installed.version}, update available` : `installed ${p.installed.version}`;
                 return p.allowed ? 'installable' : `blocked: ${p.blockedReason}`;
             };
@@ -444,7 +444,7 @@ class AdminConsoleSearchProcessor extends CliCommandProcessor {
 
 class AdminConsoleInstallProcessor extends CliCommandProcessor {
     command = 'install';
-    description = 'Installs a Console plugin from the marketplace (the newest version this Console runs, or name@version)';
+    description = 'Installs a Console plugin from the plugin store (the newest version this Console runs, or name@version)';
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [CONSOLE_INSTALL_PERMISSION];
@@ -577,7 +577,7 @@ class AdminConsoleProcessor extends CliCommandProcessor {
     command = 'console';
     /** `admin dashboard ...`, the command's name before the rename, still works. */
     aliases = ['dashboard'];
-    description = 'Console plugins from the marketplace: list the installed ones, search, info, install, update, remove';
+    description = 'Console plugins from the plugin store: list the installed ones, search, info, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];
     private readonly list: AdminConsoleListProcessor;

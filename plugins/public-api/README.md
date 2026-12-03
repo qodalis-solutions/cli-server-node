@@ -153,8 +153,8 @@ The users plugin checks token names and the 20-token limit in the process that c
 
 ## Install from the Console
 
-Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install public-api`
-([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
+Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install public-api`
+([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings the host's public API: host tokens, one quota for every account, usage, the OpenAPI document and Swagger UI. The host's routes take the guard from the `public-api` service (`builder.pluginServices.get('public-api').guard('rates:read')`). Load order: `DEFAULT` (50), after the users plugin it builds on (the `users` service: added in code, mounted, or installed).
 
@@ -173,7 +173,7 @@ restart. Without the users plugin it is `needs-configuration`. A plugin waiting 
 with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
-The marketplace reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
+The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
 
 ## Install in code
 

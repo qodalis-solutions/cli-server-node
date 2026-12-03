@@ -76,5 +76,5 @@ export function unwritableFoldersWarning(folders: ReadonlyArray<{ dir: string; h
     if (bad.length === 0) return undefined;
     const hints = [...new Set(bad.map((f) => f.hint))].join('; ');
     const list = bad.map((f) => `${resolve(f.dir)}: ${fileSystemReason(f.code!)}`).join('; ');
-    return `[qcli-admin] WARNING: the marketplace cannot write the plugins folder${bad.length > 1 ? 's' : ''} ${list}. Installing, updating and removing plugins will fail. ${hints}.`;
+    return `[qcli-admin] WARNING: the plugin store cannot write the plugins folder${bad.length > 1 ? 's' : ''} ${list}. Installing, updating and removing plugins will fail. ${hints}.`;
 }
