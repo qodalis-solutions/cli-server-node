@@ -163,7 +163,7 @@ export class UpdateChecker {
                         {
                             id: UPDATE_CHECK_JOB_ID,
                             name: UPDATE_CHECK_JOB_ID,
-                            description: 'Checks the marketplace and npm for newer versions of the plugins and the server',
+                            description: 'Checks the plugin store and npm for newer versions of the plugins and the server',
                             group: 'system',
                             tags: ['system', 'updates'],
                             interval: `${Math.round(interval / 1000)}s`,

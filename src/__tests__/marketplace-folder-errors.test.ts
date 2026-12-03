@@ -85,7 +85,7 @@ describe('plugins folder: helpers', () => {
         expect(unwritableFolderCode(join(dir, 'a', 'b'))).toBe('EACCES');
         expect(unwritableFolderCode(dir)).toBe('EACCES');
         expect(unwritableFoldersWarning([{ dir: join(dir, 'x'), hint: DATA_HINT }])).toBe(
-            `[qcli-admin] WARNING: the marketplace cannot write the plugins folder ${join(dir, 'x')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
+            `[qcli-admin] WARNING: the plugin store cannot write the plugins folder ${join(dir, 'x')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
         );
         expect(unwritableFoldersWarning([])).toBeUndefined();
     });
@@ -149,7 +149,7 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
         expect(remove.body).toEqual(expected);
     });
 
-    it("Console plugins: an explicit dir names the marketplace's dir", async () => {
+    it("Console plugins: an explicit dir names the plugin store's dir", async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { title: 'Tickets', versions: [{ version: '1.0.0' }] });
         const parent = temp();
@@ -158,7 +158,7 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
         lock(parent);
         const res = await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS });
         expect(res.status).toBe(500);
-        expect(res.body).toEqual({ error: `cannot write the plugins folder ${dir}: permission denied (EACCES). Set the marketplace's dir to a writable folder` });
+        expect(res.body).toEqual({ error: `cannot write the plugins folder ${dir}: permission denied (EACCES). Set the plugin store's dir to a writable folder` });
     });
 
     it('server plugins: install answers 500 naming the folder; admin plugins install prints it', async () => {
@@ -174,7 +174,7 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
         expect((await runCommand(h.cli, 'admin plugins install weather')).text).toBe(`Error: ${expected}`);
     });
 
-    it('logs one WARNING at startup when a marketplace folder cannot be written, none when it can', async () => {
+    it('logs one WARNING at startup when a plugin store folder cannot be written, none when it can', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const parent = temp();
         await startInDataDir(new FakeNet(), join(parent, 'qcli-data'));
@@ -184,7 +184,7 @@ describe.skipIf(root)('plugins folder: clear errors', () => {
         await startInDataDir(new FakeNet(), join(parent, 'qcli-data'));
         const lines = warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('plugins folder'));
         expect(lines).toEqual([
-            `[qcli-admin] WARNING: the marketplace cannot write the plugins folders ${join(parent, 'qcli-data', 'console-plugins')}: permission denied (EACCES); ${join(parent, 'qcli-data', 'server-plugins')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
+            `[qcli-admin] WARNING: the plugin store cannot write the plugins folders ${join(parent, 'qcli-data', 'console-plugins')}: permission denied (EACCES); ${join(parent, 'qcli-data', 'server-plugins')}: permission denied (EACCES). Installing, updating and removing plugins will fail. ${DATA_HINT}.`,
         ]);
     });
 });

@@ -156,8 +156,8 @@ previous release's table and its columns to the new names, keeping the data) wor
 
 ## Install from the Console
 
-Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install databases`
-([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
+Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install databases`
+([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings one database from its settings with its size, load, largest tables and migrations (the Console, `databases`, MCP, `/api/v1/qcli/databases`). The driver (`pg`, `mysql2`, `mssql`, `better-sqlite3`) comes from the plugin's folder or the server's. Load order: `CORE` (30): before the plugins that keep data in it; shared as the `databases` service.
 
@@ -174,7 +174,7 @@ restart. Without a connection (or `configure` in code) it is `needs-configuratio
 with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
-The marketplace reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
+The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
 
 ## Install in code
 

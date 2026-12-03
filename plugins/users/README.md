@@ -452,8 +452,8 @@ command (`config get users`).
 
 ## Install from the Console
 
-Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install users`
-([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
+Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install users`
+([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings the sign-in, users, groups, permissions, sessions, API tokens and the audit log. Its stores are users-postgres's when that plugin is installed (it loads before), else in memory. Its setup is the `users-plugin` provider; sessions, lockout and passwords stay the `users` provider's. Load order: `AUTH` (10): first; requests wait until it is loaded, so it protects the very first one.
 
@@ -469,7 +469,7 @@ restart. Nothing is required: without a root password a random one is printed on
 with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
-The marketplace reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
+The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
 
 ## Install in code
 

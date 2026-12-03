@@ -29,7 +29,7 @@ export function sendError(res: Response, err: unknown): void {
         res.status(err.status).json({ error: err.message, ...(err.errors ? { errors: err.errors } : {}), ...(err.details ?? {}) });
         return;
     }
-    console.error('[qcli-admin] Console marketplace request failed:', (err as Error)?.message ?? err);
+    console.error('[qcli-admin] Console plugin store request failed:', (err as Error)?.message ?? err);
     res.status(500).json({ error: 'internal server error' });
 }
 

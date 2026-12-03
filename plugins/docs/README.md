@@ -90,8 +90,8 @@ Send `Authorization: Bearer <token>` with every request.
 
 ## Install from the Console
 
-Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install docs`
-([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
+Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install docs`
+([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into `<dataDir>/server-plugins` and loads it at the next
 start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)). Its entry (`qodalis.entry`, `dist/plugin.js`) builds the docs plugin from its settings and mounts it (the pages, `docs` command).
 
 | Setting | Type | Default | |

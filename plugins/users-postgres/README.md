@@ -84,10 +84,10 @@ commands (`adduser`, `token`, `audit`, ...). Its migrations show in `databases r
 
 ## Install from the Console
 
-Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install users-postgres`
-([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
+Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install users-postgres`
+([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
-Its entry (`qodalis.entry`, `dist/plugin.js`) brings the users plugin's stores in PostgreSQL; the schema migrations run at load. Load order: 5 (`AUTH - 5`): before the users plugin, which takes its stores (the `users.stores` service). It requires the users plugin (`requires: { users: "before:*" }`, [plugin dependencies](../../README.md#plugin-dependencies)): without it, it is `needs-dependencies`, and the marketplace installs users with it.
+Its entry (`qodalis.entry`, `dist/plugin.js`) brings the users plugin's stores in PostgreSQL; the schema migrations run at load. Load order: 5 (`AUTH - 5`): before the users plugin, which takes its stores (the `users.stores` service). It requires the users plugin (`requires: { users: "before:*" }`, [plugin dependencies](../../README.md#plugin-dependencies)): without it, it is `needs-dependencies`, and the plugin store installs users with it.
 
 | Setting | Type | Default | | |
 |---|---|---|---|---|
@@ -100,7 +100,7 @@ restart. Without a connection string it is `needs-configuration` and the users p
 with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
-The marketplace reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
+The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
 
 ## Install in code
 

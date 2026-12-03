@@ -628,9 +628,9 @@ export class ServerPluginMarketplace {
         private readonly deps: ServerPluginMarketplaceDeps,
     ) {
         const url = (options.url ?? DEFAULT_MARKETPLACE_URL).trim().replace(/\/+$/, '');
-        if (!/^https?:\/\/[^/\s]+/i.test(url)) throw new Error(`invalid marketplace url: ${options.url}`);
+        if (!/^https?:\/\/[^/\s]+/i.test(url)) throw new Error(`invalid plugin store url: ${options.url}`);
         const install = options.install ?? 'verified';
-        if (!['verified', 'listed', 'off'].includes(install)) throw new Error(`invalid marketplace install policy: ${install}`);
+        if (!['verified', 'listed', 'off'].includes(install)) throw new Error(`invalid plugin store install policy: ${install}`);
         const registry = (options.npmRegistry ?? DEFAULT_NPM_REGISTRY).trim().replace(/\/+$/, '');
         if (!/^https?:\/\/[^/\s]+/i.test(registry)) throw new Error(`invalid npm registry: ${options.npmRegistry}`);
         const fetchFn = options.fetch ?? (globalThis as { fetch?: MarketplaceFetch }).fetch;
@@ -673,7 +673,7 @@ export class ServerPluginMarketplace {
         if (params.page !== undefined) qs.set('page', String(params.page));
         if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
         const body = (await this.getJson(`${this.url}${MARKETPLACE_API_PATH}/plugins?${qs}`)) as { items?: unknown; total?: unknown; page?: unknown; pageSize?: unknown } | undefined;
-        if (!body || !Array.isArray(body.items)) throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
+        if (!body || !Array.isArray(body.items)) throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         const all = body.items as MarketplaceServerItem[];
         const items = all.filter((i) => i && isValidServerPluginName(i.name) && i.kind === 'server');
         const filtered = items.length === all.length;
@@ -813,14 +813,14 @@ export class ServerPluginMarketplace {
         try {
             res = await this.fetchFn(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(this.timeoutMs) });
         } catch {
-            throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
+            throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'plugin store unreachable' : 'npm registry unreachable');
         }
         if (res.status === 404) return undefined;
-        if (!res.ok) throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
+        if (!res.ok) throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'plugin store unreachable' : 'npm registry unreachable');
         try {
             return await res.json();
         } catch {
-            throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'marketplace unreachable' : 'npm registry unreachable');
+            throw new ConsoleMarketplaceError(502, url.startsWith(this.url) ? 'plugin store unreachable' : 'npm registry unreachable');
         }
     }
 
@@ -828,7 +828,7 @@ export class ServerPluginMarketplace {
         if (!isValidServerPluginName(name)) throw new ConsoleMarketplaceError(400, 'invalid plugin name');
         const plugin = (await this.getJson(`${this.url}${MARKETPLACE_API_PATH}/plugins/${encodeURIComponent(name)}?${this.platformQuery()}`)) as MarketplaceServerItem | undefined;
         if (!plugin || typeof plugin !== 'object') throw new ConsoleMarketplaceError(404, `plugin not found: ${name}`);
-        if (plugin.name !== name) throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
+        if (plugin.name !== name) throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         return plugin;
     }
 
@@ -951,7 +951,7 @@ export class ServerPluginMarketplace {
             const current = this.recordOf(name);
             if (!current) throw new ConsoleMarketplaceError(404, `not installed: ${name}`);
             const { plugin, own, target } = await this.prepare(name, version);
-            if (own.package !== current.package) throw new ConsoleMarketplaceError(409, `the marketplace's package is ${own.package}, ${current.package} is installed: remove it first`);
+            if (own.package !== current.package) throw new ConsoleMarketplaceError(409, `the plugin store's package is ${own.package}, ${current.package} is installed: remove it first`);
             if (target.version === current.version) {
                 return { ...this.view(current), restartRequired: this.restartPending(current.name), changed: false, previousVersion: current.version };
             }
@@ -1119,7 +1119,7 @@ export class ServerPluginMarketplace {
                         id: entry.id,
                         kind: 'capability',
                         reason: 'capability',
-                        message: `${from} needs a plugin that provides ${entry.id}: none is installed${offered.length ? ` (the marketplace has: ${offered.join(', ')})` : ''}`,
+                        message: `${from} needs a plugin that provides ${entry.id}: none is installed${offered.length ? ` (the plugin store has: ${offered.join(', ')})` : ''}`,
                         requiredBy: [from],
                     });
                     continue;
@@ -1193,7 +1193,7 @@ export class ServerPluginMarketplace {
         try {
             plugin = await this.fetchPlugin(name);
         } catch (err) {
-            if (err instanceof ConsoleMarketplaceError && err.status === 404) return { reason: 'missing', message: 'the marketplace has no such plugin' };
+            if (err instanceof ConsoleMarketplaceError && err.status === 404) return { reason: 'missing', message: 'the plugin store has no such plugin' };
             throw err;
         }
         const own = platformsOf(plugin)[SERVER_PLUGIN_PLATFORM];
@@ -1285,7 +1285,7 @@ export class ServerPluginMarketplace {
         if (this.install === 'verified' && plugin.publisher?.verified !== true) throw new ConsoleMarketplaceError(403, 'publisher not verified');
         const own = platformsOf(plugin)[SERVER_PLUGIN_PLATFORM];
         if (!own) throw new ConsoleMarketplaceError(400, `not available for ${SERVER_PLUGIN_PLATFORM}: ${name}`);
-        if (!isPackage(own.package)) throw new ConsoleMarketplaceError(502, 'invalid marketplace record: package');
+        if (!isPackage(own.package)) throw new ConsoleMarketplaceError(502, 'invalid plugin store record: package');
         const listed = listedVersions(plugin, own);
         const server = this.serverVersion;
         let target: MarketplaceServerVersion | undefined;
@@ -1327,7 +1327,7 @@ export class ServerPluginMarketplace {
         if (typeof integrity !== 'string' || !SHA512.test(integrity)) throw new ConsoleMarketplaceError(502, 'the npm record has no sha512 integrity');
         if (typeof tarballUrl !== 'string' || !/^https?:\/\//i.test(tarballUrl)) throw new ConsoleMarketplaceError(502, 'the npm record has no tarball');
         if (typeof target.integrity === 'string' && target.integrity && target.integrity !== integrity) {
-            throw new ConsoleMarketplaceError(502, 'integrity mismatch: the marketplace and the npm registry disagree');
+            throw new ConsoleMarketplaceError(502, 'integrity mismatch: the plugin store and the npm registry disagree');
         }
         const bytes = await this.download(tarballUrl);
         if (sha512Integrity(bytes) !== integrity) throw new ConsoleMarketplaceError(502, `integrity mismatch: ${pkgName}@${target.version}`);
@@ -1401,7 +1401,7 @@ export class ServerPluginMarketplace {
         const pins = new Map<string, MarketplaceDependencyPin[]>();
         for (const pin of pinned ? rawPins : []) {
             if (!pin || !isPackage(pin.id) || !isVersion(pin.version) || typeof pin.integrity !== 'string' || !SHA512.test(pin.integrity)) {
-                throw new ConsoleMarketplaceError(502, `invalid marketplace record: dependency ${String((pin as { id?: unknown })?.id)}`);
+                throw new ConsoleMarketplaceError(502, `invalid plugin store record: dependency ${String((pin as { id?: unknown })?.id)}`);
             }
             pins.set(pin.id, [...(pins.get(pin.id) ?? []), pin]);
         }
@@ -1473,17 +1473,17 @@ export class ServerPluginMarketplace {
 
     /** A pinned dependency: the newest of its pins in the range, its npm tarball matching the pin's sha512. */
     private async pinnedDependency(id: string, range: string, pinsOf: MarketplaceDependencyPin[] | undefined, path: string): Promise<ResolvedDependency> {
-        if (!pinsOf?.length) throw new ConsoleMarketplaceError(400, `untrusted dependency: ${id} (not pinned by the marketplace)`);
+        if (!pinsOf?.length) throw new ConsoleMarketplaceError(400, `untrusted dependency: ${id} (not pinned by the plugin store)`);
         const pin = pinsOf
             .filter((p) => satisfiesServerRange(p.version, range))
             .sort((a, b) => compareConsolePluginVersions(a.version, b.version))
             .pop();
-        if (!pin) throw new ConsoleMarketplaceError(400, `incompatible dependency: ${id}@${range} (the marketplace pins ${pinsOf.map((p) => p.version).join(', ')})`);
+        if (!pin) throw new ConsoleMarketplaceError(400, `incompatible dependency: ${id}@${range} (the plugin store pins ${pinsOf.map((p) => p.version).join(', ')})`);
         const record = await this.npmManifest(id, pin.version);
         const tarballUrl = record?.dist?.tarball;
         if (typeof tarballUrl !== 'string' || !/^https?:\/\//i.test(tarballUrl)) throw new ConsoleMarketplaceError(502, `not on the npm registry: ${id}@${pin.version}`);
         if (record?.dist?.integrity !== undefined && record.dist.integrity !== pin.integrity) {
-            throw new ConsoleMarketplaceError(502, `integrity mismatch: the marketplace and the npm registry disagree on ${id}@${pin.version}`);
+            throw new ConsoleMarketplaceError(502, `integrity mismatch: the plugin store and the npm registry disagree on ${id}@${pin.version}`);
         }
         const bytes = await this.download(tarballUrl);
         if (sha512Integrity(bytes) !== pin.integrity) throw new ConsoleMarketplaceError(502, `integrity mismatch: ${id}@${pin.version}`);
@@ -1493,7 +1493,7 @@ export class ServerPluginMarketplace {
     /** A dependency the host trusts: the newest registry version in the range, its tarball matching the registry's sha512. */
     private async trustedDependency(id: string, range: string, path: string): Promise<ResolvedDependency> {
         if (!isTrustedDependency(id, this.trustedDependencies)) {
-            throw new ConsoleMarketplaceError(400, `untrusted dependency: ${id} (the marketplace pins none and the server does not trust it)`);
+            throw new ConsoleMarketplaceError(400, `untrusted dependency: ${id} (the plugin store pins none and the server does not trust it)`);
         }
         const doc = (await this.getJson(`${this.npmRegistry}/${id.replace('/', '%2f')}`)) as
             | { versions?: Record<string, { dist?: { tarball?: unknown; integrity?: unknown }; deprecated?: unknown }>; 'dist-tags'?: Record<string, string> }

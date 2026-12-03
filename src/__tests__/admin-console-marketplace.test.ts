@@ -79,7 +79,7 @@ describe('Console marketplace: helpers', () => {
 });
 
 describe('Console marketplace: browsing', () => {
-    it('GET / reports the marketplace, the install policy and the Console API', async () => {
+    it('GET / reports the plugin store, the install policy and the Console API', async () => {
         const h = await start();
         const res = await request(h.cli.app).get(BASE).set(auth(h.token));
         expect(res.status).toBe(200);
@@ -118,7 +118,7 @@ describe('Console marketplace: browsing', () => {
         expect(byName['@acme/cli-dashboard-next']).toMatchObject({ allowed: false, blockedReason: 'needs Console API 2' });
     });
 
-    it('a marketplace that ignores the kind filter: only its Console plugins, counted on their own', async () => {
+    it('a plugin store that ignores the kind filter: only its Console plugins, counted on their own', async () => {
         const net = new FakeNet();
         net.ignoresKind = true;
         net.publish(JOBS, { versions: [{ version: '1.0.0' }] });
@@ -168,7 +168,7 @@ describe('Console marketplace: browsing', () => {
         expect((await request(h.cli.app).put(`${BASE}/installed/${JOBS}`).set(auth(h.token)).send({})).status).toBe(404);
         expect((await request(h.cli.app).delete(`${BASE}/installed/${JOBS}`).set(auth(h.token))).status).toBe(404);
         // the command says so too
-        expect((await runCommand(h.cli, 'admin console search')).text).toContain('added in code 1.0.0, newer version in the marketplace');
+        expect((await runCommand(h.cli, 'admin console search')).text).toContain('added in code 1.0.0, newer version in the plugin store');
     });
 
     it('requires.installed follows the server plugins the server has (GET /plugins/installed)', async () => {
@@ -206,7 +206,7 @@ describe('Console marketplace: browsing', () => {
         expect((await request(h.cli.app).get(`${BASE}/plugins/..%2F..%2Fetc`).set(auth(h.token))).status).toBe(400);
     });
 
-    it('an unreachable marketplace is a 502 { error: marketplace unreachable }', async () => {
+    it('an unreachable plugin store is a 502 { error: plugin store unreachable }', async () => {
         const net = new FakeNet();
         net.marketplaceDown = true;
         const h = await start({ net });
@@ -216,7 +216,7 @@ describe('Console marketplace: browsing', () => {
             await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS }),
         ]) {
             expect(res.status).toBe(502);
-            expect(res.body).toEqual({ error: 'marketplace unreachable' });
+            expect(res.body).toEqual({ error: 'plugin store unreachable' });
         }
         expect(readdirSync(h.dir)).toEqual([]);
         // a marketplace answering 500 counts as unreachable too
@@ -355,7 +355,7 @@ describe('Console marketplace: install, update, remove', () => {
         net.ignoresKind = false;
         const bad = await post('@acme/cli-dashboard-bad');
         expect(bad.status).toBe(502);
-        expect(bad.body).toEqual({ error: 'invalid marketplace record: files' });
+        expect(bad.body).toEqual({ error: 'invalid plugin store record: files' });
         expect(readdirSync(h.dir)).toEqual([]);
     });
 
@@ -580,7 +580,7 @@ describe('Console marketplace: restart', () => {
         expect((await request(third.cli.app).get(`${BASE}/installed`).set(auth(third.token))).body).toEqual([]);
     });
 
-    it('setMarketplace(false) serves no marketplace routes and loads nothing', async () => {
+    it('setMarketplace(false) serves no plugin store routes and loads nothing', async () => {
         const cli = createCliServer();
         const admin = new CliAdminBuilder()
             .setCredentials('admin', 'pass')
@@ -598,12 +598,12 @@ describe('Console marketplace: restart', () => {
         expect(cli.registry.findProcessor('admin')!.processors!.some((p) => p.command === 'console')).toBe(false);
     });
 
-    it('refuses an invalid marketplace url or policy when built', () => {
+    it('refuses an invalid plugin store url or policy when built', () => {
         const cli = createCliServer();
         const build = (options: object) => () =>
             new CliAdminBuilder().setCredentials('admin', 'pass').setMarketplace(options).build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
-        expect(build({ url: 'ftp://x' })).toThrow('invalid marketplace url');
-        expect(build({ install: 'everyone' })).toThrow('invalid marketplace install policy');
+        expect(build({ url: 'ftp://x' })).toThrow('invalid plugin store url');
+        expect(build({ install: 'everyone' })).toThrow('invalid plugin store install policy');
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
     });
@@ -634,7 +634,7 @@ describe('Console marketplace: permissions on a protected server', () => {
         expect(JSON.stringify(audit.body)).toContain('installer');
         // console:install is in the catalog
         const catalog = await request(h.cli.app).get(`${V1}/permissions`).set(auth(tokens.root));
-        expect(catalog.body).toContainEqual({ name: 'console:install', description: 'Install, update and remove Console plugins from the marketplace (dashboard:install, its old name, is the same)', group: 'Server', surface: 'cli' });
+        expect(catalog.body).toContainEqual({ name: 'console:install', description: 'Install, update and remove Console plugins from the plugin store (dashboard:install, its old name, is the same)', group: 'Server', surface: 'cli' });
     });
 
     it('the files of installed plugins are served without sign-in', async () => {
@@ -671,7 +671,7 @@ describe('Console marketplace: admin console command', () => {
         const h = await start({ net });
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
 
-        expect(await run('admin console')).toBe(`No Console plugins installed (marketplace ${MARKET}, install: verified; admin console search <query> finds some).`);
+        expect(await run('admin console')).toBe(`No Console plugins installed (plugin store ${MARKET}, install: verified; admin console search <query> finds some).`);
         expect(await run('admin console search')).toBe(
             [
                 'Package                      Version  Publisher         Status',
@@ -706,17 +706,17 @@ describe('Console marketplace: admin console command', () => {
         ]);
     });
 
-    it('reports an unreachable marketplace', async () => {
+    it('reports an unreachable plugin store', async () => {
         const net = new FakeNet();
         net.marketplaceDown = true;
         const h = await start({ net });
-        expect((await runCommand(h.cli, 'admin console search')).text).toBe('Error: marketplace unreachable');
-        expect((await runCommand(h.cli, `admin console install ${TICKETS}`)).text).toBe('Error: marketplace unreachable');
+        expect((await runCommand(h.cli, 'admin console search')).text).toBe('Error: plugin store unreachable');
+        expect((await runCommand(h.cli, `admin console install ${TICKETS}`)).text).toBe('Error: plugin store unreachable');
     });
 });
 
 describe('Console marketplace: the kind of every lookup', () => {
-    it('sends kind=dashboard on the list, the details and the version records (the marketplace answers 404 for another kind)', async () => {
+    it('sends kind=dashboard on the list, the details and the version records (the plugin store answers 404 for another kind)', async () => {
         const net = new FakeNet();
         net.publish(TICKETS, { versions: [{ version: '1.0.0' }, { version: '1.1.0' }] });
         net.filesOnlyInVersionRecord = true;

@@ -185,7 +185,7 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
     readonly id = CONSOLE_PLUGINS_CONFIG_PROVIDER_ID;
     readonly aliases: readonly string[] = [LEGACY_CONSOLE_PLUGINS_CONFIG_PROVIDER_ID];
     readonly title = 'Console plugins';
-    readonly description = 'Settings of the Console plugins installed from the marketplace';
+    readonly description = 'Settings of the Console plugins installed from the plugin store';
     readonly order = 85;
     readonly storage: CliConfigProviderStorage = { ...CLI_CONFIG_STORE_STORAGE };
     private readonly sections = new Map<string, PluginSection>();

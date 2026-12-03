@@ -49,7 +49,7 @@
         "kind": "server",
         "plugin": "admin",
         "autoInstall": false,
-        "autoInstallReason": "hosts the Qodalis Console and the marketplace itself: mount it in code (CliAdminBuilder)",
+        "autoInstallReason": "hosts the Qodalis Console and the plugin store itself: mount it in code (CliAdminBuilder)",
         "title": "Admin",
         "icon": "🛠️"
     }

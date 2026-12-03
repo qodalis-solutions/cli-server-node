@@ -145,8 +145,8 @@ tools.
 
 ## Install from the Console
 
-Installable at runtime from the Qodalis Console's Marketplace tab (Server plugins) or `admin plugins install data-explorer`
-([admin plugin](../admin/README.md#server-plugins-from-the-marketplace)): the server installs the npm package into
+Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install data-explorer`
+([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
 Its entry (`qodalis.entry`, `dist/plugin.js`) brings the rules every source added after it follows (read-only for all, a row cap, a rate limit for sources without their own), as the `data-explorer.policy` service. The data explorer itself is part of the server: its API, page and MCP tools are served once a source is added. Load order: `CORE` (30): before its sources (`SOURCE`, 70).
 
@@ -162,7 +162,7 @@ restart. Nothing is required. A plugin waiting for a required setting is `needs-
 with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
-The marketplace reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
+The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
 
 ## Install in code
 

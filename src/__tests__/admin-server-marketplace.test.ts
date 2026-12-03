@@ -122,7 +122,7 @@ describe('server marketplace: browsing', () => {
         expect(byName.kanban).toMatchObject({ allowed: false, blockedReason: 'unverified publisher' });
     });
 
-    it('a plugin the host adds in code is installed with source code and its version: newer marketplace versions to update in code', async () => {
+    it('a plugin the host adds in code is installed with source code and its version: newer plugin store versions to update in code', async () => {
         const h = await startServer({
             net: seeded(),
             configure: (cli) => cli.builder.addInstalledPlugin({ id: '@qodalis/cli-server-plugin-weather', name: 'Weather', version: '1.0.0', source: 'code' }),
@@ -214,7 +214,7 @@ describe('server marketplace: browsing', () => {
             expect(dotnet.byName.weather).toMatchObject({ allowed: true, platform: { latest: '1.1.0' } });
         });
 
-        it('an older marketplace ignoring the filter: other platforms\' plugins come back not installable', async () => {
+        it('an older plugin store ignoring the filter: other platforms\' plugins come back not installable', async () => {
             const net = seeded();
             net.ignorePlatformFilter = true;
             const h = await startServer({ net });
@@ -229,7 +229,7 @@ describe('server marketplace: browsing', () => {
             expect(python.byName.jobs.blockedReason).not.toBe('not available for python');
         });
 
-        it('anything else is a 400, asked of no marketplace', async () => {
+        it('anything else is a 400, asked of no plugin store', async () => {
             const h = await startServer({ net: seeded() });
             for (const platform of ['java', 'NODE', 'this,all']) {
                 const res = await request(h.cli.app).get(`${SBASE}/plugins`).query({ platform }).set(bearer(h.token));
@@ -243,13 +243,13 @@ describe('server marketplace: browsing', () => {
         });
     });
 
-    it('an unreachable marketplace is a 502', async () => {
+    it('an unreachable plugin store is a 502', async () => {
         const net = seeded();
         net.marketplaceDown = true;
         const h = await startServer({ net });
         const res = await request(h.cli.app).get(`${SBASE}/plugins`).set(bearer(h.token));
         expect(res.status).toBe(502);
-        expect(res.body).toEqual({ error: 'marketplace unreachable' });
+        expect(res.body).toEqual({ error: 'plugin store unreachable' });
     });
 });
 
@@ -361,7 +361,7 @@ describe('server marketplace: install, update, remove', () => {
         expect(existsSync(join(verified.dataDir, 'server-plugins', 'node_modules'))).toBe(false);
     });
 
-    it('integrity: a tampered tarball and a marketplace that disagrees with npm install nothing', async () => {
+    it('integrity: a tampered tarball and a plugin store that disagrees with npm install nothing', async () => {
         const net = new FakeServerNet();
         net.publish('tampered', { versions: [{ version: '1.0.0', tampered: true }] });
         net.publish('disagree', { versions: [{ version: '1.0.0', marketplaceIntegrity: 'sha512-AAAA' }] });
@@ -370,7 +370,7 @@ describe('server marketplace: install, update, remove', () => {
         expect(a.status).toBe(502);
         expect(a.body).toEqual({ error: 'integrity mismatch: @qodalis/cli-server-plugin-tampered@1.0.0' });
         const b = await request(h.cli.app).post(`${SBASE}/installed`).set(bearer(h.token)).send({ name: 'disagree' });
-        expect(b.body).toEqual({ error: 'integrity mismatch: the marketplace and the npm registry disagree' });
+        expect(b.body).toEqual({ error: 'integrity mismatch: the plugin store and the npm registry disagree' });
         // nothing downloaded for the second, nothing stored for either
         expect(net.calls.filter((c) => c.includes('/-/tarballs/')).length).toBe(1);
         expect(existsSync(join(h.dataDir, 'server-plugins', 'node_modules'))).toBe(false);
@@ -465,7 +465,7 @@ describe('server marketplace: permissions', () => {
         expect(ok.body.installedBy).toBe('installer');
         expect((await request(h.cli.app).delete(`${SBASE}/installed/weather`).set(bearer(h.tokens.viewer))).status).toBe(403);
         const catalog = await request(h.cli.app).get('/api/v1/qcli/permissions?all=true').set(bearer(h.tokens.root));
-        expect(catalog.body).toContainEqual({ name: 'plugins:install', description: 'Install, update and remove server plugins from the marketplace', group: 'Server', surface: 'cli' });
+        expect(catalog.body).toContainEqual({ name: 'plugins:install', description: 'Install, update and remove server plugins from the plugin store', group: 'Server', surface: 'cli' });
     });
 });
 
@@ -488,7 +488,7 @@ describe('server marketplace: admin plugins command', () => {
         expect(await run('admin plugins search --platform this')).not.toContain('logs-seq');
         expect(await run('admin plugins search --platform java')).toBe('Error: invalid platform: java (this, all, node, python, dotnet)');
 
-        expect(await run('admin plugins installed')).toBe(`No server plugins installed from the marketplace (${MARKET}, install: verified; admin plugins search <query> finds some).`);
+        expect(await run('admin plugins installed')).toBe(`No server plugins installed from the plugin store (${MARKET}, install: verified; admin plugins search <query> finds some).`);
         expect(await run('admin plugins install weather@1.0.0')).toBe(
             'Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.\nRestart the server to apply it: admin restart (or the Console).',
         );
@@ -642,11 +642,11 @@ describe('server marketplace: dependencies', () => {
         const h = await startServer({ net, hostPackages: { express: EXPRESS }, trustedDependencies: ['*'] });
         const unpinned = await post(h);
         expect(unpinned.status).toBe(400);
-        expect(unpinned.body).toEqual({ error: 'untrusted dependency: tiny-dep (not pinned by the marketplace)' });
-        expect((await post(h, 'old')).body).toEqual({ error: 'incompatible dependency: left-pad@^1.3.0 (the marketplace pins 1.0.0)' });
+        expect(unpinned.body).toEqual({ error: 'untrusted dependency: tiny-dep (not pinned by the plugin store)' });
+        expect((await post(h, 'old')).body).toEqual({ error: 'incompatible dependency: left-pad@^1.3.0 (the plugin store pins 1.0.0)' });
         const liar = await post(h, 'liar');
         expect(liar.status).toBe(502);
-        expect(liar.body).toEqual({ error: 'integrity mismatch: the marketplace and the npm registry disagree on left-pad@1.3.0' });
+        expect(liar.body).toEqual({ error: 'integrity mismatch: the plugin store and the npm registry disagree on left-pad@1.3.0' });
         expect(existsSync(join(h.dataDir, 'server-plugins', 'node_modules'))).toBe(false);
         expect(existsSync(join(h.dataDir, 'server-plugins', 'installed.json'))).toBe(false);
     });
@@ -662,9 +662,9 @@ describe('server marketplace: dependencies', () => {
         const none = await startServer({ net, hostPackages: { express: EXPRESS } });
         const refused = await post(none);
         expect(refused.status).toBe(400);
-        expect(refused.body).toEqual({ error: 'untrusted dependency: left-pad (the marketplace pins none and the server does not trust it)' });
+        expect(refused.body).toEqual({ error: 'untrusted dependency: left-pad (the plugin store pins none and the server does not trust it)' });
         const partly = await startServer({ net, hostPackages: { express: EXPRESS }, trustedDependencies: ['left-*'] });
-        expect((await post(partly)).body).toEqual({ error: 'untrusted dependency: tiny-dep (the marketplace pins none and the server does not trust it)' });
+        expect((await post(partly)).body).toEqual({ error: 'untrusted dependency: tiny-dep (the plugin store pins none and the server does not trust it)' });
 
         const h = await startServer({ net, hostPackages: { express: EXPRESS }, trustedDependencies: ['left-*', 'tiny-dep', '@acme/*'] });
         expect((await post(h)).status).toBe(202);
@@ -715,7 +715,7 @@ describe('server marketplace: dependencies', () => {
 });
 
 describe('server marketplace: the kind of every lookup', () => {
-    it('sends kind=server on the list and the details, installs and updates (the marketplace answers 404 for another kind)', async () => {
+    it('sends kind=server on the list and the details, installs and updates (the plugin store answers 404 for another kind)', async () => {
         const net = seeded();
         const h = await startServer({ net });
         const send = (r: request.Test) => r.set(bearer(h.token));

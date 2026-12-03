@@ -292,9 +292,9 @@ receives the server's bus when mounted.
 
 ## Server plugins installed at runtime
 
-A server plugin can be installed while the server runs, from the Qodalis Console's Marketplace tab or `admin plugins
-install <name>` ([admin plugin](plugins/admin/README.md#server-plugins-from-the-marketplace)): the server unpacks
-its verified package into `<dataDir>/server-plugins` with only the dependencies the marketplace pins (each checked
+A server plugin can be installed while the server runs, from the Qodalis Console's Plugin store tab or `admin plugins
+install <name>` ([admin plugin](plugins/admin/README.md#server-plugins-from-the-plugin-store)): the server unpacks
+its verified package into `<dataDir>/server-plugins` with only the dependencies the plugin store pins (each checked
 against its sha512) or the host trusts (`trustedDependencies`), sharing every package it already has, and loads it at
 the next start. No host code changes, no install scripts.
 
@@ -310,7 +310,7 @@ await server.serverPlugins.ready(); // the runtime plugins are loaded after the 
 The data directory holds everything the server writes at runtime: `server-plugins/`, the admin plugin's
 `console-plugins/`, `plugin-data/<id>/` and `plugin-settings.json`, so it must be writable. In a container that runs
 as a non-root user, point it at a volume (`dataDir`, or the `QCLI_DATA_DIR` environment variable when the host sets
-none). When the admin marketplace is on and a plugins folder cannot be created or written, the server logs one startup
+none). When the admin plugin store is on and a plugins folder cannot be created or written, the server logs one startup
 WARNING naming it, and installing, updating or removing a plugin answers 500 with `{ "error": "cannot write the plugins
 folder <folder>: permission denied (EACCES). Set dataDir (or QCLI_DATA_DIR) to a writable folder" }` (the `admin
 console|plugins install` commands print the same). An old `dashboard-plugins/` folder is renamed to `console-plugins/`
@@ -327,7 +327,7 @@ the host added; a filesystem storage or data explorer source they set is wired t
 **Shared packages.** `require('@qodalis/cli-server-abstractions')`, `@qodalis/cli-server-node` and
 `@qodalis/cli-server-plugin-*` from a plugin's files resolve to the server's own copy when it has one (npm still
 installs the plugin's dependencies next to it, unused for these), so classes, symbols and the event bus are the
-server's. Any other package a plugin requires and did not bring (the marketplace install shares the server's copy and
+server's. Any other package a plugin requires and did not bring (the plugin store install shares the server's copy and
 never installs it) resolves to the server's too. Every server package shares one version: a plugin's range on the core or the abstractions is its server
 range.
 
@@ -388,7 +388,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
   `settings`, or `sections`) and resolves once its stored values are loaded. Read values with `provider.value(section,
   key)`, at start or on every use; `secret` settings are kept server-side and never returned.
 - **The rest of the context**: `source` (`marketplace` or `code`), `options` (the host's code options:
-  `builder.addPlugin(entry, options)`; empty from the marketplace), `services` (what plugins share: `users`,
+  `builder.addPlugin(entry, options)`; empty from the plugin store), `services` (what plugins share: `users`,
   `users.stores`, `databases`, `public-api`, `portal.section.docs|api`, `data-explorer.policy`) and
   `needsConfiguration(missing)`.
 - **Required settings** (`required: true`): without a value the entry returns `context.needsConfiguration(missing)`
@@ -396,13 +396,13 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
   state is `needs-configuration` with `missing` in `serverPlugins.states()`, `installed.json`, the admin plugin's
   `GET /server/marketplace/installed` and the installed plugins (`GET /api/v1/qcli/plugins/installed`). It runs once
   they are saved (Config page, `config set`) and the server restarts.
-- **`qodalis.config`**: the settings the entry asks for, for the marketplace before install (same schema as a
+- **`qodalis.config`**: the settings the entry asks for, for the plugin store before install (same schema as a
   Console plugin's `config`, plus `secret`, `required`, `requiresRestart`, `sensitive`; `needsConfiguration: true`
   when a required setting has no default: "Needs configuration after install"). Generate it with
   `cliPluginConfigManifest(settings)`; the official plugins export `settings` and `npm run sync:plugin-config` writes it.
 - **Code only**: a package that cannot run without the host's code declares `"autoInstall": false` and an
   `autoInstallReason`: listed, never installed at runtime; the Console shows "needs setup in code". Of the official
-  plugins only `admin` (it hosts the Console and the marketplace).
+  plugins only `admin` (it hosts the Console and the plugin store).
 
 ### Load order
 
@@ -425,10 +425,10 @@ thresholds use). Without declarations the order is exactly the one above.
 ### Plugin dependencies
 
 A plugin declares the plugins (or capabilities) it needs; the server loads them first, and a plugin whose dependencies
-are missing is not loaded instead of failing at runtime. The marketplace installer installs them with it and protects
+are missing is not loaded instead of failing at runtime. The plugin store installer installs them with it and protects
 the plugins that need them. The same contract on the Python and .NET servers (shared test vectors).
 
-**Declaring.** Four fields, in the `qodalis` block of `package.json` (what the marketplace indexes) and/or the entry's
+**Declaring.** Four fields, in the `qodalis` block of `package.json` (what the plugin store indexes) and/or the entry's
 `plugin` (a field there wins over the package's):
 
 ```ts
@@ -446,7 +446,7 @@ export const plugin: CliPluginEntryInfo = {
 "qodalis": { "kind": "server", "plugin": "store", "entry": "./dist/plugin.js", "requires": { "contacts": ">=1.2" } }
 ```
 
-- Keys are marketplace ids (`users`, `data-explorer-postgres`); capabilities match `^[a-z0-9][a-z0-9._-]{0,63}$`
+- Keys are plugin store ids (`users`, `data-explorer-postgres`); capabilities match `^[a-z0-9][a-z0-9._-]{0,63}$`
   (`messaging.email`) and are, by convention, the name of the service the provider shares.
 - `before:<range>` (or `{ "range": "*", "order": "before" }`): the plugin extends the other one and loads **before**
   it (users-postgres gives users its stores). Presence and version are checked the same way.
@@ -478,15 +478,15 @@ of this start, `{ id, version, status }` (undefined when none, or one that loads
 optional dependency, `if (context.plugin?.('search')?.status === 'loaded')`. Interfaces of shared services belong in
 small `*-abstractions` packages versioned with their provider (a convention).
 
-**Installing.** The admin plugin's server marketplace (`/api/v1/qcli/server/marketplace`) reads the four fields from
-the marketplace's version records (an older marketplace without them: no dependencies, as before):
+**Installing.** The admin plugin's server plugin store (`/api/v1/qcli/server/marketplace`) reads the four fields from
+the plugin store's version records (an older plugin store without them: no dependencies, as before):
 
 - `GET /plan?action=install|update|remove&name=<id>&version=<v>`: what the change does: `install` and `update` (the
   plugins installed or updated with it: the newest version in range that this server can install), `satisfied`,
   `optional` (listed, never installed), `capabilities`, `conflicts` (`missing`, `incompatible`, `invalid`,
   `needs-setup`, `blocked`, `capability`, `breaks-dependent`) and `dependents`; `ok` is false with conflicts (install,
   update) or dependents (remove). A capability nobody present provides is never installed automatically: the
-  conflict names the marketplace's providers.
+  conflict names the plugin store's providers.
 - `POST /installed { name, version?, dependencies? }` installs what it requires first (dependencies before
   dependents, each package's integrity checked, marked `auto: true`), then the plugin; `installed` lists them in order.
   `dependencies: false` installs it alone (it shows `needs-dependencies`). A conflict: `409 { error, code:
@@ -533,7 +533,7 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 `<dataDir>/plugin-settings.json` (mode 0600), so they survive the restart they wait for. A config entry carries
 `origin`: `code`, `setting` or `default` (`source` stays the store kind: `runtime`, `file`, `database`, or `code`).
 
-| Official plugin | From the marketplace and code | Settings |
+| Official plugin | From the plugin store and code | Settings |
 |---|---|---|
 | weather, aws, docs, jobs, audit | yes | weather `defaultLocation`; aws `region`, `profile`, keys (secrets); docs `folder`, `basePath`, `title`, `name`; audit `maxEntries`; jobs its own `jobs` provider |
 | filesystem, filesystem-json, filesystem-s3, filesystem-sqlite | yes | folders (required), a JSON file, an S3 bucket (required; keys as secrets), a SQLite file |
@@ -543,7 +543,7 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 | config-redis | yes | URL (required secret), key prefix, expiry |
 | databases | yes | name, dialect, connection (required secret), migrations folder, apply on startup |
 | public-api, portal | yes | public-api: path, title, OpenAPI file, server URL, quota, retention (needs the users plugin); portal (`portal-plugin`): path, name, logo (needs docs or public-api) |
-| admin | code only | it hosts the Console and the marketplace |
+| admin | code only | it hosts the Console and the plugin store |
 
 ## Console extensions
 

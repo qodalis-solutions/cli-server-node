@@ -437,7 +437,7 @@ function latestListed(plugin: MarketplaceConsoleItem): MarketplaceConsoleVersion
 
 /** The files to store: exactly one `.js` (as `extension.js`) and at most one `.css` (as `extension.css`). */
 function plannedFiles(files: unknown): Array<Omit<InstalledConsolePluginFile, 'size'> & { size?: number }> {
-    const invalid = () => new ConsoleMarketplaceError(502, 'invalid marketplace record: files');
+    const invalid = () => new ConsoleMarketplaceError(502, 'invalid plugin store record: files');
     if (!Array.isArray(files) || files.length === 0 || files.length > 2) throw invalid();
     const out: Array<Omit<InstalledConsolePluginFile, 'size'> & { size?: number }> = [];
     for (const f of files as MarketplaceConsoleFile[]) {
@@ -482,9 +482,9 @@ export class ConsoleMarketplace {
         private readonly deps: ConsoleMarketplaceDeps,
     ) {
         const url = (options.url ?? DEFAULT_MARKETPLACE_URL).trim().replace(/\/+$/, '');
-        if (!/^https?:\/\/[^/\s]+/i.test(url)) throw new Error(`invalid marketplace url: ${options.url}`);
+        if (!/^https?:\/\/[^/\s]+/i.test(url)) throw new Error(`invalid plugin store url: ${options.url}`);
         const install = options.install ?? 'verified';
-        if (!['verified', 'listed', 'off'].includes(install)) throw new Error(`invalid marketplace install policy: ${install}`);
+        if (!['verified', 'listed', 'off'].includes(install)) throw new Error(`invalid plugin store install policy: ${install}`);
         this.url = url;
         this.install = install;
         this.dir = resolve(options.dir ?? resolveConsolePluginsDir(resolve('qcli-data')));
@@ -522,7 +522,7 @@ export class ConsoleMarketplace {
         if (params.page !== undefined) qs.set('page', String(params.page));
         if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
         const body = (await this.getJson(`/plugins?${qs}`)) as { items?: unknown; total?: unknown; page?: unknown; pageSize?: unknown } | undefined;
-        if (!body || !Array.isArray(body.items)) throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
+        if (!body || !Array.isArray(body.items)) throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         // Only Console plugins (kind `dashboard`, or `console`), whatever an older marketplace sends
         const all = body.items as MarketplaceConsoleItem[];
         const items = all.filter((i) => i && isValidConsolePluginName(i.name) && isConsolePluginKind(i.kind));
@@ -609,14 +609,14 @@ export class ConsoleMarketplace {
                 signal: AbortSignal.timeout(this.timeoutMs),
             });
         } catch {
-            throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
+            throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         }
         if (res.status === 404) return undefined;
-        if (!res.ok) throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
+        if (!res.ok) throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         try {
             return await res.json();
         } catch {
-            throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
+            throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         }
     }
 
@@ -629,7 +629,7 @@ export class ConsoleMarketplace {
         const plugin = (await this.getJson(`/plugins/${encodeURIComponent(name)}?${KIND_QUERY}`)) as MarketplaceConsoleItem | undefined;
         if (!plugin || typeof plugin !== 'object') throw new ConsoleMarketplaceError(404, `plugin not found: ${name}`);
         const aliased = Array.isArray(plugin.aliases) && plugin.aliases.includes(name) && typeof plugin.name === 'string' && sameConsolePlugin(plugin.name, name);
-        if (plugin.name !== name && !aliased) throw new ConsoleMarketplaceError(502, 'marketplace unreachable');
+        if (plugin.name !== name && !aliased) throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         return { ...plugin, versions: Array.isArray(plugin.versions) ? plugin.versions : [] };
     }
 

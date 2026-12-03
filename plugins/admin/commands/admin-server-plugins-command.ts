@@ -42,7 +42,7 @@ const restartLine = (r: ServerPluginChangeResult) =>
 
 class SearchProcessor extends CliCommandProcessor {
     command = 'search';
-    description = "Searches the marketplace's server plugins: this server's package, version, platforms, whether it can be installed";
+    description = "Searches the plugin store's server plugins: this server's package, version, platforms, whether it can be installed";
     acceptsValue = true;
     parameters = [
         new CliCommandParameterDescriptor('platform', `Whose plugins: ${SERVER_PLUGIN_PLATFORM_FILTERS.join(', ')} (default this: the ones for this server)`, false, 'string'),
@@ -63,10 +63,10 @@ class SearchProcessor extends CliCommandProcessor {
             const platform = command.args?.platform === undefined ? undefined : String(command.args.platform);
             const result = await this.marketplace.search({ query, pageSize: 50, platform });
             if (command.args?.json) return json(result);
-            if (result.items.length === 0) return query ? `No server plugins match "${query}".` : 'The marketplace lists no server plugins.';
+            if (result.items.length === 0) return query ? `No server plugins match "${query}".` : 'The plugin store lists no server plugins.';
             const rows = result.items.map((p) => {
                 let status: string;
-                if (p.installed?.source === 'code') status = `added in code${p.installed.version ? ` ${p.installed.version}` : ''}${p.updateAvailable ? ', newer version in the marketplace' : ''}`;
+                if (p.installed?.source === 'code') status = `added in code${p.installed.version ? ` ${p.installed.version}` : ''}${p.updateAvailable ? ', newer version in the plugin store' : ''}`;
                 else if (p.platform?.installed) status = p.updateAvailable ? `installed ${p.platform.installed}, update available` : `installed ${p.platform.installed}`;
                 else status = p.allowed ? 'installable' : `blocked: ${p.blockedReason}${p.autoInstallReason ? ` (${p.autoInstallReason})` : ''}`;
                 return [
@@ -86,7 +86,7 @@ class SearchProcessor extends CliCommandProcessor {
 
 class InstalledProcessor extends CliCommandProcessor {
     command = 'installed';
-    description = 'Lists the server plugins installed from the marketplace: package, version, status (loaded, pending restart, failed)';
+    description = 'Lists the server plugins installed from the plugin store: package, version, status (loaded, pending restart, failed)';
     parameters = [jsonParam];
 
     constructor(private readonly marketplace: ServerPluginMarketplace) {
@@ -98,7 +98,7 @@ class InstalledProcessor extends CliCommandProcessor {
             const plugins = await this.marketplace.installed({ checkUpdates: true });
             if (command.args?.json) return json(plugins);
             const { marketplaceUrl, install } = this.marketplace.info();
-            if (plugins.length === 0) return `No server plugins installed from the marketplace (${marketplaceUrl}, install: ${install}; admin plugins search <query> finds some).`;
+            if (plugins.length === 0) return `No server plugins installed from the plugin store (${marketplaceUrl}, install: ${install}; admin plugins search <query> finds some).`;
             const statusText = (p: (typeof plugins)[number]) =>
                 p.status === 'pending' ? 'pending restart' : p.status === 'removed' ? 'removed, running until a restart' : p.error ? `${p.status}: ${p.error}` : p.status;
             return [
@@ -115,7 +115,7 @@ class InstalledProcessor extends CliCommandProcessor {
 class InstallProcessor extends CliCommandProcessor {
     command = 'install';
     description =
-        "Installs a server plugin from the marketplace (this server's package, the newest compatible version or name@version) with the plugins it requires; runs after a restart";
+        "Installs a server plugin from the plugin store (this server's package, the newest compatible version or name@version) with the plugins it requires; runs after a restart";
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [PLUGINS_INSTALL_PERMISSION];
@@ -180,7 +180,7 @@ class UpdateProcessor extends CliCommandProcessor {
 class RemoveProcessor extends CliCommandProcessor {
     command = 'remove';
     aliases = ['uninstall'];
-    description = 'Removes a server plugin installed from the marketplace (refused while installed plugins require it, unless --force); it runs until a restart';
+    description = 'Removes a server plugin installed from the plugin store (refused while installed plugins require it, unless --force); it runs until a restart';
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [PLUGINS_INSTALL_PERMISSION];
