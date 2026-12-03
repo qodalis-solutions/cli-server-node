@@ -2,8 +2,10 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliProcessCommand,
+    col,
     getCliCaller,
     ICliCommandProcessor,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import type { PublicApiQuota } from './quota';
 import { PublicApiAccountUsage, PublicApiError, PublicApiUsageService, USAGE_DAYS } from './usage-service';
@@ -27,7 +29,11 @@ export function formatQuota(quota: PublicApiQuota): string {
     return parts.length ? parts.join(', ') : 'unlimited';
 }
 
-/** The account's usage as text: today, the quota, then requests per day (rows) and token (columns) for `days` days. */
+/**
+ * The account's usage as text (the v1 text of `api usage` before output v2): today, the quota, then requests per
+ * day (rows) and token (columns) for `days` days. Kept for callers of the package; the command writes
+ * {@link writeAccountUsage}.
+ */
 export function formatAccountUsage(name: string, usage: PublicApiAccountUsage, days: number): string {
     const lines = [`${name}: ${usage.today} request(s) today (every token, revoked ones too)`, `Quota: ${formatQuota(usage.quota)}`];
     if (usage.tokens.length === 0) {
@@ -47,6 +53,31 @@ export function formatAccountUsage(name: string, usage: PublicApiAccountUsage, d
     const line = (cells: string[]) => cells.map((c, i) => (i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join('  ');
     lines.push(line(headers), ...rows.map(line));
     return lines.join('\n');
+}
+
+/**
+ * The account's usage as output v2: a key-value User, Requests today (number), Quota; then (no tokens: an info
+ * `<name> has no API tokens.`) a table Day (text, `YYYY-MM-DD`), one number column per token (title: the token's
+ * name, key `token1`, `token2`, ...), Total (number), one row per day, oldest first, and a last row `Total`.
+ */
+function writeAccountUsage(out: ICliOutput, name: string, usage: PublicApiAccountUsage, days: number): void {
+    out.keyValue([
+        { key: 'User', value: name },
+        { key: 'Requests today', value: usage.today, type: 'number' },
+        { key: 'Quota', value: formatQuota(usage.quota) },
+    ]);
+    if (usage.tokens.length === 0) {
+        out.info(`${name} has no API tokens.`);
+        return;
+    }
+    const dates = usage.tokens[0].usage.days.slice(-days).map((d) => d.date);
+    const rows: unknown[][] = dates.map((date) => {
+        const counts = usage.tokens.map((t) => t.usage.days.find((d) => d.date === date)?.requests ?? 0);
+        return [date, ...counts, counts.reduce((a, b) => a + b, 0)];
+    });
+    const totals = usage.tokens.map((t) => t.usage.days.slice(-days).reduce((a, d) => a + d.requests, 0));
+    rows.push(['Total', ...totals, totals.reduce((a, b) => a + b, 0)]);
+    out.table(rows, [col.text('Day'), ...usage.tokens.map((t, i) => col.number(t.name, `token${i + 1}`)), col.number('Total', 'total')]);
 }
 
 class ApiUsageProcessor extends CliCommandProcessor {
@@ -69,37 +100,44 @@ class ApiUsageProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: see {@link writeAccountUsage}; `--json` the usage as before. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const fail = (message: string) => {
+            out.error(message);
+            return 1;
+        };
         const rawDays = command.args?.days;
         const days = rawDays === undefined || rawDays === null ? 7 : rawDays === true ? NaN : Number(rawDays);
-        if (!Number.isInteger(days) || days < 1 || days > USAGE_DAYS) return `Error: --days must be a whole number from 1 to ${USAGE_DAYS}`;
+        if (!Number.isInteger(days) || days < 1 || days > USAGE_DAYS) return fail(`Error: --days must be a whole number from 1 to ${USAGE_DAYS}`);
         const caller = getCliCaller();
         const userArg = command.args?.user;
-        if (userArg === true || (userArg !== undefined && userArg !== null && String(userArg).trim() === '')) return 'Error: --user needs a name or id';
+        if (userArg === true || (userArg !== undefined && userArg !== null && String(userArg).trim() === '')) return fail('Error: --user needs a name or id');
         let user: { id: string; name: string } | undefined;
         if (userArg === undefined || userArg === null) {
-            if (!caller) return 'Error: no signed-in user: name the account with --user <name|id>';
+            if (!caller) return fail('Error: no signed-in user: name the account with --user <name|id>');
             user = { id: caller.userId, name: caller.userName };
         } else {
             const key = String(userArg).trim();
             user = (await this.users.userStore?.getUser(key)) ?? (await this.users.getUser(key));
-            if (!user) return `Error: user not found: ${key}`;
+            if (!user) return fail(`Error: user not found: ${key}`);
             if (caller && user.id !== caller.userId && !this.users.serverAuth.hasPermission({ permissions: caller.permissions }, TOKENS_READ_PERMISSION)) {
-                return `Error: another account's usage needs ${TOKENS_READ_PERMISSION}`;
+                return fail(`Error: another account's usage needs ${TOKENS_READ_PERMISSION}`);
             }
         }
         let account: PublicApiAccountUsage;
         try {
             account = await this.usage.account(user.id);
         } catch (err) {
-            if (err instanceof PublicApiError) return `Error: ${err.message}`;
+            if (err instanceof PublicApiError) return fail(`Error: ${err.message}`);
             throw err;
         }
         if (command.args?.json) {
             const tokens = account.tokens.map((t) => ({ ...t, usage: { ...t.usage, days: t.usage.days.slice(-days) } }));
-            return JSON.stringify({ user: { id: user.id, name: user.name }, days, today: account.today, quota: account.quota, tokens }, null, 2);
+            out.text(JSON.stringify({ user: { id: user.id, name: user.name }, days, today: account.today, quota: account.quota, tokens }, null, 2));
+            return 0;
         }
-        return formatAccountUsage(user.name, account, days);
+        writeAccountUsage(out, user.name, account, days);
+        return 0;
     }
 }
 
@@ -121,7 +159,7 @@ export class CliApiCommandProcessor extends CliCommandProcessor {
         this.processors = [this.usageProcessor];
     }
 
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return this.usageProcessor.handleAsync(command);
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.usageProcessor.handleOutputAsync(command, out);
     }
 }

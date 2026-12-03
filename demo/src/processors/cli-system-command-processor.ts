@@ -1,5 +1,5 @@
 import os from 'os';
-import { CliCommandProcessor, CliProcessCommand } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliProcessCommand, ICliOutput } from '@qodalis/cli-server-node';
 
 const startTime = Date.now();
 
@@ -13,24 +13,21 @@ export class CliSystemCommandProcessor extends CliCommandProcessor {
     documentation =
         'Shows the operating system, CPU, memory and runtime of the machine the server runs on.';
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        const uptimeSecs = Math.floor((Date.now() - startTime) / 1000);
-        const hours = Math.floor(uptimeSecs / 3600);
-        const minutes = Math.floor((uptimeSecs % 3600) / 60);
-        const seconds = uptimeSecs % 60;
-
-        const totalMem = (os.totalmem() / 1024 / 1024 / 1024).toFixed(1);
-        const freeMem = (os.freemem() / 1024 / 1024 / 1024).toFixed(1);
-
-        const lines = [
-            `Hostname:      ${os.hostname()}`,
-            `OS:            ${os.type()} ${os.release()}`,
-            `Architecture:  ${os.arch()}`,
-            `CPU Cores:     ${os.cpus().length}`,
-            `Memory:        ${freeMem} GB free / ${totalMem} GB total`,
-            `Node.js:       ${process.version}`,
-            `Server Uptime: ${hours}h ${minutes}m ${seconds}s`,
-        ];
-        return lines.join('\n');
+    /**
+     * Output v2: a key-value Hostname, OS, Architecture, CPU cores (number), Memory free and Memory total (bytes),
+     * Node.js, Server uptime (duration, ms since the module loaded).
+     */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        out.keyValue([
+            { key: 'Hostname', value: os.hostname() },
+            { key: 'OS', value: `${os.type()} ${os.release()}` },
+            { key: 'Architecture', value: os.arch() },
+            { key: 'CPU cores', value: os.cpus().length, type: 'number' },
+            { key: 'Memory free', value: os.freemem(), type: 'bytes' },
+            { key: 'Memory total', value: os.totalmem(), type: 'bytes' },
+            { key: 'Node.js', value: process.version },
+            { key: 'Server uptime', value: Date.now() - startTime, type: 'duration' },
+        ]);
+        return 0;
     }
 }

@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput } from '@qodalis/cli-server-node';
 
 export class CliTimeCommandProcessor extends CliCommandProcessor {
     command = 'time';
@@ -9,14 +9,11 @@ export class CliTimeCommandProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('format', 'Date/time format string', false, 'string', ['-f'], 'yyyy-MM-dd HH:mm:ss'),
     ];
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: one text, `UTC: <ISO 8601>` with --utc, else `Local: <locale date and time>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const useUtc = 'utc' in (command.args ?? {});
         const now = new Date();
-
-        if (useUtc) {
-            return `UTC: ${now.toISOString()}`;
-        }
-
-        return `Local: ${now.toLocaleString()}`;
+        out.text(useUtc ? `UTC: ${now.toISOString()}` : `Local: ${now.toLocaleString()}`);
+        return 0;
     }
 }

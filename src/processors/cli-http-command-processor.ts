@@ -3,6 +3,7 @@ import { CliCommandParameterDescriptor } from '../abstractions/cli-command-param
 import { CliProcessCommand } from '../abstractions/cli-process-command';
 import { ICliCommandProcessor } from '../abstractions/cli-command-processor';
 import { ICliStreamCommandProcessor, CliStructuredOutput, getPositionals } from '../abstractions';
+import type { ICliOutput } from '@qodalis/cli-server-abstractions';
 
 /** Sub-processor that performs HTTP GET requests. */
 class HttpGetProcessor extends CliCommandProcessor implements ICliStreamCommandProcessor {
@@ -197,7 +198,13 @@ export class CliHttpCommandProcessor extends CliCommandProcessor {
     allowUnlistedCommands = false;
     processors: ICliCommandProcessor[] = [new HttpGetProcessor(), new HttpPostProcessor()];
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        return 'Usage: http get|post <url> [--body <json>] [--headers]';
+    /**
+     * `http` alone: the usage as an error (exit 1). `http get` and `http post` stay on `handleAsync` (/execute, MCP)
+     * and `handleStreamAsync` (/execute/stream): the stream route runs an output method before `handleStreamAsync`,
+     * so giving them one would end their streaming.
+     */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        out.error('Error: usage: http get|post <url> [--body <json>] [--headers]');
+        return 1;
     }
 }

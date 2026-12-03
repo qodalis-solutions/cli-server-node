@@ -8,7 +8,7 @@ import path from 'path';
 import request from 'supertest';
 import { createCliServer, CliServerResult } from '../create-cli-server';
 import { CliDocsBuilder } from '@qodalis/cli-server-plugin-docs';
-import { CliPortalBuilder, PORTAL_SITE_NOT_FOUND, type PortalPluginResult } from '@qodalis/cli-server-plugin-portal';
+import { CliPortalBuilder, PORTAL_SITE_NOT_FOUND, formatPortalStatus, type PortalPluginResult } from '@qodalis/cli-server-plugin-portal';
 import { InMemoryConfigStore } from '@qodalis/cli-server-abstractions';
 import { protect, runCommand } from './command-test-helpers';
 
@@ -215,29 +215,78 @@ describe('portal command', () => {
         const { cli } = start({ configure: (b) => b.setLogoUrl('/logo.svg') });
         const expected = [
             'Portal: /qcli/portal',
-            `Site: found, setSiteDir (${SITE})`,
-            'Sections:',
-            '  docs  Guides, 3 pages (/qcli/docs/pages)',
-            '  api   API reference (/qcli/api/openapi.json)',
-            'Branding:',
-            '  name         RateBell API',
-            '  logoUrl      /logo.svg',
-            '  themeMode    system',
-            '  footerLinks  Terms (/terms)',
-            '',
+            'Site: found',
+            'Source: setSiteDir',
+            `Directory: ${SITE}`,
+            'Sections',
+            'Section | Title | Pages | URL',
+            'docs | Guides | 3 | /qcli/docs/pages',
+            'api | API reference |  | /qcli/api/openapi.json',
+            'Branding',
+            'name: RateBell API',
+            'logoUrl: /logo.svg',
+            'themeMode: system',
+            'footerLinks: Terms (/terms)',
             HINT,
+            'Branding: config get portal.branding',
         ].join('\n');
-        expect((await runCommand(cli, 'portal')).text).toBe(expected);
-        expect((await runCommand(cli, 'portal status')).text).toBe(expected);
+        const res = await runCommand(cli, 'portal');
+        expect(res.plain).toBe(expected);
+        expect(res.exitCode).toBe(0);
+        expect((await runCommand(cli, 'portal status')).plain).toBe(expected);
+    });
+
+    it('portal status (v2): typed blocks in order', async () => {
+        const { cli } = start();
+        const res = await runCommand(cli, 'portal status', undefined, { outputVersion: 2 });
+        expect(res.exitCode).toBe(0);
+        expect(res.body.outputs).toEqual([
+            {
+                type: 'key-value',
+                entries: [
+                    { key: 'Portal', value: '/qcli/portal' },
+                    { key: 'Site', value: 'found', type: 'status', tones: { found: 'success', 'not found': 'error' } },
+                    { key: 'Source', value: 'setSiteDir' },
+                    { key: 'Directory', value: SITE },
+                ],
+            },
+            { type: 'heading', text: 'Sections', level: 2 },
+            {
+                type: 'table',
+                headers: ['Section', 'Title', 'Pages', 'URL'],
+                columns: [
+                    { key: 'section', title: 'Section', type: 'code' },
+                    { key: 'title', title: 'Title', type: 'text' },
+                    { key: 'pages', title: 'Pages', type: 'number' },
+                    { key: 'url', title: 'URL', type: 'code' },
+                ],
+                rows: [
+                    ['docs', 'Guides', 3, '/qcli/docs/pages'],
+                    ['api', 'API reference', null, '/qcli/api/openapi.json'],
+                ],
+            },
+            { type: 'heading', text: 'Branding', level: 2 },
+            {
+                type: 'key-value',
+                entries: [
+                    { key: 'name', value: 'RateBell API' },
+                    { key: 'logoUrl', value: '(none)' },
+                    { key: 'themeMode', value: 'system' },
+                    { key: 'footerLinks', value: 'Terms (/terms)' },
+                ],
+            },
+            { type: 'callout', tone: 'info', value: HINT },
+            { type: 'actions', items: [{ label: 'Branding', command: 'config get portal.branding' }] },
+        ]);
     });
 
     it('shows the current branding after config set', async () => {
         const { cli } = start();
         await runCommand(cli, 'config set portal.branding.name Acme');
         await runCommand(cli, 'config set portal.branding.logoUrl data:image/png;base64,iVBORw0KGgo=');
-        const text = (await runCommand(cli, 'portal')).text;
-        expect(text).toContain('  name         Acme\n');
-        expect(text).toContain('  logoUrl      data:image/png;base64,… (34 characters)\n');
+        const text = (await runCommand(cli, 'portal')).plain;
+        expect(text).toContain('\nname: Acme\n');
+        expect(text).toContain('\nlogoUrl: data:image/png;base64,… (34 characters)\n');
     });
 
     it('without sections or footer links', async () => {
@@ -247,18 +296,21 @@ describe('portal command', () => {
             cli.logSocketManager.dispose();
         });
         cli.mountPlugin(new CliPortalBuilder().setSiteDir(SITE).setPath('/help').build());
-        expect((await runCommand(cli, 'portal')).text).toBe(
+        expect((await runCommand(cli, 'portal')).plain).toBe(
             [
                 'Portal: /help',
-                `Site: found, setSiteDir (${SITE})`,
-                'Sections: none (the site shows "Nothing published yet")',
-                'Branding:',
-                '  name         Documentation',
-                '  logoUrl      (none)',
-                '  themeMode    system',
-                '  footerLinks  (none)',
-                '',
+                'Site: found',
+                'Source: setSiteDir',
+                `Directory: ${SITE}`,
+                'Sections',
+                'No sections: the site shows "Nothing published yet".',
+                'Branding',
+                'name: Documentation',
+                'logoUrl: (none)',
+                'themeMode: system',
+                'footerLinks: (none)',
                 HINT,
+                'Branding: config get portal.branding',
             ].join('\n'),
         );
     });
@@ -267,15 +319,38 @@ describe('portal command', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const { cli } = start({ siteDir: path.join(__dirname, 'fixtures', 'no-such-site') });
         expect(warn).toHaveBeenCalledWith(PORTAL_SITE_NOT_FOUND);
-        const text = (await runCommand(cli, 'portal')).text;
-        expect(text.split('\n').slice(0, 2)).toEqual([
-            'Portal: /qcli/portal',
-            'Site: not found, the portal is not served (install @qodalis/cli-server-portal or call setSiteDir)',
+        const res = await runCommand(cli, 'portal', undefined, { outputVersion: 2 });
+        expect(res.body.outputs.slice(0, 2)).toEqual([
+            {
+                type: 'key-value',
+                entries: [
+                    { key: 'Portal', value: '/qcli/portal' },
+                    { key: 'Site', value: 'not found', type: 'status', tones: { found: 'success', 'not found': 'error' } },
+                ],
+            },
+            { type: 'callout', tone: 'warning', value: 'The portal is not served: install @qodalis/cli-server-portal or call setSiteDir.' },
         ]);
-        expect(text).toContain('  docs  Guides, 3 pages (/qcli/docs/pages)');
+        const text = (await runCommand(cli, 'portal')).plain;
+        expect(text.split('\n').slice(0, 3)).toEqual([
+            'Portal: /qcli/portal',
+            'Site: not found',
+            'The portal is not served: install @qodalis/cli-server-portal or call setSiteDir.',
+        ]);
+        expect(text).toContain('docs | Guides | 3 | /qcli/docs/pages');
         expect(entry(await getSection(cli, 'site'), 'siteFound').value).toBe(false);
         const json = JSON.parse((await runCommand(cli, 'portal --json')).text);
         expect(json.site).toEqual({ path: '/qcli/portal', found: false, source: null, dir: null });
+    });
+
+    it('formatPortalStatus (exported) still gives the former text', async () => {
+        const { cli } = start();
+        const status = JSON.parse((await runCommand(cli, 'portal --json')).text);
+        expect(formatPortalStatus(status).split('\n').slice(0, 4)).toEqual([
+            'Portal: /qcli/portal',
+            `Site: found, setSiteDir (${SITE})`,
+            'Sections:',
+            '  docs  Guides, 3 pages (/qcli/docs/pages)',
+        ]);
     });
 
     it('--json: portal.json with the page count, and the site', async () => {
@@ -292,6 +367,10 @@ describe('portal command', () => {
             site: { path: '/qcli/portal', found: true, source: 'siteDir', dir: SITE },
         });
         expect(JSON.parse((await runCommand(cli, 'portal status --json')).text)).toEqual(json);
+        // byte for byte: one plain text, the status indented by 2, for v1 and v2 clients alike
+        const raw = await runCommand(cli, 'portal --json', undefined, { outputVersion: 2 });
+        expect(raw.body.outputs).toEqual([{ type: 'text', value: JSON.stringify(json, null, 2) }]);
+        expect(raw.exitCode).toBe(0);
         // the same as /portal.json, but for pageCount and site
         const { site: _site, ...rest } = json;
         const { pageCount: _count, ...docs } = json.docs;
@@ -306,8 +385,8 @@ describe('portal command', () => {
         expect((await runCommand(cli, 'portal', tokens.runner)).status).toBe(403);
         const ok = await runCommand(cli, 'portal status', tokens.reader);
         expect(ok.status).toBe(200);
-        expect(ok.text.split('\n')[0]).toBe('Portal: /qcli/portal');
-        expect((await runCommand(cli, 'portal', tokens.root)).text).toContain('  name         RateBell API');
+        expect(ok.plain.split('\n')[0]).toBe('Portal: /qcli/portal');
+        expect((await runCommand(cli, 'portal', tokens.root)).plain).toContain('\nname: RateBell API\n');
         // changing the branding needs config:write
         expect((await runCommand(cli, 'config set portal.branding.name Nope', tokens.reader)).status).toBe(403);
         expect((await runCommand(cli, 'config set portal.branding.name Acme', tokens.root)).text).toBe('Updated portal.branding.name = Acme (version 1)');
