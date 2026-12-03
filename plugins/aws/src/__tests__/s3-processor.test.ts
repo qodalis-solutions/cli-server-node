@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     S3Client,
@@ -102,7 +103,7 @@ describe('AwsS3Processor', () => {
             });
 
             const sub = findSub('ls');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             expect(result.outputs.length).toBeGreaterThan(0);
@@ -116,7 +117,7 @@ describe('AwsS3Processor', () => {
             s3Mock.on(ListBucketsCommand).resolves({ Buckets: [] });
 
             const sub = findSub('ls');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -125,7 +126,7 @@ describe('AwsS3Processor', () => {
 
         it('should return error for invalid S3 URI', async () => {
             const sub = findSub('ls');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'not-an-s3-uri' }));
+            const result = await runOutput(sub, makeCommand({ value: 'not-an-s3-uri' }));
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -141,7 +142,7 @@ describe('AwsS3Processor', () => {
             s3Mock.on(CreateBucketCommand).resolves({});
 
             const sub = findSub('mb');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'my-new-bucket' }));
+            const result = await runOutput(sub, makeCommand({ value: 'my-new-bucket' }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -151,7 +152,7 @@ describe('AwsS3Processor', () => {
 
         it('should require a bucket name', async () => {
             const sub = findSub('mb');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -167,7 +168,7 @@ describe('AwsS3Processor', () => {
             s3Mock.on(DeleteBucketCommand).resolves({});
 
             const sub = findSub('rb');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'old-bucket' }));
+            const result = await runOutput(sub, makeCommand({ value: 'old-bucket', args: { yes: true } }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -177,7 +178,7 @@ describe('AwsS3Processor', () => {
 
         it('should support dry-run', async () => {
             const sub = findSub('rb');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'old-bucket', args: { 'dry-run': true } }),
             );
 
@@ -199,8 +200,8 @@ describe('AwsS3Processor', () => {
             s3Mock.on(DeleteObjectCommand).resolves({});
 
             const sub = findSub('rm');
-            const result = await sub.handleStructuredAsync!(
-                makeCommand({ value: 's3://my-bucket/path/file.txt' }),
+            const result = await runOutput(sub,
+                makeCommand({ value: 's3://my-bucket/path/file.txt', args: { yes: true } }),
             );
 
             expect(result.exitCode).toBe(0);
@@ -210,7 +211,7 @@ describe('AwsS3Processor', () => {
 
         it('should support dry-run without deleting', async () => {
             const sub = findSub('rm');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 's3://my-bucket/path/file.txt', args: { 'dry-run': true } }),
             );
 
@@ -223,7 +224,7 @@ describe('AwsS3Processor', () => {
 
         it('should return error for invalid URI', async () => {
             const sub = findSub('rm');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'bad-uri' }));
+            const result = await runOutput(sub, makeCommand({ value: 'bad-uri' }));
 
             expect(result.exitCode).toBe(1);
         });
@@ -237,7 +238,7 @@ describe('AwsS3Processor', () => {
             s3Mock.on(CopyObjectCommand).resolves({});
 
             const sub = findSub('cp');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 's3://src-bucket/file.txt',
                     args: { dest: 's3://dst-bucket/file.txt' },
@@ -252,10 +253,10 @@ describe('AwsS3Processor', () => {
         it('should require both source and dest', async () => {
             const sub = findSub('cp');
 
-            const noSource = await sub.handleStructuredAsync!(makeCommand());
+            const noSource = await runOutput(sub, makeCommand());
             expect(noSource.exitCode).toBe(1);
 
-            const noDest = await sub.handleStructuredAsync!(
+            const noDest = await runOutput(sub,
                 makeCommand({ value: 's3://bucket/key' }),
             );
             expect(noDest.exitCode).toBe(1);
@@ -268,7 +269,7 @@ describe('AwsS3Processor', () => {
     describe('presign', () => {
         it('should return error for missing URI', async () => {
             const sub = findSub('presign');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -277,14 +278,14 @@ describe('AwsS3Processor', () => {
 
         it('should return error for invalid URI', async () => {
             const sub = findSub('presign');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'not-s3' }));
+            const result = await runOutput(sub, makeCommand({ value: 'not-s3' }));
 
             expect(result.exitCode).toBe(1);
         });
 
         it('should return error for invalid expires value', async () => {
             const sub = findSub('presign');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 's3://bucket/key.txt', args: { expires: 'abc' } }),
             );
 

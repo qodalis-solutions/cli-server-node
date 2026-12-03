@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     SNSClient,
@@ -56,7 +57,7 @@ describe('AwsSnsProcessor', () => {
             });
 
             const sub = findSub('topics');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -68,7 +69,7 @@ describe('AwsSnsProcessor', () => {
             snsMock.on(ListTopicsCommand).resolves({ Topics: [] });
 
             const sub = findSub('topics');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -86,7 +87,7 @@ describe('AwsSnsProcessor', () => {
             });
 
             const sub = findSub('publish');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'arn:aws:sns:us-east-1:123456789012:my-topic',
                     args: { message: 'Hello, world!' },
@@ -101,7 +102,7 @@ describe('AwsSnsProcessor', () => {
 
         it('should return error when topic ARN is missing', async () => {
             const sub = findSub('publish');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ args: { message: 'Hello!' } }),
             );
 
@@ -112,7 +113,7 @@ describe('AwsSnsProcessor', () => {
 
         it('should return error when --message is missing', async () => {
             const sub = findSub('publish');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'arn:aws:sns:us-east-1:123456789012:my-topic' }),
             );
 
@@ -145,7 +146,7 @@ describe('AwsSnsProcessor', () => {
             });
 
             const sub = findSub('subscriptions');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -160,7 +161,7 @@ describe('AwsSnsProcessor', () => {
             snsMock.on(ListSubscriptionsCommand).resolves({ Subscriptions: [] });
 
             const sub = findSub('subscriptions');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -180,7 +181,7 @@ describe('AwsSnsProcessor', () => {
             });
 
             const sub = findSub('subscriptions');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'arn:aws:sns:us-east-1:123456789012:filtered-topic' }),
             );
 

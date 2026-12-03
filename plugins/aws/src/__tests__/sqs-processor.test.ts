@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     SQSClient,
@@ -56,7 +57,7 @@ describe('AwsSqsProcessor', () => {
             });
 
             const sub = findSub('list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -68,7 +69,7 @@ describe('AwsSqsProcessor', () => {
             sqsMock.on(ListQueuesCommand).resolves({ QueueUrls: [] });
 
             const sub = findSub('list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -86,7 +87,7 @@ describe('AwsSqsProcessor', () => {
             });
 
             const sub = findSub('send');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
                     args: { message: 'Hello, SQS!' },
@@ -101,7 +102,7 @@ describe('AwsSqsProcessor', () => {
 
         it('should return error when queue URL is missing', async () => {
             const sub = findSub('send');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ args: { message: 'Hello, SQS!' } }),
             );
 
@@ -112,7 +113,7 @@ describe('AwsSqsProcessor', () => {
 
         it('should return error when --message is missing', async () => {
             const sub = findSub('send');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
                 }),
@@ -145,7 +146,7 @@ describe('AwsSqsProcessor', () => {
             });
 
             const sub = findSub('receive');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
                     args: { max: 2 },
@@ -164,7 +165,7 @@ describe('AwsSqsProcessor', () => {
             sqsMock.on(ReceiveMessageCommand).resolves({ Messages: [] });
 
             const sub = findSub('receive');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
                 }),
@@ -177,7 +178,7 @@ describe('AwsSqsProcessor', () => {
 
         it('should return error when queue URL is missing', async () => {
             const sub = findSub('receive');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -193,9 +194,10 @@ describe('AwsSqsProcessor', () => {
             sqsMock.on(PurgeQueueCommand).resolves({});
 
             const sub = findSub('purge');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
+                    args: { yes: true },
                 }),
             );
 
@@ -206,7 +208,7 @@ describe('AwsSqsProcessor', () => {
 
         it('should return dry-run warning without actually purging', async () => {
             const sub = findSub('purge');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
                     args: { 'dry-run': true },
@@ -225,7 +227,7 @@ describe('AwsSqsProcessor', () => {
 
         it('should return error when queue URL is missing', async () => {
             const sub = findSub('purge');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);

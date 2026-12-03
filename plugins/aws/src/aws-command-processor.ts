@@ -3,18 +3,13 @@ import {
     CliCommandProcessor,
     CliCommandParameterDescriptor,
     CliProcessCommand,
-    CliStructuredResponse,
+    col,
     ICliCommandProcessor,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import { AwsConfigService } from './services/aws-config-service';
 import { AwsCredentialManager } from './services/aws-credential-manager';
-import {
-    buildResponse,
-    buildErrorResponse,
-    buildSuccessResponse,
-    formatAsKeyValue,
-    formatAsList,
-} from './utils/output-helpers';
+import { errorText, withProgress, writeError, writeSubCommands } from './utils/output-helpers';
 
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
 import { AwsS3Processor } from './processors/s3-processor';
@@ -49,13 +44,8 @@ class AwsConfigureSetProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a success text, then an action Test -> `aws status`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const key = command.args?.key as string | undefined;
         const secret = command.args?.secret as string | undefined;
         const region = command.args?.region as string | undefined;
@@ -65,7 +55,7 @@ class AwsConfigureSetProcessor extends CliCommandProcessor {
             this.configService.setCredentials(key, secret);
             this.credentialManager.clearCache();
         } else if (key || secret) {
-            return buildErrorResponse('Both --key and --secret must be provided together.');
+            return writeError(out, 'Both --key and --secret must be provided together.');
         }
 
         if (region) {
@@ -79,10 +69,12 @@ class AwsConfigureSetProcessor extends CliCommandProcessor {
         }
 
         if (!key && !secret && !region && !profile) {
-            return buildErrorResponse('Provide at least one of --key/--secret, --region, or --profile.');
+            return writeError(out, 'Provide at least one of --key/--secret, --region, or --profile.');
         }
 
-        return buildSuccessResponse('AWS configuration updated.');
+        out.success('AWS configuration updated.');
+        out.actions([{ label: 'Test the connection', command: 'aws status' }]);
+        return 0;
     }
 }
 
@@ -95,20 +87,16 @@ class AwsConfigureGetProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(): Promise<CliStructuredResponse> {
+    /** Output v2: a key-value Access Key ID, Secret Access Key, Region, Profile (texts, secrets masked). */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const summary = this.configService.getConfigSummary();
-        const entries: Record<string, string> = {};
-        entries['Access Key ID'] = summary.accessKeyId ?? '(not set)';
-        entries['Secret Access Key'] = summary.secretAccessKey ?? '(not set)';
-        entries['Region'] = summary.region ?? '(not set)';
-        entries['Profile'] = summary.profile ?? 'default';
-        return buildResponse([formatAsKeyValue(entries)]);
+        out.keyValue([
+            { key: 'Access Key ID', value: summary.accessKeyId ?? '(not set)' },
+            { key: 'Secret Access Key', value: summary.secretAccessKey ?? '(not set)' },
+            { key: 'Region', value: summary.region ?? '(not set)' },
+            { key: 'Profile', value: summary.profile ?? 'default' },
+        ]);
+        return 0;
     }
 }
 
@@ -117,13 +105,8 @@ class AwsConfigureProfilesProcessor extends CliCommandProcessor {
     command = 'profiles';
     description = 'List available AWS profiles from ~/.aws/credentials and ~/.aws/config';
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(): Promise<CliStructuredResponse> {
+    /** Output v2: a table Profile (text), one row per profile, sorted. */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const profiles = new Set<string>();
 
         const credentialsPath = path.join(os.homedir(), '.aws', 'credentials');
@@ -135,12 +118,12 @@ class AwsConfigureProfilesProcessor extends CliCommandProcessor {
         const items = Array.from(profiles).sort();
 
         if (items.length === 0) {
-            return buildResponse([
-                { type: 'text', value: 'No AWS profiles found in ~/.aws/credentials or ~/.aws/config.', style: 'warning' },
-            ]);
+            out.info('No AWS profiles found in ~/.aws/credentials or ~/.aws/config.');
+            return 0;
         }
 
-        return buildResponse([formatAsList(items)]);
+        out.table(items.map((p) => [p]), [col.text('Profile')]);
+        return 0;
     }
 
     /**
@@ -179,9 +162,9 @@ class AwsConfigureProcessor extends CliCommandProcessor {
         ];
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the sub-commands ({@link writeSubCommands}). */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws configure', this.description, this.processors);
     }
 }
 
@@ -194,38 +177,33 @@ class AwsStatusProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, a success text, a key-value Account, Arn, UserId. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const client = this.credentialManager.getClient(STSClient);
-            const response = await client.send(new GetCallerIdentityCommand({}));
+            const response = await withProgress(out, command, 'Checking the AWS connection ...', () =>
+                client.send(new GetCallerIdentityCommand({})),
+            );
 
-            const entries: Record<string, string> = {
-                Account: response.Account ?? '(unknown)',
-                Arn: response.Arn ?? '(unknown)',
-                UserId: response.UserId ?? '(unknown)',
-            };
-
-            return buildResponse([
-                { type: 'text', value: 'AWS connection successful.', style: 'success' },
-                formatAsKeyValue(entries),
+            out.success('AWS connection successful.');
+            out.keyValue([
+                { key: 'Account', value: response.Account ?? '(unknown)' },
+                { key: 'Arn', value: response.Arn ?? '(unknown)' },
+                { key: 'UserId', value: response.UserId ?? '(unknown)' },
             ]);
+            return 0;
         } catch (err: any) {
             if (
                 err.name === 'CredentialsProviderError' ||
                 err.name === 'NoSuchKey' ||
                 err.message?.includes('Could not load credentials')
             ) {
-                return buildErrorResponse(
+                return writeError(
+                    out,
                     'No AWS credentials configured. Run "aws configure set --key <key> --secret <secret>" or set AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY environment variables.',
                 );
             }
-            return buildErrorResponse(`AWS status check failed: ${err.message ?? err}`);
+            return writeError(out, `AWS status check failed: ${errorText(err)}`);
         }
     }
 }
@@ -270,8 +248,8 @@ export class AwsCommandProcessor extends CliCommandProcessor {
         return this.configService;
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the services and sub-commands ({@link writeSubCommands}). */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws', this.description, this.processors);
     }
 }

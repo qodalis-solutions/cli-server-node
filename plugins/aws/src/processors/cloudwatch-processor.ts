@@ -2,9 +2,10 @@ import {
     CliCommandProcessor,
     CliCommandParameterDescriptor,
     CliProcessCommand,
+    col,
     getPositionalText,
     ICliCommandProcessor,
-    CliStructuredResponse,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import {
     CloudWatchClient,
@@ -16,12 +17,7 @@ import {
     FilterLogEventsCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
-import {
-    buildResponse,
-    buildErrorResponse,
-    formatAsTable,
-    applyOutputFormat,
-} from '../utils/output-helpers';
+import { ALARM_STATE_TONES, errorText, isoDate, regionOf, withProgress, writeError, writeList, writeSubCommands } from '../utils/output-helpers';
 
 /** Sub-processor that lists CloudWatch alarms. */
 class CloudWatchAlarmsProcessor extends CliCommandProcessor {
@@ -36,36 +32,31 @@ class CloudWatchAlarmsProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
-        const client = this.credentialManager.getClient(CloudWatchClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+    /**
+     * Output v2: a table Name (text), State (status, {@link ALARM_STATE_TONES}), Metric (text), Namespace (text);
+     * a row opens `aws cloudwatch metrics <namespace>`.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const client = this.credentialManager.getClient(CloudWatchClient, regionOf(command));
 
         try {
-            const response = await client.send(new DescribeAlarmsCommand({}));
+            const response = await withProgress(out, command, 'Listing alarms ...', () => client.send(new DescribeAlarmsCommand({})));
             const alarms = response.MetricAlarms ?? [];
 
             if (alarms.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No alarms found.', style: 'warning' }]);
+                out.info('No alarms found.');
+                return 0;
             }
 
-            const rows = alarms.map((a) => [
-                a.AlarmName ?? '(unknown)',
-                a.StateValue ?? '(unknown)',
-                a.MetricName ?? '(unknown)',
-                a.Namespace ?? '(unknown)',
-            ]);
-
-            const tableOutput = formatAsTable(['Name', 'State', 'Metric', 'Namespace'], rows);
-            return buildResponse([applyOutputFormat(command, tableOutput, alarms)]);
+            return writeList(out, command, {
+                raw: alarms,
+                textRows: alarms.map((a) => [a.AlarmName ?? '(unknown)', a.StateValue ?? '(unknown)', a.MetricName ?? '(unknown)', a.Namespace ?? '(unknown)']),
+                rows: alarms.map((a) => [a.AlarmName ?? null, a.StateValue ?? null, a.MetricName ?? null, a.Namespace ?? null]),
+                columns: [col.text('Name'), col.status('State', ALARM_STATE_TONES), col.text('Metric'), col.text('Namespace')],
+                rowCommand: alarms.map((a) => (a.Namespace ? `aws cloudwatch metrics ${a.Namespace}` : null)),
+            });
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list alarms: ${err.message ?? err}`);
+            return writeError(out, `Failed to list alarms: ${errorText(err)}`);
         }
     }
 }
@@ -85,49 +76,37 @@ class CloudWatchLogsProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a table Time (datetime), Message (text), one row per log event. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const logGroupName = getPositionalText(command);
         if (!logGroupName) {
-            return buildErrorResponse('Log group name is required. Usage: cloudwatch logs <log-group>');
+            return writeError(out, 'Log group name is required. Usage: cloudwatch logs <log-group>');
         }
 
-        const client = this.credentialManager.getClient(CloudWatchLogsClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(CloudWatchLogsClient, regionOf(command));
 
         const limit = command.args?.limit ? Number(command.args.limit) : 50;
         const filterPattern = command.args?.filter ? String(command.args.filter) : undefined;
 
         try {
-            const response = await client.send(
-                new FilterLogEventsCommand({
-                    logGroupName,
-                    filterPattern,
-                    limit,
-                }),
+            const response = await withProgress(out, command, `Fetching log events from ${logGroupName} ...`, () =>
+                client.send(new FilterLogEventsCommand({ logGroupName, filterPattern, limit })),
             );
 
             const events = response.events ?? [];
 
             if (events.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No log events found.', style: 'warning' }]);
+                out.info('No log events found.');
+                return 0;
             }
 
-            const lines = events.map((e) => {
-                const timestamp = e.timestamp ? new Date(e.timestamp).toISOString() : '(unknown)';
-                const message = e.message?.trimEnd() ?? '';
-                return `${timestamp} ${message}`;
-            });
-
-            return buildResponse([{ type: 'text', value: lines.join('\n') }]);
+            out.table(
+                events.map((e) => [isoDate(e.timestamp), e.message?.trimEnd() ?? '']),
+                [col.datetime('Time'), col.text('Message')],
+            );
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to fetch log events: ${err.message ?? err}`);
+            return writeError(out, `Failed to fetch log events: ${errorText(err)}`);
         }
     }
 }
@@ -146,44 +125,36 @@ class CloudWatchMetricsProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a table Metric (text), Dimensions (tags `Name=Value`). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const namespace = getPositionalText(command);
         if (!namespace) {
-            return buildErrorResponse('Namespace is required. Usage: cloudwatch metrics <namespace>');
+            return writeError(out, 'Namespace is required. Usage: cloudwatch metrics <namespace>');
         }
 
-        const client = this.credentialManager.getClient(CloudWatchClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(CloudWatchClient, regionOf(command));
 
         try {
-            const response = await client.send(
-                new ListMetricsCommand({ Namespace: namespace }),
+            const response = await withProgress(out, command, `Listing metrics in ${namespace} ...`, () =>
+                client.send(new ListMetricsCommand({ Namespace: namespace })),
             );
 
             const metrics = response.Metrics ?? [];
 
             if (metrics.length === 0) {
-                return buildResponse([{ type: 'text', value: `No metrics found for namespace "${namespace}".`, style: 'warning' }]);
+                out.info(`No metrics found for namespace "${namespace}".`);
+                return 0;
             }
 
-            const rows = metrics.map((m) => {
-                const dims = (m.Dimensions ?? [])
-                    .map((d) => `${d.Name}=${d.Value}`)
-                    .join(', ');
-                return [m.MetricName ?? '(unknown)', dims];
+            const dimensionsOf = (m: (typeof metrics)[number]) => (m.Dimensions ?? []).map((d) => `${d.Name}=${d.Value}`);
+            return writeList(out, command, {
+                raw: metrics,
+                textRows: metrics.map((m) => [m.MetricName ?? '(unknown)', dimensionsOf(m).join(', ')]),
+                rows: metrics.map((m) => [m.MetricName ?? null, dimensionsOf(m)]),
+                columns: [col.text('Metric'), col.tags('Dimensions')],
             });
-
-            const tableOutput = formatAsTable(['MetricName', 'Dimensions'], rows);
-            return buildResponse([applyOutputFormat(command, tableOutput, metrics)]);
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list metrics: ${err.message ?? err}`);
+            return writeError(out, `Failed to list metrics: ${errorText(err)}`);
         }
     }
 }
@@ -203,8 +174,8 @@ export class AwsCloudWatchProcessor extends CliCommandProcessor {
         ];
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the sub-commands. */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws cloudwatch', this.description, this.processors);
     }
 }

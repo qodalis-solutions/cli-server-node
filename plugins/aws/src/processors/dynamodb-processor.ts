@@ -2,9 +2,10 @@ import {
     CliCommandProcessor,
     CliCommandParameterDescriptor,
     CliProcessCommand,
+    col,
     getPositionalText,
     ICliCommandProcessor,
-    CliStructuredResponse,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import {
     DynamoDBClient,
@@ -14,14 +15,7 @@ import {
     QueryCommand,
 } from '@aws-sdk/client-dynamodb';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
-import {
-    buildResponse,
-    buildErrorResponse,
-    formatAsJson,
-    formatAsList,
-    formatAsKeyValue,
-    applyOutputFormat,
-} from '../utils/output-helpers';
+import { DYNAMODB_TABLE_TONES, errorText, isoDate, regionOf, withProgress, writeError, writeList, writeSubCommands } from '../utils/output-helpers';
 
 /** Sub-processor that lists DynamoDB tables. */
 class DynamoDbTablesProcessor extends CliCommandProcessor {
@@ -29,36 +23,35 @@ class DynamoDbTablesProcessor extends CliCommandProcessor {
     description = 'List DynamoDB tables';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
-        new CliCommandParameterDescriptor('output', 'Output format (list|json|text)', false, 'string', ['-o'], 'list'),
+        new CliCommandParameterDescriptor('output', 'Output format (table|json|text)', false, 'string', ['-o'], 'table'),
     ];
 
     constructor(private readonly credentialManager: AwsCredentialManager) {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
-        const client = this.credentialManager.getClient(DynamoDBClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+    /** Output v2: a table Table (text); a row opens `aws dynamodb describe <table>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const client = this.credentialManager.getClient(DynamoDBClient, regionOf(command));
 
         try {
-            const response = await client.send(new ListTablesCommand({}));
+            const response = await withProgress(out, command, 'Listing DynamoDB tables ...', () => client.send(new ListTablesCommand({})));
             const tableNames = response.TableNames ?? [];
 
             if (tableNames.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No DynamoDB tables found.', style: 'warning' }]);
+                out.info('No DynamoDB tables found.');
+                return 0;
             }
 
-            const listOutput = formatAsList(tableNames);
-            return buildResponse([applyOutputFormat(command, listOutput, tableNames)]);
+            return writeList(out, command, {
+                raw: tableNames,
+                textItems: tableNames,
+                rows: tableNames.map((name) => [name]),
+                columns: [col.text('Table')],
+                rowCommand: tableNames.map((name) => `aws dynamodb describe ${name}`),
+            });
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list DynamoDB tables: ${err.message ?? err}`);
+            return writeError(out, `Failed to list DynamoDB tables: ${errorText(err)}`);
         }
     }
 }
@@ -76,46 +69,43 @@ class DynamoDbDescribeProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /**
+     * Output v2: a heading (the table name), a key-value TableName, TableStatus (status), ItemCount (number),
+     * TableSizeBytes (bytes), KeySchema, CreationDateTime (datetime); an action Scan -> `aws dynamodb scan <table>`.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const tableName = getPositionalText(command);
         if (!tableName) {
-            return buildErrorResponse('Table name is required. Usage: dynamodb describe <table-name>');
+            return writeError(out, 'Table name is required. Usage: dynamodb describe <table-name>');
         }
 
-        const client = this.credentialManager.getClient(DynamoDBClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(DynamoDBClient, regionOf(command));
 
         try {
-            const response = await client.send(new DescribeTableCommand({ TableName: tableName }));
+            const response = await withProgress(out, command, `Describing table ${tableName} ...`, () =>
+                client.send(new DescribeTableCommand({ TableName: tableName })),
+            );
             const table = response.Table;
 
             if (!table) {
-                return buildErrorResponse(`Table "${tableName}" not found.`);
+                return writeError(out, `Table "${tableName}" not found.`);
             }
 
-            const keySchema = (table.KeySchema ?? [])
-                .map((k) => `${k.AttributeName} (${k.KeyType})`)
-                .join(', ');
+            const keySchema = (table.KeySchema ?? []).map((k) => `${k.AttributeName} (${k.KeyType})`).join(', ');
 
-            const entries: Record<string, string> = {
-                TableName: table.TableName ?? '(unknown)',
-                TableStatus: table.TableStatus ?? '(unknown)',
-                ItemCount: String(table.ItemCount ?? 0),
-                TableSizeBytes: String(table.TableSizeBytes ?? 0),
-                KeySchema: keySchema,
-                CreationDateTime: table.CreationDateTime ? table.CreationDateTime.toISOString() : '(unknown)',
-            };
-
-            return buildResponse([formatAsKeyValue(entries)]);
+            out.heading(table.TableName ?? tableName, { icon: 'db' });
+            out.keyValue([
+                { key: 'TableName', value: table.TableName ?? '(unknown)' },
+                { key: 'TableStatus', value: table.TableStatus ?? null, type: 'status', tones: DYNAMODB_TABLE_TONES },
+                { key: 'ItemCount', value: table.ItemCount ?? 0, type: 'number' },
+                { key: 'TableSizeBytes', value: table.TableSizeBytes ?? 0, type: 'bytes' },
+                { key: 'KeySchema', value: keySchema },
+                { key: 'CreationDateTime', value: isoDate(table.CreationDateTime), type: 'datetime' },
+            ]);
+            out.actions([{ label: 'Scan', command: `aws dynamodb scan ${table.TableName ?? tableName}` }]);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to describe DynamoDB table: ${err.message ?? err}`);
+            return writeError(out, `Failed to describe DynamoDB table: ${errorText(err)}`);
         }
     }
 }
@@ -134,36 +124,25 @@ class DynamoDbScanProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, then the items (DynamoDB JSON) as a json block, unchanged. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const tableName = getPositionalText(command);
         if (!tableName) {
-            return buildErrorResponse('Table name is required. Usage: dynamodb scan <table-name>');
+            return writeError(out, 'Table name is required. Usage: dynamodb scan <table-name>');
         }
 
         const limit = command.args?.limit ? Number(command.args.limit) : 25;
 
-        const client = this.credentialManager.getClient(DynamoDBClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(DynamoDBClient, regionOf(command));
 
         try {
-            const response = await client.send(
-                new ScanCommand({
-                    TableName: tableName,
-                    Limit: limit,
-                }),
+            const response = await withProgress(out, command, `Scanning ${tableName} ...`, () =>
+                client.send(new ScanCommand({ TableName: tableName, Limit: limit })),
             );
-
-            const items = response.Items ?? [];
-            return buildResponse([formatAsJson(items)]);
+            out.json(response.Items ?? []);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to scan DynamoDB table: ${err.message ?? err}`);
+            return writeError(out, `Failed to scan DynamoDB table: ${errorText(err)}`);
         }
     }
 }
@@ -183,42 +162,36 @@ class DynamoDbQueryProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, then the items (DynamoDB JSON) as a json block, unchanged. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const tableName = getPositionalText(command);
         if (!tableName) {
-            return buildErrorResponse('Table name is required. Usage: dynamodb query <table-name> --key <expression>');
+            return writeError(out, 'Table name is required. Usage: dynamodb query <table-name> --key <expression>');
         }
 
         const keyCondition = command.args?.key as string | undefined;
         if (!keyCondition) {
-            return buildErrorResponse('--key (KeyConditionExpression) is required. Usage: dynamodb query <table-name> --key <expression>');
+            return writeError(out, '--key (KeyConditionExpression) is required. Usage: dynamodb query <table-name> --key <expression>');
         }
 
         const filterExpression = command.args?.filter as string | undefined;
 
-        const client = this.credentialManager.getClient(DynamoDBClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(DynamoDBClient, regionOf(command));
 
         try {
-            const response = await client.send(
-                new QueryCommand({
-                    TableName: tableName,
-                    KeyConditionExpression: keyCondition,
-                    FilterExpression: filterExpression,
-                }),
+            const response = await withProgress(out, command, `Querying ${tableName} ...`, () =>
+                client.send(
+                    new QueryCommand({
+                        TableName: tableName,
+                        KeyConditionExpression: keyCondition,
+                        FilterExpression: filterExpression,
+                    }),
+                ),
             );
-
-            const items = response.Items ?? [];
-            return buildResponse([formatAsJson(items)]);
+            out.json(response.Items ?? []);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to query DynamoDB table: ${err.message ?? err}`);
+            return writeError(out, `Failed to query DynamoDB table: ${errorText(err)}`);
         }
     }
 }
@@ -239,8 +212,8 @@ export class AwsDynamoDbProcessor extends CliCommandProcessor {
         ];
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the sub-commands. */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws dynamodb', this.description, this.processors);
     }
 }

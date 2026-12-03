@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     EC2Client,
@@ -79,7 +80,7 @@ describe('AwsEc2Processor', () => {
             });
 
             const sub = findSub('list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -96,7 +97,7 @@ describe('AwsEc2Processor', () => {
             ec2Mock.on(DescribeInstancesCommand).resolves({ Reservations: [] });
 
             const sub = findSub('list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -132,7 +133,7 @@ describe('AwsEc2Processor', () => {
             });
 
             const sub = findSub('describe');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'i-0123456789abcdef0' }),
             );
 
@@ -149,7 +150,7 @@ describe('AwsEc2Processor', () => {
 
         it('should require an instance ID', async () => {
             const sub = findSub('describe');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -173,7 +174,7 @@ describe('AwsEc2Processor', () => {
             });
 
             const sub = findSub('start');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'i-0123456789abcdef0' }),
             );
 
@@ -184,7 +185,7 @@ describe('AwsEc2Processor', () => {
 
         it('should require an instance ID', async () => {
             const sub = findSub('start');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
         });
@@ -206,8 +207,8 @@ describe('AwsEc2Processor', () => {
             });
 
             const sub = findSub('stop');
-            const result = await sub.handleStructuredAsync!(
-                makeCommand({ value: 'i-0123456789abcdef0' }),
+            const result = await runOutput(sub,
+                makeCommand({ value: 'i-0123456789abcdef0', args: { yes: true } }),
             );
 
             expect(result.exitCode).toBe(0);
@@ -217,7 +218,7 @@ describe('AwsEc2Processor', () => {
 
         it('should support dry-run', async () => {
             const sub = findSub('stop');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'i-0123456789abcdef0', args: { 'dry-run': true } }),
             );
 
@@ -238,7 +239,7 @@ describe('AwsEc2Processor', () => {
             ec2Mock.on(RebootInstancesCommand).resolves({});
 
             const sub = findSub('reboot');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'i-0123456789abcdef0' }),
             );
 
@@ -249,7 +250,7 @@ describe('AwsEc2Processor', () => {
 
         it('should support dry-run', async () => {
             const sub = findSub('reboot');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'i-0123456789abcdef0', args: { 'dry-run': true } }),
             );
 
@@ -284,7 +285,7 @@ describe('AwsEc2Processor', () => {
             });
 
             const sub = findNestedSub('sg', 'list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -299,7 +300,7 @@ describe('AwsEc2Processor', () => {
             ec2Mock.on(DescribeSecurityGroupsCommand).resolves({ SecurityGroups: [] });
 
             const sub = findNestedSub('sg', 'list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
