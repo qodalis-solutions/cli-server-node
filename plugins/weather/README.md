@@ -88,9 +88,10 @@ permission, like the commands.
 
 `query` is the place asked for (trimmed, after the default), `location` the place wttr.in found. Numbers are `null`
 (and texts `null`) when wttr.in sent no usable value. `observedAt` is when the server received wttr.in's answer, in
-UTC (wttr.in's local observation time has no zone).
+UTC, whole seconds (wttr.in's local observation time has no zone); `null` when wttr.in gave no observation time that
+can be parsed (`localObsDateTime`).
 
-`GET /api/v1/qcli/weather/forecast?location=<place>&days=<1-3>`: `days` is optional (default 3).
+`GET /api/v1/qcli/weather/forecast?location=<place>&days=<1-3>`: `days` is optional (missing: 3; blank or anything but 1-3 is 400).
 
 ```json
 { "query": "paris", "location": "Paris, France",
