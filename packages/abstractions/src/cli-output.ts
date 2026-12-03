@@ -55,7 +55,7 @@ export class CliPromptUnavailableError extends Error {
     readonly flag?: string;
 
     constructor(message: string, flag?: string) {
-        super(`This command needs an answer: ${message}. Run it in an interactive terminal${flag ? `, or pass --${flag}` : ''}`);
+        super(`This command needs an answer (${message}). Run it in an interactive terminal${flag ? `, or pass --${flag}` : ''}`);
         this.name = 'CliPromptUnavailableError';
         this.prompt = message;
         if (flag) this.flag = flag;

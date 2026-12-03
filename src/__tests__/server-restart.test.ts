@@ -402,7 +402,7 @@ describe('admin restart', () => {
         expect(preview.exitCode).toBe(1);
         expect(preview.plain).toContain('1 change(s) take effect after a restart\nChange | Source | Since\nCORS: Mode changed | config | ');
         expect(preview.plain).toContain('Mode: self (starts itself again)');
-        expect(preview.plain).toContain('This command needs an answer: Restart the server now?. Run it in an interactive terminal, or pass --yes');
+        expect(preview.plain).toContain('This command needs an answer (Restart the server now?). Run it in an interactive terminal, or pass --yes');
         expect(calls).toEqual([]);
 
         const status = await runCommand(cli, 'admin restart status', tokens.root);

@@ -95,8 +95,8 @@ describe('output v2 on the other paths', () => {
         await expect(out.confirm('Delete?', { flag: 'force' })).resolves.toBe(true);
         await expect(out.select('Env?', ['a', 'b'], { default: 'b' })).resolves.toBe('b');
         await expect(out.input('Name?')).rejects.toThrow(new CliPromptUnavailableError('Name?'));
-        await expect(out.password('Secret?')).rejects.toThrow('This command needs an answer: Secret?. Run it in an interactive terminal');
-        await expect(out.confirm('Sure?')).rejects.toThrow('This command needs an answer: Sure?. Run it in an interactive terminal, or pass --yes');
+        await expect(out.password('Secret?')).rejects.toThrow('This command needs an answer (Secret?). Run it in an interactive terminal');
+        await expect(out.confirm('Sure?')).rejects.toThrow('This command needs an answer (Sure?). Run it in an interactive terminal, or pass --yes');
     });
 
     it('the streaming output sends each block at once, downgraded for v1', () => {
