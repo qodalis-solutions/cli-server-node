@@ -640,7 +640,7 @@ describe('Console plugin settings: permissions on a protected server', () => {
         expect(consoleCommand.processors!.find((p) => p.command === 'info')!.requiredPermissions).toBeUndefined();
         expect((await runCommand(h.cli, `admin console install ${TICKETS} --config '{"mode":"full"}'`, h.tokens.viewer)).status).toBe(403);
         expect((await runCommand(h.cli, `admin console install ${TICKETS} --config '{"mode":"full"}'`, h.tokens.installer)).text).toContain(`Installed ${TICKETS}@1.0.0`);
-        expect((await runCommand(h.cli, `admin console info ${TICKETS}`, h.tokens.viewer)).text).toContain('mode            full *');
+        expect((await runCommand(h.cli, `admin console info ${TICKETS}`, h.tokens.viewer)).plain).toContain('mode | full | enum | compact | one of compact, full | yes');
         expect((await runCommand(h.cli, `admin console update ${TICKETS} --config '{"mode":"compact"}'`, h.tokens.viewer)).status).toBe(403);
     });
 });
@@ -660,15 +660,17 @@ describe('Console plugin settings: the admin console command', () => {
         expect(await run(`admin console install ${TICKETS} --config '[1]'`)).toBe(`Error: invalid --config: use a JSON object, e.g. --config '{"key":"value"}'`);
         expect(cdnCalls(net)).toEqual([]);
 
-        expect(await run(`admin console install ${TICKETS} --config '{"refreshSeconds":60,"columns":["id"]}'`)).toBe(
-            [`Installed ${TICKETS}@1.0.0: the Console page "Tickets" (/x/tickets).`, `Its settings: admin console info ${TICKETS}`].join('\n'),
+        const plain = (line: string) => runCommand(h.cli, line).then((r) => r.plain);
+        expect(await plain(`admin console install ${TICKETS} --config '{"refreshSeconds":60,"columns":["id"]}'`)).toBe(
+            [`Installed ${TICKETS}@1.0.0: the Console page "Tickets" (/x/tickets).`, `Settings: admin console config ${TICKETS}`, `Info: admin console info ${TICKETS}`].join('\n'),
         );
         expect((await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).body.values).toEqual({ refreshSeconds: 60, columns: ['id'], mode: 'compact' });
 
-        expect(await run('admin console install @acme/cli-dashboard-secret')).toBe(
+        expect(await plain('admin console install @acme/cli-dashboard-secret')).toBe(
             [
                 'Installed @acme/cli-dashboard-secret@1.0.0: the Console page "cli-dashboard-secret" (/x/secret).',
                 'Warning: the settings of @acme/cli-dashboard-secret@1.0.0 are invalid and were ignored: token: secret settings are not allowed (a Console plugin runs in the browser)',
+                'Info: admin console info @acme/cli-dashboard-secret',
             ].join('\n'),
         );
     });
@@ -682,22 +684,30 @@ describe('Console plugin settings: the admin console command', () => {
         await run(`admin console install ${TICKETS} --config '{"refreshSeconds":60}'`);
         await run('admin console install @acme/cli-dashboard-plain');
 
-        const info = (await run(`admin console info ${TICKETS}`)).split('\n');
+        const info = (await runCommand(h.cli, `admin console info ${TICKETS}`)).plain.split('\n');
         expect(info[0]).toBe(`${TICKETS}@1.0.0`);
-        expect(info[1]).toBe('  Page        Tickets (/x/tickets)');
-        expect(info[2]).toMatch(/^ {2}Installed {3}\d{4}-\d\d-\d\d \d\d:\d\d:\d\d by anonymous$/);
-        expect(info[3]).toMatch(/^ {2}Files {7}extension\.js \(\d+ bytes\), extension\.css \(\d+ bytes\)$/);
-        expect(info.slice(4)).toEqual([
-            'Settings (config set console-plugins.tickets.<key> <value>; version 1):',
-            'Key             Value              Type      Default            Rule',
-            'refreshSeconds  60 *               number    30                 min 5; max 3600',
-            'columns         ["name","status"]  string[]  ["name","status"]  -',
-            'mode            compact            enum      compact            one of compact, full',
-            '* changed from the default',
+        expect(info[1]).toBe('Page: Tickets (/x/tickets)');
+        expect(info[2]).toMatch(/^Installed: \d{4}-\d\d-\d\dT\S+Z$/);
+        expect(info[3]).toBe('By: anonymous');
+        expect(info[4]).toMatch(/^Files: extension\.js \(\d+ bytes\), extension\.css \(\d+ bytes\)$/);
+        expect(info.slice(5)).toEqual([
+            'Settings (version 1)',
+            'Key | Value | Type | Default | Rule | Changed',
+            'refreshSeconds | 60 | number | 30 | min 5; max 3600 | yes',
+            'columns | ["name","status"] | string[] | ["name","status"] |  | no',
+            'mode | compact | enum | compact | one of compact, full | no',
+            'Change one: config set console-plugins.tickets.<key> <value>',
+            `Settings: admin console config ${TICKETS}`,
+            `Update: admin console update ${TICKETS}`,
+            `Remove: admin console remove ${TICKETS}`,
         ]);
-        const plain = (await run('admin console info @acme/cli-dashboard-plain')).split('\n');
-        expect(plain[3]).toMatch(/^ {2}Files {7}extension\.js \(\d+ bytes\)$/);
-        expect(plain[4]).toBe('  Settings    none');
+        const v2 = (await runCommand(h.cli, `admin console info ${TICKETS}`, undefined, { outputVersion: 2 })).body.outputs;
+        expect(v2.map((b: { type: string }) => b.type)).toEqual(['heading', 'key-value', 'heading', 'table', 'text', 'actions']);
+        expect(v2[1].entries[1]).toMatchObject({ key: 'Installed', type: 'datetime' });
+        expect(v2[3].columns.map((c: { title: string; type: string }) => `${c.title}:${c.type}`)).toEqual(['Key:code', 'Value:text', 'Type:text', 'Default:text', 'Rule:text', 'Changed:bool']);
+        const plainInfo = (await runCommand(h.cli, 'admin console info @acme/cli-dashboard-plain')).plain.split('\n');
+        expect(plainInfo[4]).toMatch(/^Files: extension\.js \(\d+ bytes\)$/);
+        expect(plainInfo[5]).toBe('Settings: none');
 
         const json = JSON.parse(await run(`admin console info ${TICKETS} --json`));
         expect(json).toMatchObject({ plugin: { name: TICKETS, id: 'tickets', hasConfig: true }, configVersion: '1' });
@@ -718,11 +728,11 @@ describe('Console plugin settings: the admin console command', () => {
         expect(await run(`admin console update ${TICKETS} --config '{"mode":"x"}'`)).toBe('Error: validation failed\n  mode: must be one of: compact, full');
 
         publishTickets(net, [{ version: '1.0.0', config: SETTINGS_V1 }, { version: '2.0.0', config: SETTINGS_V2 }]);
-        expect(await run(`admin console update ${TICKETS} --config '{"theme":"dark"}'`)).toBe(
+        expect((await runCommand(h.cli, `admin console update ${TICKETS} --config '{"theme":"dark"}'`)).plain).toBe(
             [
                 `Updated ${TICKETS} from 1.0.0 to 2.0.0.`,
                 'Settings dropped (the new version no longer accepts them): refreshSeconds, mode',
-                `Its settings: admin console info ${TICKETS}`,
+                `Settings: admin console config ${TICKETS}`,
             ].join('\n'),
         );
         expect((await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).body.values).toEqual({ refreshSeconds: 15, columns: ['name'], theme: 'dark' });

@@ -474,37 +474,90 @@ describe('server marketplace: admin plugins command', () => {
         const net = seeded();
         const h = await startServer({ net });
         const run = (line: string) => runCommand(h.cli, line).then((r) => r.text);
-        const search = await run('admin plugins search');
-        expect(search.split('\n')[0].split(/\s{2,}/)).toEqual(['Plugin', 'Package', 'Version', 'Platforms', 'Publisher', 'Status']);
-        expect(search).toMatch(/^weather\s+@qodalis\/cli-server-plugin-weather\s+1\.1\.0\s+node, python, dotnet\s+qodalis \(verified\)\s+installable$/m);
-        expect(search).toMatch(/^jobs\s+.*blocked: needs server \^99\.0\.0/m);
-        expect(search).toContain('blocked: unverified publisher');
+        const plain = (line: string) => runCommand(h.cli, line).then((r) => r.plain);
+        const search = await plain('admin plugins search');
+        expect(search.split('\n')[0]).toBe('Plugin | Package | Version | Platforms | Publisher | Verified | Status | Detail');
+        expect(search).toContain('weather | @qodalis/cli-server-plugin-weather | 1.1.0 | node, python, dotnet | qodalis | yes | installable | ');
+        expect(search).toMatch(/^jobs \|.*\| blocked \| needs server \^99\.0\.0/m);
+        expect(search).toContain('| blocked | unverified publisher');
+        const searched = (await runCommand(h.cli, 'admin plugins search', undefined, { outputVersion: 2 })).body.outputs[0];
+        expect(searched.columns.map((c: { title: string; type: string }) => `${c.title}:${c.type}`)).toEqual([
+            'Plugin:text',
+            'Package:text',
+            'Version:text',
+            'Platforms:tags',
+            'Publisher:text',
+            'Verified:bool',
+            'Status:status',
+            'Detail:text',
+        ]);
+        expect(searched.rowCommands).toContain('admin plugins info weather');
         expect(await run('admin plugins search nothing-like-this')).toBe('No server plugins match "nothing-like-this".');
-        const all = await run('admin plugins search --platform all');
-        expect(all).toMatch(/^logs-seq\s+\(not for node\)\s+-\s+dotnet\s+qodalis \(verified\)\s+blocked: not available for node$/m);
+        const all = await plain('admin plugins search --platform all');
+        expect(all).toMatch(/^logs-seq \| \(not for node\) \|  \| dotnet \| qodalis \| yes \| blocked \| not available for node$/m);
         expect(new URL(net.calls[net.calls.length - 1]).searchParams.get('platform')).toBeNull();
-        expect(await run('admin plugins search --platform python')).toMatch(/^weather\s+@qodalis\/cli-server-plugin-weather\s+1\.1\.0\s+node, python, dotnet/m);
+        expect(await plain('admin plugins search --platform python')).toMatch(/^weather \| @qodalis\/cli-server-plugin-weather \| 1\.1\.0 \| node, python, dotnet/m);
         expect(new URL(net.calls[net.calls.length - 1]).searchParams.get('platform')).toBe('python');
         expect(await run('admin plugins search --platform this')).not.toContain('logs-seq');
         expect(await run('admin plugins search --platform java')).toBe('Error: invalid platform: java (this, all, node, python, dotnet)');
 
+        // info: the plugin store's entry
+        const info = (await plain('admin plugins info weather')).split('\n');
+        expect(info.slice(0, 11)).toEqual([
+            'Weather',
+            'Plugin: weather',
+            'Package: @qodalis/cli-server-plugin-weather',
+            'Latest: 1.1.0',
+            'Installed: no',
+            'Status: installable',
+            'Publisher: qodalis',
+            'Verified: yes',
+            'Platforms: node, python, dotnet',
+            'Description: The weather plugin',
+            'Versions',
+        ]);
+        expect(info[11]).toBe('Version | Published | Server | Requires | Allowed | Reason');
+        expect(info.at(-1)).toBe('Install: admin plugins install weather');
+        expect(JSON.parse(await run('admin plugins info weather --json'))).toMatchObject({ name: 'weather', installed: null });
+        expect(await run('admin plugins info nope')).toMatch(/^Error: /);
+
         expect(await run('admin plugins installed')).toBe(`No server plugins installed from the plugin store (${MARKET}, install: verified; admin plugins search <query> finds some).`);
-        expect(await run('admin plugins install weather@1.0.0')).toBe(
-            'Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.\nRestart the server to apply it: admin restart (or the Console).',
+        // Not interactive: the install's confirm has a default (yes)
+        expect(await plain('admin plugins install weather@1.0.0')).toBe(
+            [
+                'Installed weather: @qodalis/cli-server-plugin-weather@1.0.0.',
+                'Restart required: Restart the server to apply it: admin restart (or the Console).',
+                'Restart: admin restart',
+            ].join('\n'),
         );
         expect(await run('admin plugins install weather')).toBe('Error: already installed: weather@1.0.0');
         expect(await run('admin plugins install kanban')).toBe('Error: publisher not verified');
         expect(await run('admin plugins install ../../etc')).toBe('Error: invalid plugin name');
         expect(await run('admin plugins install')).toBe('Error: name one plugin: admin plugins install <name>[@version]');
-        const installed = (await runCommand(h.cli, 'admin plugins installed')).plain.split('\n');
+        expect((await runCommand(h.cli, 'admin plugins install kanban')).exitCode).toBe(1);
+        const installed = (await plain('admin plugins installed')).split('\n');
         expect(installed[0]).toBe(`1 server plugin(s) from ${MARKET} (install: verified)`);
         expect(installed[1]).toBe('Plugin | Package | Version | Update | Status | Error | Installed | By');
         expect(installed[2]).toMatch(/^weather \| @qodalis\/cli-server-plugin-weather \| 1\.0\.0 \| yes \| pending \|  \| \d{4}-\d\d-\d\dT\S+ \| anonymous$/);
-        expect(installed[3]).toBe('Update weather: admin plugins update weather');
+        expect(installed[3]).toBe('Restart required: weather: Restart the server to apply it: admin restart (or the Console).');
+        expect(installed.slice(4)).toEqual(['Update weather: admin plugins update weather', 'Restart: admin restart']);
         expect(JSON.parse(await run('admin plugins installed --json'))).toEqual([expect.objectContaining({ name: 'weather', status: 'pending' })]);
-        expect(await run('admin plugins update weather')).toBe('Updated weather from 1.0.0 to 1.1.0.\nRestart the server to apply it: admin restart (or the Console).');
+        // show: the install record and the restart it waits for
+        const shown = (await plain('admin plugins show weather')).split('\n');
+        expect(shown[0]).toBe('weather 1.0.0');
+        expect(shown).toContain('Status: pending');
+        expect(shown).toContain('Source: plugin store');
+        expect(shown).toContain('Restart required: Installed or updated: 1.0.0 runs after a restart (admin restart, or the Console).');
+        expect(shown.slice(-2)).toEqual(['Restart: admin restart', 'Remove: admin plugins remove weather']);
+        expect(await plain('admin plugins update weather')).toBe(
+            ['Updated weather from 1.0.0 to 1.1.0.', 'Restart required: Restart the server to apply it: admin restart (or the Console).', 'Restart: admin restart'].join('\n'),
+        );
         expect(await run('admin plugins update weather')).toBe('weather is already at 1.1.0.');
-        expect(await run('admin plugins remove weather')).toBe(
+        // Removing asks; not interactive it needs --yes
+        const asked = await runCommand(h.cli, 'admin plugins remove weather');
+        expect(asked.exitCode).toBe(1);
+        expect(asked.text).toBe('This command needs an answer (Remove the server plugin weather 1.1.0?). Run it in an interactive terminal, or pass --yes');
+        expect(await plain('admin plugins remove weather --yes')).toBe(
             'Removed weather (@qodalis/cli-server-plugin-weather@1.1.0).\nNo restart needed: the server already runs this.',
         );
         // the modules list is still `admin plugins`

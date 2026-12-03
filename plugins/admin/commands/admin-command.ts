@@ -3,17 +3,12 @@ import {
     CliCommandProcessor,
     CliProcessCommand,
     col,
-    getCliCaller,
     getPositionals,
     ICliCommandProcessor,
     ICliOutput,
+    type CliServerPluginState,
 } from '@qodalis/cli-server-abstractions';
-import {
-    CONSOLE_INSTALL_PERMISSION,
-    ConsoleMarketplace,
-    ConsoleMarketplaceActor,
-    ConsoleMarketplaceError,
-} from '../services/console-marketplace';
+import { ConsoleMarketplace } from '../services/console-marketplace';
 import { ADMIN_ACCESS_PERMISSION } from '../auth/auth-provider';
 import { DEFAULT_HISTORY_MINUTES, MAX_HISTORY_MINUTES, StatusDeps, statusSnapshot } from '../controllers/status-controller';
 import type { WsClientsDeps } from '../controllers/ws-clients-controller';
@@ -29,6 +24,11 @@ import { AdminPluginsDepsProcessor } from './admin-plugin-deps-command';
 import type { PluginDependencyGraph } from '../services/plugin-dependency-graph';
 import type { ServerPluginMarketplace } from '../services/server-plugin-marketplace';
 import type { ICliServerRestart } from '@qodalis/cli-server-abstractions';
+import type { UpdateChecker } from '../services/update-checker';
+import { AdminConsoleProcessor } from './admin-console-command';
+import { AdminPluginsShowProcessor, MODULE_TONES } from './admin-plugin-show-command';
+import { AdminUpdatesProcessor } from './admin-updates-command';
+import { confirmed, json, jsonParam, yesParam } from './admin-output';
 
 export { formatTable };
 
@@ -54,10 +54,11 @@ export interface AdminCommandDeps {
     serverMarketplace?: ServerPluginMarketplace;
     /** The server's restart service (`admin restart`); absent on a server without one. */
     restart?: ICliServerRestart;
+    /** What this start loaded through the plugin entries (`admin plugins show`); none: the command modules only. */
+    pluginStates?: () => readonly CliServerPluginState[];
+    /** The update checker (`admin updates`); absent when the plugin store is off. */
+    updates?: UpdateChecker;
 }
-
-const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
-const json = (value: unknown) => JSON.stringify(value, null, 2);
 
 /** `2026-11-25T10:04:05.123Z` -> `2026-11-25 10:04:05`. */
 export function shortTime(iso: string): string {
@@ -194,8 +195,6 @@ class AdminStatusProcessor extends CliCommandProcessor {
     }
 }
 
-const MODULE_TONES = { enabled: 'success', disabled: 'muted' } as const;
-
 class AdminPluginsListProcessor extends CliCommandProcessor {
     command = 'list';
     aliases = ['ls'];
@@ -206,7 +205,7 @@ class AdminPluginsListProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** Output v2: a table ID, Name, Version, Status (enabled/disabled), Commands (number). */
+    /** Output v2: a table ID, Name, Version, Status (enabled/disabled), Commands (number); each row opens `admin plugins show <id>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
         const modules = this.registry.list();
         if (command.args?.json) return out.text(json(modules));
@@ -214,6 +213,7 @@ class AdminPluginsListProcessor extends CliCommandProcessor {
         out.table(
             modules.map((m) => [m.id, m.name, m.version || '-', m.enabled ? 'enabled' : 'disabled', m.processorCount]),
             [col.text('ID'), col.text('Name'), col.text('Version'), col.status('Status', MODULE_TONES), col.number('Commands')],
+            { rowCommand: modules.map((m) => `admin plugins show ${m.id}`) },
         );
     }
 }
@@ -223,6 +223,7 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
     description: string;
     acceptsValue = true;
     valueRequired = true;
+    parameters: CliCommandParameterDescriptor[];
 
     constructor(
         private readonly registry: ModuleRegistry,
@@ -232,39 +233,77 @@ class AdminPluginsSwitchProcessor extends CliCommandProcessor {
         this.command = enable ? 'enable' : 'disable';
         this.description = enable
             ? 'Enables a command module (its commands run again)'
-            : 'Disables a command module: its commands are refused until it is enabled';
+            : 'Disables a command module after a confirm (--yes skips it): its commands are refused until it is enabled';
+        this.parameters = enable ? [jsonParam] : [yesParam('Disable'), jsonParam];
         this.examples = [{ command: `admin plugins ${this.command} weather`, description: `${enable ? 'Enable' : 'Disable'} the weather module` }];
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: success `Enabled|Disabled <id> (<n> command(s)).`, or info `<id> is already enabled|disabled.`;
+     * disable asks `Disable <id>? Its <n> command(s) is|are refused until it is enabled again.` (flag `yes`, also `-y`).
+     * `--json`: the module after the change (as `POST /plugins/:id/toggle`) with `changed`.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const words = getPositionals(command);
-        if (words.length !== 1) return `Error: name one module: admin plugins ${this.command} <id> (admin plugins lists them)`;
+        if (words.length !== 1) {
+            out.error(`Error: name one module: admin plugins ${this.command} <id> (admin plugins lists them)`);
+            return 1;
+        }
         const id = words[0];
         const target = this.registry.getById(id);
-        if (!target) return `Error: unknown module: ${id} (admin plugins lists them)`;
-        if (!this.enable && target.id === ADMIN_MODULE_NAME) return 'Error: the admin module cannot be disabled from the terminal: it would disable this command';
+        if (!target) {
+            out.error(`Error: unknown module: ${id} (admin plugins lists them)`);
+            return 1;
+        }
+        if (!this.enable && target.id === ADMIN_MODULE_NAME) {
+            out.error('Error: the admin module cannot be disabled from the terminal: it would disable this command');
+            return 1;
+        }
+        const n = target.processorCount;
+        const commands = `${n} command${n === 1 ? '' : 's'}`;
+        if (!this.enable && target.enabled && !(await confirmed(out, command, `Disable ${target.id}? Its ${commands} ${n === 1 ? 'is' : 'are'} refused until it is enabled again.`))) {
+            out.info('Not disabled.');
+            return 0;
+        }
         const result = this.registry.setEnabled(id, this.enable)!;
+        if (command.args?.json) {
+            out.text(json({ ...result.module, changed: result.changed }));
+            return 0;
+        }
         const state = this.enable ? 'enabled' : 'disabled';
-        if (!result.changed) return `${result.module.id} is already ${state}.`;
-        const n = result.module.processorCount;
-        return `${this.enable ? 'Enabled' : 'Disabled'} ${result.module.id} (${n} command${n === 1 ? '' : 's'}).`;
+        if (!result.changed) out.info(`${result.module.id} is already ${state}.`);
+        else out.success(`${this.enable ? 'Enabled' : 'Disabled'} ${result.module.id} (${commands}).`);
+        return 0;
     }
 }
 
 class AdminPluginsProcessor extends CliCommandProcessor {
     command = 'plugins';
     aliases = ['modules'];
-    description = 'Command modules: list them, enable or disable one; plugin dependencies (deps); server plugins from the plugin store: search, installed, install, update, remove';
+    description =
+        'Plugins and command modules: list them, show one, enable or disable one; plugin dependencies (deps); server plugins from the plugin store: search, info, installed, install, update, remove';
     processors: ICliCommandProcessor[];
     parameters = [jsonParam];
     private readonly list: AdminPluginsListProcessor;
 
-    constructor(registry: ModuleRegistry, serverMarketplace?: ServerPluginMarketplace, dependencyGraph?: () => PluginDependencyGraph) {
+    constructor(deps: AdminCommandDeps) {
         super();
+        const registry = deps.moduleRegistry;
         this.list = new AdminPluginsListProcessor(registry);
-        this.processors = [this.list, new AdminPluginsSwitchProcessor(registry, true), new AdminPluginsSwitchProcessor(registry, false)];
-        if (dependencyGraph) this.processors.push(new AdminPluginsDepsProcessor(dependencyGraph));
-        if (serverMarketplace) this.processors.push(...serverPluginProcessors(serverMarketplace));
+        this.processors = [
+            this.list,
+            new AdminPluginsShowProcessor({
+                registry,
+                states: deps.pluginStates ?? (() => []),
+                dependencyGraph: deps.dependencyGraph,
+                serverMarketplace: deps.serverMarketplace,
+                canRestart: !!deps.restart,
+            }),
+            new AdminPluginsSwitchProcessor(registry, true),
+            new AdminPluginsSwitchProcessor(registry, false),
+        ];
+        if (deps.dependencyGraph) this.processors.push(new AdminPluginsDepsProcessor(deps.dependencyGraph));
+        if (deps.serverMarketplace) this.processors.push(...serverPluginProcessors(deps.serverMarketplace, !!deps.restart));
     }
 
     handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
@@ -281,17 +320,16 @@ class AdminClientsProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: an info line `<n> client(s)`, a table ID, Type, Connected (datetime), Address. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
         const clients = this.clients.getClients();
-        if (command.args?.json) return json(clients);
-        if (clients.length === 0) return 'No WebSocket clients connected.';
-        return [
-            `${clients.length} client(s)`,
-            formatTable(
-                ['ID', 'Type', 'Connected', 'Address'],
-                clients.map((c) => [c.id, c.type, shortTime(c.connectedAt), c.remoteAddress || '-']),
-            ),
-        ].join('\n');
+        if (command.args?.json) return out.text(json(clients));
+        if (clients.length === 0) return out.info('No WebSocket clients connected.');
+        out.info(`${clients.length} client(s)`);
+        out.table(
+            clients.map((c) => [c.id, c.type, c.connectedAt, c.remoteAddress || '-']),
+            [col.text('ID'), col.text('Type'), col.datetime('Connected'), col.text('Address')],
+        );
     }
 }
 
@@ -301,6 +339,9 @@ export function formatLogLine(entry: LogEntry): string {
 }
 
 const MAX_LOG_LINES = 1000;
+
+/** Tones of the log levels. */
+export const LOG_LEVEL_TONES = { DEBUG: 'muted', INFO: 'info', WARN: 'warning', ERROR: 'error' } as const;
 const LEVEL_NAMES = new Set<string>(LOG_LEVELS);
 
 class AdminLogsProcessor extends CliCommandProcessor {
@@ -325,9 +366,17 @@ class AdminLogsProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: `Last <n> of <total> entries` (info) when there are more, then a table Time (datetime), Level (status),
+     * Source, Message, oldest first. Exit 1 for a bad argument.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const fail = (message: string) => {
+            out.error(message);
+            return 1;
+        };
         const limit = intArg(command, ['limit', 'n'], 50, MAX_LOG_LINES, '--limit');
-        if (typeof limit === 'string') return limit;
+        if (typeof limit === 'string') return fail(limit);
         const text = (name: string): string | undefined | Error => {
             const v = command.args?.[name];
             if (v === undefined || v === null) return undefined;
@@ -338,17 +387,17 @@ class AdminLogsProcessor extends CliCommandProcessor {
         const search = text('search');
         const service = text('service');
         const sinceText = text('since');
-        for (const v of [level, search, service, sinceText]) if (v instanceof Error) return v.message;
+        for (const v of [level, search, service, sinceText]) if (v instanceof Error) return fail(v.message);
         if (typeof level === 'string') {
             const bad = level.split(',').map((l) => l.trim().toUpperCase()).filter((l) => l && !LEVEL_NAMES.has(l === 'WARNING' ? 'WARN' : l));
-            if (bad.length) return `Error: unknown level ${bad.map((b) => b.toLowerCase()).join(', ')} (debug, info, warn, error)`;
+            if (bad.length) return fail(`Error: unknown level ${bad.map((b) => b.toLowerCase()).join(', ')} (debug, info, warn, error)`);
         }
         let since: Date | undefined;
         if (typeof sinceText === 'string') {
             try {
                 since = parseSince(sinceText, '--since');
             } catch (err) {
-                if (err instanceof QueryError) return `Error: ${err.message}`;
+                if (err instanceof QueryError) return fail(`Error: ${err.message}`);
                 throw err;
             }
         }
@@ -357,290 +406,32 @@ class AdminLogsProcessor extends CliCommandProcessor {
         // The newest `limit` entries, oldest first (like tail)
         const { total } = this.logBuffer.query({ ...filters, limit: 0 });
         const result = this.logBuffer.query({ ...filters, limit, offset: Math.max(0, total - limit) });
-        if (command.args?.json) return json({ entries: result.entries, total });
-        if (result.entries.length === 0) return 'No log entries match.';
-        const header = total > result.entries.length ? [`Last ${result.entries.length} of ${total} entries`] : [];
-        return [...header, ...result.entries.map(formatLogLine)].join('\n');
-    }
-}
-
-/** Who runs the command: the signed-in caller, else `anonymous` (a server without sign-in). */
-function terminalActor(): ConsoleMarketplaceActor {
-    const caller = getCliCaller();
-    return caller ? { userId: caller.userId, userName: caller.userName } : { userName: 'anonymous' };
-}
-
-/** Runs a marketplace call, turning its refusals into `Error: <reason>` (and a line per setting refused). */
-async function marketplaceCall(fn: () => Promise<string>): Promise<string> {
-    try {
-        return await fn();
-    } catch (err) {
-        if (err instanceof ConsoleMarketplaceError) {
-            return [`Error: ${err.message}`, ...Object.entries(err.errors ?? {}).map(([key, message]) => `  ${key}: ${message}`)].join('\n');
+        if (command.args?.json) {
+            out.text(json({ entries: result.entries, total }));
+            return 0;
         }
-        throw err;
-    }
-}
-
-const configParam = new CliCommandParameterDescriptor('config', "The values of the plugin's settings, a JSON object: --config '{\"refreshSeconds\":60}'", false, 'string');
-
-/** `--config`: a JSON object (text, or already parsed by the client); undefined when absent. Throws 400 when it is not one. */
-function configArg(command: CliProcessCommand): unknown {
-    const raw = command.args?.config;
-    if (raw === undefined || raw === null) return undefined;
-    let value: unknown = raw;
-    if (typeof raw === 'string') {
-        try {
-            value = JSON.parse(raw);
-        } catch {
-            value = undefined;
+        if (result.entries.length === 0) {
+            out.info('No log entries match.');
+            return 0;
         }
-    }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        throw new ConsoleMarketplaceError(400, 'invalid --config: use a JSON object, e.g. --config \'{"key":"value"}\'');
-    }
-    return value;
-}
-
-/** A setting's value as printed: strings as they are, anything else as JSON. */
-function settingText(value: unknown): string {
-    if (value === null || value === undefined) return '(none)';
-    return typeof value === 'string' ? value : JSON.stringify(value);
-}
-
-/** `see the settings: admin console info <name>` and the warnings, after an install or update. */
-function afterChange(name: string, hasConfig: boolean, warnings: string[] | undefined): string[] {
-    return [
-        ...(warnings ?? []).map((w) => `Warning: ${w}`),
-        ...(hasConfig ? [`Its settings: admin console info ${name}`] : []),
-    ];
-}
-
-class AdminConsoleListProcessor extends CliCommandProcessor {
-    command = 'list';
-    aliases = ['ls'];
-    description = 'Lists the Console plugins installed from the plugin store: page id, package, version, who installed them';
-    parameters = [jsonParam];
-
-    constructor(private readonly marketplace: ConsoleMarketplace) {
-        super();
-    }
-
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        const plugins = await this.marketplace.installed({ checkUpdates: true });
-        if (command.args?.json) return json(plugins);
-        const { marketplaceUrl, install } = this.marketplace.info();
-        if (plugins.length === 0) return `No Console plugins installed (plugin store ${marketplaceUrl}, install: ${install}; admin console search <query> finds some).`;
-        return [
-            `${plugins.length} Console plugin(s) from ${marketplaceUrl} (install: ${install})`,
-            formatTable(
-                ['ID', 'Package', 'Version', 'Installed', 'By'],
-                plugins.map((p) => [p.id, p.name, `${p.version}${p.updateAvailable ? ' (update available)' : ''}`, shortTime(p.installedAt), p.installedBy || '-']),
-            ),
-        ].join('\n');
-    }
-}
-
-class AdminConsoleSearchProcessor extends CliCommandProcessor {
-    command = 'search';
-    description = "Searches the plugin store's Console plugins: package, version, publisher, whether it can be installed";
-    acceptsValue = true;
-    parameters = [jsonParam];
-    examples = [{ command: 'admin console search tickets', description: 'Console plugins about tickets' }];
-
-    constructor(private readonly marketplace: ConsoleMarketplace) {
-        super();
-    }
-
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return marketplaceCall(async () => {
-            const query = getPositionals(command).join(' ');
-            const result = await this.marketplace.search({ query, pageSize: 50 });
-            if (command.args?.json) return json(result);
-            if (result.items.length === 0) return query ? `No Console plugins match "${query}".` : 'The plugin store lists no Console plugins.';
-            const status = (p: (typeof result.items)[number]): string => {
-                if (p.installed?.source === 'code') return `added in code${p.installed.version ? ` ${p.installed.version}` : ''}${p.updateAvailable ? ', newer version in the plugin store' : ''}`;
-                if (p.installed) return p.updateAvailable ? `installed ${p.installed.version}, update available` : `installed ${p.installed.version}`;
-                return p.allowed ? 'installable' : `blocked: ${p.blockedReason}`;
-            };
-            const rows = result.items.map((p) => [
-                p.name,
-                String(p.version ?? p.latest ?? '-'),
-                `${p.publisher?.name ?? '-'}${p.publisher?.verified ? ' (verified)' : ''}`,
-                `${status(p)}${p.requires && !p.requires.installed ? `; needs server plugin ${p.requires.serverPackage}` : ''}`,
-            ]);
-            const more = result.total > result.items.length ? [`${result.items.length} of ${result.total} shown`] : [];
-            return [formatTable(['Package', 'Version', 'Publisher', 'Status'], rows), ...more].join('\n');
-        });
-    }
-}
-
-class AdminConsoleInstallProcessor extends CliCommandProcessor {
-    command = 'install';
-    description = 'Installs a Console plugin from the plugin store (the newest version this Console runs, or name@version)';
-    acceptsValue = true;
-    valueRequired = true;
-    requiredPermissions = [CONSOLE_INSTALL_PERMISSION];
-    examples = [
-        { command: 'admin console install @qodalis/console-module-jobs', description: 'The newest version' },
-        { command: 'admin console install @acme/console-plugin-tickets@1.2.0', description: 'A given version' },
-        { command: `admin console install @acme/console-plugin-tickets --config '{"refreshSeconds":60}'`, description: 'With values for its settings' },
-    ];
-    parameters = [configParam];
-
-    constructor(private readonly marketplace: ConsoleMarketplace) {
-        super();
-    }
-
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return marketplaceCall(async () => {
-            const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin console install <name>[@version]';
-            const spec = words[0];
-            const at = spec.lastIndexOf('@');
-            const [name, version] = at > 0 ? [spec.slice(0, at), spec.slice(at + 1)] : [spec, undefined];
-            const plugin = await this.marketplace.installPlugin(name, version, terminalActor(), configArg(command));
-            return [`Installed ${plugin.name}@${plugin.version}: the Console page "${plugin.title}" (/x/${plugin.id}).`, ...afterChange(plugin.name, plugin.hasConfig, plugin.warnings)].join('\n');
-        });
-    }
-}
-
-class AdminConsoleUpdateProcessor extends CliCommandProcessor {
-    command = 'update';
-    description = "Updates an installed Console plugin to the newest version this Console runs (settings the new version still accepts are kept)";
-    acceptsValue = true;
-    valueRequired = true;
-    requiredPermissions = [CONSOLE_INSTALL_PERMISSION];
-    parameters = [configParam];
-
-    constructor(private readonly marketplace: ConsoleMarketplace) {
-        super();
-    }
-
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return marketplaceCall(async () => {
-            const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin console update <name>';
-            const config = configArg(command);
-            const result = await this.marketplace.updatePlugin(words[0], undefined, terminalActor(), config);
-            if (!result.changed) {
-                const applied = config && Object.keys(config).length > 0 ? ' Its settings were changed.' : '';
-                return `${result.plugin.name} is already at ${result.plugin.version}, the newest version.${applied}`;
-            }
-            const dropped = result.configDropped.length ? [`Settings dropped (the new version no longer accepts them): ${result.configDropped.join(', ')}`] : [];
-            return [`Updated ${result.plugin.name} from ${result.previousVersion} to ${result.plugin.version}.`, ...dropped, ...afterChange(result.plugin.name, result.plugin.hasConfig, result.warnings)].join('\n');
-        });
-    }
-}
-
-class AdminConsoleRemoveProcessor extends CliCommandProcessor {
-    command = 'remove';
-    aliases = ['uninstall'];
-    description = 'Removes an installed Console plugin: its page and its files';
-    acceptsValue = true;
-    valueRequired = true;
-    requiredPermissions = [CONSOLE_INSTALL_PERMISSION];
-
-    constructor(private readonly marketplace: ConsoleMarketplace) {
-        super();
-    }
-
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return marketplaceCall(async () => {
-            const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin console remove <name>';
-            const plugin = await this.marketplace.removePlugin(words[0], terminalActor());
-            return `Removed ${plugin.name}@${plugin.version} (the page ${plugin.id}).`;
-        });
-    }
-}
-
-class AdminConsoleInfoProcessor extends CliCommandProcessor {
-    command = 'info';
-    description = 'Shows an installed Console plugin: version, page, files, and its settings with their values';
-    acceptsValue = true;
-    valueRequired = true;
-    parameters = [jsonParam];
-    examples = [{ command: 'admin console info @acme/console-plugin-tickets', description: 'The plugin and its settings' }];
-
-    constructor(private readonly marketplace: ConsoleMarketplace) {
-        super();
-    }
-
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return marketplaceCall(async () => {
-            const words = getPositionals(command);
-            if (words.length !== 1) return 'Error: name one package: admin console info <name>';
-            const info = await this.marketplace.pluginInfo(words[0]);
-            if (command.args?.json) return json(info);
-            const p = info.plugin;
-            const lines = [
-                `${p.name}@${p.version}`,
-                `  Page        ${p.title} (/x/${p.id})`,
-                `  Installed   ${shortTime(p.installedAt)}${p.installedBy ? ` by ${p.installedBy}` : ''}`,
-                `  Files       ${info.files.map((f) => `${f.file} (${f.size} bytes)`).join(', ')}`,
-            ];
-            if (info.settings.length === 0) return [...lines, '  Settings    none'].join('\n');
-            lines.push(`Settings (config set console-plugins.${p.id}.<key> <value>; version ${info.configVersion}):`);
-            const rule = (s: (typeof info.settings)[number]): string => {
-                const v = s.validation ?? {};
-                return [
-                    v.required ? 'required' : '',
-                    v.min !== undefined ? `min ${v.min}` : '',
-                    v.max !== undefined ? `max ${v.max}` : '',
-                    v.pattern !== undefined ? `pattern ${v.pattern}` : '',
-                    v.options?.length ? `one of ${v.options.join(', ')}` : '',
-                ]
-                    .filter(Boolean)
-                    .join('; ');
-            };
-            lines.push(
-                formatTable(
-                    ['Key', 'Value', 'Type', 'Default', 'Rule'],
-                    info.settings.map((s) => [s.key, `${settingText(s.value)}${s.isDefault ? '' : ' *'}`, s.type, settingText(s.default), rule(s) || '-']),
-                ),
-            );
-            if (info.settings.some((s) => !s.isDefault)) lines.push('* changed from the default');
-            return lines.join('\n');
-        });
-    }
-}
-
-class AdminConsoleProcessor extends CliCommandProcessor {
-    command = 'console';
-    /** `admin dashboard ...`, the command's name before the rename, still works. */
-    aliases = ['dashboard'];
-    description = 'Console plugins from the plugin store: list the installed ones, search, info, install, update, remove';
-    processors: ICliCommandProcessor[];
-    parameters = [jsonParam];
-    private readonly list: AdminConsoleListProcessor;
-
-    constructor(marketplace: ConsoleMarketplace) {
-        super();
-        this.list = new AdminConsoleListProcessor(marketplace);
-        this.processors = [
-            this.list,
-            new AdminConsoleSearchProcessor(marketplace),
-            new AdminConsoleInfoProcessor(marketplace),
-            new AdminConsoleInstallProcessor(marketplace),
-            new AdminConsoleUpdateProcessor(marketplace),
-            new AdminConsoleRemoveProcessor(marketplace),
-        ];
-    }
-
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return this.list.handleAsync(command);
+        if (total > result.entries.length) out.info(`Last ${result.entries.length} of ${total} entries`);
+        out.table(
+            result.entries.map((e) => [e.timestamp, e.level, e.source || '-', e.message]),
+            [col.datetime('Time'), col.status('Level', LOG_LEVEL_TONES), col.text('Source'), col.text('Message')],
+        );
+        return 0;
     }
 }
 
 /**
- * `admin`: `status [--history]`, `plugins [list|enable|disable <id>]`, `clients`, `logs [...]`, `restart [status]`,
- * `console [list|search|info|install|update|remove]` (alias `dashboard`). Needs `admin:access` on a protected server; `logs` also `logs:read`,
+ * `admin`: `status [--history]`, `plugins [list|show|enable|disable <id>|deps|search|info|installed|install|update|remove]`,
+ * `clients`, `logs [...]`, `restart [status]`, `updates [check]`, `console [list|search|info|config|install|update|remove]`
+ * (alias `dashboard`). Needs `admin:access` on a protected server; `logs` also `logs:read`,
  * `console install|update|remove` also `console:install` (or its old name `dashboard:install`). Server settings are the core `config` command.
  */
 export class CliAdminCommandProcessor extends CliCommandProcessor {
     command = 'admin';
-    description = 'Server administration: status, command modules, WebSocket clients, logs, Console plugins';
+    description = 'Server administration: status, plugins and command modules, WebSocket clients, logs, restart, updates, Console plugins';
     module = ADMIN_MODULE_NAME;
     icon = '🛠️';
     requiredPermissions = [ADMIN_ACCESS_PERMISSION];
@@ -650,9 +441,10 @@ export class CliAdminCommandProcessor extends CliCommandProcessor {
     constructor(deps: AdminCommandDeps) {
         super();
         this.status = new AdminStatusProcessor(deps);
-        this.processors = [this.status, new AdminPluginsProcessor(deps.moduleRegistry, deps.serverMarketplace, deps.dependencyGraph), new AdminClientsProcessor(deps.clients), new AdminLogsProcessor(deps.logBuffer)];
+        this.processors = [this.status, new AdminPluginsProcessor(deps), new AdminClientsProcessor(deps.clients), new AdminLogsProcessor(deps.logBuffer)];
         if (deps.marketplace) this.processors.push(new AdminConsoleProcessor(deps.marketplace));
         if (deps.restart) this.processors.push(new AdminRestartProcessor(deps.restart));
+        if (deps.updates) this.processors.push(new AdminUpdatesProcessor(deps.updates));
     }
 
     /** `admin` alone: the status. */

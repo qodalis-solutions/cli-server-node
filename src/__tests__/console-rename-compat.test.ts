@@ -684,13 +684,14 @@ describe('terminal: admin console, and admin dashboard as its alias', () => {
         const h = await start({ net });
         const command = h.cli.registry.findProcessor('admin')!.processors!.find((p) => p.command === 'console')!;
         expect(command.aliases).toEqual(['dashboard']);
-        expect(await run(h, `admin dashboard install ${TICKETS}@1.0.0`)).toBe(`Installed ${TICKETS}@1.0.0: the Console page "Tickets" (/x/tickets).`);
+        expect(await run(h, `admin dashboard install ${TICKETS}@1.0.0`)).toContain(`Installed ${TICKETS}@1.0.0: the Console page "Tickets" (/x/tickets).`);
         expect(await run(h, 'admin console')).toContain(`1 Console plugin(s) from ${MARKET}`);
         expect(await run(h, 'admin dashboard list')).toEqual(await run(h, 'admin console list'));
         expect(await run(h, 'admin dashboard search tickets')).toEqual(await run(h, 'admin console search tickets'));
         expect(await run(h, `admin dashboard info ${TICKETS}`)).toEqual(await run(h, `admin console info ${TICKETS}`));
         expect(await run(h, `admin dashboard update ${TICKETS}`)).toContain('1.1.0');
-        expect(await run(h, `admin dashboard remove ${TICKETS}`)).toContain(TICKETS);
+        expect(await run(h, `admin dashboard config ${TICKETS}`)).toEqual(await run(h, `admin console config ${TICKETS}`));
+        expect(await run(h, `admin dashboard remove ${TICKETS} --yes`)).toContain(TICKETS);
         expect(await run(h, 'admin console')).toMatch(/^No Console plugins installed/);
     });
 
