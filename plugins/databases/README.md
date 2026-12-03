@@ -103,15 +103,18 @@ With the server's MCP endpoint on, AI clients get `databases_list`, `databases_s
 | `databases migrations <db>` | `databases:read` | Every migration and its status |
 | `databases runs <db> [-n 20] [--json]` | `databases:read` | Run history, newest first (1-100): start, direction, status, migrations run, trigger and who ran it, target, error (`GET /{db}/migrations/runs`) |
 | `databases up <db> [--to <id>] [--dry-run] [--force]` | `databases:migrate` | Applies the pending migrations (`--dry-run` prints the SQL, `Nothing to run.` when none) |
-| `databases down <db> --to <id\|base> [--dry-run]` | `databases:migrate` | Rolls back what came after `--to` |
+| `databases down <db> --to <id\|base> [--dry-run] [--yes]` | `databases:migrate` | Rolls back what came after `--to`, after asking `Roll back <db> to <id>?` (`--yes` answers it; where the command cannot ask, MCP or a script, `--yes` is needed) |
+
+The commands write output v2 (typed tables: sizes, statuses, dates, durations; the SQL of `--dry-run` as code; the
+next command as an action); an older web CLI or MCP gets the same information as text and tables.
 
 ```text
 $ databases runs main -n 3
 main (sqlite): 3 of 5 run(s)
-Started             Dir  Status    Count Trigger
-2026-11-25 10:02:00 down succeeded     1 terminal (root)  to 0002
-2026-11-25 10:01:00 up   failed        0 api  no such table: Notes
-2026-11-25 10:00:00 up   succeeded     2 startup
+Started     Direction  Status       Count  Trigger          Target  Error
+2 min ago   down       ● succeeded      1  terminal (root)  0002
+3 min ago   up         ● failed         0  api                      no such table: Notes
+4 min ago   up         ● succeeded      2  startup
 ```
 
 ## Console page

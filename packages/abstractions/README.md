@@ -41,7 +41,10 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 
 | Interface | Description |
 |-----------|-------------|
-| `ICliCommandProcessor` | Contract for command processors: command name, description, author, parameters, sub-processors, and `handleAsync()` |
+| `ICliCommandProcessor` | Contract for command processors: command name, description, author, parameters, sub-processors, `handleAsync()`, and the optional `handleOutputAsync(command, out, signal)` (output v2, first on every path) |
+| `ICliOutput` | Where `handleOutputAsync` writes: `text`/`rich`/`heading`/`table`/`keyValue`/`panel`/`badges`/`tree`/`code`/`diff`/`sparkline`/`bar`/`callout`/`link`/`actions`, `progress`/`update`/`emit`, prompts `confirm`/`select`/`multiSelect`/`input`/`password`; `version`, `interactive` |
+| `CliOutputBlock`, `CliOutputSpan`, `CliOutputColumn`, `CliOutputTone`, `CliOutputIconName` | The output v2 wire types (blocks, rich text spans, typed columns) |
+| `CliPromptRequest`, `CliPromptAnswer`, `CliPromptAsker` | A prompt as sent (`event: prompt`), its answer, and the function a route gives the output to ask |
 | `ICliCommandAuthor` | Author metadata: `name` and `email` |
 | `ICliCommandParameterDescriptor` | Parameter declaration: name, type, required flag, aliases, default value |
 | `CliProcessCommand` | Parsed command input: command name, value, args, chain commands, raw input, data payload |
@@ -75,6 +78,9 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `CliCommandAuthor` | Simple implementation of `ICliCommandAuthor` |
 | `CliCommandParameterDescriptor` | Simple implementation of `ICliCommandParameterDescriptor` |
 | `CliPaging` | `--skip` / `--take` convention: `CliPaging.parameters()` and `CliPaging.from(command)` |
+| `CliCollectingOutput`, `CliStreamingOutput` | The two `ICliOutput` implementations: collects (`/execute`, MCP: `blocks`, the last version of each id) or sends each block (`/execute/stream`); both downgrade for a v1 client |
+| `CliPromptUnavailableError` | Thrown by a prompt that cannot be asked (not interactive, no default): exit code 1 and `This command needs an answer: <message>. Run it in an interactive terminal[, or pass --<flag>]` |
+| `CliOutputV1Filter` | What a v1 client receives for v2 blocks in order (the first version of an id; a progress once done) |
 | `CliStoredConfigProvider` | A provider of settings described in code (`sections[].settings[]` with `default`, `validation`, `validate`, `apply`, `value`); `value(section, key)` for the host's code. Changes are kept in its store: the host's store for its id, else its own (option `store`, `setStore(store)`; `ownStore`), else the server's default store, else memory; `store` is the one in use |
 | `InMemoryConfigStore`, `JsonFileConfigStore`, `JsonFileConfigStoreOptions` | Config stores in memory (source `runtime`) and in a JSON file (source `file`, mode 0600), or with `{ section: 'qcli' }` in a section of the app's own JSON settings file (nested `app.qcli` or `app:qcli`; the rest of the file kept as it is); `describe()` says where they keep the settings (`config/app.json, section qcli`) |
 | `describeCliConfigStore`, `describeCliConfigStoreLine`, `describeCliConfigStoreName` | A store's description (`custom` for a store without `describe()`), its `Default store:` line and its name in `config list` (`Redis (cache:6379/0, prefix qcli:config)`) |
@@ -98,6 +104,11 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 
 | Function | Description |
 |----------|-------------|
+| `formatCell(type, value)` | A raw cell as plain text by column type (`1.5 MB`, `5m 3s`, `yes`, `a, b`); the same on every server |
+| `downgradeOutput(block)`, `downgradeSequence(blocks)`, `collectOutputBlocks(blocks)` | A v2 block as v1 blocks; what a v1 client receives for a sequence; what `/execute` returns to a v2 client |
+| `renderOutputText(outputs)` | Blocks as plain text (the MCP text, the derived `handleAsync`) |
+| `col.*`, `span(text, style)`, `icon(name)`, `columnKey(title)` | Column, span and icon helpers; a column's default key is its title in camelCase |
+| `runCliOutputMethod(fn, out)`, `hasOutputMethod(processor)` | Runs an output method (exit code; `CliPromptUnavailableError` -> exit 1 and its text); whether a processor has one |
 | `pruneAudit(store, before)` | Deletes the audit entries recorded before `before` (`store.prune`); 0 for a store that keeps everything |
 | `cliEventPatternMatches(type, pattern)` | `*` matches everything, `ns:*` every type starting with `ns:`, else exact |
 | `toCliEventMessage(event)` | The flat wire message `{ type, timestamp, ...data }` |
@@ -137,7 +148,8 @@ aliases of the new ones and work as before: `CliDashboardExtension`, `DASHBOARD_
 | `valueRequired` | `boolean?` | `undefined` | Whether a positional value argument is required |
 | `processors` | `ICliCommandProcessor[]?` | `undefined` | Nested sub-command processors |
 | `parameters` | `ICliCommandParameterDescriptor[]?` | `undefined` | Declared parameters for autocompletion and validation |
-| `handleAsync(command)` | method | *(abstract)* | Execute the command, return result string |
+| `handleOutputAsync(command, out, signal?)` | method | none | Write output v2 to `out`; return the exit code (nothing = 0) |
+| `handleAsync(command)` | method | from `handleOutputAsync` | Execute the command, return result string (the plain text of the v1 blocks when only `handleOutputAsync` is written) |
 
 ## Config providers
 

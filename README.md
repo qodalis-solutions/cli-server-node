@@ -114,12 +114,13 @@ class TimeProcessor extends CliCommandProcessor {
 }
 ```
 
-Nest processors with `processors = [new AddProcessor(), new MultiplyProcessor()]` to get `math add --a 1 --b 2`. Implement `handleStructuredAsync` instead of `handleAsync` to return typed outputs.
+Nest processors with `processors = [new AddProcessor(), new MultiplyProcessor()]` to get `math add --a 1 --b 2`. Implement `handleOutputAsync` ([Output v2](#output-v2)) for typed tables, rich text, panels, prompts and live updates; `handleStructuredAsync` (the five v1 blocks) still works.
 
 | Member | Default | Description |
 |---|---|---|
 | `command`, `description` | required | Name and help text |
-| `handleAsync(command, signal?)` | required | Execution logic, returns text |
+| `handleOutputAsync(command, out, signal?)` | none | Writes output v2 to `out`, returns the exit code (nothing = 0); first on every path |
+| `handleAsync(command, signal?)` | required (the base class derives it from `handleOutputAsync`) | Execution logic, returns text |
 | `handleStructuredAsync(command, signal?)` | none | Returns `{ exitCode, outputs }`; takes precedence over `handleAsync` |
 | `parameters` | none | `CliCommandParameterDescriptor[]` (`string`, `number`, `boolean`, ...); `allowedValues` lists the only values a parameter takes (help, Tab completion and a check in the web CLI, `enum` in MCP); `examples` lists example values (help, `examples` in MCP) |
 | `aliases` | none | Other names; the server resolves them (and their permissions) like the command |
@@ -131,6 +132,73 @@ Nest processors with `processors = [new AddProcessor(), new MultiplyProcessor()]
 | `valueRequired` / `acceptsValue` | none | Positional value is required / optional (MCP exposes it as `value`) |
 | `requiredPermissions` | none | Enforced server-side when the users plugin is mounted |
 | `version`, `author` | `'1.0.0'`, library author | Metadata |
+
+### Output v2
+
+`handleOutputAsync(command, out, signal)` writes blocks to an `ICliOutput`: typed tables (cells formatted by the
+client: statuses with a colored dot, sizes, durations, relative dates, booleans), rich text, headings, panels, trees,
+code, diffs, charts, callouts, links and follow-up actions, progress that updates in place, and prompts. The same
+code serves every client: `out` sends each block as it is written on `/execute/stream`, collects on `/execute` and
+MCP, and downgrades to the five v1 blocks (text, table, list, json, key-value) for a client that asked for nothing
+newer, so older web CLIs and MCP see plain text and tables. The base class derives `handleAsync` from it.
+
+```typescript
+import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput, col, span } from '@qodalis/cli-server-node';
+
+class BackupsProcessor extends CliCommandProcessor {
+    command = 'backups';
+    description = 'Lists the backups; --prune deletes the failed ones';
+    parameters = [new CliCommandParameterDescriptor('prune', 'Delete the failed backups', false, 'boolean')];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const backups = await store.list(); // [{ name, state, size, took, lastRun, tags }]
+        const failed = backups.filter((b) => b.state === 'failed');
+        out.heading('Backups', { icon: 'db' });
+        out.rich([span(String(failed.length), { bold: true }), span(' failed', { tone: 'error' })]);
+        out.table(backups, [
+            col.text('Name'),                                        // key: name
+            col.status('State', { ok: 'success', failed: 'error' }), // key: state
+            col.bytes('Size'),                                       // bytes: 1.5 MB
+            col.duration('Took'),                                    // milliseconds: 1.5 s
+            col.datetime('Last run'),                                // key: lastRun, ISO 8601
+            col.tags('Tags'),
+        ], { rowCommand: (b) => `backups show ${b.name}` });
+        if (command.args?.prune && failed.length) {
+            // Asks in an interactive terminal; --yes answers it; elsewhere (MCP, scripts) it fails with a hint
+            if (!(await out.confirm(`Delete ${failed.length} failed backup(s)?`))) return 0;
+            const progress = out.progress('Deleting', { total: failed.length });
+            for (const [i, b] of failed.entries()) {
+                await store.remove(b.name);
+                progress.update(i + 1);
+            }
+            progress.done(`Deleted ${failed.length} backup(s)`);
+        }
+        out.actions([{ label: 'Run now', command: 'backups run' }]);
+        return 0;
+    }
+}
+```
+
+- **Blocks**: `text(value, style?)`, `success`/`error`/`info`/`warning`, `rich(spans)`, `heading(text, { level, icon })`,
+  `table(rows, columns, { page, total, hasMore, rowCommand, interactive, id })` (rows as objects read by column key,
+  or arrays), `list`, `json`, `keyValue(entries)` (a value may be `{ value, type, tones }`), `panel(title, build, { tone })`,
+  `badges`, `tree`, `code(value, { language, title })`, `diff`, `sparkline(values, { title, unit })`, `bar(items, ...)`,
+  `callout(tone, value, { title })`, `link(url, text?)`, `actions(items)`, `emit(block)` for a raw block.
+- **Columns**: `col.text|status|number|bytes|duration|datetime|bool|link|code|tags(title, key?)`; without a key, the
+  title in camelCase (`'Last run'` -> `lastRun`). Raw values: bytes as a number of bytes, durations in milliseconds,
+  dates as ISO 8601 strings. `formatCell(type, value)` gives the plain text a v1 client sees.
+- **Live updates**: a block written again with the same `id` (`update(id, block)`, a progress handle) replaces the
+  earlier one; `/execute` keeps the last version, a v1 client the first (a progress only once it is done).
+- **Prompts**: `confirm(message, { default, flag })` (flag `yes` by default: `--yes` answers it), `select`,
+  `multiSelect`, `input`, `password`. Only an interactive `/execute/stream` asks (`event: prompt`, answered on
+  `POST /execute/stream/answer`; the server option `promptTimeoutSeconds`, default 300, cancels it). Elsewhere a prompt
+  takes its default, or throws `CliPromptUnavailableError`, which ends the command with exit code 1 and
+  `This command needs an answer: <message>. Run it in an interactive terminal, or pass --<flag>`. Prompts live in the
+  process: behind a load balancer, use sticky sessions.
+- `out.version` (1 or 2) and `out.interactive` say what the client asked for. Keep `--json` output as plain `out.text`.
+
+`demo output` (in `demo/`) writes one of every block; `demo/output-v2.expected.jsonl` and `output-v1.expected.jsonl`
+are its streams for a v2 and a v1 client, the same on the Python and .NET servers.
 
 ### Command input
 
@@ -234,11 +302,12 @@ Same-origin requests (such as the Qodalis Console at `/qcli/admin`) always pass 
 |---|---|---|
 | GET | `/api/qcli/versions` | Supported API versions and the preferred one |
 | GET | `/api/v1/qcli/version` | Server version |
-| GET | `/api/v1/qcli/capabilities` | OS, shell availability (`shell`, `shellAuth`), streaming, version |
+| GET | `/api/v1/qcli/capabilities` | OS, shell availability (`shell`, `shellAuth`), streaming, version, `outputVersion: 2`, `prompts: true` |
 | GET | `/api/v1/qcli/commands` | Registered processors |
 | GET | `/api/v1/qcli/commands/stats` | Command usage since start: executions, failures, average duration, last run and failure per root command (`known: false` for unknown commands), most used first |
-| POST | `/api/v1/qcli/execute` | Execute a command |
-| POST | `/api/v1/qcli/execute/stream` | Execute with Server-Sent Events output |
+| POST | `/api/v1/qcli/execute` | Execute a command (`outputVersion: 2` in the body for output v2 blocks) |
+| POST | `/api/v1/qcli/execute/stream` | Execute with Server-Sent Events output (`output`, `prompt`, `done`, `error`); `interactive: true` lets the command ask |
+| POST | `/api/v1/qcli/execute/stream/answer` | `{ streamId, id, value }` or `{ streamId, id, cancelled: true }`: answers a prompt (204; 404 for an unknown or finished stream or prompt, or another user's) |
 | GET | `/api/qcli/fs/ls`, `cat`, `stat`, `download` | File storage (when a provider is configured) |
 | POST | `/api/qcli/fs/upload`, `mkdir` | Upload (multipart) / create directory |
 | DELETE | `/api/qcli/fs/rm` | Delete file or directory |
@@ -1328,7 +1397,7 @@ longest section id that matches, the rest is the key.
 
 | Command | Permission | Does |
 |---|---|---|
-| `config`, `config list` | `config:read` | The default store, then the providers (each stored one with its store) and their sections (setting count, version) |
+| `config`, `config list` | `config:read` | The default store, then a table of the providers' sections (setting count, version, writable, the provider's store); each row opens `config get` |
 | `config get <provider>[.<section>[.<key>]]` | `config:read` | A provider, a section, or one setting with its default, source, rules and version |
 | `config set <provider>.<section>.<key> <value> [--expected-version v]` | `config:write` | Changes a setting; a stale `--expected-version` is refused (not `--version`: the web CLI answers that flag itself) |
 | `config reset <provider>.<section>.<key> [--expected-version v]` | `config:write` | Back to the default (clears a secret, removes a free key) |
@@ -1340,19 +1409,17 @@ printed per key; secrets are accepted and never printed (`(set)` / `(not set)`).
 ```text
 $ config list
 Default store: JSON file (config/app.json, section qcli), kept across restarts
-server  Server  (read-only)
-  runtime            9 setting(s)
-cors  CORS  · JSON file (config/app.json, section qcli)
-  cors               2 setting(s)  version 0
-jobs  Jobs  · Redis (cache:6379/0, prefix qcli:config)
-  history            5 setting(s)  version 3
-custom  Custom  · Database (PostgreSQL database qcli, table QcliConfig)
-  custom             0 setting(s)  version 0
+Provider  Title   Section  Settings  Version  Writable  Store
+server    Server  runtime         9           ✗
+cors      CORS    cors            2  0        ✓         JSON file (config/app.json, section qcli)
+jobs      Jobs    history         5  3        ✓         Redis (cache:6379/0, prefix qcli:config)
+custom    Custom  custom          0  0        ✓         Database (PostgreSQL database qcli, table QcliConfig)
 
 $ config get cors.cors
-cors.cors  CORS  (version 0)
-  mode            origins  [enum, default, read-only]
-  allowedOrigins  []  [string[], default]
+╭ cors.cors  CORS  (version 0)
+│ Key             Value    Type      Source   Mutable  Restart
+│ mode            origins  enum      default  ✗        ✗
+│ allowedOrigins  []       string[]  default  ✓        ✗
 
 $ config set cors.cors.allowedOrigins https://app.example,http://localhost:*
 Updated cors.cors.allowedOrigins = ["https://app.example","http://localhost:*"] (version 1)
@@ -1380,8 +1447,8 @@ or `addModule`; permissions enforced on a protected server, along the command ch
 
 | Plugin | Commands | Permission |
 |---|---|---|
-| [admin](plugins/admin/README.md#terminal-commands) | `admin status [--history]`, `admin plugins [list\|enable\|disable <id>]`, `admin clients`, `admin logs [--level] [--search] [--service] [--since] [-n]` | `admin:access`; `logs` also `logs:read` |
-| [databases](plugins/databases/README.md#terminal-commands) | `databases list\|stats\|migrations\|runs\|up\|down` | `databases:read`; `up`/`down` `databases:migrate` |
+| [admin](plugins/admin/README.md#terminal-commands) | `admin status [--history]`, `admin plugins [list\|enable\|disable <id>]`, `admin clients`, `admin logs [--level] [--search] [--service] [--since] [-n]`, `admin restart [--yes]` (asks first) | `admin:access`; `logs` also `logs:read`; `restart` also `server:restart` |
+| [databases](plugins/databases/README.md#terminal-commands) | `databases list\|stats\|migrations\|runs\|up\|down` (`down` asks first; `--yes`) | `databases:read`; `up`/`down` `databases:migrate` |
 | [docs](plugins/docs/README.md#terminal-commands) | `docs list [--group]`, `docs read <slug>` | none |
 | [public-api](plugins/public-api/README.md#terminal-commands) | `api usage [--user <name\|id>] [--days N]` | none for your own; `tokens:read` for another account |
 | [aws](plugins/aws/README.md#terminal-commands) | `aws configure\|status\|s3\|ec2\|lambda\|cloudwatch\|sns\|sqs\|iam\|ecs\|dynamodb ...` | `aws:read`; changes also `aws:write` |
