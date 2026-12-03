@@ -193,7 +193,7 @@ class BackupsProcessor extends CliCommandProcessor {
   `multiSelect`, `input`, `password`. Only an interactive `/execute/stream` asks (`event: prompt`, answered on
   `POST /execute/stream/answer`; the server option `promptTimeoutSeconds`, default 300, cancels it). Elsewhere a prompt
   takes its default, or throws `CliPromptUnavailableError`, which ends the command with exit code 1 and
-  `This command needs an answer: <message>. Run it in an interactive terminal, or pass --<flag>`. Prompts live in the
+  `This command needs an answer (<message>). Run it in an interactive terminal, or pass --<flag>`. Prompts live in the
   process: behind a load balancer, use sticky sessions.
 - `out.version` (1 or 2) and `out.interactive` say what the client asked for. Keep `--json` output as plain `out.text`.
 

@@ -193,7 +193,7 @@ describe('output v2 routes', () => {
         const res = await request(app).post('/api/v1/qcli/execute').send({ command: 'ask', chainCommands: [], rawCommand: 'ask', args: {}, outputVersion: 2 }).expect(200);
         expect(res.body).toEqual({
             exitCode: 1,
-            outputs: [{ type: 'text', value: 'This command needs an answer: Sure?. Run it in an interactive terminal, or pass --yes', style: 'error' }],
+            outputs: [{ type: 'text', value: 'This command needs an answer (Sure?). Run it in an interactive terminal, or pass --yes', style: 'error' }],
         });
     });
 

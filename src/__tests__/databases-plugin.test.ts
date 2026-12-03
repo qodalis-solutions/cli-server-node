@@ -125,7 +125,7 @@ describe('databases plugin', () => {
         expect(await execute(cli, 'databases stats main')).toMatch(/Largest tables.*Notes/);
         expect(await execute(cli, 'databases down main')).toContain('--to is required');
         // Rolling back asks; not interactive here, so --yes answers it
-        expect(await execute(cli, 'databases down main --to base')).toContain('This command needs an answer: Roll back main to base?. Run it in an interactive terminal, or pass --yes');
+        expect(await execute(cli, 'databases down main --to base')).toContain('This command needs an answer (Roll back main to base?). Run it in an interactive terminal, or pass --yes');
         expect(await execute(cli, 'databases down main --to base --yes')).toContain('Rolled back 1 migration(s)');
     });
 
