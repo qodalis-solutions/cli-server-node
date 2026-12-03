@@ -1,0 +1,64 @@
+import { Request, Response, Router } from 'express';
+import { DEFAULT_WEATHER_LOCATION } from './defaults';
+import { mapCurrentWeather, mapWeatherForecast, WEATHER_FORECAST_DAYS, WeatherCache } from './weather-data';
+
+/** The longest place the API accepts. */
+export const MAX_WEATHER_LOCATION_LENGTH = 100;
+
+/**
+ * The weather API (mounted at `/api/v1/qcli/weather`): `GET /current?location=` and `GET /forecast?location=&days=`.
+ * A missing or blank `location` is `defaultLocation()`. 400 for a place over 100 characters or `days` not 1-3, 502
+ * when wttr.in fails, as `{ error }`.
+ */
+export function createWeatherController(cache: WeatherCache, defaultLocation: () => string): Router {
+    const router = Router();
+
+    /** The place asked for, else the default; undefined after answering 400. */
+    const placeOf = (req: Request, res: Response): string | undefined => {
+        const raw = req.query.location;
+        const asked = typeof raw === 'string' ? raw.trim() : '';
+        if (asked.length > MAX_WEATHER_LOCATION_LENGTH) {
+            res.status(400).json({ error: `location is too long (${MAX_WEATHER_LOCATION_LENGTH} characters at most)` });
+            return undefined;
+        }
+        return asked || String(defaultLocation() ?? '').trim() || DEFAULT_WEATHER_LOCATION;
+    };
+
+    const failed = (res: Response, err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        res.status(502).json({ error: `failed to fetch weather data: ${message}` });
+    };
+
+    router.get('/current', async (req, res) => {
+        const query = placeOf(req, res);
+        if (query === undefined) return;
+        try {
+            res.json(mapCurrentWeather(await cache.get(query), query));
+        } catch (err) {
+            failed(res, err);
+        }
+    });
+
+    router.get('/forecast', async (req, res) => {
+        const query = placeOf(req, res);
+        if (query === undefined) return;
+        const raw = req.query.days;
+        const asked = typeof raw === 'string' ? raw.trim() : raw === undefined ? '' : undefined;
+        let days = WEATHER_FORECAST_DAYS;
+        if (asked !== '') {
+            const n = asked !== undefined && /^\d+$/.test(asked) ? Number(asked) : NaN;
+            if (!(n >= 1 && n <= WEATHER_FORECAST_DAYS)) {
+                res.status(400).json({ error: `days must be a number from 1 to ${WEATHER_FORECAST_DAYS}` });
+                return;
+            }
+            days = n;
+        }
+        try {
+            res.json(mapWeatherForecast(await cache.get(query), query, days));
+        } catch (err) {
+            failed(res, err);
+        }
+    });
+
+    return router;
+}

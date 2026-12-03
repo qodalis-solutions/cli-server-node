@@ -319,7 +319,7 @@ Same-origin requests (such as the Qodalis Console at `/qcli/admin`) always pass 
 | WS | `/ws/v1/qcli/logs` | Server log stream |
 | WS | `/ws/v1/qcli/shell` | Interactive PTY shell (when `enableShell` is on) |
 
-Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plugins add their own routes: users (`/api/v1/qcli/sessions`, `/users`, `/groups`, `/tokens`, `/permissions`, ...), audit (`/api/v1/qcli/audit`), jobs and admin; see their READMEs.
+Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plugins add their own routes: users (`/api/v1/qcli/sessions`, `/users`, `/groups`, `/tokens`, `/permissions`, ...), audit (`/api/v1/qcli/audit`), jobs, weather (`/api/v1/qcli/weather`) and admin; see their READMEs.
 
 ## Plugins
 
@@ -340,7 +340,7 @@ Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plu
 | [`@qodalis/cli-server-plugin-data-explorer`](plugins/data-explorer/README.md) | Data explorer core |
 | [`-data-explorer-sql`](plugins/data-explorer-sql/README.md), [`-postgres`](plugins/data-explorer-postgres/README.md), [`-mysql`](plugins/data-explorer-mysql/README.md), [`-mssql`](plugins/data-explorer-mssql/README.md), [`-mongo`](plugins/data-explorer-mongo/README.md), [`-redis`](plugins/data-explorer-redis/README.md), [`-elasticsearch`](plugins/data-explorer-elasticsearch/README.md) | Data explorer providers |
 | [`@qodalis/cli-server-plugin-aws`](plugins/aws/README.md) | AWS commands: S3, EC2, Lambda, CloudWatch, SNS, SQS, IAM, DynamoDB, ECS |
-| [`@qodalis/cli-server-plugin-weather`](plugins/weather/README.md) | Example module |
+| [`@qodalis/cli-server-plugin-weather`](plugins/weather/README.md) | Example plugin: weather commands, a REST API (`/api/v1/qcli/weather`) and a Console page |
 
 Builder-based plugins are mounted with `mountPlugin`:
 
@@ -658,6 +658,7 @@ The Console core holds only the server's own pages; every plugin page is a Conso
 | Filesystem | the server, with a file storage provider | `files:read` | `builder.setConsoleModuleDir('filesystem', false)` |
 | Data explorer | the server, with a data explorer provider | `data:query` | `builder.setConsoleModuleDir('data-explorer', false)` |
 | Databases (Overview cards) | databases plugin (at `/qcli/databases`) | `databases:read` | `new CliDatabasesBuilder().setConsoleDir(false)` |
+| Weather (Overview card) | weather plugin (`CliWeatherBuilder`, or its entry point) | none | `new CliWeatherBuilder().setConsoleDir(false)` |
 
 Each package copies its module's build into its `console/` folder at build/pack time (`npm run copy-console`: the
 sibling `qodalis-console/modules/<name>/dist`, else `cli-server-dashboard/modules/<name>/dist`, else the npm package

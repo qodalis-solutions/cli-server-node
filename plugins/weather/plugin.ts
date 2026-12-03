@@ -1,10 +1,11 @@
 /**
- * The entry point of the weather plugin installed at runtime (`qodalis.entry`): the `weather` commands, with the
- * default place as a setting (`config set weather.settings.defaultLocation Paris`), read on every command.
+ * The entry point of the weather plugin installed at runtime (`qodalis.entry`): the `weather` commands, the weather
+ * API (`/api/v1/qcli/weather`) and the Console's Weather page, with the default place as a setting
+ * (`config set weather.settings.defaultLocation Paris`), read on every command and request.
  */
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import { DEFAULT_WEATHER_LOCATION } from './defaults';
-import { WeatherModule } from './weather-module';
+import { CliWeatherBuilder } from './cli-weather-builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
 export const plugin: CliPluginEntryInfo = { id: 'weather', package: '@qodalis/cli-server-plugin-weather', title: 'Weather', icon: '🌤️' };
@@ -27,5 +28,5 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         description: 'The weather commands (wttr.in)',
         settings,
     });
-    return new WeatherModule({ defaultLocation: () => String(provider.value('settings', 'defaultLocation') ?? DEFAULT_WEATHER_LOCATION) });
+    return new CliWeatherBuilder().setDefaultLocation(() => String(provider.value('settings', 'defaultLocation') ?? DEFAULT_WEATHER_LOCATION)).build();
 }

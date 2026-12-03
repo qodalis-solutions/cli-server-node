@@ -9,6 +9,7 @@ import type { CliAdminPluginResult } from '../plugins/admin/cli-admin-builder';
 import type { CliDatabasesPluginResult } from '../plugins/databases/builder';
 import type { CliJobsPluginResult } from '../plugins/jobs/cli-jobs-builder';
 import type { UsersPluginResult } from '../plugins/users/cli-users-builder';
+import type { CliWeatherPluginResult } from '../plugins/weather/cli-weather-builder';
 
 type Mountable<T extends MountablePlugin> = T;
 
@@ -17,4 +18,5 @@ export type Checked = [
     Mountable<CliDatabasesPluginResult>,
     Mountable<CliJobsPluginResult>,
     Mountable<UsersPluginResult>,
+    Mountable<CliWeatherPluginResult>,
 ];
