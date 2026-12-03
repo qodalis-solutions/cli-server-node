@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     DynamoDBClient,
@@ -53,7 +54,7 @@ describe('AwsDynamoDbProcessor', () => {
             });
 
             const sub = findSub('tables');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -66,7 +67,7 @@ describe('AwsDynamoDbProcessor', () => {
             dynamoMock.on(ListTablesCommand).resolves({ TableNames: [] });
 
             const sub = findSub('tables');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -94,7 +95,7 @@ describe('AwsDynamoDbProcessor', () => {
             });
 
             const sub = findSub('describe');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'users-table' }));
+            const result = await runOutput(sub, makeCommand({ value: 'users-table' }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -108,7 +109,7 @@ describe('AwsDynamoDbProcessor', () => {
 
         it('should return error when table name is missing', async () => {
             const sub = findSub('describe');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -130,7 +131,7 @@ describe('AwsDynamoDbProcessor', () => {
             });
 
             const sub = findSub('scan');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'users-table' }));
+            const result = await runOutput(sub, makeCommand({ value: 'users-table' }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -142,7 +143,7 @@ describe('AwsDynamoDbProcessor', () => {
 
         it('should return error when table name is missing', async () => {
             const sub = findSub('scan');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -163,7 +164,7 @@ describe('AwsDynamoDbProcessor', () => {
             });
 
             const sub = findSub('query');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({
                     value: 'users-table',
                     args: { key: 'id = :id' },
@@ -178,7 +179,7 @@ describe('AwsDynamoDbProcessor', () => {
 
         it('should return error when table name is missing', async () => {
             const sub = findSub('query');
-            const result = await sub.handleStructuredAsync!(makeCommand({ args: { key: 'id = :id' } }));
+            const result = await runOutput(sub, makeCommand({ args: { key: 'id = :id' } }));
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -187,7 +188,7 @@ describe('AwsDynamoDbProcessor', () => {
 
         it('should return error when --key is missing', async () => {
             const sub = findSub('query');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'users-table' }));
+            const result = await runOutput(sub, makeCommand({ value: 'users-table' }));
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);

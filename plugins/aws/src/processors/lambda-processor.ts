@@ -3,9 +3,10 @@ import {
     CliCommandProcessor,
     CliCommandParameterDescriptor,
     CliProcessCommand,
+    col,
     getPositionalText,
     ICliCommandProcessor,
-    CliStructuredResponse,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import {
     LambdaClient,
@@ -17,13 +18,7 @@ import {
     FilterLogEventsCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
-import {
-    buildResponse,
-    buildErrorResponse,
-    formatAsTable,
-    formatAsJson,
-    applyOutputFormat,
-} from '../utils/output-helpers';
+import { errorText, isoDate, regionOf, withProgress, writeError, writeList, writeSubCommands } from '../utils/output-helpers';
 
 /** Sub-processor that lists Lambda functions. */
 class LambdaListProcessor extends CliCommandProcessor {
@@ -38,36 +33,41 @@ class LambdaListProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
-        const client = this.credentialManager.getClient(LambdaClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+    /**
+     * Output v2: a table Name (text), Runtime (text), Memory (bytes: MemorySize MB x 1048576), Last Modified
+     * (datetime); a row opens `aws lambda logs <name>`.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const client = this.credentialManager.getClient(LambdaClient, regionOf(command));
 
         try {
-            const response = await client.send(new ListFunctionsCommand({}));
+            const response = await withProgress(out, command, 'Listing Lambda functions ...', () => client.send(new ListFunctionsCommand({})));
             const functions = response.Functions ?? [];
 
             if (functions.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No Lambda functions found.', style: 'warning' }]);
+                out.info('No Lambda functions found.');
+                return 0;
             }
 
-            const rows = functions.map((fn) => [
-                fn.FunctionName ?? '(unknown)',
-                fn.Runtime ?? '(unknown)',
-                fn.MemorySize !== undefined ? String(fn.MemorySize) : '(unknown)',
-                fn.LastModified ?? '(unknown)',
-            ]);
-
-            const tableOutput = formatAsTable(['Name', 'Runtime', 'Memory (MB)', 'Last Modified'], rows);
-            return buildResponse([applyOutputFormat(command, tableOutput, functions)]);
+            return writeList(out, command, {
+                raw: functions,
+                textRows: functions.map((fn) => [
+                    fn.FunctionName ?? '(unknown)',
+                    fn.Runtime ?? '(unknown)',
+                    fn.MemorySize !== undefined ? String(fn.MemorySize) : '(unknown)',
+                    fn.LastModified ?? '(unknown)',
+                ]),
+                rows: functions.map((fn) => [
+                    fn.FunctionName ?? null,
+                    fn.Runtime ?? null,
+                    fn.MemorySize !== undefined ? fn.MemorySize * 1024 * 1024 : null,
+                    isoDate(fn.LastModified),
+                ]),
+                columns: [col.text('Name'), col.text('Runtime'), col.bytes('Memory'), col.datetime('Last Modified')],
+                rowCommand: functions.map((fn) => (fn.FunctionName ? `aws lambda logs ${fn.FunctionName}` : null)),
+            });
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list Lambda functions: ${err.message ?? err}`);
+            return writeError(out, `Failed to list Lambda functions: ${errorText(err)}`);
         }
     }
 }
@@ -87,21 +87,14 @@ class LambdaInvokeProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, then a json block { StatusCode, ExecutedVersion, Result } (unchanged). Not destructive. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const functionName = getPositionalText(command);
         if (!functionName) {
-            return buildErrorResponse('Function name is required. Usage: lambda invoke <function-name>');
+            return writeError(out, 'Function name is required. Usage: lambda invoke <function-name>');
         }
 
-        const client = this.credentialManager.getClient(LambdaClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(LambdaClient, regionOf(command));
 
         const payloadStr = command.args?.payload as string | undefined;
 
@@ -111,18 +104,14 @@ class LambdaInvokeProcessor extends CliCommandProcessor {
                 params.Payload = new TextEncoder().encode(payloadStr);
             }
 
-            const response = await client.send(new InvokeCommand(params));
+            const response = await withProgress(out, command, `Invoking ${functionName} ...`, () => client.send(new InvokeCommand(params)));
 
             if (response.FunctionError) {
-                const errorBody = response.Payload
-                    ? new TextDecoder().decode(response.Payload)
-                    : '(no details)';
-                return buildErrorResponse(`Function error (${response.FunctionError}): ${errorBody}`);
+                const errorBody = response.Payload ? new TextDecoder().decode(response.Payload) : '(no details)';
+                return writeError(out, `Function error (${response.FunctionError}): ${errorBody}`);
             }
 
-            const resultBody = response.Payload
-                ? new TextDecoder().decode(response.Payload)
-                : 'null';
+            const resultBody = response.Payload ? new TextDecoder().decode(response.Payload) : 'null';
 
             let parsed: any;
             try {
@@ -131,15 +120,14 @@ class LambdaInvokeProcessor extends CliCommandProcessor {
                 parsed = resultBody;
             }
 
-            return buildResponse([
-                formatAsJson({
-                    StatusCode: response.StatusCode,
-                    ExecutedVersion: response.ExecutedVersion ?? '(unknown)',
-                    Result: parsed,
-                }),
-            ]);
+            out.json({
+                StatusCode: response.StatusCode,
+                ExecutedVersion: response.ExecutedVersion ?? '(unknown)',
+                Result: parsed,
+            });
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to invoke function: ${err.message ?? err}`);
+            return writeError(out, `Failed to invoke function: ${errorText(err)}`);
         }
     }
 }
@@ -158,54 +146,41 @@ class LambdaLogsProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a table Time (datetime), Message (text), one row per log event. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const functionName = getPositionalText(command);
         if (!functionName) {
-            return buildErrorResponse('Function name is required. Usage: lambda logs <function-name>');
+            return writeError(out, 'Function name is required. Usage: lambda logs <function-name>');
         }
 
         const limit = command.args?.limit ? Number(command.args.limit) : 50;
         if (isNaN(limit) || limit <= 0) {
-            return buildErrorResponse('--limit must be a positive number.');
+            return writeError(out, '--limit must be a positive number.');
         }
 
-        const client = this.credentialManager.getClient(CloudWatchLogsClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(CloudWatchLogsClient, regionOf(command));
 
         const logGroupName = `/aws/lambda/${functionName}`;
 
         try {
-            const response = await client.send(
-                new FilterLogEventsCommand({
-                    logGroupName,
-                    limit,
-                }),
+            const response = await withProgress(out, command, `Fetching logs from ${logGroupName} ...`, () =>
+                client.send(new FilterLogEventsCommand({ logGroupName, limit })),
             );
 
             const events = response.events ?? [];
 
             if (events.length === 0) {
-                return buildResponse([{ type: 'text', value: `No log events found for ${logGroupName}.`, style: 'warning' }]);
+                out.info(`No log events found for ${logGroupName}.`);
+                return 0;
             }
 
-            const lines = events.map((event) => {
-                const timestamp = event.timestamp
-                    ? new Date(event.timestamp).toISOString().slice(0, 19).replace('T', ' ')
-                    : '(unknown)';
-                const message = (event.message ?? '').trimEnd();
-                return `${timestamp}  ${message}`;
-            });
-
-            return buildResponse([{ type: 'text', value: lines.join('\n') }]);
+            out.table(
+                events.map((event) => [isoDate(event.timestamp), (event.message ?? '').trimEnd()]),
+                [col.datetime('Time'), col.text('Message')],
+            );
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to fetch logs: ${err.message ?? err}`);
+            return writeError(out, `Failed to fetch logs: ${errorText(err)}`);
         }
     }
 }
@@ -225,8 +200,8 @@ export class AwsLambdaProcessor extends CliCommandProcessor {
         ];
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the sub-commands. */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws lambda', this.description, this.processors);
     }
 }

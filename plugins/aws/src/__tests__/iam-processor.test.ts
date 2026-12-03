@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import { IAMClient, ListUsersCommand, ListRolesCommand, ListPoliciesCommand } from '@aws-sdk/client-iam';
 import { AwsIamProcessor } from '../processors/iam-processor';
@@ -56,7 +57,7 @@ describe('AwsIamProcessor', () => {
             });
 
             const sub = findSub('users');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -70,7 +71,7 @@ describe('AwsIamProcessor', () => {
             iamMock.on(ListUsersCommand).resolves({ Users: [] });
 
             const sub = findSub('users');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -105,7 +106,7 @@ describe('AwsIamProcessor', () => {
             });
 
             const sub = findSub('roles');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -119,7 +120,7 @@ describe('AwsIamProcessor', () => {
             iamMock.on(ListRolesCommand).resolves({ Roles: [] });
 
             const sub = findSub('roles');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -154,7 +155,7 @@ describe('AwsIamProcessor', () => {
             });
 
             const sub = findSub('policies');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -168,7 +169,7 @@ describe('AwsIamProcessor', () => {
             iamMock.on(ListPoliciesCommand).resolves({ Policies: [] });
 
             const sub = findSub('policies');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);

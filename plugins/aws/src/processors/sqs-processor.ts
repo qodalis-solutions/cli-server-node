@@ -3,9 +3,10 @@ import {
     CliCommandProcessor,
     CliCommandParameterDescriptor,
     CliProcessCommand,
+    col,
     getPositionalText,
     ICliCommandProcessor,
-    CliStructuredResponse,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import {
     SQSClient,
@@ -16,13 +17,15 @@ import {
 } from '@aws-sdk/client-sqs';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
 import {
-    buildResponse,
-    buildErrorResponse,
-    buildSuccessResponse,
-    formatAsJson,
-    formatAsList,
-    applyOutputFormat,
+    confirmDestructive,
+    errorText,
     isDryRun,
+    regionOf,
+    withProgress,
+    writeError,
+    writeList,
+    writeSubCommands,
+    yesParameter,
 } from '../utils/output-helpers';
 
 /** Sub-processor that lists SQS queues. */
@@ -31,36 +34,34 @@ class SqsListProcessor extends CliCommandProcessor {
     description = 'List SQS queues';
     parameters = [
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
-        new CliCommandParameterDescriptor('output', 'Output format (list|json|text)', false, 'string', ['-o'], 'list'),
+        new CliCommandParameterDescriptor('output', 'Output format (table|json|text)', false, 'string', ['-o'], 'table'),
     ];
 
     constructor(private readonly credentialManager: AwsCredentialManager) {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
-        const client = this.credentialManager.getClient(SQSClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+    /** Output v2: a table Name (text: the last part of the URL), URL (code). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const client = this.credentialManager.getClient(SQSClient, regionOf(command));
 
         try {
-            const response = await client.send(new ListQueuesCommand({}));
+            const response = await withProgress(out, command, 'Listing SQS queues ...', () => client.send(new ListQueuesCommand({})));
             const queueUrls = response.QueueUrls ?? [];
 
             if (queueUrls.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No SQS queues found.', style: 'warning' }]);
+                out.info('No SQS queues found.');
+                return 0;
             }
 
-            const listOutput = formatAsList(queueUrls);
-            return buildResponse([applyOutputFormat(command, listOutput, queueUrls)]);
+            return writeList(out, command, {
+                raw: queueUrls,
+                textItems: queueUrls,
+                rows: queueUrls.map((url) => [url.split('/').pop() || url, url]),
+                columns: [col.text('Name'), col.code('URL')],
+            });
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list SQS queues: ${err.message ?? err}`);
+            return writeError(out, `Failed to list SQS queues: ${errorText(err)}`);
         }
     }
 }
@@ -80,38 +81,28 @@ class SqsSendProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, a success text with the MessageId. Not destructive. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const queueUrl = getPositionalText(command);
         if (!queueUrl) {
-            return buildErrorResponse('Queue URL is required. Usage: sqs send <queue-url> --message <body>');
+            return writeError(out, 'Queue URL is required. Usage: sqs send <queue-url> --message <body>');
         }
 
         const messageBody = command.args?.message as string | undefined;
         if (!messageBody) {
-            return buildErrorResponse('--message is required. Usage: sqs send <queue-url> --message <body>');
+            return writeError(out, '--message is required. Usage: sqs send <queue-url> --message <body>');
         }
 
-        const client = this.credentialManager.getClient(SQSClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(SQSClient, regionOf(command));
 
         try {
-            const response = await client.send(
-                new SendMessageCommand({
-                    QueueUrl: queueUrl,
-                    MessageBody: messageBody,
-                }),
+            const response = await withProgress(out, command, 'Sending the message ...', () =>
+                client.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: messageBody })),
             );
-
-            return buildSuccessResponse(`Message sent successfully. MessageId: ${response.MessageId}`);
+            out.success(`Message sent successfully. MessageId: ${response.MessageId}`);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to send message: ${err.message ?? err}`);
+            return writeError(out, `Failed to send message: ${errorText(err)}`);
         }
     }
 }
@@ -124,47 +115,44 @@ class SqsReceiveProcessor extends CliCommandProcessor {
     parameters = [
         new CliCommandParameterDescriptor('max', 'Maximum number of messages to receive (default: 1)', false, 'number', ['-n'], '1'),
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
+        new CliCommandParameterDescriptor('output', 'Output format (table|json)', false, 'string', ['-o'], 'table'),
     ];
 
     constructor(private readonly credentialManager: AwsCredentialManager) {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a table Message ID (code), Body (text); `--output json` the messages as before. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const queueUrl = getPositionalText(command);
         if (!queueUrl) {
-            return buildErrorResponse('Queue URL is required. Usage: sqs receive <queue-url>');
+            return writeError(out, 'Queue URL is required. Usage: sqs receive <queue-url>');
         }
 
         const max = command.args?.max ? Number(command.args.max) : 1;
 
-        const client = this.credentialManager.getClient(SQSClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(SQSClient, regionOf(command));
 
         try {
-            const response = await client.send(
-                new ReceiveMessageCommand({
-                    QueueUrl: queueUrl,
-                    MaxNumberOfMessages: max,
-                }),
+            const response = await withProgress(out, command, 'Receiving messages ...', () =>
+                client.send(new ReceiveMessageCommand({ QueueUrl: queueUrl, MaxNumberOfMessages: max })),
             );
 
             const messages = response.Messages ?? [];
 
             if (messages.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No messages available in the queue.', style: 'warning' }]);
+                out.info('No messages available in the queue.');
+                return 0;
             }
 
-            return buildResponse([formatAsJson(messages)]);
+            return writeList(out, command, {
+                raw: messages,
+                textRows: messages.map((m) => [m.MessageId ?? '(unknown)', m.Body ?? '']),
+                rows: messages.map((m) => [m.MessageId ?? null, m.Body ?? null]),
+                columns: [col.code('Message ID'), col.text('Body')],
+            });
         } catch (err: any) {
-            return buildErrorResponse(`Failed to receive messages: ${err.message ?? err}`);
+            return writeError(out, `Failed to receive messages: ${errorText(err)}`);
         }
     }
 }
@@ -178,39 +166,38 @@ class SqsPurgeProcessor extends CliCommandProcessor {
     parameters = [
         new CliCommandParameterDescriptor('dry-run', 'Show what would be purged without actually purging', false, 'boolean', ['--dry-run']),
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
+        yesParameter('Purge without asking'),
     ];
 
     constructor(private readonly credentialManager: AwsCredentialManager) {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: `--dry-run` a warning; otherwise asks `Purge all messages from <url>?` (flag `yes`), a progress, a success text. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const queueUrl = getPositionalText(command);
         if (!queueUrl) {
-            return buildErrorResponse('Queue URL is required. Usage: sqs purge <queue-url>');
+            return writeError(out, 'Queue URL is required. Usage: sqs purge <queue-url>');
         }
 
         if (isDryRun(command)) {
-            return buildResponse([
-                { type: 'text', value: `[dry-run] Would purge all messages from queue: ${queueUrl}`, style: 'warning' },
-            ]);
+            out.warning(`[dry-run] Would purge all messages from queue: ${queueUrl}`);
+            return 0;
         }
 
-        const client = this.credentialManager.getClient(SQSClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        if (!(await confirmDestructive(command, out, `Purge all messages from ${queueUrl}?`))) {
+            out.info('Not purged.');
+            return 0;
+        }
+
+        const client = this.credentialManager.getClient(SQSClient, regionOf(command));
 
         try {
-            await client.send(new PurgeQueueCommand({ QueueUrl: queueUrl }));
-            return buildSuccessResponse(`Queue purged successfully: ${queueUrl}`);
+            await withProgress(out, command, `Purging ${queueUrl} ...`, () => client.send(new PurgeQueueCommand({ QueueUrl: queueUrl })));
+            out.success(`Queue purged successfully: ${queueUrl}`);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to purge queue: ${err.message ?? err}`);
+            return writeError(out, `Failed to purge queue: ${errorText(err)}`);
         }
     }
 }
@@ -231,8 +218,8 @@ export class AwsSqsProcessor extends CliCommandProcessor {
         ];
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the sub-commands. */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws sqs', this.description, this.processors);
     }
 }

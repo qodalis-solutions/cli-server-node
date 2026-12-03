@@ -3,9 +3,10 @@ import {
     CliCommandProcessor,
     CliCommandParameterDescriptor,
     CliProcessCommand,
+    col,
     getPositionalText,
     ICliCommandProcessor,
-    CliStructuredResponse,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import {
     S3Client,
@@ -20,13 +21,16 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
 import {
-    buildResponse,
-    buildErrorResponse,
-    buildSuccessResponse,
-    formatAsList,
-    applyOutputFormat,
+    confirmDestructive,
+    errorText,
     isDryRun,
-    formatAsTable,
+    isoDate,
+    regionOf,
+    withProgress,
+    writeError,
+    writeList,
+    writeSubCommands,
+    yesParameter,
 } from '../utils/output-helpers';
 import { paginateAll } from '../utils/pagination';
 
@@ -68,70 +72,68 @@ class S3LsProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
-        const client = this.credentialManager.getClient(S3Client, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+    /**
+     * Output v2: buckets a table Name (text), Created (datetime), a row opens `aws s3 ls s3://<name>`; objects a
+     * table Last Modified (datetime), Size (bytes), Key (text), a row opens `aws s3 presign s3://<bucket>/<key>`.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const client = this.credentialManager.getClient(S3Client, regionOf(command));
 
         const value = getPositionalText(command);
 
         if (!value) {
             try {
-                const response = await client.send(new ListBucketsCommand({}));
+                const response = await withProgress(out, command, 'Listing buckets ...', () => client.send(new ListBucketsCommand({})));
                 const buckets = response.Buckets ?? [];
 
                 if (buckets.length === 0) {
-                    return buildResponse([{ type: 'text', value: 'No buckets found.', style: 'warning' }]);
+                    out.info('No buckets found.');
+                    return 0;
                 }
 
-                const items = buckets.map((b) => {
-                    const date = b.CreationDate ? b.CreationDate.toISOString().slice(0, 10) : '(unknown)';
-                    return `${date}  ${b.Name}`;
+                return writeList(out, command, {
+                    raw: buckets,
+                    textItems: buckets.map((b) => {
+                        const date = b.CreationDate ? b.CreationDate.toISOString().slice(0, 10) : '(unknown)';
+                        return `${date}  ${b.Name}`;
+                    }),
+                    rows: buckets.map((b) => [b.Name ?? null, isoDate(b.CreationDate)]),
+                    columns: [col.text('Name'), col.datetime('Created')],
+                    rowCommand: buckets.map((b) => (b.Name ? `aws s3 ls s3://${b.Name}` : null)),
                 });
-
-                const defaultOutput = formatAsList(items);
-                return buildResponse([applyOutputFormat(command, defaultOutput, buckets)]);
             } catch (err: any) {
-                return buildErrorResponse(`Failed to list buckets: ${err.message ?? err}`);
+                return writeError(out, `Failed to list buckets: ${errorText(err)}`);
             }
         }
 
         const parsed = parseS3Uri(value);
         if (!parsed) {
-            return buildErrorResponse(`Invalid S3 URI: "${value}". Expected format: s3://bucket[/prefix]`);
+            return writeError(out, `Invalid S3 URI: "${value}". Expected format: s3://bucket[/prefix]`);
         }
 
         try {
-            const paginator = paginateListObjectsV2(
-                { client },
-                { Bucket: parsed.bucket, Prefix: parsed.key || undefined },
-            );
-
-            const objects = await paginateAll(
-                paginator,
-                (page) => page.Contents ?? [],
+            const objects = await withProgress(out, command, `Listing objects in s3://${parsed.bucket}/${parsed.key || ''} ...`, () =>
+                paginateAll(paginateListObjectsV2({ client }, { Bucket: parsed.bucket, Prefix: parsed.key || undefined }), (page) => page.Contents ?? []),
             );
 
             if (objects.length === 0) {
-                return buildResponse([{ type: 'text', value: `No objects found in s3://${parsed.bucket}/${parsed.key || ''}`, style: 'warning' }]);
+                out.info(`No objects found in s3://${parsed.bucket}/${parsed.key || ''}`);
+                return 0;
             }
 
-            const rows = objects.map((obj: any) => {
-                const date = obj.LastModified ? obj.LastModified.toISOString().slice(0, 19).replace('T', ' ') : '(unknown)';
-                const size = obj.Size !== undefined ? formatBytes(obj.Size) : '0 B';
-                return [date, size, obj.Key ?? ''];
+            return writeList(out, command, {
+                raw: objects,
+                textRows: objects.map((obj: any) => {
+                    const date = obj.LastModified ? obj.LastModified.toISOString().slice(0, 19).replace('T', ' ') : '(unknown)';
+                    const size = obj.Size !== undefined ? formatBytes(obj.Size) : '0 B';
+                    return [date, size, obj.Key ?? ''];
+                }),
+                rows: objects.map((obj: any) => [isoDate(obj.LastModified), obj.Size ?? null, obj.Key ?? null]),
+                columns: [col.datetime('Last Modified'), col.bytes('Size'), col.text('Key')],
+                rowCommand: objects.map((obj: any) => (obj.Key ? `aws s3 presign s3://${parsed.bucket}/${obj.Key}` : null)),
             });
-
-            const tableOutput = formatAsTable(['Last Modified', 'Size', 'Key'], rows);
-            return buildResponse([applyOutputFormat(command, tableOutput, objects)]);
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list objects: ${err.message ?? err}`);
+            return writeError(out, `Failed to list objects: ${errorText(err)}`);
         }
     }
 }
@@ -151,50 +153,45 @@ class S3CpProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, then a success text `Copied <source> to <dest>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const source = getPositionalText(command);
         const dest = command.args?.dest as string | undefined;
 
         if (!source) {
-            return buildErrorResponse('Source S3 URI is required. Usage: s3 cp <s3://bucket/key> --dest <s3://bucket/key>');
+            return writeError(out, 'Source S3 URI is required. Usage: s3 cp <s3://bucket/key> --dest <s3://bucket/key>');
         }
 
         if (!dest) {
-            return buildErrorResponse('Destination is required. Use --dest <s3://bucket/key>.');
+            return writeError(out, 'Destination is required. Use --dest <s3://bucket/key>.');
         }
 
         const srcParsed = parseS3Uri(source);
         if (!srcParsed || !srcParsed.key) {
-            return buildErrorResponse(`Invalid source S3 URI: "${source}". Expected format: s3://bucket/key`);
+            return writeError(out, `Invalid source S3 URI: "${source}". Expected format: s3://bucket/key`);
         }
 
         const dstParsed = parseS3Uri(dest);
         if (!dstParsed || !dstParsed.key) {
-            return buildErrorResponse(`Invalid destination S3 URI: "${dest}". Expected format: s3://bucket/key`);
+            return writeError(out, `Invalid destination S3 URI: "${dest}". Expected format: s3://bucket/key`);
         }
 
-        const client = this.credentialManager.getClient(S3Client, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(S3Client, regionOf(command));
 
         try {
-            await client.send(
-                new CopyObjectCommand({
-                    Bucket: dstParsed.bucket,
-                    Key: dstParsed.key,
-                    CopySource: `${srcParsed.bucket}/${srcParsed.key}`,
-                }),
+            await withProgress(out, command, `Copying ${source} to ${dest} ...`, () =>
+                client.send(
+                    new CopyObjectCommand({
+                        Bucket: dstParsed.bucket,
+                        Key: dstParsed.key,
+                        CopySource: `${srcParsed.bucket}/${srcParsed.key}`,
+                    }),
+                ),
             );
-
-            return buildSuccessResponse(`Copied ${source} to ${dest}`);
+            out.success(`Copied ${source} to ${dest}`);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to copy object: ${err.message ?? err}`);
+            return writeError(out, `Failed to copy object: ${errorText(err)}`);
         }
     }
 }
@@ -208,50 +205,45 @@ class S3RmProcessor extends CliCommandProcessor {
     parameters = [
         new CliCommandParameterDescriptor('dry-run', 'Preview without deleting', false, 'boolean'),
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
+        yesParameter('Delete without asking'),
     ];
 
     constructor(private readonly credentialManager: AwsCredentialManager) {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: `--dry-run` a warning; otherwise asks `Delete <uri>?` (flag `yes`), a progress, a success text. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const value = getPositionalText(command);
         if (!value) {
-            return buildErrorResponse('S3 URI is required. Usage: s3 rm <s3://bucket/key>');
+            return writeError(out, 'S3 URI is required. Usage: s3 rm <s3://bucket/key>');
         }
 
         const parsed = parseS3Uri(value);
         if (!parsed || !parsed.key) {
-            return buildErrorResponse(`Invalid S3 URI: "${value}". Expected format: s3://bucket/key`);
+            return writeError(out, `Invalid S3 URI: "${value}". Expected format: s3://bucket/key`);
         }
 
         if (isDryRun(command)) {
-            return buildResponse([
-                { type: 'text', value: `[DRY RUN] Would delete ${value}`, style: 'warning' },
-            ]);
+            out.warning(`[DRY RUN] Would delete ${value}`);
+            return 0;
         }
 
-        const client = this.credentialManager.getClient(S3Client, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        if (!(await confirmDestructive(command, out, `Delete ${value}?`))) {
+            out.info('Not deleted.');
+            return 0;
+        }
+
+        const client = this.credentialManager.getClient(S3Client, regionOf(command));
 
         try {
-            await client.send(
-                new DeleteObjectCommand({
-                    Bucket: parsed.bucket,
-                    Key: parsed.key,
-                }),
+            await withProgress(out, command, `Deleting ${value} ...`, () =>
+                client.send(new DeleteObjectCommand({ Bucket: parsed.bucket, Key: parsed.key })),
             );
-
-            return buildSuccessResponse(`Deleted ${value}`);
+            out.success(`Deleted ${value}`);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to delete object: ${err.message ?? err}`);
+            return writeError(out, `Failed to delete object: ${errorText(err)}`);
         }
     }
 }
@@ -270,27 +262,22 @@ class S3MbProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, a success text, an action List -> `aws s3 ls s3://<bucket>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const bucketName = getPositionalText(command);
         if (!bucketName) {
-            return buildErrorResponse('Bucket name is required. Usage: s3 mb <bucket-name>');
+            return writeError(out, 'Bucket name is required. Usage: s3 mb <bucket-name>');
         }
 
-        const client = this.credentialManager.getClient(S3Client, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(S3Client, regionOf(command));
 
         try {
-            await client.send(new CreateBucketCommand({ Bucket: bucketName }));
-            return buildSuccessResponse(`Bucket "${bucketName}" created successfully.`);
+            await withProgress(out, command, `Creating bucket ${bucketName} ...`, () => client.send(new CreateBucketCommand({ Bucket: bucketName })));
+            out.success(`Bucket "${bucketName}" created successfully.`);
+            out.actions([{ label: 'List', command: `aws s3 ls s3://${bucketName}` }]);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to create bucket: ${err.message ?? err}`);
+            return writeError(out, `Failed to create bucket: ${errorText(err)}`);
         }
     }
 }
@@ -304,39 +291,38 @@ class S3RbProcessor extends CliCommandProcessor {
     parameters = [
         new CliCommandParameterDescriptor('dry-run', 'Preview without deleting', false, 'boolean'),
         new CliCommandParameterDescriptor('region', 'AWS region override', false, 'string', ['-r']),
+        yesParameter('Delete the bucket without asking'),
     ];
 
     constructor(private readonly credentialManager: AwsCredentialManager) {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: `--dry-run` a warning; otherwise asks `Delete bucket <name>?` (flag `yes`), a progress, a success text. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const bucketName = getPositionalText(command);
         if (!bucketName) {
-            return buildErrorResponse('Bucket name is required. Usage: s3 rb <bucket-name>');
+            return writeError(out, 'Bucket name is required. Usage: s3 rb <bucket-name>');
         }
 
         if (isDryRun(command)) {
-            return buildResponse([
-                { type: 'text', value: `[DRY RUN] Would delete bucket "${bucketName}"`, style: 'warning' },
-            ]);
+            out.warning(`[DRY RUN] Would delete bucket "${bucketName}"`);
+            return 0;
         }
 
-        const client = this.credentialManager.getClient(S3Client, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        if (!(await confirmDestructive(command, out, `Delete bucket ${bucketName}?`))) {
+            out.info('Not deleted.');
+            return 0;
+        }
+
+        const client = this.credentialManager.getClient(S3Client, regionOf(command));
 
         try {
-            await client.send(new DeleteBucketCommand({ Bucket: bucketName }));
-            return buildSuccessResponse(`Bucket "${bucketName}" deleted successfully.`);
+            await withProgress(out, command, `Deleting bucket ${bucketName} ...`, () => client.send(new DeleteBucketCommand({ Bucket: bucketName })));
+            out.success(`Bucket "${bucketName}" deleted successfully.`);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to delete bucket: ${err.message ?? err}`);
+            return writeError(out, `Failed to delete bucket: ${errorText(err)}`);
         }
     }
 }
@@ -355,45 +341,32 @@ class S3PresignProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: the URL as one text, then an info `Expires in <n> seconds.` (signed locally: no progress). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const value = getPositionalText(command);
         if (!value) {
-            return buildErrorResponse('S3 URI is required. Usage: s3 presign <s3://bucket/key>');
+            return writeError(out, 'S3 URI is required. Usage: s3 presign <s3://bucket/key>');
         }
 
         const parsed = parseS3Uri(value);
         if (!parsed || !parsed.key) {
-            return buildErrorResponse(`Invalid S3 URI: "${value}". Expected format: s3://bucket/key`);
+            return writeError(out, `Invalid S3 URI: "${value}". Expected format: s3://bucket/key`);
         }
 
         const expiresIn = command.args?.expires ? Number(command.args.expires) : 3600;
         if (isNaN(expiresIn) || expiresIn <= 0) {
-            return buildErrorResponse('--expires must be a positive number of seconds.');
+            return writeError(out, '--expires must be a positive number of seconds.');
         }
 
-        const client = this.credentialManager.getClient(S3Client, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(S3Client, regionOf(command));
 
         try {
-            const url = await getSignedUrl(
-                client,
-                new GetObjectCommand({ Bucket: parsed.bucket, Key: parsed.key }),
-                { expiresIn },
-            );
-
-            return buildResponse([
-                { type: 'text', value: url },
-                { type: 'text', value: `Expires in ${expiresIn} seconds.`, style: 'info' },
-            ]);
+            const url = await getSignedUrl(client, new GetObjectCommand({ Bucket: parsed.bucket, Key: parsed.key }), { expiresIn });
+            out.text(url);
+            out.info(`Expires in ${expiresIn} seconds.`);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to generate pre-signed URL: ${err.message ?? err}`);
+            return writeError(out, `Failed to generate pre-signed URL: ${errorText(err)}`);
         }
     }
 }
@@ -416,8 +389,8 @@ export class AwsS3Processor extends CliCommandProcessor {
         ];
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the sub-commands. */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws s3', this.description, this.processors);
     }
 }

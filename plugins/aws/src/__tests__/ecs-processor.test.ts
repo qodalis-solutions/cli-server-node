@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     ECSClient,
@@ -69,7 +70,7 @@ describe('AwsEcsProcessor', () => {
             });
 
             const sub = findSub('clusters');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -82,7 +83,7 @@ describe('AwsEcsProcessor', () => {
             ecsMock.on(ListClustersCommand).resolves({ clusterArns: [] });
 
             const sub = findSub('clusters');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -114,7 +115,7 @@ describe('AwsEcsProcessor', () => {
             });
 
             const sub = findSub('services');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'my-cluster' }));
+            const result = await runOutput(sub, makeCommand({ value: 'my-cluster' }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -124,7 +125,7 @@ describe('AwsEcsProcessor', () => {
 
         it('should return error when cluster is missing', async () => {
             const sub = findSub('services');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -135,7 +136,7 @@ describe('AwsEcsProcessor', () => {
             ecsMock.on(ListServicesCommand).resolves({ serviceArns: [] });
 
             const sub = findSub('services');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'my-cluster' }));
+            const result = await runOutput(sub, makeCommand({ value: 'my-cluster' }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -168,7 +169,7 @@ describe('AwsEcsProcessor', () => {
             });
 
             const sub = findSub('tasks');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'my-cluster' }));
+            const result = await runOutput(sub, makeCommand({ value: 'my-cluster' }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -180,7 +181,7 @@ describe('AwsEcsProcessor', () => {
 
         it('should return error when cluster is missing', async () => {
             const sub = findSub('tasks');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -191,7 +192,7 @@ describe('AwsEcsProcessor', () => {
             ecsMock.on(ListTasksCommand).resolves({ taskArns: [] });
 
             const sub = findSub('tasks');
-            const result = await sub.handleStructuredAsync!(makeCommand({ value: 'my-cluster' }));
+            const result = await runOutput(sub, makeCommand({ value: 'my-cluster' }));
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);

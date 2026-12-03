@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     LambdaClient,
@@ -70,7 +71,7 @@ describe('AwsLambdaProcessor', () => {
             });
 
             const sub = findSub('list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -86,7 +87,7 @@ describe('AwsLambdaProcessor', () => {
             lambdaMock.on(ListFunctionsCommand).resolves({ Functions: [] });
 
             const sub = findSub('list');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -107,7 +108,7 @@ describe('AwsLambdaProcessor', () => {
             });
 
             const sub = findSub('invoke');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'my-api-handler' }),
             );
 
@@ -127,7 +128,7 @@ describe('AwsLambdaProcessor', () => {
             });
 
             const sub = findSub('invoke');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'my-api-handler' }),
             );
 
@@ -139,7 +140,7 @@ describe('AwsLambdaProcessor', () => {
 
         it('should require a function name', async () => {
             const sub = findSub('invoke');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -170,7 +171,7 @@ describe('AwsLambdaProcessor', () => {
             });
 
             const sub = findSub('logs');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'my-api-handler' }),
             );
 
@@ -186,7 +187,7 @@ describe('AwsLambdaProcessor', () => {
             cwlMock.on(FilterLogEventsCommand).resolves({ events: [] });
 
             const sub = findSub('logs');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'my-api-handler' }),
             );
 
@@ -197,7 +198,7 @@ describe('AwsLambdaProcessor', () => {
 
         it('should require a function name', async () => {
             const sub = findSub('logs');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);

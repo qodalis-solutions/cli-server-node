@@ -3,9 +3,10 @@ import {
     CliCommandProcessor,
     CliCommandParameterDescriptor,
     CliProcessCommand,
+    col,
     getPositionalText,
     ICliCommandProcessor,
-    CliStructuredResponse,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import {
     SNSClient,
@@ -15,14 +16,7 @@ import {
     ListSubscriptionsByTopicCommand,
 } from '@aws-sdk/client-sns';
 import { AwsCredentialManager } from '../services/aws-credential-manager';
-import {
-    buildResponse,
-    buildErrorResponse,
-    buildSuccessResponse,
-    formatAsTable,
-    formatAsList,
-    applyOutputFormat,
-} from '../utils/output-helpers';
+import { errorText, regionOf, withProgress, writeError, writeList, writeSubCommands } from '../utils/output-helpers';
 
 /** Sub-processor that lists SNS topics. */
 class SnsTopicsProcessor extends CliCommandProcessor {
@@ -37,30 +31,28 @@ class SnsTopicsProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
-        const client = this.credentialManager.getClient(SNSClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+    /** Output v2: a table Name (text: the last part of the ARN), Topic ARN (code); a row opens `aws sns subscriptions <arn>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const client = this.credentialManager.getClient(SNSClient, regionOf(command));
 
         try {
-            const response = await client.send(new ListTopicsCommand({}));
+            const response = await withProgress(out, command, 'Listing SNS topics ...', () => client.send(new ListTopicsCommand({})));
             const topics = response.Topics ?? [];
 
             if (topics.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No SNS topics found.', style: 'warning' }]);
+                out.info('No SNS topics found.');
+                return 0;
             }
 
-            const arns = topics.map((t) => t.TopicArn ?? '(unknown)');
-            const listOutput = formatAsList(arns);
-            return buildResponse([applyOutputFormat(command, listOutput, topics)]);
+            return writeList(out, command, {
+                raw: topics,
+                textItems: topics.map((t) => t.TopicArn ?? '(unknown)'),
+                rows: topics.map((t) => [t.TopicArn ? (t.TopicArn.split(':').pop() ?? null) : null, t.TopicArn ?? null]),
+                columns: [col.text('Name'), col.code('Topic ARN')],
+                rowCommand: topics.map((t) => (t.TopicArn ? `aws sns subscriptions ${t.TopicArn}` : null)),
+            });
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list SNS topics: ${err.message ?? err}`);
+            return writeError(out, `Failed to list SNS topics: ${errorText(err)}`);
         }
     }
 }
@@ -80,38 +72,28 @@ class SnsPublishProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a progress, a success text with the MessageId. Not destructive. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const topicArn = getPositionalText(command);
         if (!topicArn) {
-            return buildErrorResponse('Topic ARN is required. Usage: sns publish <topic-arn> --message <message>');
+            return writeError(out, 'Topic ARN is required. Usage: sns publish <topic-arn> --message <message>');
         }
 
         const message = command.args?.message as string | undefined;
         if (!message) {
-            return buildErrorResponse('--message is required. Usage: sns publish <topic-arn> --message <message>');
+            return writeError(out, '--message is required. Usage: sns publish <topic-arn> --message <message>');
         }
 
-        const client = this.credentialManager.getClient(SNSClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(SNSClient, regionOf(command));
 
         try {
-            const response = await client.send(
-                new PublishCommand({
-                    TopicArn: topicArn,
-                    Message: message,
-                }),
+            const response = await withProgress(out, command, `Publishing to ${topicArn} ...`, () =>
+                client.send(new PublishCommand({ TopicArn: topicArn, Message: message })),
             );
-
-            return buildSuccessResponse(`Message published successfully. MessageId: ${response.MessageId ?? '(unknown)'}`);
+            out.success(`Message published successfully. MessageId: ${response.MessageId ?? '(unknown)'}`);
+            return 0;
         } catch (err: any) {
-            return buildErrorResponse(`Failed to publish message: ${err.message ?? err}`);
+            return writeError(out, `Failed to publish message: ${errorText(err)}`);
         }
     }
 }
@@ -130,47 +112,40 @@ class SnsSubscriptionsProcessor extends CliCommandProcessor {
         super();
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
-    }
-
-    /** @inheritdoc */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
+    /** Output v2: a table Subscription ARN (code), Protocol (text), Endpoint (text), Topic ARN (code). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const topicArn = getPositionalText(command);
 
-        const client = this.credentialManager.getClient(SNSClient, {
-            region: command.args?.region ? String(command.args.region) : undefined,
-        });
+        const client = this.credentialManager.getClient(SNSClient, regionOf(command));
 
         try {
-            let subscriptions: any[];
-
-            if (topicArn) {
-                const response = await client.send(
-                    new ListSubscriptionsByTopicCommand({ TopicArn: topicArn }),
-                );
-                subscriptions = response.Subscriptions ?? [];
-            } else {
+            const subscriptions: any[] = await withProgress(out, command, 'Listing SNS subscriptions ...', async () => {
+                if (topicArn) {
+                    const response = await client.send(new ListSubscriptionsByTopicCommand({ TopicArn: topicArn }));
+                    return response.Subscriptions ?? [];
+                }
                 const response = await client.send(new ListSubscriptionsCommand({}));
-                subscriptions = response.Subscriptions ?? [];
-            }
+                return response.Subscriptions ?? [];
+            });
 
             if (subscriptions.length === 0) {
-                return buildResponse([{ type: 'text', value: 'No SNS subscriptions found.', style: 'warning' }]);
+                out.info('No SNS subscriptions found.');
+                return 0;
             }
 
-            const rows = subscriptions.map((sub) => [
-                sub.SubscriptionArn ?? '(unknown)',
-                sub.Protocol ?? '(unknown)',
-                sub.Endpoint ?? '(unknown)',
-                sub.TopicArn ?? '(unknown)',
-            ]);
-
-            const tableOutput = formatAsTable(['SubscriptionArn', 'Protocol', 'Endpoint', 'TopicArn'], rows);
-            return buildResponse([applyOutputFormat(command, tableOutput, subscriptions)]);
+            return writeList(out, command, {
+                raw: subscriptions,
+                textRows: subscriptions.map((sub) => [
+                    sub.SubscriptionArn ?? '(unknown)',
+                    sub.Protocol ?? '(unknown)',
+                    sub.Endpoint ?? '(unknown)',
+                    sub.TopicArn ?? '(unknown)',
+                ]),
+                rows: subscriptions.map((sub) => [sub.SubscriptionArn ?? null, sub.Protocol ?? null, sub.Endpoint ?? null, sub.TopicArn ?? null]),
+                columns: [col.code('Subscription ARN'), col.text('Protocol'), col.text('Endpoint'), col.code('Topic ARN')],
+            });
         } catch (err: any) {
-            return buildErrorResponse(`Failed to list SNS subscriptions: ${err.message ?? err}`);
+            return writeError(out, `Failed to list SNS subscriptions: ${errorText(err)}`);
         }
     }
 }
@@ -190,8 +165,8 @@ export class AwsSnsProcessor extends CliCommandProcessor {
         ];
     }
 
-    /** @inheritdoc */
-    async handleAsync(): Promise<string> {
-        return '';
+    /** Output v2: the sub-commands. */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeSubCommands(out, 'aws sns', this.description, this.processors);
     }
 }

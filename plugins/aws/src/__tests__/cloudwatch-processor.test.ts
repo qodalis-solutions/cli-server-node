@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { runOutput } from './run-output';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
     CloudWatchClient,
@@ -69,7 +70,7 @@ describe('AwsCloudWatchProcessor', () => {
             });
 
             const sub = findSub('alarms');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -85,7 +86,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwMock.on(DescribeAlarmsCommand).resolves({ MetricAlarms: [] });
 
             const sub = findSub('alarms');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(0);
             const text = JSON.stringify(result.outputs);
@@ -96,7 +97,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwMock.on(DescribeAlarmsCommand).rejects(new Error('Access denied'));
 
             const sub = findSub('alarms');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -117,7 +118,7 @@ describe('AwsCloudWatchProcessor', () => {
             });
 
             const sub = findSub('logs');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: '/aws/lambda/my-function' }),
             );
 
@@ -133,7 +134,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwLogsMock.on(FilterLogEventsCommand).resolves({ events: [] });
 
             const sub = findSub('logs');
-            await sub.handleStructuredAsync!(
+            await runOutput(sub,
                 makeCommand({
                     value: '/aws/lambda/my-function',
                     args: { filter: 'ERROR', limit: 10 },
@@ -150,7 +151,7 @@ describe('AwsCloudWatchProcessor', () => {
 
         it('should require a log group name', async () => {
             const sub = findSub('logs');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -161,7 +162,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwLogsMock.on(FilterLogEventsCommand).resolves({ events: [] });
 
             const sub = findSub('logs');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: '/aws/lambda/my-function' }),
             );
 
@@ -174,7 +175,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwLogsMock.on(FilterLogEventsCommand).rejects(new Error('ResourceNotFoundException'));
 
             const sub = findSub('logs');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: '/aws/lambda/does-not-exist' }),
             );
 
@@ -208,7 +209,7 @@ describe('AwsCloudWatchProcessor', () => {
             });
 
             const sub = findSub('metrics');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'AWS/EC2' }),
             );
 
@@ -222,7 +223,7 @@ describe('AwsCloudWatchProcessor', () => {
 
         it('should require a namespace', async () => {
             const sub = findSub('metrics');
-            const result = await sub.handleStructuredAsync!(makeCommand());
+            const result = await runOutput(sub, makeCommand());
 
             expect(result.exitCode).toBe(1);
             const text = JSON.stringify(result.outputs);
@@ -233,7 +234,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwMock.on(ListMetricsCommand).resolves({ Metrics: [] });
 
             const sub = findSub('metrics');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'Custom/Empty' }),
             );
 
@@ -246,7 +247,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwMock.on(ListMetricsCommand).resolves({ Metrics: [] });
 
             const sub = findSub('metrics');
-            await sub.handleStructuredAsync!(
+            await runOutput(sub,
                 makeCommand({ value: 'AWS/EC2' }),
             );
 
@@ -259,7 +260,7 @@ describe('AwsCloudWatchProcessor', () => {
             cwMock.on(ListMetricsCommand).rejects(new Error('Invalid namespace'));
 
             const sub = findSub('metrics');
-            const result = await sub.handleStructuredAsync!(
+            const result = await runOutput(sub,
                 makeCommand({ value: 'Bad/NS' }),
             );
 
