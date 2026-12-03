@@ -3,7 +3,22 @@ import {
     CliCommandParameterDescriptor,
     CliProcessCommand,
     ICliCommandProcessor,
+    ICliOutput,
 } from '@qodalis/cli-server-node';
+
+/** `a <op> b = result` as one text, or the error (exit 1) when --a or --b is not a number. */
+function writeResult(command: CliProcessCommand, out: ICliOutput, op: string, fn: (a: number, b: number) => number): number {
+    const a = Number(command.args?.a);
+    const b = Number(command.args?.b);
+
+    if (isNaN(a) || isNaN(b)) {
+        out.error('Error: --a and --b must be numbers');
+        return 1;
+    }
+
+    out.text(`${a} ${op} ${b} = ${fn(a, b)}`);
+    return 0;
+}
 
 class CliMathAddProcessor extends CliCommandProcessor {
     command = 'add';
@@ -14,15 +29,9 @@ class CliMathAddProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('b', 'Second number', true, 'number'),
     ];
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        const a = Number(command.args?.a);
-        const b = Number(command.args?.b);
-
-        if (isNaN(a) || isNaN(b)) {
-            return 'Error: --a and --b must be numbers';
-        }
-
-        return `${a} + ${b} = ${a + b}`;
+    /** Output v2: one text `<a> + <b> = <sum>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeResult(command, out, '+', (a, b) => a + b);
     }
 }
 
@@ -35,15 +44,9 @@ class CliMathMultiplyProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('b', 'Second number', true, 'number'),
     ];
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        const a = Number(command.args?.a);
-        const b = Number(command.args?.b);
-
-        if (isNaN(a) || isNaN(b)) {
-            return 'Error: --a and --b must be numbers';
-        }
-
-        return `${a} * ${b} = ${a * b}`;
+    /** Output v2: one text `<a> * <b> = <product>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeResult(command, out, '*', (a, b) => a * b);
     }
 }
 
@@ -57,7 +60,9 @@ export class CliMathCommandProcessor extends CliCommandProcessor {
         new CliMathMultiplyProcessor(),
     ];
 
-    async handleAsync(_command: CliProcessCommand): Promise<string> {
-        return 'Usage: math add|multiply --a <number> --b <number>';
+    /** `math` alone: the usage as an error (exit 1). */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        out.error('Error: usage: math add|multiply --a <number> --b <number>');
+        return 1;
     }
 }

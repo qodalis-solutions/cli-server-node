@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, getPositionalText } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput, getPositionalText } from '@qodalis/cli-server-node';
 
 export class CliHelloCommandProcessor extends CliCommandProcessor {
     command = 'hello';
@@ -9,8 +9,10 @@ export class CliHelloCommandProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('name', 'Name to greet', false, 'string', ['-n'], 'World'),
     ];
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: one text `Hello, <name>!`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const name = command.args?.name?.toString() ?? (getPositionalText(command) || 'World');
-        return `Hello, ${name}!`;
+        out.text(`Hello, ${name}!`);
+        return 0;
     }
 }

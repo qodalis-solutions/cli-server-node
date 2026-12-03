@@ -3,9 +3,11 @@ import {
     CliCommandParameterDescriptor,
     CliModule,
     CliProcessCommand,
+    col,
     getPositionalText,
     ICliCommandProcessor,
     ICliCommandParameterDescriptor,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import { CLI_INSTALLED_PLUGIN } from '@qodalis/cli-server-abstractions';
 import { weatherInstalledPlugin } from './package-info';
@@ -33,50 +35,75 @@ async function fetchWeatherData(location: string): Promise<any> {
     return res.json();
 }
 
-/** Format current weather conditions as a human-readable multi-line string. */
-async function formatCurrentWeather(location: string): Promise<string> {
+/** A wttr.in number (sent as a string) as a number; null when it is not one. */
+function num(value: unknown): number | null {
+    if (value === undefined || value === null || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+}
+
+/** `Paris, France`: the nearest area wttr.in found. */
+function placeOf(data: any): string {
+    const area = data.nearest_area[0];
+    return `${area.areaName[0].value}, ${area.country[0].value}`;
+}
+
+/**
+ * `weather` and `weather current`, output v2: a progress while fetching, a heading `Weather for <city>, <country>`
+ * and a key-value Condition, Temperature (°C), Feels like (°C), Humidity (%), Wind (km/h) (numbers), Wind direction,
+ * Visibility (km), Pressure (hPa) (numbers). A failed fetch: `Error: failed to fetch weather data: <message>`, exit 1.
+ */
+async function writeCurrentWeather(out: ICliOutput, location: string): Promise<number> {
+    const progress = out.progress(`Fetching the weather for ${location}`);
     try {
         const data = await fetchWeatherData(location);
         const current = data.current_condition[0];
-        const area = data.nearest_area[0];
-        const city = area.areaName[0].value;
-        const country = area.country[0].value;
-
-        return [
-            `Weather for ${city}, ${country}`,
-            `  Condition:   ${current.weatherDesc[0].value}`,
-            `  Temperature: ${current.temp_C}°C (feels like ${current.FeelsLikeC}°C)`,
-            `  Humidity:    ${current.humidity}%`,
-            `  Wind:        ${current.windspeedKmph} km/h ${current.winddir16Point}`,
-            `  Visibility:  ${current.visibility} km`,
-            `  Pressure:    ${current.pressure} hPa`,
-        ].join('\n');
+        const place = placeOf(data);
+        progress.done();
+        out.heading(`Weather for ${place}`, { level: 2 });
+        out.keyValue([
+            { key: 'Condition', value: current.weatherDesc[0].value },
+            { key: 'Temperature (°C)', value: num(current.temp_C), type: 'number' },
+            { key: 'Feels like (°C)', value: num(current.FeelsLikeC), type: 'number' },
+            { key: 'Humidity (%)', value: num(current.humidity), type: 'number' },
+            { key: 'Wind (km/h)', value: num(current.windspeedKmph), type: 'number' },
+            { key: 'Wind direction', value: current.winddir16Point },
+            { key: 'Visibility (km)', value: num(current.visibility), type: 'number' },
+            { key: 'Pressure (hPa)', value: num(current.pressure), type: 'number' },
+        ]);
+        return 0;
     } catch (err: any) {
-        return `Failed to fetch weather data: ${err.message}`;
+        progress.fail();
+        out.error(`Error: failed to fetch weather data: ${err?.message ?? err}`);
+        return 1;
     }
 }
 
-/** Format a 3-day weather forecast as a human-readable multi-line string. */
-async function formatForecast(location: string): Promise<string> {
+/**
+ * `weather forecast`, output v2: a progress while fetching, a heading `3-day forecast for <city>, <country>` and a
+ * table Date (text, `YYYY-MM-DD`), Condition (at noon), Min (°C), Max (°C), Rain (%) (numbers), one row per day.
+ * A failed fetch: `Error: failed to fetch forecast data: <message>`, exit 1.
+ */
+async function writeForecast(out: ICliOutput, location: string): Promise<number> {
+    const progress = out.progress(`Fetching the forecast for ${location}`);
     try {
         const data = await fetchWeatherData(location);
-        const area = data.nearest_area[0];
-        const city = area.areaName[0].value;
-        const country = area.country[0].value;
-
-        const lines = [`3-day forecast for ${city}, ${country}\n`];
-
-        for (const day of data.weather) {
-            const desc = day.hourly[4].weatherDesc[0].value;
-            const rain = day.hourly[4].chanceofrain;
-            lines.push(
-                `  ${day.date}: ${desc}, ${day.mintempC}°C - ${day.maxtempC}°C, rain ${rain}%`,
-            );
-        }
-
-        return lines.join('\n');
+        const place = placeOf(data);
+        const rows = (data.weather as any[]).map((day) => [
+            day.date,
+            day.hourly[4].weatherDesc[0].value,
+            num(day.mintempC),
+            num(day.maxtempC),
+            num(day.hourly[4].chanceofrain),
+        ]);
+        progress.done();
+        out.heading(`3-day forecast for ${place}`, { level: 2 });
+        out.table(rows, [col.text('Date'), col.text('Condition'), col.number('Min (°C)', 'min'), col.number('Max (°C)', 'max'), col.number('Rain (%)', 'rain')]);
+        return 0;
     } catch (err: any) {
-        return `Failed to fetch forecast data: ${err.message}`;
+        progress.fail();
+        out.error(`Error: failed to fetch forecast data: ${err?.message ?? err}`);
+        return 1;
     }
 }
 
@@ -105,8 +132,8 @@ class WeatherCurrentProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        return formatCurrentWeather(getLocation(command, this.fallback));
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeCurrentWeather(out, getLocation(command, this.fallback));
     }
 }
 
@@ -125,8 +152,8 @@ class WeatherForecastProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        return formatForecast(getLocation(command, this.fallback));
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeForecast(out, getLocation(command, this.fallback));
     }
 }
 
@@ -151,8 +178,8 @@ class CliWeatherCommandProcessor extends CliCommandProcessor {
         this.processors = [new WeatherCurrentProcessor(fallback), new WeatherForecastProcessor(fallback)];
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        return formatCurrentWeather(getLocation(command, this.fallback));
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return writeCurrentWeather(out, getLocation(command, this.fallback));
     }
 }
 

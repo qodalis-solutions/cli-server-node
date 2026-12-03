@@ -2,8 +2,10 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliProcessCommand,
+    col,
     getPositionals,
     ICliCommandProcessor,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import { docsPageList, docsPageView, type DocsPage } from './docs-pages';
 
@@ -29,23 +31,36 @@ class DocsListProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: one table Group, Slug (code), Title, the groups in the order each first appears (the page order),
+     * each row opening `docs read <slug>`; `--json` the list as before.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const group = command.args?.group;
-        if (group === true || (group !== undefined && String(group).trim() === '')) return 'Error: --group needs a group name';
+        if (group === true || (group !== undefined && String(group).trim() === '')) {
+            out.error('Error: --group needs a group name');
+            return 1;
+        }
         let list = docsPageList(this.pages, this.variables());
         if (group !== undefined) list = list.filter((p) => p.group.toLowerCase() === String(group).toLowerCase());
-        if (command.args?.json) return JSON.stringify(list, null, 2);
-        if (list.length === 0) return group !== undefined ? `No documentation pages in the group ${group}.` : 'No documentation pages.';
-        const width = Math.max(...list.map((p) => p.slug.length));
+        if (command.args?.json) {
+            out.text(JSON.stringify(list, null, 2));
+            return 0;
+        }
+        if (list.length === 0) {
+            out.info(group !== undefined ? `No documentation pages in the group ${group}.` : 'No documentation pages.');
+            return 0;
+        }
         // Grouped in the order each group first appears (the page order)
         const groups = new Map<string, typeof list>();
         for (const page of list) groups.set(page.group, [...(groups.get(page.group) ?? []), page]);
-        const lines: string[] = [];
-        for (const [name, pages] of groups) {
-            if (lines.length) lines.push('');
-            lines.push(name, ...pages.map((p) => `  ${p.slug.padEnd(width)}  ${p.title}`));
-        }
-        return lines.join('\n');
+        const rows = [...groups.values()].flat();
+        out.table(
+            rows.map((p) => [p.group, p.slug, p.title]),
+            [col.text('Group'), col.code('Slug'), col.text('Title')],
+            { rowCommand: rows.map((p) => `docs read ${p.slug}`) },
+        );
+        return 0;
     }
 }
 
@@ -64,17 +79,26 @@ class DocsReadProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: the page as one `code` block (language `markdown`), the same text as before; `--json` the page view. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const words = getPositionals(command);
-        if (words.length === 0) return 'Error: name the page: docs read <slug> (docs list shows them)';
-        if (words.length > 1) return 'Error: one page at a time: docs read <slug>';
+        const fail = (message: string) => {
+            out.error(message);
+            return 1;
+        };
+        if (words.length === 0) return fail('Error: name the page: docs read <slug> (docs list shows them)');
+        if (words.length > 1) return fail('Error: one page at a time: docs read <slug>');
         const page = this.bySlug.get(words[0]);
-        if (!page) return `Error: page not found: ${words[0]} (docs list shows the pages)`;
+        if (!page) return fail(`Error: page not found: ${words[0]} (docs list shows the pages)`);
         const view = docsPageView(page, this.variables());
-        if (command.args?.json) return JSON.stringify(view, null, 2);
+        if (command.args?.json) {
+            out.text(JSON.stringify(view, null, 2));
+            return 0;
+        }
         const markdown = view.markdown.trim();
         // The title lives in the front matter; shown as a heading unless the page starts with its own
-        return markdown.startsWith('#') ? markdown : `# ${view.title}${markdown ? `\n\n${markdown}` : ''}`;
+        out.code(markdown.startsWith('#') ? markdown : `# ${view.title}${markdown ? `\n\n${markdown}` : ''}`, { language: 'markdown' });
+        return 0;
     }
 }
 
@@ -93,7 +117,7 @@ export class CliDocsCommandProcessor extends CliCommandProcessor {
         this.processors = [this.list, new DocsReadProcessor(bySlug, variables)];
     }
 
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return this.list.handleAsync(command);
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.list.handleOutputAsync(command, out);
     }
 }

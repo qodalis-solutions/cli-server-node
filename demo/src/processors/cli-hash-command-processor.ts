@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, getPositionalText } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliOutput, getPositionalText } from '@qodalis/cli-server-node';
 
 const SUPPORTED_ALGORITHMS = ['md5', 'sha1', 'sha256', 'sha512'];
 
@@ -26,16 +26,22 @@ export class CliHashCommandProcessor extends CliCommandProcessor {
         ),
     ];
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: one text `<algorithm>: <hex digest>`; usage and unknown algorithms are errors (exit 1). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const text = getPositionalText(command);
-        if (!text) return 'Usage: hash <text> [--algorithm sha256]';
+        if (!text) {
+            out.error('Error: usage: hash <text> [--algorithm sha256]');
+            return 1;
+        }
 
         const algo = ((command.args?.algorithm as string) ?? 'sha256').toLowerCase();
         if (!SUPPORTED_ALGORITHMS.includes(algo)) {
-            return `Unsupported algorithm: ${algo}. Supported: ${SUPPORTED_ALGORITHMS.join(', ')}`;
+            out.error(`Error: unsupported algorithm: ${algo}. Supported: ${SUPPORTED_ALGORITHMS.join(', ')}`);
+            return 1;
         }
 
         const digest = crypto.createHash(algo).update(text, 'utf8').digest('hex');
-        return `${algo}: ${digest}`;
+        out.text(`${algo}: ${digest}`);
+        return 0;
     }
 }

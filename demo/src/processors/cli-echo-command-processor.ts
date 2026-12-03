@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliProcessCommand, getPositionalText } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliProcessCommand, ICliOutput, getPositionalText } from '@qodalis/cli-server-node';
 
 /** Command processor that echoes back the input text, as a shell's echo prints it. */
 export class CliEchoCommandProcessor extends CliCommandProcessor {
@@ -9,8 +9,10 @@ export class CliEchoCommandProcessor extends CliCommandProcessor {
         'Prints its input back as the server received it. Quoted words keep their spaces: echo "a  b" prints a  b.';
     valueRequired = true;
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: one text, the input. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         // `echo "a" "b"` prints a b, as the browser's echo does
-        return getPositionalText(command);
+        out.text(getPositionalText(command));
+        return 0;
     }
 }

@@ -1,4 +1,4 @@
-import { CliCommandProcessor, CliProcessCommand, ICliCommandProcessor, getPositionalText } from '@qodalis/cli-server-node';
+import { CliCommandProcessor, CliProcessCommand, ICliCommandProcessor, ICliOutput, getPositionalText } from '@qodalis/cli-server-node';
 
 /** Sub-processor that encodes text to Base64. */
 class Base64EncodeProcessor extends CliCommandProcessor {
@@ -10,10 +10,15 @@ class Base64EncodeProcessor extends CliCommandProcessor {
     ];
     acceptsValue = true;
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: one text, the Base64; no text is an error (exit 1). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const text = getPositionalText(command);
-        if (!text) return 'Usage: base64 encode <text>';
-        return Buffer.from(text, 'utf8').toString('base64');
+        if (!text) {
+            out.error('Error: usage: base64 encode <text>');
+            return 1;
+        }
+        out.text(Buffer.from(text, 'utf8').toString('base64'));
+        return 0;
     }
 }
 
@@ -27,13 +32,19 @@ class Base64DecodeProcessor extends CliCommandProcessor {
     ];
     acceptsValue = true;
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: one text, the decoded UTF-8; no text is an error (exit 1). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const text = getPositionalText(command);
-        if (!text) return 'Usage: base64 decode <base64string>';
+        if (!text) {
+            out.error('Error: usage: base64 decode <base64string>');
+            return 1;
+        }
         try {
-            return Buffer.from(text, 'base64').toString('utf8');
+            out.text(Buffer.from(text, 'base64').toString('utf8'));
+            return 0;
         } catch {
-            return 'Error: Invalid Base64 input';
+            out.error('Error: Invalid Base64 input');
+            return 1;
         }
     }
 }
@@ -52,7 +63,9 @@ export class CliBase64CommandProcessor extends CliCommandProcessor {
     allowUnlistedCommands = false;
     processors: ICliCommandProcessor[] = [new Base64EncodeProcessor(), new Base64DecodeProcessor()];
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        return 'Usage: base64 encode|decode <text>';
+    /** `base64` alone: the usage as an error (exit 1). */
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        out.error('Error: usage: base64 encode|decode <text>');
+        return 1;
     }
 }

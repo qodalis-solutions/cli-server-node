@@ -48,6 +48,7 @@ describe('http:request', () => {
 
         const allowed = await runCommand(cli, 'http', tokens.requester);
         expect(allowed.status).toBe(200);
-        expect(allowed.text).toContain('Usage: http get|post');
+        expect(allowed.body.outputs).toEqual([{ type: 'text', value: 'Error: usage: http get|post <url> [--body <json>] [--headers]', style: 'error' }]);
+        expect(allowed.exitCode).toBe(1);
     });
 });
