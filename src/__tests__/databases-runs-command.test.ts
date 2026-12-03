@@ -58,13 +58,13 @@ describe('databases runs', () => {
         await plugin.databases.run('main', 'up', { to: '2', trigger: 'terminal', actor: 'alice' });
         vi.setSystemTime(new Date('2026-11-25T10:05:00Z'));
         await plugin.databases.run('main', 'up', { trigger: 'api' });
-        const { text, exitCode } = await runCommand(cli, 'databases runs main');
+        const { plain, exitCode } = await runCommand(cli, 'databases runs main');
         expect(exitCode).toBe(0);
-        const lines = text.split('\n');
+        const lines = plain.split('\n');
         expect(lines[0]).toBe('main (sqlite): 2 of 2 run(s)');
-        expect(lines[1]).toMatch(/^Started\s+Dir\s+Status\s+Count\s+Trigger$/);
-        expect(lines[2]).toMatch(/^2026-11-25 10:05:00 up\s+failed\s+0\s+api\s+.*already exists/);
-        expect(lines[3]).toMatch(/up\s+succeeded\s+2\s+terminal \(alice\)\s+to 2$/);
+        expect(lines[1]).toBe('Started | Direction | Status | Count | Trigger | Target | Error');
+        expect(lines[2]).toMatch(/^2026-11-25T10:05:00(\.000)?Z \| up \| failed \| 0 \| api \|  \| .*already exists/);
+        expect(lines[3]).toMatch(/ \| up \| succeeded \| 2 \| terminal \(alice\) \| 2 \| $/);
     });
 
     it('-n / --limit caps the list and reports the total; --json prints the payload', async () => {
@@ -77,7 +77,7 @@ describe('databases runs', () => {
         vi.setSystemTime(new Date('2026-11-25T10:02:00Z'));
         await plugin.databases.run('main', 'down', { to: 'base' });
         expect((await runCommand(cli, 'databases runs -n 1')).text.split('\n')[0]).toBe('main (sqlite): 1 of 3 run(s)');
-        expect((await runCommand(cli, 'databases runs --limit 2')).text.split('\n')).toHaveLength(4);
+        expect((await runCommand(cli, 'databases runs --limit 2')).plain.split('\n')).toHaveLength(4);
         const json = JSON.parse((await runCommand(cli, 'databases runs main -n 2 --json')).text);
         expect(json.total).toBe(3);
         expect(json.items).toHaveLength(2);

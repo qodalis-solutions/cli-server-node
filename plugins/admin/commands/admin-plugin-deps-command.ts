@@ -1,9 +1,30 @@
-import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, getPositionals, type CliStructuredResponse } from '@qodalis/cli-server-abstractions';
-import { formatTable } from './format-table';
+import { CliCommandParameterDescriptor, CliCommandProcessor, CliProcessCommand, col, getPositionals, type CliOutputTone, type ICliOutput } from '@qodalis/cli-server-abstractions';
 import type { PluginDependencyGraph, PluginDependencyGraphEdge } from '../services/plugin-dependency-graph';
 
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
 const json = (value: unknown) => JSON.stringify(value, null, 2);
+
+/** Tones of a plugin's status (`loaded`, `needs-dependencies`, ...). */
+export const PLUGIN_STATUS_TONES: Record<string, CliOutputTone> = {
+    loaded: 'success',
+    pending: 'warning',
+    'needs-configuration': 'warning',
+    'needs-dependencies': 'warning',
+    failed: 'error',
+    skipped: 'muted',
+    removed: 'muted',
+    disabled: 'muted',
+};
+
+/** Tones of a dependency's status. */
+export const DEPENDENCY_STATUS_TONES: Record<string, CliOutputTone> = {
+    ok: 'success',
+    missing: 'error',
+    incompatible: 'error',
+    'not-loaded': 'warning',
+    cycle: 'error',
+    invalid: 'error',
+};
 
 /** `contacts >=1.2`, `users (before)`: what an edge asks for. */
 function wanted(e: PluginDependencyGraphEdge): string {
@@ -11,11 +32,11 @@ function wanted(e: PluginDependencyGraphEdge): string {
     return `${what}${e.range && e.range !== '*' ? ` ${e.range}` : ''}${e.order === 'before' ? ' (before)' : ''}`;
 }
 
-/** `ok (1.3.0)`, `ok: smtp`, `missing: needs contacts: not installed`. */
-function statusOf(e: PluginDependencyGraphEdge): string {
-    if (e.status !== 'ok') return e.message ? `${e.status}: ${e.message}` : e.status;
-    if (e.kind === 'capability') return `ok: ${e.to}`;
-    return e.version ? `ok (${e.version})` : 'ok';
+/** `1.3.0`, `smtp` (the provider of a capability), the message of a problem, or empty. */
+function detailOf(e: PluginDependencyGraphEdge): string {
+    if (e.status !== 'ok') return e.message ?? '';
+    if (e.kind === 'capability') return e.to;
+    return e.version ?? '';
 }
 
 /**
@@ -37,53 +58,66 @@ export class AdminPluginsDepsProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
-        return this.run(command).text;
-    }
-
-    /** The text, exit code 1 for an error (an unknown plugin, more than one id). */
-    async handleStructuredAsync(command: CliProcessCommand): Promise<CliStructuredResponse> {
-        const { text, error } = this.run(command);
-        return { exitCode: error ? 1 : 0, outputs: [{ type: 'text', value: text, ...(error ? { style: 'error' as const } : {}) }] };
-    }
-
-    private run(command: CliProcessCommand): { text: string; error?: true } {
+    /** Exit code 1 for an error (an unknown plugin, more than one id). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const graph = this.graph();
         const words = getPositionals(command);
-        if (words.length > 1) return { text: 'Error: name one plugin: admin plugins deps [id]', error: true };
-        if (!words.length) return { text: this.all(graph, !!command.args?.json) };
-        const text = this.one(graph, words[0], !!command.args?.json);
-        return text === undefined ? { text: `Error: unknown plugin: ${words[0]} (admin plugins deps lists them)`, error: true } : { text };
-    }
-
-    /** Undefined for an unknown plugin. */
-    private one(graph: PluginDependencyGraph, id: string, asJson: boolean): string | undefined {
-        const node = graph.nodes.find((n) => n.id === id || n.package === id);
-        if (!node || node.status === 'missing') return undefined;
-        const out = graph.edges.filter((e) => e.from === node.id);
-        const dependents = [...new Set(graph.edges.filter((e) => e.to === node.id && e.kind !== 'optional').map((e) => e.from))];
-        if (asJson) return json({ node, dependencies: out, dependents });
-        const lines = [`${node.id}${node.version ? ` ${node.version}` : ''} (${node.status}, ${node.source ?? '-'})`];
-        const width = Math.max(0, ...out.map((e) => wanted(e).length));
-        for (const [kind, title] of [
-            ['requires', 'Requires'],
-            ['capability', 'Capabilities'],
-            ['optional', 'Optional'],
-        ] as const) {
-            const edges = out.filter((e) => e.kind === kind);
-            if (!edges.length) continue;
-            lines.push(`${title}:`);
-            for (const e of edges) lines.push(`  ${wanted(e).padEnd(width)}  ${statusOf(e)}`);
+        if (words.length > 1) {
+            out.error('Error: name one plugin: admin plugins deps [id]');
+            return 1;
         }
-        if (!out.length) lines.push('Requires nothing.');
-        lines.push(`Required by: ${dependents.length ? dependents.join(', ') : 'none'}`);
-        return lines.join('\n');
+        if (!words.length) {
+            this.all(graph, !!command.args?.json, out);
+            return 0;
+        }
+        if (!this.one(graph, words[0], !!command.args?.json, out)) {
+            out.error(`Error: unknown plugin: ${words[0]} (admin plugins deps lists them)`);
+            return 1;
+        }
+        return 0;
     }
 
-    private all(graph: PluginDependencyGraph, asJson: boolean): string {
-        if (asJson) return json(graph);
+    /**
+     * Output v2: a heading (the plugin and its version), a key-value Status (status), Source, Required by, and a
+     * table Dependency, Kind, Status (status), Detail. False for an unknown plugin.
+     */
+    private one(graph: PluginDependencyGraph, id: string, asJson: boolean, out: ICliOutput): boolean {
+        const node = graph.nodes.find((n) => n.id === id || n.package === id);
+        if (!node || node.status === 'missing') return false;
+        const edges = graph.edges.filter((e) => e.from === node.id);
+        const dependents = [...new Set(graph.edges.filter((e) => e.to === node.id && e.kind !== 'optional').map((e) => e.from))];
+        if (asJson) {
+            out.text(json({ node, dependencies: edges, dependents }));
+            return true;
+        }
+        out.heading(`${node.id}${node.version ? ` ${node.version}` : ''}`, { icon: 'plug' });
+        out.keyValue([
+            { key: 'Status', value: node.status, type: 'status', tones: PLUGIN_STATUS_TONES },
+            { key: 'Source', value: node.source ?? '-' },
+            { key: 'Required by', value: dependents.length ? dependents.join(', ') : 'none' },
+        ]);
+        // Requires, then capabilities, then optional ones
+        const order = ['requires', 'capability', 'optional'];
+        const sorted = [...edges].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+        if (!sorted.length) {
+            out.text('Requires nothing.');
+            return true;
+        }
+        out.table(
+            sorted.map((e) => [wanted(e), e.kind, e.status, detailOf(e)]),
+            [col.text('Dependency'), col.text('Kind'), col.status('Status', DEPENDENCY_STATUS_TONES), col.text('Detail')],
+        );
+        return true;
+    }
+
+    /**
+     * Output v2: a table Plugin, Version, Status (status), Requires, Required by (each row opens `admin plugins deps
+     * <id>`), then a callout: warning with one line per plugin that needs others, or success.
+     */
+    private all(graph: PluginDependencyGraph, asJson: boolean, out: ICliOutput): void {
+        if (asJson) return out.text(json(graph));
         const involved = graph.nodes.filter((n) => n.status !== 'missing' && graph.edges.some((e) => e.from === n.id || (e.to === n.id && e.kind !== 'optional')));
-        if (!involved.length) return 'No plugin declares dependencies.';
+        if (!involved.length) return out.info('No plugin declares dependencies.');
         const rows = involved.map((n) => {
             const requires = graph.edges.filter((e) => e.from === n.id && e.kind !== 'optional');
             const dependents = [...new Set(graph.edges.filter((e) => e.to === n.id && e.kind !== 'optional').map((e) => e.from))];
@@ -95,16 +129,20 @@ export class AdminPluginsDepsProcessor extends CliCommandProcessor {
                 dependents.length ? dependents.join(', ') : '-',
             ];
         });
+        out.table(rows, [col.text('Plugin'), col.text('Version'), col.status('Status', PLUGIN_STATUS_TONES), col.text('Requires'), col.text('Required by')], {
+            rowCommand: involved.map((n) => `admin plugins deps ${n.id}`),
+        });
         const problems = involved.filter((n) => n.status === 'needs-dependencies');
-        const summary = problems.length
-            ? [
-                  `${problems.length} plugin(s) need other plugins:`,
-                  ...problems.map((n) => {
-                      const bad = graph.edges.filter((e) => e.from === n.id && e.kind !== 'optional' && e.status !== 'ok');
-                      return `  ${n.id}: ${bad.map((e) => `${wanted(e)} (${e.status})`).join(', ') || 'a dependency did not load'}`;
-                  }),
-              ]
-            : ['No dependency problems.'];
-        return [formatTable(['Plugin', 'Version', 'Status', 'Requires', 'Required by'], rows), ...summary].join('\n');
+        if (!problems.length) return out.callout('success', 'No dependency problems.');
+        out.callout(
+            'warning',
+            problems
+                .map((n) => {
+                    const bad = graph.edges.filter((e) => e.from === n.id && e.kind !== 'optional' && e.status !== 'ok');
+                    return `${n.id}: ${bad.map((e) => `${wanted(e)} (${e.status})`).join(', ') || 'a dependency did not load'}`;
+                })
+                .join('\n'),
+            { title: `${problems.length} plugin(s) need other plugins` },
+        );
     }
 }

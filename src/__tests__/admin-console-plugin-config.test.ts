@@ -551,12 +551,13 @@ describe('Console plugin settings: through the config providers', () => {
         expect(await run('config set console-plugins.tickets.refreshSeconds 60')).toBe('Updated console-plugins.tickets.refreshSeconds = 60 (version 1)');
         expect(await run('config set console-plugins.tickets.columns id,title')).toBe('Updated console-plugins.tickets.columns = ["id","title"] (version 2)');
         expect(await run('config set console-plugins.tickets.mode full --expected-version 1')).toBe('Error: version conflict (current version 2)');
-        expect(await run('config get console-plugins.tickets')).toBe(
+        expect((await runCommand(h.cli, 'config get console-plugins.tickets')).plain).toBe(
             [
                 'console-plugins.tickets  Tickets  (version 2)',
-                '  refreshSeconds  60  [number, runtime]',
-                '  columns         ["id","title"]  [string[], runtime]',
-                '  mode            compact  [enum, default]',
+                'Key | Value | Type | Source | Mutable | Restart',
+                'refreshSeconds | 60 | number | runtime | yes | no',
+                'columns | ["id","title"] | string[] | runtime | yes | no',
+                'mode | compact | enum | default | yes | no',
             ].join('\n'),
         );
         expect(events.map((e) => ({ type: e.type, data: e.data }))).toEqual([

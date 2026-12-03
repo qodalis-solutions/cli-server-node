@@ -3,9 +3,11 @@ import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
     CliProcessCommand,
+    col,
     getPositionals,
     type CliNotification,
     type ICliCommandProcessor,
+    type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import type { CliNotificationService, CliNotificationViewer } from './cli-notification-service';
 
@@ -47,17 +49,29 @@ class NotificationsListProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /**
+     * Output v2: an info line (count, unread), a table State (status unread/read), Severity (status), Updated
+     * (datetime), Title, Message, ID (code); each row opens `notifications read <id>`; action Mark all read.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
         const unread = command.args?.unread === true || command.args?.unread === 'true';
         const severity = typeof command.args?.severity === 'string' ? command.args.severity : undefined;
         const { items, unreadCount } = this.service.list(this.viewer(), { unread, severity });
-        if (items.length === 0) return unread ? 'No unread notifications.' : 'No notifications.';
-        const lines = [`${items.length} notification(s), ${unreadCount} unread`];
-        for (const n of items) {
-            lines.push(formatNotificationLine(n));
-            if (n.message) lines.push(`      ${n.message.split('\n').join('\n      ')}`);
-        }
-        return lines.join('\n');
+        if (items.length === 0) return out.info(unread ? 'No unread notifications.' : 'No notifications.');
+        out.info(`${items.length} notification(s), ${unreadCount} unread`);
+        out.table(
+            items.map((n) => [n.read ? 'read' : 'unread', n.severity, n.updatedAt, n.title, n.message ?? '', n.id]),
+            [
+                col.status('State', { unread: 'accent', read: 'muted' }),
+                col.status('Severity', { info: 'info', warning: 'warning', error: 'error' }),
+                col.datetime('Updated'),
+                col.text('Title'),
+                col.text('Message'),
+                col.code('ID'),
+            ],
+            { rowCommand: items.map((n) => `notifications read ${n.id}`) },
+        );
+        if (unreadCount > 0) out.actions([{ label: 'Mark all read', command: 'notifications read --all' }]);
     }
 }
 
@@ -74,18 +88,27 @@ class NotificationsReadProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: a success text. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const viewer = this.viewer();
         if (command.args?.all === true || command.args?.all === 'true') {
             const marked = this.service.markAllRead(viewer);
-            return `Marked ${marked} notification(s) read.`;
+            out.success(`Marked ${marked} notification(s) read.`);
+            return 0;
         }
         const [ref] = getPositionals(command);
-        if (!ref) return 'Error: usage: notifications read <id> | notifications read --all';
+        if (!ref) {
+            out.error('Error: usage: notifications read <id> | notifications read --all');
+            return 1;
+        }
         const found = findByIdOrPrefix(this.service, viewer, ref);
-        if (typeof found === 'string') return found;
+        if (typeof found === 'string') {
+            out.error(found);
+            return 1;
+        }
         this.service.markRead(viewer, found.id);
-        return `Read: ${found.title}`;
+        out.success(`Read: ${found.title}`);
+        return 0;
     }
 }
 
@@ -103,20 +126,27 @@ class NotificationsClearProcessor extends CliCommandProcessor {
         super();
     }
 
-    async handleAsync(command: CliProcessCommand): Promise<string> {
+    /** Output v2: a success text. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const viewer = this.viewer();
+        const fail = (text: string) => {
+            out.error(text);
+            return 1;
+        };
         const [ref] = getPositionals(command);
-        if (!ref) return 'Error: usage: notifications clear <id> [--all]';
+        if (!ref) return fail('Error: usage: notifications clear <id> [--all]');
         const all = command.args?.all === true || command.args?.all === 'true';
-        if (all && !viewer.can(CLI_NOTIFICATIONS_MANAGE_PERMISSION)) return `Error: forbidden: missing permission ${CLI_NOTIFICATIONS_MANAGE_PERMISSION}`;
+        if (all && !viewer.can(CLI_NOTIFICATIONS_MANAGE_PERMISSION)) return fail(`Error: forbidden: missing permission ${CLI_NOTIFICATIONS_MANAGE_PERMISSION}`);
         const found = findByIdOrPrefix(this.service, viewer, ref);
-        if (typeof found === 'string') return found;
+        if (typeof found === 'string') return fail(found);
         if (all) {
             this.service.clear(viewer, found.id);
-            return `Cleared for everyone: ${found.title}`;
+            out.success(`Cleared for everyone: ${found.title}`);
+            return 0;
         }
         this.service.dismiss(viewer, found.id);
-        return `Dismissed: ${found.title}`;
+        out.success(`Dismissed: ${found.title}`);
+        return 0;
     }
 }
 
@@ -139,7 +169,7 @@ export class CliNotificationsCommandProcessor extends CliCommandProcessor {
         this.processors = [this.list, new NotificationsReadProcessor(service, viewer), new NotificationsClearProcessor(service, viewer)];
     }
 
-    handleAsync(command: CliProcessCommand): Promise<string> {
-        return this.list.handleAsync(command);
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
+        return this.list.handleOutputAsync(command, out);
     }
 }

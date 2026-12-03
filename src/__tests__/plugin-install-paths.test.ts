@@ -440,7 +440,7 @@ describe('a code-added plugin: the same settings as from the Console', () => {
         expect(entries.allowNonExpiringTokens).toMatchObject({ value: false, source: 'default', origin: 'default' });
         expect(entries.defaultAdminPassword).toMatchObject({ value: null, default: null, isSet: true, sensitive: true, origin: 'code' });
         expect(JSON.stringify(view)).not.toContain(ROOT_PASS);
-        expect((await runCommand(cli, 'config get users-plugin.settings.protectServer')).text).toContain('Origin        code');
+        expect((await runCommand(cli, 'config get users-plugin.settings.protectServer')).plain).toContain('Origin: code');
         // open server: the code said so
         expect((await request(cli.app).get(`${V1}/commands`)).status).toBe(200);
 
