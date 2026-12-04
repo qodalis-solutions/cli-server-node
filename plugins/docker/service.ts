@@ -11,6 +11,7 @@ import {
     COMPOSE_FILE_CAP,
     STACK_NAME,
     checkComposeFile,
+    checkStackComposeFile,
     discoverComposeStacks,
     findRootComposeFile,
     isLegacyCompose,
@@ -180,6 +181,8 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 export class DockerService {
     private readonly clients = new Map<string, { key: string; client: EngineClient }>();
     private readonly operationRecords: OperationRecord[] = [];
+    /** `<host>/<stack>` of the changes (up, down, write, delete) in progress. */
+    private readonly stackReservations = new Set<string>();
     private readonly warned = new Set<string>();
     private readonly now: () => Date;
     private readonly newId: () => string;
@@ -882,6 +885,8 @@ export class DockerService {
         caller: DockerCaller = {},
     ): Promise<{ host: string; container: DockerContainer; execId: string; command: string[]; user?: string }> {
         await this.refusing(caller, hostName, 'docker.exec.session', { kind: 'container', name: ref }, `interactive session in ${ref}`, { container: ref }, () => this.assertWritable());
+        // the same cap as the REST route
+        if (options.user !== undefined && options.user !== null && (typeof options.user !== 'string' || options.user.length > 256)) throw new DockerError(400, 'user must be a string');
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
         await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => this.assertNotProtected(container));
@@ -1045,7 +1050,17 @@ export class DockerService {
             emit(false);
         };
         this.operationRecords.push(record);
-        if (this.operationRecords.length > MAX_OPERATIONS * 2) this.operationRecords.splice(0, this.operationRecords.length - MAX_OPERATIONS);
+        // only finished records go: a running one still holds its stack and counts toward the running cap
+        if (this.operationRecords.length > MAX_OPERATIONS * 2) {
+            let excess = this.operationRecords.length - MAX_OPERATIONS;
+            for (let i = 0; i < this.operationRecords.length && excess > 0; ) {
+                if (this.operationRecords[i].op.state === 'running') i++;
+                else {
+                    this.operationRecords.splice(i, 1);
+                    excess--;
+                }
+            }
+        }
         emit(true);
         record.done = (async () => {
             try {
@@ -1167,7 +1182,7 @@ export class DockerService {
         if (!roots.length) return null;
         const label = configFiles[0];
         if (label && h.client.isUnixSocket) {
-            const real = checkComposeFile(label, roots);
+            const real = checkStackComposeFile(label, roots);
             if (real) return { path: label, real };
         }
         return findRootComposeFile(name, roots);
@@ -1293,7 +1308,7 @@ export class DockerService {
             if (!pending) {
                 pending = (async () => {
                     const { argv, env } = this.composeInvocation(h, ['version', '--short']);
-                    const res = await this.withComposeSlot(() => runCompose({ argv, cwd: process.cwd(), env, timeoutMs: 5000, registry: this.composeProcesses }));
+                    const res = await this.withComposeSlot(() => runCompose({ argv, cwd: process.cwd(), env, timeoutMs: 5000, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
                     const entry: { at: number; version?: string; error?: string } = { at: Date.now() };
                     if (res.spawnError || res.timedOut || res.exitCode !== 0) entry.error = res.spawnError || res.timedOut ? COMPOSE_NOT_FOUND : (res.lines.at(-1) ?? COMPOSE_NOT_FOUND);
                     else entry.version = res.lines.at(-1) ?? '';
@@ -1320,6 +1335,12 @@ export class DockerService {
             if (process.env[name] !== undefined) env[name] = process.env[name];
         }
         return { ...env, COMPOSE_INTERACTIVE_NO_CLI: '1', COMPOSE_MENU: 'false', NO_COLOR: '1', ...extra };
+    }
+
+    /** The TLS file paths of a host: the compose CLI can quote them in its messages, which are shown and logged without them. */
+    private tlsPaths(h: HostContext): string[] {
+        const c = h.client.connection;
+        return [c.tlsCa, c.tlsCert, c.tlsKey].filter((x): x is string => typeof x === 'string' && !!x);
     }
 
     /**
@@ -1350,9 +1371,24 @@ export class DockerService {
         if (typeof name !== 'string' || !STACK_NAME.test(name)) throw new DockerError(400, 'invalid stack name');
     }
 
-    /** 409 while an `up` of the stack runs: down, a write and a delete wait for it. */
-    private assertNotUpdating(h: HostContext, name: string): void {
-        if (this.operationRecords.some((r) => r.key === `${h.name}/${name}` && r.op.state === 'running')) throw new DockerError(409, `stack ${name} is already being updated`);
+    /**
+     * Reserves `<host>/<stack>` for a whole change (up, down, write, delete): 409 while another change holds it or an `up`
+     * of the stack still runs. Returns the release, which the caller runs in a `finally`.
+     */
+    private reserveStack(h: HostContext, name: string): () => void {
+        const key = `${h.name}/${name}`;
+        if (this.stackReservations.has(key) || this.operationRecords.some((r) => r.key === key && r.op.state === 'running')) throw new DockerError(409, `stack ${name} is already being updated`);
+        this.stackReservations.add(key);
+        return () => void this.stackReservations.delete(key);
+    }
+
+    private async reserving<T>(h: HostContext, name: string, run: () => Promise<T>): Promise<T> {
+        const release = this.reserveStack(h, name);
+        try {
+            return await run();
+        } finally {
+            release();
+        }
     }
 
     /** The containers of a stack as the engine lists them, hidden ones included (they decide what may be changed). */
@@ -1378,50 +1414,53 @@ export class DockerService {
         this.assertStackName(name);
         if (body.pull !== undefined && typeof body.pull !== 'boolean') throw new DockerError(400, 'pull must be true or false');
         if (body.file !== undefined && typeof body.file !== 'string') throw new DockerError(400, 'file must be a path');
+        const bodyFile = body.file as string | undefined;
         const h = this.host(hostName);
-        this.assertComposeHost(h.name);
-        await this.assertCompose(h.name);
-        this.composeInvocation(h, []); // a host the CLI cannot reach (docker-compose on a TLS host) is 400 before anything runs
-        const raw = await this.stackContainersUnfiltered(h, name);
-        await this.refusing(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw));
-        const found = this.composeFileOf(h, name, this.labelFilesOf(raw));
-        let file = found?.path ?? null;
-        let real = found?.real ?? null;
-        if (!file && body.file !== undefined) {
-            // `file` is only for a stack that has no file by the rule, and it must pass the same checks
-            real = checkComposeFile(body.file, this.composeRoots());
-            if (!real) throw new DockerError(400, 'file must be a compose file under composeRoots');
-            file = body.file;
-        }
-        if (!file || !real) throw new DockerError(400, `stack ${name} has no compose file under composeRoots`);
-        this.assertNotUpdating(h, name);
-        const key = `${h.name}/${name}`;
-        const limitMs = this.options.composeTimeoutMs ?? Math.min(3600, Math.max(10, Number(this.settings.composeTimeoutSeconds) || 900)) * 1000;
-        const seconds = limitMs / 1000;
-        const args = [`--project-name=${name}`, `--file=${real}`, 'up', '-d', '--remove-orphans', ...(body.pull === true ? ['--pull', 'always'] : [])];
-        const invocation = this.composeInvocation(h, args);
-        const runFile = real;
-        return this.startOperation(
-            'stack-up',
-            `Deploy stack ${name}`,
-            h.name,
-            caller,
-            (update) =>
-                this.audited(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name, file: file!, pull: body.pull === true }, async () => {
-                    const res = await runCompose({
-                        argv: invocation.argv,
-                        cwd: dirname(runFile),
-                        env: invocation.env,
-                        timeoutMs: limitMs,
-                        registry: this.composeProcesses,
-                        onLines: (lines) => update({ log: lines, ...(lines.length ? { message: lines[lines.length - 1] } : {}) }),
-                    });
-                    update({ log: res.lines });
-                    this.composeOutcome(res, `compose did not finish in ${seconds} s`);
-                    return res.lines.at(-1);
-                }),
-            key,
-        );
+        return this.reserving(h, name, async () => {
+            this.assertComposeHost(h.name);
+            await this.assertCompose(h.name);
+            this.composeInvocation(h, []); // a host the CLI cannot reach (docker-compose on a TLS host) is 400 before anything runs
+            const raw = await this.stackContainersUnfiltered(h, name);
+            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw));
+            const found = this.composeFileOf(h, name, this.labelFilesOf(raw));
+            let file = found?.path ?? null;
+            let real = found?.real ?? null;
+            if (!file && bodyFile !== undefined) {
+                // `file` is only for a stack that has no file by the rule, and it must pass the same checks
+                real = checkStackComposeFile(bodyFile, this.composeRoots());
+                if (!real) throw new DockerError(400, 'file must be a compose file under composeRoots');
+                file = bodyFile;
+            }
+            if (!file || !real) throw new DockerError(400, `stack ${name} has no compose file under composeRoots`);
+            const key = `${h.name}/${name}`;
+            const limitMs = this.options.composeTimeoutMs ?? Math.min(3600, Math.max(10, Number(this.settings.composeTimeoutSeconds) || 900)) * 1000;
+            const seconds = limitMs / 1000;
+            const args = [`--project-name=${name}`, `--file=${real}`, 'up', '-d', '--remove-orphans', ...(body.pull === true ? ['--pull', 'always'] : [])];
+            const invocation = this.composeInvocation(h, args);
+            const runFile = real;
+            return this.startOperation(
+                'stack-up',
+                `Deploy stack ${name}`,
+                h.name,
+                caller,
+                (update) =>
+                    this.audited(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name, file: file!, pull: body.pull === true }, async () => {
+                        const res = await runCompose({
+                            argv: invocation.argv,
+                            cwd: dirname(runFile),
+                            env: invocation.env,
+                            timeoutMs: limitMs,
+                            registry: this.composeProcesses,
+                            redact: this.tlsPaths(h),
+                            onLines: (lines) => update({ log: lines, ...(lines.length ? { message: lines[lines.length - 1] } : {}) }),
+                        });
+                        update({ log: res.lines });
+                        this.composeOutcome(res, `compose did not finish in ${seconds} s`);
+                        return res.lines.at(-1);
+                    }),
+                key,
+            );
+        });
     }
 
     /** Throws when a compose run failed: not started, over its time, or an exit code other than 0. */
@@ -1442,80 +1481,81 @@ export class DockerService {
         const h = this.host(hostName);
         this.assertComposeHost(h.name);
         await this.assertCompose(h.name);
-        this.assertNotUpdating(h, name);
-        const roots = this.composeRoots();
-        const visible = (await this.rawContainers(h)).map((c) => this.map(c)).filter((c) => c.stack === name);
-        const labelFiles = (visible.find((c) => c.labels[COMPOSE_CONFIG_FILES])?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
-        const existing = this.composeFileOf(h, name, labelFiles);
-        // a new stack goes under the first root that exists
-        const root = existing ? undefined : roots.find((r) => statSync(r, { throwIfNoEntry: false })?.isDirectory());
-        if (!existing && !root) throw new DockerError(409, COMPOSE_NO_ROOTS);
-        const target = existing ? existing.path : join(root!, name, 'compose.yaml');
-        const shown = target;
-        const folder = dirname(target);
-        await this.audited(caller, h.name, event, { kind: 'stack', name }, `write the compose file of stack ${name}`, { stack: name, file: shown }, async () => {
-            let created = false;
-            let temp: string | undefined;
-            const cleanup = () => {
-                if (temp) {
-                    try {
-                        unlinkSync(temp);
-                    } catch {
-                        // already gone
+        return this.reserving(h, name, async () => {
+            const roots = this.composeRoots();
+            const visible = (await this.rawContainers(h)).map((c) => this.map(c)).filter((c) => c.stack === name);
+            const labelFiles = (visible.find((c) => c.labels[COMPOSE_CONFIG_FILES])?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+            const existing = this.composeFileOf(h, name, labelFiles);
+            // a new stack goes under the first root that exists
+            const root = existing ? undefined : roots.find((r) => statSync(r, { throwIfNoEntry: false })?.isDirectory());
+            if (!existing && !root) throw new DockerError(409, COMPOSE_NO_ROOTS);
+            const target = existing ? existing.path : join(root!, name, 'compose.yaml');
+            const shown = target;
+            const folder = dirname(target);
+            await this.audited(caller, h.name, event, { kind: 'stack', name }, `write the compose file of stack ${name}`, { stack: name, file: shown }, async () => {
+                let created = false;
+                let temp: string | undefined;
+                const cleanup = () => {
+                    if (temp) {
+                        try {
+                            unlinkSync(temp);
+                        } catch {
+                            // already gone
+                        }
                     }
-                }
-                // a folder this call made goes again when anything after it failed
-                if (created) {
-                    try {
-                        rmdirSync(folder);
-                    } catch {
-                        // not empty
+                    // a folder this call made goes again when anything after it failed
+                    if (created) {
+                        try {
+                            rmdirSync(folder);
+                        } catch {
+                            // not empty
+                        }
                     }
-                }
-            };
-            try {
-                if (!existing) {
-                    try {
-                        mkdirSync(folder);
-                        created = true;
-                    } catch (err) {
-                        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw new DockerError(500, `cannot create the folder of stack ${name}`);
-                    }
-                }
-                // the folder and the target are never links, and the folder's real path is under a root
-                if (!isPlainFolderUnderRoot(folder, roots)) throw new DockerError(400, 'the folder of the compose file is not a plain folder under composeRoots');
-                let mode = 0o644;
+                };
                 try {
-                    const stat = lstatSync(target);
-                    if (stat.isSymbolicLink()) throw new DockerError(400, 'the compose file is a symbolic link');
-                    mode = stat.mode & 0o777; // a replaced file keeps its permissions
+                    if (!existing) {
+                        try {
+                            mkdirSync(folder);
+                            created = true;
+                        } catch (err) {
+                            if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw new DockerError(500, `cannot create the folder of stack ${name}`);
+                        }
+                    }
+                    // the folder and the target are never links, and the folder's real path is under a root
+                    if (!isPlainFolderUnderRoot(folder, roots)) throw new DockerError(400, 'the folder of the compose file is not a plain folder under composeRoots');
+                    let mode = 0o644;
+                    try {
+                        const stat = lstatSync(target);
+                        if (stat.isSymbolicLink()) throw new DockerError(400, 'the compose file is a symbolic link');
+                        mode = stat.mode & 0o777; // a replaced file keeps its permissions
+                    } catch (err) {
+                        if (err instanceof DockerError) throw err;
+                    }
+                    // the CLI is given the real path of the folder it works in
+                    const realFolder = realpathSync(folder);
+                    temp = join(realFolder, `.qcli-${name}-${this.newId().replace(/[^a-z0-9]/gi, '').slice(0, 12)}.yaml`);
+                    writeFileSync(temp, content, { flag: 'wx', mode });
+                    chmodSync(temp, mode);
+                    const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${temp}`, 'config', '--quiet']);
+                    const res = await this.withComposeSlot(() => runCompose({ argv, cwd: realFolder, env, timeoutMs: COMPOSE_CONFIG_SECONDS * 1000, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
+                    if (res.spawnError) throw new DockerError(409, COMPOSE_NOT_FOUND);
+                    if (res.timedOut) throw new DockerError(504, `compose config did not finish in ${COMPOSE_CONFIG_SECONDS} s`);
+                    if (res.exitCode !== 0) {
+                        // the caller sees compose's message; the audit log only the exit code (the message can quote values)
+                        const tempPaths = Array.from(new Set([temp, join(folder, basename(temp)), join(realFolder, basename(temp))]));
+                        const shownText = tempPaths.reduce((t, x) => t.split(x).join('compose.yaml'), res.text.trim());
+                        throw Object.assign(new DockerError(400, (shownText || `compose exited with code ${res.exitCode}`).slice(0, 2000)), { auditText: `compose exited with code ${res.exitCode}` });
+                    }
+                    renameSync(temp, join(realFolder, basename(target)));
+                    temp = undefined;
                 } catch (err) {
-                    if (err instanceof DockerError) throw err;
+                    cleanup();
+                    throw err;
                 }
-                // the CLI is given the real path of the folder it works in
-                const realFolder = realpathSync(folder);
-                temp = join(realFolder, `.qcli-${name}-${this.newId().replace(/[^a-z0-9]/gi, '').slice(0, 12)}.yaml`);
-                writeFileSync(temp, content, { flag: 'wx', mode });
-                chmodSync(temp, mode);
-                const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${temp}`, 'config', '--quiet']);
-                const res = await this.withComposeSlot(() => runCompose({ argv, cwd: realFolder, env, timeoutMs: COMPOSE_CONFIG_SECONDS * 1000, registry: this.composeProcesses }));
-                if (res.spawnError) throw new DockerError(409, COMPOSE_NOT_FOUND);
-                if (res.timedOut) throw new DockerError(504, `compose config did not finish in ${COMPOSE_CONFIG_SECONDS} s`);
-                if (res.exitCode !== 0) {
-                    // the caller sees compose's message; the audit log only the exit code (the message can quote values)
-                    const tempPaths = Array.from(new Set([temp, join(folder, basename(temp)), join(realFolder, basename(temp))]));
-                    const shownText = tempPaths.reduce((t, x) => t.split(x).join('compose.yaml'), res.text.trim());
-                    throw Object.assign(new DockerError(400, (shownText || `compose exited with code ${res.exitCode}`).slice(0, 2000)), { auditText: `compose exited with code ${res.exitCode}` });
-                }
-                renameSync(temp, join(realFolder, basename(target)));
-                temp = undefined;
-            } catch (err) {
-                cleanup();
-                throw err;
-            }
+            });
+            const result = await this.stack(hostName, name);
+            return { stack: result.stack, composeFile: result.composeFile ?? { path: shown, content } };
         });
-        const result = await this.stack(hostName, name);
-        return { stack: result.stack, composeFile: result.composeFile ?? { path: shown, content } };
     }
 
     /** Removes the compose file (not the folder) of a stack that has no containers. */
@@ -1526,14 +1566,15 @@ export class DockerService {
         const h = this.host(hostName);
         this.assertComposeHost(h.name);
         await this.assertCompose(h.name);
-        this.assertNotUpdating(h, name);
-        if ((await this.stackContainersUnfiltered(h, name)).length) throw new DockerError(409, `stack ${name} still has containers`);
-        const file = findRootComposeFile(name, this.composeRoots());
-        if (!file) throw new DockerError(404, `stack ${name} has no compose file under composeRoots`);
-        await this.audited(caller, h.name, event, { kind: 'stack', name }, `remove the compose file of stack ${name}`, { stack: name, file: file.path }, async () => {
-            unlinkSync(file.path);
+        return this.reserving(h, name, async () => {
+            if ((await this.stackContainersUnfiltered(h, name)).length) throw new DockerError(409, `stack ${name} still has containers`);
+            const file = findRootComposeFile(name, this.composeRoots());
+            if (!file) throw new DockerError(404, `stack ${name} has no compose file under composeRoots`);
+            await this.audited(caller, h.name, event, { kind: 'stack', name }, `remove the compose file of stack ${name}`, { stack: name, file: file.path }, async () => {
+                unlinkSync(file.path);
+            });
+            return { ok: true };
         });
-        return { ok: true };
     }
 
     async stackAction(
@@ -1661,38 +1702,39 @@ export class DockerService {
         this.assertStackName(name);
         this.assertComposeHost(h.name);
         await this.assertCompose(h.name);
-        this.assertNotUpdating(h, name);
-        const raw = await this.stackContainersUnfiltered(h, name);
-        await this.refusing(caller, h.name, event, { kind: 'stack', name }, `take down stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw));
-        const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file.real}`, 'down', ...(volumes ? ['--volumes'] : [])]);
-        const lists = async () => ({
-            containers: (await this.stackContainersUnfiltered(h, name)).map(containerName),
-            networks: ((await h.client.json<any[]>('GET', '/networks', { query: { filters: JSON.stringify({ label: [`${COMPOSE_PROJECT}=${name}`] }) } })) ?? []).map((n) => String(n.Name)).filter((n) => !BUILTIN_NETWORKS.has(n)),
+        return this.reserving(h, name, async () => {
+            const raw = await this.stackContainersUnfiltered(h, name);
+            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `take down stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw));
+            const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file.real}`, 'down', ...(volumes ? ['--volumes'] : [])]);
+            const lists = async () => ({
+                containers: (await this.stackContainersUnfiltered(h, name)).map(containerName),
+                networks: ((await h.client.json<any[]>('GET', '/networks', { query: { filters: JSON.stringify({ label: [`${COMPOSE_PROJECT}=${name}`] }) } })) ?? []).map((n) => String(n.Name)).filter((n) => !BUILTIN_NETWORKS.has(n)),
+            });
+            return this.audited(
+                caller,
+                h.name,
+                event,
+                { kind: 'stack', name },
+                `take down stack ${name}`,
+                { stack: name, containers: raw.length, compose: true, volumes },
+                async () => {
+                    const before = await lists();
+                    const limitMs = this.options.composeDownTimeoutMs ?? COMPOSE_DOWN_SECONDS * 1000;
+                    const res = await this.withComposeSlot(() => runCompose({ argv, cwd: dirname(file.real), env, timeoutMs: limitMs, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
+                    if (res.spawnError) throw new DockerError(409, COMPOSE_NOT_FOUND);
+                    if (res.timedOut) throw new DockerError(504, `compose down did not finish in ${limitMs / 1000} s`);
+                    const after = await lists();
+                    const errors = res.exitCode === 0 ? [] : [`compose exited with code ${res.exitCode}`];
+                    return {
+                        ok: errors.length === 0,
+                        removedContainers: sortBy(before.containers.filter((c) => !after.containers.includes(c)), (c) => c),
+                        removedNetworks: sortBy(before.networks.filter((n) => !after.networks.includes(n)), (n) => n),
+                        errors,
+                    };
+                },
+                (r) => ({ removedContainers: r.removedContainers.length, removedNetworks: r.removedNetworks.length, errors: r.errors.length }),
+            );
         });
-        return this.audited(
-            caller,
-            h.name,
-            event,
-            { kind: 'stack', name },
-            `take down stack ${name}`,
-            { stack: name, containers: raw.length, compose: true, volumes },
-            async () => {
-                const before = await lists();
-                const limitMs = this.options.composeDownTimeoutMs ?? COMPOSE_DOWN_SECONDS * 1000;
-                const res = await this.withComposeSlot(() => runCompose({ argv, cwd: dirname(file.real), env, timeoutMs: limitMs, registry: this.composeProcesses }));
-                if (res.spawnError) throw new DockerError(409, COMPOSE_NOT_FOUND);
-                if (res.timedOut) throw new DockerError(504, `compose down did not finish in ${limitMs / 1000} s`);
-                const after = await lists();
-                const errors = res.exitCode === 0 ? [] : [`compose exited with code ${res.exitCode}`];
-                return {
-                    ok: errors.length === 0,
-                    removedContainers: sortBy(before.containers.filter((c) => !after.containers.includes(c)), (c) => c),
-                    removedNetworks: sortBy(before.networks.filter((n) => !after.networks.includes(n)), (n) => n),
-                    errors,
-                };
-            },
-            (r) => ({ removedContainers: r.removedContainers.length, removedNetworks: r.removedNetworks.length, errors: r.errors.length }),
-        );
     }
 
     // ---------------------------------------------------------------------------------------------------------

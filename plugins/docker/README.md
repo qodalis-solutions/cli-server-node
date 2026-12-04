@@ -173,7 +173,7 @@ text of `GET /compose`).
 - Compose runs on the server's machine and **resolves `env_file`, build contexts, file secrets and `include`s on the server's disk**
   (and sends them to the engine), so compose is on for the host `local` only unless `composeHosts` lists more hosts.
 - The file of stack `<name>` is the first of: the stack's `com.docker.compose.project.config_files` label (when the host is
-  a unix socket and it passes the checks of the roots), `<root>/<name>/compose.yaml`, `compose.yml`, `docker-compose.yml`,
+  a unix socket and it passes the checks of the roots, and its folder is a real folder, not a link, directly under a root: a label deeper than that is not used), `<root>/<name>/compose.yaml`, `compose.yml`, `docker-compose.yml`,
   `docker-compose.yaml` (the folder `<root>/<name>` must be a real folder directly under the root, not a link). Every path is checked the same way: absolute, `.yml`/`.yaml`, real path under a root, regular file,
   at most 256 KB. A folder directly under a root with one of those files and a valid name (`^[a-z0-9][a-z0-9_-]{0,62}$`)
   is a stack even without containers: it is listed with the state `down` (at most 200 folders per root); a project that has
@@ -183,12 +183,12 @@ text of `GET /compose`).
   (a failure is 400 with compose's message, the temp file's path replaced by `compose.yaml`; nothing changes), then renames the temp file over the target: the existing
   file (it keeps the file's mode; a new file is 0644), or `<first existing root>/<name>/compose.yaml` (the folder is created, and removed again when the write fails). The target and its folder are never links.
 - `POST .../up` is an operation of kind `stack-up` (`--project-name=<name> --file=<real path> up -d --remove-orphans`, `--pull always` with
-  `pull`, in the file's folder, killed at `composeTimeoutSeconds`). `file` only serves a stack with no file by the rule.
+  `pull`, in the file's folder, killed at `composeTimeoutSeconds`). `file` only serves a stack with no file by the rule, and its folder must be a real folder directly under a root like the rule's (else 400 `file must be a compose file under composeRoots`).
   Its `log` holds the last 200 lines of the CLI's output (stdout and stderr merged, ANSI codes stripped, lines cut at 2000
   characters); `message` is the last line. The `log` and `message` of a `stack-up` are shown only to `docker:admin` (`GET /operations`, `GET /operations/:id` and the
   `docker:operation` event; the others get `log: []` and no `message`), because compose output can quote values. One stack has at
-  most one running `up` (409), it counts towards the 5 running operations, and `down`, a write and a delete of that stack are
-  409 `stack <name> is already being updated` meanwhile. At most 5 other compose processes (checks, `down`) run at once. `down` with a file is `compose down` (`--volumes` with `volumes`), 120 s, 504 on timeout.
+  most one change at a time: `up` (while it runs), compose `down`, a write and a delete reserve `<host>/<stack>` for the whole change, and a second one is
+  409 `stack <name> is already being updated`. An `up` counts towards the 5 running operations (only finished records are dropped from the history). The TLS file paths of the host (`tlsCa`, `tlsCert`, `tlsKey`) are replaced by `<tls file>` in every compose text shown or logged. At most 5 other compose processes (checks, `down`) run at once. `down` with a file is `compose down` (`--volumes` with `volumes`), 120 s, 504 on timeout.
 - The CLI is started without a shell from an argument array, with the host's connection always as docker's global flags, the
   default socket included (`--host`, `--tlsverify --tlscacert --tlscert --tlskey`; `docker-compose` gets `DOCKER_HOST`), so a docker
   context or `DOCKER_HOST` of the server can never pick another engine. Its environment is minimal: `PATH`, `HOME`, `USER`,
@@ -228,7 +228,7 @@ The structured provider has no remove or prune tool.
   carries the exec's real exit code.
 - A stack's compose file (`GET /stacks/:name`) is shown only when the host is a unix socket and the first file of the
   `com.docker.compose.project.config_files` label is an absolute `.yml`/`.yaml` path whose real path lies under the real
-  path of a `composeRoots` folder, is a regular file and has at most 256 KB; anything else is `composeFile: null`. The label is
+  path of a `composeRoots` folder, whose own folder is a real folder directly under that root, is a regular file and has at most 256 KB; anything else is `composeFile: null`. The label is
   written by whoever created the container, so it is never trusted.
 - A timed-out one-off exec (`504`) may keep running in the container: the Engine API cannot kill an exec.
 - Pulls: at most 5 run at once (`409 too many operations are running (5 at most)`); a pull whose connection drops or that

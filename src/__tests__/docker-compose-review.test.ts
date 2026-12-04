@@ -428,3 +428,257 @@ describe('the temp file of config --quiet is not shown', () => {
         expect(res.body.error).not.toContain('.qcli-');
     });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Second review: the personalizer, the operations trim, one change per stack, TLS paths, the compose file's folder
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A compose CLI that sleeps in `config` and in `down` (and touches `<marker>.<sub>` when it starts), for holding a change. */
+const slowCli = (dir: string, seconds = 1) => {
+    const script = join(dir, 'slow-cli');
+    const marker = join(dir, 'started');
+    writeFileSync(script, `#!/bin/sh\ncase "$*" in\n*version*) echo v5.7.1;;\n*config*) touch "${marker}.config"; sleep ${seconds};;\n*" down"*) touch "${marker}.down"; sleep ${seconds};;\n*" up "*) echo up;;\nesac\nexit 0\n`);
+    chmodSync(script, 0o755);
+    return { script, started: (sub: string) => existsSync(`${marker}.${sub}`) };
+};
+
+describe('the event personalizer fails closed and has one owner per type', () => {
+    const open = async (h: DockerHarness) => {
+        const server = http.createServer(h.cli.app);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        h.cli.eventSocketManager.attach(server);
+        disposables.push(async () => {
+            server.closeAllConnections?.();
+            await new Promise<void>((r) => server.close(() => r()));
+        });
+        const messages: any[] = [];
+        const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/v1/qcli/events`);
+        ws.on('message', (raw) => {
+            const m = JSON.parse(raw.toString());
+            if (String(m.type).startsWith('test:')) messages.push(m);
+        });
+        await new Promise<void>((resolve, reject) => {
+            ws.on('open', () => resolve());
+            ws.on('error', reject);
+        });
+        disposables.push(() => ws.close());
+        return messages;
+    };
+    const emit = (h: DockerHarness, type: string) => h.cli.eventSocketManager.deliverEvent({ type, timestamp: new Date().toISOString(), data: { secret: 'log' }, audience: {} });
+
+    it('a personalizer that throws: the socket gets nothing for that event (never the raw message); the next event goes on', async () => {
+        const { h } = await start();
+        const messages = await open(h);
+        let throwing = true;
+        h.cli.eventSocketManager.setPersonalizer('test:fail', (m) => {
+            if (throwing) throw new Error('boom');
+            return { ...m, secret: 'blank' };
+        }, 'owner-a');
+        emit(h, 'test:fail');
+        throwing = false;
+        emit(h, 'test:fail');
+        await until(() => messages.length >= 1);
+        await new Promise((r) => setTimeout(r, 50));
+        expect(messages.map((m) => m.secret)).toEqual(['blank']);
+    });
+
+    it('a second owner for a type is refused (the first wins); the same owner may replace its own; only the owner removes it', async () => {
+        const { h } = await start();
+        const messages = await open(h);
+        const manager = h.cli.eventSocketManager;
+        manager.setPersonalizer('test:own', (m) => ({ ...m, secret: 'first' }), 'owner-a');
+        manager.setPersonalizer('test:own', (m) => ({ ...m, secret: 'second' }), 'owner-b');
+        emit(h, 'test:own');
+        await until(() => messages.length === 1);
+        expect(messages[0].secret).toBe('first');
+        manager.setPersonalizer('test:own', (m) => ({ ...m, secret: 'again' }), 'owner-a');
+        manager.setPersonalizer('test:own', undefined, 'owner-b'); // not the owner: nothing is removed
+        emit(h, 'test:own');
+        await until(() => messages.length === 2);
+        expect(messages[1].secret).toBe('again');
+        manager.setPersonalizer('test:own', undefined, 'owner-a');
+        emit(h, 'test:own');
+        await until(() => messages.length === 3);
+        expect(messages[2].secret).toBe('log');
+    });
+});
+
+describe('the operations trim keeps the running ones', () => {
+    it('after more than 100 operations a still running up holds its stack and counts toward the cap of 5', async () => {
+        const root = folder();
+        stackFile(root, 'slow-hold');
+        const { h, post, put, get } = await start({ settings: { composeRoots: [root] } });
+        await post('/admin/stacks/slow-hold/up', {}).expect(202);
+        await until(() => upCalls(h).length === 1);
+        for (let i = 0; i < 105; i++) {
+            const res = await post('/images/pull', { image: 'nginx' }).expect(202);
+            await waitOp(get, res.body.operation.id);
+        }
+        const second = await put('/admin/stacks/slow-hold/compose', { content: 'services: {}\n' });
+        expect([second.status, second.body]).toEqual([409, { error: 'stack slow-hold is already being updated' }]);
+        const again = await post('/admin/stacks/slow-hold/up', {});
+        expect([again.status, again.body]).toEqual([409, { error: 'stack slow-hold is already being updated' }]);
+    });
+});
+
+describe('one change per stack: up, down, write and delete reserve <host>/<stack> for the whole change', () => {
+    const busy = { error: 'stack s is already being updated' };
+
+    it('a write in progress (config --quiet running) refuses up, down, a second write and a delete with 409', async () => {
+        const dir = folder();
+        const root = folder();
+        const cli = slowCli(dir, 1);
+        stackFile(root, 's');
+        const { post, put, del } = await start({ settings: { composeRoots: [root], composeCommand: cli.script } });
+        const first = put('/admin/stacks/s/compose', { content: 'services: {}\n' }).then((r) => r);
+        await until(() => cli.started('config'));
+        for (const res of [await post('/admin/stacks/s/up', {}), await post('/admin/stacks/s/down', {}), await put('/admin/stacks/s/compose', { content: 'services: {}\n' }), await del('/admin/stacks/s/compose')]) {
+            expect([res.status, res.body]).toEqual([409, busy]);
+        }
+        expect((await first).status).toBe(200);
+        // released: the next change goes through
+        expect((await post('/admin/stacks/s/up', {})).status).toBe(202);
+    });
+
+    it('a compose down in progress refuses up, write and delete with 409', async () => {
+        const dir = folder();
+        const root = folder();
+        const cli = slowCli(dir, 1);
+        stackFile(root, 's');
+        const { post, put, del } = await start({ settings: { composeRoots: [root], composeCommand: cli.script } });
+        const first = post('/admin/stacks/s/down', {}).then((r) => r);
+        await until(() => cli.started('down'));
+        for (const res of [await post('/admin/stacks/s/up', {}), await put('/admin/stacks/s/compose', { content: 'services: {}\n' }), await del('/admin/stacks/s/compose'), await post('/admin/stacks/s/down', {})]) {
+            expect([res.status, res.body]).toEqual([409, busy]);
+        }
+        expect((await first).status).toBe(200);
+    });
+
+    it('a failed change releases the stack', async () => {
+        const root = folder();
+        const { post, put } = await start({ settings: { composeRoots: [root] } });
+        expect((await put('/admin/stacks/bad/compose', { content: 'services:\n  web:\n    image: INVALID\n' })).status).toBe(400);
+        expect((await put('/admin/stacks/bad/compose', { content: 'services: {}\n' })).status).toBe(200);
+        expect((await post('/admin/stacks/nofile/up', {})).status).toBe(400);
+        expect((await post('/admin/stacks/bad/up', {})).status).toBe(202);
+    });
+});
+
+describe('TLS file paths are not shown or logged', () => {
+    it('GET /compose error, the write 400 and Operation.log show <tls file> for the configured tlsCa, tlsCert and tlsKey', async () => {
+        const dir = folder();
+        const root = folder();
+        const script = join(dir, 'tls-cli');
+        writeFileSync(
+            script,
+            `#!/bin/sh\nca=""; cert=""; key=""; prev=""\nfor a in "$@"; do case "$prev" in --tlscacert) ca="$a";; --tlscert) cert="$a";; --tlskey) key="$a";; esac; prev="$a"; done\n` +
+                `case "$*" in *version*) [ -n "$FAIL_VERSION" ] && { echo "could not read CA certificate \\"$ca\\"" >&2; exit 1; }; echo v5.7.1; exit 0;; esac\n` +
+                `echo "could not read CA certificate \\"$ca\\": open $cert: no such file; key $key" >&2\nexit 1\n`,
+        );
+        chmodSync(script, 0o755);
+        stackFile(root, 'one');
+        const paths = { tlsCa: '/etc/tls/ca.pem', tlsCert: '/etc/tls/cert.pem', tlsKey: '/etc/tls/key.pem' };
+        withEnv({ FAIL_VERSION: '1' });
+        const { h, get, put, post } = await start({ settings: { composeRoots: [root], composeCommand: script, composeHosts: ['local', 'tls', 'tls2'], composeEnv: ['FAIL_VERSION'] } });
+        h.settings.hosts = { tls: { endpoint: 'tcp://127.0.0.1:2376', ...paths }, tls2: { endpoint: 'tcp://127.0.0.1:2376', ...paths } };
+        const status = await get('/compose?host=tls').expect(200);
+        expect(status.body.available).toBe(false);
+        expect(status.body.error).toBe('could not read CA certificate "<tls file>"');
+        // the write's 400 and the log of an up
+        withEnv({ FAIL_VERSION: '' });
+        h.settings.composeEnv = [];
+        // the engine of a TLS host is not served by the fake: the lists the write and the up make come from a stub
+        const service = h.plugin.service as any;
+        service.rawContainers = async () => [];
+        service.allRawContainers = async () => [];
+        const write = await put('/admin/stacks/two/compose?host=tls2', { content: 'services: {}\n' });
+        expect(write.status).toBe(400);
+        for (const p of Object.values(paths)) expect(write.body.error).not.toContain(p);
+        expect(write.body.error).toContain('<tls file>');
+        const up = await post('/admin/stacks/one/up?host=tls2', {});
+        expect(up.status).toBe(202);
+        const op = await waitOp(get, up.body.operation.id);
+        expect(JSON.stringify(op)).not.toContain('/etc/tls');
+    });
+});
+
+describe('the compose file of a label and of up --file must sit in a real folder directly under a root', () => {
+    it('a deeper or symlinked folder is not used: up --file is 400, and a label file is composeFile: null', async () => {
+        const root = folder();
+        stackFile(root, 'ok');
+        const deep = stackFile(join(root, 'group'), 'deep');
+        const elsewhere = folder();
+        stackFile(elsewhere, 'real');
+        symlinkSync(join(elsewhere, 'real'), join(root, 'linked'));
+        const { h, post, get } = await start({ settings: { composeRoots: [root, elsewhere] } });
+        const refusal = { error: 'file must be a compose file under composeRoots' };
+        for (const file of [deep, join(root, 'linked', 'compose.yaml')]) {
+            const res = await post('/admin/stacks/free/up', { file });
+            expect([res.status, res.body], file).toEqual([400, refusal]);
+        }
+        expect(h.composeCalls().filter((c) => !c.args.includes('version'))).toEqual([]);
+        // a plain folder directly under a root is accepted
+        expect((await post('/admin/stacks/free/up', { file: join(root, 'ok', 'compose.yaml') })).status).toBe(202);
+        void get;
+    });
+
+    it('the label of a running stack: a file one level too deep or in a symlinked folder gives composeFile: null; a direct one is shown', async () => {
+        const root = folder();
+        const deep = stackFile(join(root, 'group'), 'x'); // <root>/group/x/compose.yaml
+        const direct = stackFile(root, 'other'); // <root>/other/compose.yaml
+        const elsewhere = folder();
+        stackFile(elsewhere, 'real');
+        symlinkSync(join(elsewhere, 'real'), join(root, 'shoplink'));
+        const link = join(root, 'shoplink', 'compose.yaml');
+        const composeFileOf = async (label: string) => {
+            const { get } = await start({ settings: { composeRoots: [root, elsewhere] }, engine: { configFilesLabel: label }, unix: true });
+            return (await get('/stacks/shop').expect(200)).body.composeFile;
+        };
+        expect(await composeFileOf(deep)).toBeNull();
+        expect(await composeFileOf(link)).toBeNull();
+        expect((await composeFileOf(direct))?.path).toBe(direct);
+    });
+});
+
+describe('composeEnv and the exec socket user', () => {
+    it('DOCKER_ and COMPOSE_ names are excluded whatever their case', async () => {
+        withEnv({ Docker_Config: '/x', compose_profiles: 'p', TEST_LISTED: 'yes' });
+        const { h, post, get } = await start();
+        h.settings.composeEnv = ['FAKE_COMPOSE_LOG', 'TEST_LISTED', 'Docker_Config', 'compose_profiles'];
+        await post('/admin/stacks/analytics/up', {}).expect(202);
+        await waitOp(get, 'op-1');
+        const env = upCalls(h)[0].env as Record<string, string>;
+        expect(env.TEST_LISTED).toBe('yes');
+        expect(Object.keys(env).map((k) => k.toLowerCase())).not.toContain('docker_config');
+        expect(Object.keys(env).map((k) => k.toLowerCase())).not.toContain('compose_profiles');
+    });
+
+    it('the exec WebSocket refuses a user longer than 256 characters with one error message and close 1000', async () => {
+        const { h } = await start();
+        const server = http.createServer(h.cli.app);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        h.cli.eventSocketManager.attach(server);
+        disposables.push(async () => {
+            server.closeAllConnections?.();
+            await new Promise<void>((r) => server.close(() => r()));
+        });
+        const port = (server.address() as AddressInfo).port;
+        const attempt = (user: string) =>
+            new Promise<{ code: number; messages: any[] }>((resolve) => {
+                const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web&user=${user}`);
+                const messages: any[] = [];
+                ws.on('error', () => undefined);
+                ws.on('message', (raw) => {
+                    messages.push(JSON.parse(raw.toString()));
+                    if (messages[0].type !== 'error') ws.terminate(); // a started session: enough
+                });
+                ws.on('close', (code) => resolve({ code, messages }));
+            });
+        const long = await attempt('u'.repeat(257));
+        expect(long.code).toBe(1000);
+        expect(long.messages).toHaveLength(1);
+        expect(long.messages[0]).toEqual({ type: 'error', message: 'user must be a string' });
+        const fits = await attempt('u'.repeat(256));
+        expect(fits.messages[0].type).toBe('ready');
+    });
+});

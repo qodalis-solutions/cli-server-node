@@ -897,7 +897,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);
             for (const p of plugin.eventPersonalizers ?? []) {
-                eventSocketManager.setPersonalizer(p.type, (message, ctx) => p.personalize(message, (permission) => !ctx || hasCliPermission(ctx.permissions, permission)));
+                eventSocketManager.setPersonalizer(p.type, (message, ctx) => p.personalize(message, (permission) => !ctx || hasCliPermission(ctx.permissions, permission)), plugin.prefix);
             }
         }
         if (!cliRoutes && !hostRoutes) {

@@ -110,6 +110,7 @@ export class CliEventSocketManager {
     private readonly _sessionBound: SessionBoundSockets;
     private readonly _sessionCheckMs: number;
     private readonly _personalizers = new Map<string, CliEventPersonalizer>();
+    private readonly _personalizerOwners = new Map<string, string>();
 
     constructor(options: CliEventSocketManagerOptions = {}) {
         this._sessionBound = new SessionBoundSockets({
@@ -426,10 +427,23 @@ export class CliEventSocketManager {
         this._send(message, event.audience);
     }
 
-    /** Personalizes every message of `type` per socket (one per type; the server's `notification:changed`). */
-    setPersonalizer(type: string, personalizer: CliEventPersonalizer | undefined): void {
-        if (personalizer) this._personalizers.set(type, personalizer);
-        else this._personalizers.delete(type);
+    /**
+     * Personalizes every message of `type` per socket (one per type; the server's `notification:changed`). The first owner
+     * of a type keeps it: a personalizer another owner sets for the same type is refused with a warning.
+     */
+    setPersonalizer(type: string, personalizer: CliEventPersonalizer | undefined, owner = 'server'): void {
+        if (personalizer) {
+            const current = this._personalizerOwners.get(type);
+            if (this._personalizers.has(type) && current !== owner) {
+                logger.warn('Event %s already has a personalizer from %s; the one from %s is ignored', type, current ?? 'server', owner);
+                return;
+            }
+            this._personalizers.set(type, personalizer);
+            this._personalizerOwners.set(type, owner);
+        } else if (!this._personalizerOwners.has(type) || this._personalizerOwners.get(type) === owner) {
+            this._personalizers.delete(type);
+            this._personalizerOwners.delete(type);
+        }
     }
 
     /** Sends `message` to every open socket the audience allows (sockets of ended sessions excepted). */
@@ -448,7 +462,8 @@ export class CliEventSocketManager {
                 try {
                     own = personalize(message, this._auth?.protectServer ? auth : undefined);
                 } catch {
-                    own = message;
+                    // Fails closed: a personalizer that throws never lets the raw message reach this socket
+                    continue;
                 }
                 if (!own) continue;
                 data = JSON.stringify(own);
