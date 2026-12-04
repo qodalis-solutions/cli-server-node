@@ -94,7 +94,7 @@ reference is a full id, an id prefix of at least 3 characters or a name.
 | `GET /stats?ids=` | read | CPU, memory, network, block I/O and pids (two samples per container) |
 | `GET /compose` | read | `{ available, version?, roots, error? }`: whether the compose CLI answers (`version --short`, 5 s, cached 60 s) |
 | `GET /images`, `/stacks`, `/stacks/:name`, `/volumes[/:name]`, `/networks[/:id]` | read | lists and details; a stack has `composeFile` (the path found by the rule) and the state `down` when only its folder exists |
-| `GET /operations`, `/operations/:id` | read | the last 50 operations (pulls), newest first |
+| `GET /operations`, `/operations/:id` | read | every running operation plus the most recent finished ones, 50 in all, newest first |
 | `POST /containers/:id/start\|stop\|restart\|kill\|pause\|unpause` | manage | `{ ok, container }` |
 | `POST /images/pull` `{ image }` | manage | 202 `{ operation }`; the pull runs in the background |
 | `POST /stacks/:name/start\|stop\|restart` | manage | `{ ok, results }` per container (a protected one is reported, the rest run) |
@@ -188,7 +188,7 @@ text of `GET /compose`).
   characters); `message` is the last line. The `log` and `message` of a `stack-up` are shown only to `docker:admin` (`GET /operations`, `GET /operations/:id` and the
   `docker:operation` event; the others get `log: []` and no `message`), because compose output can quote values. One stack has at
   most one change at a time: `up` (while it runs), compose `down`, a write and a delete reserve `<host>/<stack>` for the whole change, and a second one is
-  409 `stack <name> is already being updated`. An `up` counts towards the 5 running operations (only finished records are dropped from the history). The TLS file paths of the host (`tlsCa`, `tlsCert`, `tlsKey`) are replaced by `<tls file>` in every compose text shown or logged. At most 5 other compose processes (checks, `down`) run at once. `down` with a file is `compose down` (`--volumes` with `volumes`), 120 s, 504 on timeout.
+  409 `stack <name> is already being updated`. An `up` counts towards the 5 running operations (only finished records are dropped from the history, and `GET /operations` always lists the running ones). The TLS file paths of the host (`tlsCa`, `tlsCert`, `tlsKey`) are replaced by `<tls file>` in every compose text shown or logged. At most 5 other compose processes (checks, `down`) run at once. `down` with a file is `compose down` (`--volumes` with `volumes`), 120 s, 504 on timeout.
 - The CLI is started without a shell from an argument array, with the host's connection always as docker's global flags, the
   default socket included (`--host`, `--tlsverify --tlscacert --tlscert --tlskey`; `docker-compose` gets `DOCKER_HOST`), so a docker
   context or `DOCKER_HOST` of the server can never pick another engine. Its environment is minimal: `PATH`, `HOME`, `USER`,

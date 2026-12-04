@@ -1024,7 +1024,19 @@ export class DockerService {
     }
 
     operations(caller?: DockerCaller): { operations: DockerOperation[] } {
-        return { operations: this.operationRecords.slice(-MAX_OPERATIONS).map((r) => this.shownTo(r.op, caller)).reverse() };
+        // every running operation, then the most recent finished ones up to MAX_OPERATIONS in all (newest first)
+        const running = this.operationRecords.filter((r) => r.op.state === 'running').length;
+        let room = Math.max(0, MAX_OPERATIONS - running);
+        const kept = new Set<OperationRecord>();
+        for (let i = this.operationRecords.length - 1; i >= 0; i--) {
+            const r = this.operationRecords[i];
+            if (r.op.state === 'running') kept.add(r);
+            else if (room > 0) {
+                kept.add(r);
+                room--;
+            }
+        }
+        return { operations: this.operationRecords.filter((r) => kept.has(r)).map((r) => this.shownTo(r.op, caller)).reverse() };
     }
 
     operation(id: string, caller?: DockerCaller): { operation: DockerOperation } {
