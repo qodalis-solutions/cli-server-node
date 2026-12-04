@@ -141,6 +141,11 @@ export class DockerService {
         this.newId = options.newId ?? (() => randomUUID());
     }
 
+    /** The service's clock (tests fix it). */
+    get clock(): Date {
+        return this.now();
+    }
+
     get settings(): DockerSettings {
         return this.options.settings();
     }
