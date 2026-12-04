@@ -4,6 +4,7 @@ import { randomBytes } from 'crypto';
 import Module, { createRequire } from 'module';
 import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import {
+    type AuditEntry,
     CLI_PLUGIN_LOAD_ORDER,
     CLI_SERVER_PLUGIN_KIND,
     CLI_SERVER_PLUGINS_DIR,
@@ -156,6 +157,8 @@ export interface CliServerPluginsHost {
     config: ICliConfigService;
     eventBus: ICliEventBus;
     restart: ICliServerRestart;
+    /** The server's audit sink (a no-op without a log): what `context.audit` writes to. */
+    audit?(entry: AuditEntry & { timestamp?: number }): Promise<void>;
     /** Mounts a plugin result (`mountPlugin`), its routes reachable even when added after the host's own. */
     mount(plugin: { prefix: string; router: unknown }): void;
     /** Wires what the plugins set on the builder at runtime (filesystem storage, data explorer sources). */
@@ -726,6 +729,13 @@ export class CliServerPlugins implements ICliServerPlugins {
                 state.settings = id;
                 await provider.ready();
                 return provider;
+            },
+            audit: async (entry) => {
+                try {
+                    await host.audit?.(entry as AuditEntry);
+                } catch (err) {
+                    logger.warn(`audit failed: ${(err as Error)?.message ?? err}`);
+                }
             },
             needsConfiguration: (reason: string | string[]) => {
                 missing = (Array.isArray(reason) ? reason : [reason]).map(String).filter(Boolean);
