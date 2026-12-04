@@ -4,6 +4,7 @@
  * `docker-expected.test.ts` compares the committed files with what the code produces now. The Python and .NET ports
  * produce the same files from the same fixtures.
  */
+import http from 'http';
 import request from 'supertest';
 import { splitShellWords, commandMatches, type ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
 import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
@@ -267,19 +268,29 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'unknown-host', method: 'GET', path: '/containers?host=nope' },
 ];
 
-async function withHarness<T>(settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness) => Promise<T>, setup?: (h: DockerHarness) => void): Promise<T> {
+async function withHarness<T>(label: string, settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness, app: http.Server) => Promise<T>, setup?: (h: DockerHarness) => void): Promise<T> {
     const h = await startDocker({ unix: true, settings });
+    // The server is bound to 127.0.0.1 explicitly and handed to supertest listening. `request(app)` would let supertest
+    // bind the wildcard address on a random port for every request, and on macOS another process that holds the same port
+    // on 127.0.0.1 (any other test run's fake engine) then takes the connection: "socket hang up", a stray 404, a hang.
+    const app = http.createServer(h.cli.app);
+    await new Promise<void>((resolve, reject) => app.once('error', reject).listen(0, '127.0.0.1', resolve));
     try {
         setup?.(h);
         if (deadHost) h.settings.hosts = { remote: { endpoint: 'tcp://127.0.0.1:1' } };
-        return await run(h);
+        return await run(h, app);
+    } catch (err) {
+        // name the scenario, so a failure of the generator says which one it was
+        throw new Error(`scenario "${label}" failed: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     } finally {
+        app.closeAllConnections();
+        await new Promise<void>((resolve) => app.close(() => resolve()));
         await h.dispose();
     }
 }
 
 /** `/execute` as the web terminal sends it: the sub-commands the registry knows become `chainCommands`. */
-async function execute(h: DockerHarness, line: string, outputVersion: 1 | 2, sessions = false): Promise<{ exitCode: number; outputs: unknown[] }> {
+async function execute(h: DockerHarness, app: http.Server, line: string, outputVersion: 1 | 2, sessions = false): Promise<{ exitCode: number; outputs: unknown[] }> {
     const [command, ...words] = splitShellWords(line);
     const chainCommands: string[] = [];
     const positionals: string[] = [];
@@ -306,8 +317,10 @@ async function execute(h: DockerHarness, line: string, outputVersion: 1 | 2, ses
             positionals.push(w);
         }
     }
-    const res = await request(h.cli.app).post('/api/v1/qcli/execute').send({ command, chainCommands, rawCommand: line, value: positionals.join(' ') || undefined, positionals, args, outputVersion, ...(sessions ? { sessions: true } : {}) });
-    return { exitCode: res.body.exitCode ?? 0, outputs: res.body.outputs ?? res.body };
+    const res = await request(app).post('/api/v1/qcli/execute').send({ command, chainCommands, rawCommand: line, value: positionals.join(' ') || undefined, positionals, args, outputVersion, ...(sessions ? { sessions: true } : {}) });
+    // a command that fails still answers with outputs; anything else is a failure of the request itself (never written as an expected answer)
+    if (res.status !== 200 || !Array.isArray(res.body?.outputs)) throw new Error(`/execute answered ${res.status} without outputs: ${JSON.stringify(res.body)}`);
+    return { exitCode: res.body.exitCode ?? 0, outputs: res.body.outputs };
 }
 
 /** `commands.v2.jsonl` and `commands.v1.jsonl`: one line per scenario `{ command, exitCode, outputs }`. */
@@ -315,8 +328,8 @@ export async function buildCommandTranscripts(): Promise<{ v2: string; v1: strin
     const lines: Record<'v1' | 'v2', string[]> = { v1: [], v2: [] };
     for (const scenario of COMMAND_SCENARIOS) {
         for (const version of [2, 1] as const) {
-            const text = await withHarness(scenario.settings, scenario.deadHost, async (h) => {
-                const result = await execute(h, scenario.line, version, scenario.sessions);
+            const text = await withHarness(`command v${version}: ${scenario.line}`, scenario.settings, scenario.deadHost, async (h, app) => {
+                const result = await execute(h, app, scenario.line, version, scenario.sessions);
                 return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : '') + (scenario.sessions ? ' [sessions]' : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint, h.composeRoot);
             }, scenario.setup);
             lines[version === 2 ? 'v2' : 'v1'].push(text);
@@ -330,14 +343,14 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
     const files: Record<string, string> = {};
     for (const s of REST_SCENARIOS) {
         files[`${s.name}.json`] =
-            (await withHarness(s.settings, false, async (h) => {
-                let req = request(h.cli.app)[s.method.toLowerCase() as 'get' | 'post' | 'put' | 'delete'](`${DOCKER}${s.path}`);
+            (await withHarness(`rest: ${s.name}`, s.settings, false, async (h, app) => {
+                let req = request(app)[s.method.toLowerCase() as 'get' | 'post' | 'put' | 'delete'](`${DOCKER}${s.path}`);
                 if (s.body !== undefined) req = req.send(s.body as object);
                 const res = await req;
                 const entry: Record<string, unknown> = { request: `${s.method} ${s.path}${s.body !== undefined ? ` ${JSON.stringify(s.body)}` : ''}`, status: res.status, body: res.body };
                 if (s.waitOperation) {
-                    await until(async () => (await request(h.cli.app).get(`${DOCKER}/operations/op-1`)).body.operation.state !== 'running');
-                    entry.operation = (await request(h.cli.app).get(`${DOCKER}/operations/op-1`)).body.operation;
+                    await until(async () => (await request(app).get(`${DOCKER}/operations/op-1`)).body.operation.state !== 'running');
+                    entry.operation = (await request(app).get(`${DOCKER}/operations/op-1`)).body.operation;
                 }
                 return normalizeEndpoint(JSON.stringify(entry, null, 2), h.engine.endpoint, h.composeRoot) + '\n';
             }, s.setup));
