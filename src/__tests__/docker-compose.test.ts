@@ -47,7 +47,7 @@ const waitOp = async (get: (p: string) => request.Test, id: string) => {
     return (await get(`/operations/${id}`)).body.operation;
 };
 /** `up` runs the checked configuration from a private temp file, with the stack's folder as project directory (the compose file's own folder) and no .env. */
-const UP = (project: string, file: string) => [`--project-name=${project}`, expect.stringMatching(/qcli-compose-[^/]+\/compose\.json$/), `--project-directory=${dirname(file)}`, '--env-file=/dev/null', 'up', '-d', '--remove-orphans'];
+const UP = (project: string, file: string) => [`--project-name=${project}`, expect.stringMatching(/plugin-data\/docker\/tmp\/c-[^/]+\/compose\.json$/), `--project-directory=${dirname(file)}`, '--env-file=/dev/null', 'up', '-d', '--remove-orphans'];
 /** The arguments of a call without the leading `--host <engine>` the tests' TCP (or temporary unix) host adds. */
 const own = (call: { args: string[] }): string[] => (call.args[0] === '--host' ? call.args.slice(2) : call.args);
 /** A compose CLI of the tests: answers `version`, and runs `body` for every other call. */

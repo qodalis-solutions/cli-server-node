@@ -6,7 +6,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { createHash } from 'crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import {
@@ -1532,9 +1532,15 @@ describe('compose follows the same rules', () => {
         const { h, put } = await start();
         await put('/admin/stacks/newapp/compose', { content: 'services:\n  web:\n    image: nginx\n' }).expect(200);
         const calls = h.composeCalls().filter((c) => c.args.includes('config'));
-        expect(calls.map((c) => c.args.slice(-2))).toEqual([['config', '--quiet'], ['--format', 'json'], ['json', '--no-env-resolution']]);
+        // 1. config --quiet; 2. the one resolution of the file (paths kept); 3. that resolved again from a private copy, reading only what was checked
+        expect(calls.map((c) => c.args.slice(-2))).toEqual([['config', '--quiet'], ['json', '--no-env-resolution'], ['--format', 'json']]);
         expect(calls[1].args.find((a) => a.startsWith('--file='))).toBe(calls[0].args.find((a) => a.startsWith('--file=')));
         expect(calls[1].cwd).toBe(join(h.composeRoot, 'newapp'));
+        const third = calls[2].args;
+        expect(third.find((a) => a.startsWith('--file='))).toMatch(/plugin-data\/docker\/tmp\/c-[^/]+\/stack\.json$/);
+        expect(third).toContain(`--project-directory=${join(h.composeRoot, 'newapp')}`);
+        expect(third).toContain('--env-file=/dev/null');
+        expect(readdirSync(join(h.dataDir, 'plugin-data', 'docker', 'tmp'))).toEqual([]);
         expect(readdirSync(join(h.composeRoot, 'newapp'))).toEqual(['compose.yaml']);
     });
 
@@ -1637,6 +1643,8 @@ describe('compose follows the same rules', () => {
         const { h, put } = await start();
         const own = join(h.composeRoot, 'newapp');
         mkdirSync(join(own, 'app'), { recursive: true });
+        writeFileSync(join(own, 'Dockerfile'), 'FROM x');
+        writeFileSync(join(own, 'app', 'Dockerfile'), 'FROM x');
         const build = (def: object) => cfg({ web: { build: def } });
         for (const ok of [{ context: own }, { context: `${own}/app` }, { context: own, additional_contexts: { base: `${own}/app`, img: 'docker-image://alpine', other: 'service:db' } }, { context: own, args: { A: '1' }, target: 'prod', cache_from: ['alpine:3.20', 'type=registry,ref=example.com/cache'] }]) {
             const res = await put('/admin/stacks/newapp/compose', { content: build(ok) });
@@ -1847,6 +1855,7 @@ describe('rules found in the third review', () => {
         const { h, put } = await start();
         const own = join(h.composeRoot, 'newapp');
         mkdirSync(own, { recursive: true });
+        writeFileSync(join(own, 'Dockerfile'), 'FROM x');
         const build = (def: object) => cfg({ web: { build: { context: own, ...def } } });
         for (const key of ['isolation', 'ulimits', 'cache_to_local']) {
             const def = key === 'cache_to_local' ? { cache_to: ['type=local,dest=/tmp/x'] } : { [key]: key === 'ulimits' ? { nofile: 1 } : 'x' };
@@ -1883,19 +1892,19 @@ describe('rules found in the third review', () => {
         writeFileSync(join(own, 'app.env'), 'A=1');
         writeFileSync(join(own, 'app', 'Dockerfile'), 'FROM x');
         writeFileSync(join(h.composeRoot, 'outside.env'), 'S=1');
-        // fine: inside, relative dockerfile (joined to the context), an optional file that is missing
+        // fine: inside, a relative dockerfile (joined to the context), an optional file that is missing
         const ok = { web: { env_file: [{ path: `${own}/app.env` }, { path: `${own}/gone.env`, required: false }], label_file: [`${own}/app.env`], build: { context: `${own}/app`, dockerfile: 'Dockerfile' } } };
-        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { build: { context: `${own}/app` } } }, {}, ok) })).status).toBe(200);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg(ok) })).status).toBe(200);
         const bad: Array<[string, object, string]> = [
-            ['env_file', { web: { env_file: [{ path: `${h.composeRoot}/outside.env` }] } }, `${h.composeRoot}/outside.env`],
-            ['env_file', { web: { env_file: [`${h.composeRoot}/outside.env`] } }, `${h.composeRoot}/outside.env`],
-            ['env_file', { web: { env_file: [{ path: `${own}/missing.env` }] } }, `${own}/missing.env`],
-            ['label_file', { web: { label_file: [`${h.composeRoot}/outside.env`] } }, `${h.composeRoot}/outside.env`],
-            ['build.dockerfile', { web: { build: { context: `${own}/app`, dockerfile: '../../outside.env' } } }, `${h.composeRoot}/outside.env`],
-            ['build.dockerfile', { web: { build: { context: `${own}/app`, dockerfile: '/etc/passwd' } } }, '/etc/passwd'],
+            ['env_file', { env_file: [{ path: `${h.composeRoot}/outside.env` }] }, `${h.composeRoot}/outside.env`],
+            ['env_file', { env_file: [`${h.composeRoot}/outside.env`] }, `${h.composeRoot}/outside.env`],
+            ['env_file', { env_file: [{ path: `${own}/missing.env` }] }, `${own}/missing.env`],
+            ['label_file', { label_file: [`${h.composeRoot}/outside.env`] }, `${h.composeRoot}/outside.env`],
+            ['build.dockerfile', { build: { context: `${own}/app`, dockerfile: '../../outside.env' } }, `${h.composeRoot}/outside.env`],
+            ['build.dockerfile', { build: { context: `${own}/app`, dockerfile: '/etc/passwd' } }, '/etc/passwd'],
         ];
-        for (const [key, services, path] of bad) {
-            const res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { build: { context: `${own}/app` } } }, {}, services) });
+        for (const [key, def, path] of bad) {
+            const res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) });
             expect([key, res.status, res.body.error]).toEqual([key, 400, `service web: ${key} ${path} is outside the stack folder`]);
         }
         const calls = h.composeCalls().filter((c) => c.args.includes('--no-env-resolution'));
@@ -1991,5 +2000,154 @@ describe('rules found in the third review', () => {
         h.settings.composeCommand = second;
         expect((await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' })).body.error).toBe('first');
         rmSync(dir, { recursive: true, force: true });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('rules found in the fourth review', () => {
+    const cfg = (services: object, extra: object = {}) => `services: {}\n# fake-config: ${JSON.stringify({ name: 'newapp', services, ...extra })}\n`;
+    const privateTmp = (h: DockerHarness) => join(h.dataDir, 'plugin-data', 'docker', 'tmp');
+
+    it('1. label_file is merged into labels and the Dockerfile read into build.dockerfile_inline; the file that is resolved and run has neither path', async () => {
+        const { h, post } = await start();
+        const dir = join(h.composeRoot, 'inl');
+        mkdirSync(join(dir, 'app'), { recursive: true });
+        writeFileSync(join(dir, 'labels.env'), '# comment\nfile.label=from-file\nboth=file\n');
+        writeFileSync(join(dir, 'app', 'Dockerfile'), 'FROM alpine\nRUN echo hi\n');
+        const raw = { name: 'inl', services: { web: { image: 'nginx', labels: { both: 'explicit' }, label_file: [`${dir}/labels.env`], build: { context: `${dir}/app`, dockerfile: 'Dockerfile' } } } };
+        writeFileSync(join(dir, 'compose.yaml'), `services: {}\n# fake-config: ${JSON.stringify(raw)}\n`);
+        const res = await post('/admin/stacks/inl/up', {});
+        expect(res.status).toBe(202);
+        await h.plugin.service.waitOperation(res.body.operation.id);
+        const content = /up-file-content=(.*)/.exec(readFileSync(join(h.composeRoot, '.compose-calls.log'), 'utf8'))![1];
+        const run = JSON.parse(content);
+        expect(run.services.web.labels).toEqual({ 'file.label': 'from-file', both: 'explicit' });
+        expect(run.services.web.label_file).toBeUndefined();
+        expect(run.services.web.build).toEqual({ context: `${dir}/app`, dockerfile_inline: 'FROM alpine\nRUN echo hi\n' });
+        // the checks ran on the resolved copy, not on the stack folder: the calls are quiet-free, one --no-env-resolution and one from the private file
+        const configs = h.composeCalls().filter((c) => c.args.includes('config'));
+        expect(configs.map((c) => c.args.includes('--no-env-resolution'))).toEqual([true, false]);
+        expect(configs[1].args.find((a) => a.startsWith('--file='))).toMatch(/plugin-data\/docker\/tmp\/c-[^/]+\/stack\.json$/);
+    });
+
+    it('1. a Dockerfile over 1 MB, or one that is not a file, is 400; a missing default Dockerfile is outside the stack folder', async () => {
+        const { h, put } = await start();
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(join(own, 'app'), { recursive: true });
+        writeFileSync(join(own, 'app', 'Dockerfile'), 'x'.repeat(1024 * 1024 + 1));
+        const build = (def: object) => cfg({ web: { build: def } });
+        let res = await put('/admin/stacks/newapp/compose', { content: build({ context: `${own}/app` }) });
+        expect([res.status, res.body.error]).toEqual([400, `service web: build.dockerfile ${own}/app/Dockerfile is not a file of 1 MB or less`]);
+        mkdirSync(join(own, 'noimg'));
+        res = await put('/admin/stacks/newapp/compose', { content: build({ context: `${own}/noimg` }) });
+        expect([res.status, res.body.error]).toEqual([400, `service web: build.dockerfile ${own}/noimg/Dockerfile is outside the stack folder`]);
+        // dockerfile_inline needs no file
+        expect((await put('/admin/stacks/newapp/compose', { content: build({ context: `${own}/noimg`, dockerfile_inline: 'FROM x' }) })).status).toBe(200);
+        expect(h.composeCalls().length).toBeGreaterThan(0);
+    });
+
+    it('2. a build context, an additional context or a secret/config file inside a read-write bind of the stack is 400', async () => {
+        const { h, put } = await start();
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(join(own, 'data', 'sub'), { recursive: true });
+        writeFileSync(join(own, 'data', 'sub', 'Dockerfile'), 'FROM x');
+        writeFileSync(join(own, 'data', 'token.txt'), 'x');
+        const bind = (read_only?: boolean) => ({ type: 'bind', source: `${own}/data`, target: '/d', ...(read_only ? { read_only } : {}) });
+        let res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes: [bind()], build: { context: `${own}/data/sub` } } }) });
+        expect([res.status, res.body.error]).toEqual([400, `service web: build context ${own}/data/sub lies inside the read-write bind ${own}/data`]);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes: [bind()], build: { context: own, dockerfile_inline: 'FROM x', additional_contexts: { x: `${own}/data/sub` } } } }) });
+        expect(res.body.error).toBe(`service web: build context ${own}/data/sub lies inside the read-write bind ${own}/data`);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes: [bind()] } }, { secrets: { t: { file: `${own}/data/token.txt` } } }) });
+        expect(res.body.error).toBe(`secret t: file ${own}/data/token.txt lies inside the read-write bind ${own}/data`);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes: [bind()] } }, { configs: { c: { file: `${own}/data/token.txt` } } }) });
+        expect(res.body.error).toBe(`config c: file ${own}/data/token.txt lies inside the read-write bind ${own}/data`);
+        // a read-only bind, or no bind, is fine
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes: [bind(true)] } }, { secrets: { t: { file: `${own}/data/token.txt` } } }) })).status).toBe(200);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { build: { context: `${own}/data/sub` } } }) })).status).toBe(200);
+    });
+
+    it('3. logging drivers: json-file, local, journald and none are free (options too); any other needs allowPrivileged, in compose and in a spec', async () => {
+        const { h, put, post } = await start({ settings: { allowPrivileged: false } });
+        for (const driver of ['json-file', 'local', 'journald', 'none']) {
+            expect([driver, (await put('/admin/stacks/newapp/compose', { content: cfg({ web: { logging: { driver, options: { 'max-size': '1m' } } } }) })).status]).toEqual([driver, 200]);
+        }
+        let res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { logging: { driver: 'gelf' } } }) });
+        expect([res.status, res.body.error]).toEqual([400, 'service web: logging driver gelf needs the allowPrivileged setting']);
+        res = await post('/admin/containers', { spec: { image: 'nginx:1.27', logDriver: 'syslog' } });
+        expect([res.status, res.body.error]).toEqual([400, 'logDriver syslog needs the allowPrivileged setting']);
+        for (const driver of ['json-file', 'local', 'journald', 'none']) expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', logDriver: driver, logOptions: { a: 'b' } } })).status).toBe(202);
+        h.settings.allowPrivileged = true;
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', logDriver: 'syslog' } })).status).toBe(202);
+    });
+
+    it('3. a log driver the container already has is kept on an edit', async () => {
+        const { h, create, edit } = await start({ settings: { allowPrivileged: true } });
+        await create({ name: 'logger', image: 'nginx:1.27', logDriver: 'syslog' });
+        h.settings.allowPrivileged = false;
+        // the existing syslog driver is a power now (the edit rule), so only in-place edits stay free
+        expect((await edit('logger', (s) => ({ ...s, memoryBytes: 67108864 }))).state).toBe('done');
+    });
+
+    it('4. annotations run.oci.* and io.containerd.* need allowPrivileged', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
+        for (const key of ['run.oci.keep_original_groups', 'io.containerd.cri.runtime-handler']) {
+            const res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { annotations: { [key]: '1' } } }) });
+            expect([key, res.status, res.body.error]).toEqual([key, 400, `service web: annotation ${key} needs the allowPrivileged setting`]);
+        }
+        // the list form too
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { annotations: ['run.oci.x=1'] } }) })).status).toBe(400);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { annotations: { 'com.example.note': 'x' } } }) })).status).toBe(200);
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { annotations: { 'run.oci.x': '1' } } }) })).status).toBe(200);
+    });
+
+    it('5. an external network whose engine driver is not bridge or overlay needs allowPrivileged (compose and spec networks)', async () => {
+        const { h, put, post } = await start({ settings: { allowPrivileged: false } });
+        const ext = (name: string) => cfg({ web: { networks: ['front'] } }, { networks: { front: { name, external: true } } });
+        let res = await put('/admin/stacks/newapp/compose', { content: ext('lan') });
+        expect([res.status, res.body.error]).toEqual([400, 'network lan: driver macvlan needs the allowPrivileged setting']);
+        for (const fine of ['shop_default', 'backnet', 'not-created-yet']) expect([fine, (await put('/admin/stacks/newapp/compose', { content: ext(fine) })).status]).toEqual([fine, 200]);
+        res = await post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: 'lan' }] } });
+        expect([res.status, res.body.error]).toEqual([400, 'network lan: driver macvlan needs the allowPrivileged setting']);
+        // by its id too, and a network mode naming it
+        const id = 'c4e8a1d2f3b4950617283a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d8e9';
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: id }] } })).status).toBe(400);
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', networkMode: 'lan' } })).status).toBe(400);
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: 'shop_default' }] } })).status).toBe(202);
+        h.settings.allowPrivileged = true;
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: 'lan' }] } })).status).toBe(202);
+        expect((await put('/admin/stacks/newapp/compose', { content: ext('lan') })).status).toBe(200);
+    });
+
+    it('6. the private files live under <dataDir>/plugin-data/docker/tmp (0700), one folder per check or up, removed after', async () => {
+        const { h, put, post } = await start();
+        const root = privateTmp(h);
+        await put('/admin/stacks/newapp/compose', { content: cfg({ web: { image: 'nginx' } }) }).expect(200);
+        expect(statSync(root).mode & 0o777).toBe(0o700);
+        expect(readdirSync(root)).toEqual([]);
+        mkdirSync(join(h.composeRoot, 'p6'), { recursive: true });
+        writeFileSync(join(h.composeRoot, 'p6', 'compose.yaml'), cfg({ web: {} }));
+        const res = await post('/admin/stacks/p6/up', {}).expect(202);
+        await h.plugin.service.waitOperation(res.body.operation.id);
+        expect(readdirSync(root)).toEqual([]);
+        const up = h.composeCalls().find((c) => c.args.includes('up'))!;
+        const file = up.args.find((a) => a.startsWith('--file='))!;
+        expect(file.startsWith(`--file=${root}/c-`)).toBe(true);
+    });
+
+    it('6. a bindMounts entry that covers the server data folder is ignored (and logged); the others stay', async () => {
+        const warnings: string[] = [];
+        const { h, post, get } = await start({ settings: { bindMounts: ['/', '/data'] } });
+        // the harness server data folder is under the temp folder: neither '/' nor '/data' ... '/' covers it
+        (h.plugin.service as any).options.logger = { warn: (m: string) => warnings.push(m) };
+        expect(h.plugin.service.bindMounts()).toEqual(['/data']);
+        expect(warnings).toEqual([`docker: the bindMounts entry / covers the server's data folder and is ignored`]);
+        h.plugin.service.bindMounts();
+        expect(warnings).toHaveLength(1);
+        let res = await post('/admin/containers', { spec: { image: 'nginx:1.27', mounts: [{ type: 'bind', source: h.dataDir, destination: '/x' }] } });
+        expect([res.status, res.body.error]).toEqual([400, `bind mount ${h.dataDir} is outside the allowed folders`]);
+        res = await post('/admin/containers', { spec: { image: 'nginx:1.27', mounts: [{ type: 'bind', source: '/data/x', destination: '/x' }] } });
+        expect(res.status).toBe(202);
+        expect((await get('/compose')).body.bindMounts).toEqual(['/data']);
     });
 });

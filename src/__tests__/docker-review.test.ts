@@ -182,17 +182,17 @@ describe('container names', () => {
 describe('networks prune', () => {
     it('removes the unused custom networks itself (never the engine prune), leaving those a hidden or protected container is on', async () => {
         const { h, post } = await start({ engine: { containerOverrides: { scheduler: { State: 'exited' } } } });
-        // jobs_default: scheduler stopped, worker stopped: no running container; backnet: nobody
+        // jobs_default: scheduler stopped, worker stopped: no running container; backnet: nobody; lan (macvlan): only the stopped scheduler
         let res = await post('/admin/networks/prune').expect(200);
-        expect(res.body).toEqual({ removed: ['backnet', 'jobs_default'] });
+        expect(res.body).toEqual({ removed: ['backnet', 'jobs_default', 'lan'] });
         expect(h.engine.calls('POST', '/networks/prune')).toHaveLength(0);
-        expect(h.engine.calls('DELETE', '/networks/').map((r) => r.path.length > 0)).toHaveLength(2);
+        expect(h.engine.calls('DELETE', '/networks/').map((r) => r.path.length > 0)).toHaveLength(3);
 
         // a protected stopped container keeps its network; so does a hidden one
         for (const settings of [{ protect: ['worker'] }, { hide: ['worker'] }]) {
             const t = await start({ engine: { containerOverrides: { scheduler: { State: 'exited' } } }, settings });
             res = await t.post('/admin/networks/prune').expect(200);
-            expect(res.body, JSON.stringify(settings)).toEqual({ removed: ['backnet'] });
+            expect(res.body, JSON.stringify(settings)).toEqual({ removed: ['backnet', 'lan'] });
         }
     });
 

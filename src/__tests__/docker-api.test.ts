@@ -291,7 +291,7 @@ describe('docker API: reads', () => {
         const { get } = await start({ settings: { hide: ['internal-*'] } });
         const networks = (await get('/networks').expect(200)).body.networks;
         expect(networks.map((n: any) => [n.name, n.builtin, n.containers, n.internal])).toEqual([
-            ['backnet', false, 0, true], ['bridge', true, 2, false], ['host', true, 0, false], ['jobs_default', false, 2, false], ['none', true, 0, false], ['shop_default', false, 3, false],
+            ['backnet', false, 0, true], ['bridge', true, 2, false], ['host', true, 0, false], ['jobs_default', false, 2, false], ['lan', false, 1, false], ['none', true, 0, false], ['shop_default', false, 3, false],
         ]);
         expect(networks.find((n: any) => n.name === 'shop_default')).toMatchObject({ driver: 'bridge', scope: 'local', subnets: ['172.20.0.0/16'], stack: 'shop', createdAt: '2026-12-04T08:00:00Z' });
         const bridge = (await get('/networks/bridge').expect(200)).body;
