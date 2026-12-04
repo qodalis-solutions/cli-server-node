@@ -27,6 +27,7 @@ import { EXEC_SOCKET_PATH } from './exec-socket';
 import { dockerInstalledPlugin } from './package-info';
 import { CONTAINER_ACTIONS, type ContainerAction, type DockerCaller, type DockerService } from './service';
 import type { DockerContainer, DockerOperation } from './shapes';
+import { parseOptions, RUN_OPTION_NAMES, wordsAfterVerb } from './run-options';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Parameters, tones and small helpers
@@ -155,7 +156,7 @@ async function followOperation(service: DockerService, start: DockerOperation, o
     const tick = setInterval(() => {
         try {
             const op = service.operation(start.id, callerOf()).operation;
-            const label = op.progress && op.kind === 'pull' ? `${running}: ${formatBytes(op.progress.current)} / ${formatBytes(op.progress.total)}` : op.message ? `${running}: ${op.message}` : running;
+            const label = op.progress && (op.kind === 'pull' || op.kind.startsWith('container-')) ? `${running}: ${formatBytes(op.progress.current)} / ${formatBytes(op.progress.total)}` : op.message ? `${running}: ${op.message}` : running;
             if (label !== last) {
                 last = label;
                 progress.update(0, label);
@@ -605,6 +606,109 @@ class ExecProcessor extends DockerProcessor {
             if (result.stderr) out.text(result.stderr.replace(/\n$/, ''), 'warning');
             if (result.truncated) out.warning('The output was cut at 1 MB.');
             return result.exitCode;
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Creating and editing containers (section 13)
+// ---------------------------------------------------------------------------------------------------------------
+
+const runParameters = [
+    hostParam,
+    ...RUN_OPTION_NAMES.filter((o) => o.name !== 'host').map((o) => new CliCommandParameterDescriptor(o.name, `Option --${o.name} of docker run`, false, o.kind === 'bool' ? 'boolean' : 'string', o.short ? [o.short] : undefined)),
+];
+
+/** `Created <name> (<shortId>), <state>` after a create, run or update. */
+function writeResult(service: DockerService, op: DockerOperation, out: ICliOutput, verb: string, ok: boolean): void {
+    const container = service.operation(op.id, callerOf()).operation.result?.container;
+    if (!container) return;
+    const line = `${verb} ${container.name} (${container.shortId}), ${container.state}`;
+    if (ok) out.success(line);
+    else out.info(`The container ${container.name} (${container.shortId}) exists, ${container.state}.`);
+}
+
+abstract class CreateProcessor extends DockerProcessor {
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = runParameters;
+    protected abstract readonly startAfter: boolean;
+    /**
+     * Output v2: a progress block `Creating <name or image>` whose label shows the step (and the pull's bytes), then a
+     * success line `Created <name> (<shortId>), <state>`; a failure ends with `Error: <message>` (exit 1), and when the
+     * container exists (a failed start leaves it, as `docker run` does) an info line says so. Options go before the image;
+     * everything after the image is the command, taken from the raw line.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            this.service.assertWritable();
+            const { host, words } = wordsAfterVerb(splitShellWords(command.rawCommand ?? ''), this.command);
+            const parsed = parseOptions(words, 'run');
+            const [image, ...rest] = parsed.positionals;
+            if (!image) return fail(out, `name an image: docker ${this.command} [options] <image> [command...]`);
+            const spec = { ...parsed.spec, image, ...(rest.length ? { command: rest } : {}) };
+            const label = spec.name ?? image;
+            const op = await this.service.createContainer(parsed.host ?? host ?? hostOf(command), { spec, start: this.startAfter, ...(parsed.pull ? { pull: parsed.pull } : {}) }, callerOf());
+            const code = await followOperation(this.service, op, out, `Creating ${label}`, `Created ${label}`, `Could not create ${label}`);
+            writeResult(this.service, op, out, 'Created', code === 0);
+            return code;
+        });
+    }
+}
+
+class RunProcessor extends CreateProcessor {
+    command = 'run';
+    description = 'Creates and starts a container from an image';
+    documentation =
+        'docker run [options] <image> [command...]. Options (as the docker CLI spells them: --name, -p, -e, -v, --network, --restart, -m, --cpus, ...) go BEFORE the image; everything after it is the command. ' +
+        'The container always runs detached: use docker exec -it to get a terminal in it. Needs docker:admin; bind mounts and privileged settings are checked against the bindMounts and allowPrivileged settings.';
+    examples = [
+        { command: 'docker run --name web -p 8080:80 nginx:1.27', description: 'Start nginx on port 8080' },
+        { command: 'docker run --name db -e POSTGRES_PASSWORD=secret -v pgdata:/var/lib/postgresql/data --restart unless-stopped postgres:17' },
+        { command: 'docker run --rm alpine:3.20 echo hello', description: 'Everything after the image is the command' },
+    ];
+    protected readonly startAfter = true;
+}
+
+class CreateContainerProcessor extends CreateProcessor {
+    command = 'create';
+    description = 'Creates a container from an image without starting it';
+    documentation = 'docker create [options] <image> [command...]: the same options as docker run; the container is created and left stopped.';
+    examples = [{ command: 'docker create --name web -p 8080:80 nginx:1.27' }];
+    protected readonly startAfter = false;
+}
+
+class UpdateProcessor extends DockerProcessor {
+    command = 'update';
+    description = 'Changes the restart policy and resource limits of a container in place';
+    documentation = 'docker update [--restart <policy>[:<n>]] [--memory <size>] [--memory-reservation <size>] [--memory-swap <size>] [--cpus <n>] [--cpu-shares <n>] [--cpuset-cpus <list>] [--pids-limit <n>] <container>. An in-place change only; nothing is recreated.';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [
+        hostParam,
+        ...['restart', 'memory', 'memory-reservation', 'memory-swap', 'cpus', 'cpu-shares', 'cpuset-cpus', 'pids-limit'].map((n) => new CliCommandParameterDescriptor(n, `Option --${n} of docker update`, false, 'string', n === 'memory' ? ['m'] : undefined)),
+    ];
+    examples = [{ command: 'docker update --memory 512m --cpus 1.5 web' }, { command: 'docker update --restart on-failure:3 worker' }];
+    /** Output v2: a progress block `Updating <name>`, then a success line `Updated <name> (<shortId>), <state>`; errors as the other commands. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            this.service.assertWritable();
+            const { host, words } = wordsAfterVerb(splitShellWords(command.rawCommand ?? ''), 'update');
+            const parsed = parseOptions(words, 'update');
+            if (parsed.positionals.length === 0) return fail(out, 'name a container: docker update [options] <container>');
+            if (parsed.positionals.length > 1) return fail(out, 'docker update takes one container');
+            if (parsed.options === 0) return fail(out, 'nothing to update: give at least one option (--restart, --memory, --cpus, ...)');
+            const [ref] = parsed.positionals;
+            const hostName = parsed.host ?? host ?? hostOf(command);
+            const current = (await this.service.containerSpec(hostName, ref)).spec;
+            const patched: Record<string, unknown> = { ...current, ...parsed.spec };
+            if (parsed.spec.restartPolicy !== undefined && parsed.spec.maxRetries === undefined) delete patched.maxRetries;
+            const op = await this.service.updateContainer(hostName, ref, { spec: patched }, callerOf(), { inPlaceOnly: true });
+            const code = await followOperation(this.service, op, out, `Updating ${ref}`, `Updated ${ref}`, `Could not update ${ref}`);
+            writeResult(this.service, op, out, 'Updated', code === 0);
+            return code;
         });
     }
 }
@@ -1280,6 +1384,9 @@ class DockerRootProcessor extends DockerProcessor {
             ...actions,
             new RmProcessor(service),
             new ExecProcessor(service),
+            new RunProcessor(service),
+            new CreateContainerProcessor(service),
+            new UpdateProcessor(service),
             new ImagesProcessor(service),
             new PullProcessor(service),
             new RmiProcessor(service),

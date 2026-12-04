@@ -61,6 +61,24 @@ export interface FakeEngineOptions {
     statsDelayMs?: number;
     /** A file the fake compose CLI writes a project name to on `down`: that project's containers and networks are no longer listed. */
     composeDownMarker?: string;
+    /** Containers made by `POST /containers/create` fail to start (500, a port that is already allocated). */
+    failCreatedStart?: boolean;
+    /** Requests that fail with this status (default 500) and message instead of being served. */
+    failRequests?: Array<{ method: string; path: RegExp; /** Also match these query parameters. */ query?: Record<string, RegExp>; status?: number; message: string }>;
+}
+
+/** A container made by `POST /containers/create` (kept in memory for the run). */
+interface CreatedContainer {
+    id: string;
+    name: string;
+    image: string;
+    imageId: string;
+    state: 'created' | 'running' | 'paused' | 'exited';
+    config: any;
+    hostConfig: any;
+    networks: Record<string, any>;
+    mounts: any[];
+    number: number;
 }
 
 interface ExecRecord {
@@ -91,6 +109,10 @@ export class FakeEngine {
     private readonly createdNetworks: any[] = [];
     private readonly removedNetworks = new Set<string>();
     private readonly removedContainers = new Set<string>();
+    private readonly created: CreatedContainer[] = [];
+    private readonly renames = new Map<string, string>();
+    private readonly pulled = new Set<string>();
+    private createCount = 0;
     private readonly stoppedContainers = new Set<string>();
     private readonly followers: Array<{ container: string; res: http.ServerResponse }> = [];
     private readonly eventFollowers: http.ServerResponse[] = [];
@@ -160,7 +182,53 @@ export class FakeEngine {
         const toolbox = base.find((c) => c.Names[0] === '/toolbox');
         const clones = Array.from({ length: this.options.cloneRunning ?? 0 }, (_, i) => ({ ...toolbox, Id: sha(`clone:${i + 1}`), Names: [`/clone-${i + 1}`] }));
         const gone = this.goneProject();
-        return [...base, ...clones].filter((c) => !gone || c.Labels?.['com.docker.compose.project'] !== gone).map((c) => ({ ...c, ...(overrides[c.Names[0].slice(1)] ?? {}) }));
+        const listed = [...base, ...clones]
+            .filter((c) => !gone || c.Labels?.['com.docker.compose.project'] !== gone)
+            // a removed container stays listed (the fake is stateless), unless it was renamed: a recreate removes its old one
+            .filter((c) => !(this.removedContainers.has(c.Id) && this.renames.has(c.Id)))
+            .map((c) => ({ ...c, ...(overrides[c.Names[0].slice(1)] ?? {}), ...(this.renames.has(c.Id) ? { Names: [`/${this.renames.get(c.Id)}`] } : {}) }));
+        return [...listed, ...this.created.map((c) => this.createdItem(c))];
+    }
+
+    /** The file name of a fixture container: its name in `containers.json`, whatever it was renamed to. */
+    private baseName(c: any): string {
+        return ((json('containers.json') as any[]).find((b) => b.Id === c.Id)?.Names[0] ?? c.Names[0]).slice(1);
+    }
+
+    private createdItem(c: CreatedContainer): any {
+        const running = c.state === 'running' || c.state === 'paused';
+        const bindings = (c.hostConfig.PortBindings ?? {}) as Record<string, Array<{ HostIp?: string; HostPort?: string }>>;
+        const ports = running
+            ? Object.entries(bindings).flatMap(([key, list], k) => list.map((b, i) => ({ IP: b.HostIp || '0.0.0.0', PrivatePort: Number(key.split('/')[0]), PublicPort: Number(b.HostPort) || 32768 + k * 10 + i, Type: key.split('/')[1] ?? 'tcp' })))
+            : [];
+        const status = { created: 'Created', running: 'Up Less than a second', paused: 'Up Less than a second (Paused)', exited: 'Exited (0) Less than a second ago' }[c.state];
+        return {
+            Id: c.id, Names: [`/${c.name}`], Image: c.image, ImageID: c.imageId, Command: [...(c.config.Entrypoint ?? []), ...(c.config.Cmd ?? [])].join(' '), Created: 1796379300, Ports: ports, Labels: c.config.Labels ?? {},
+            State: c.state, Status: status, HostConfig: { NetworkMode: c.hostConfig.NetworkMode ?? 'default' }, NetworkSettings: { Networks: c.networks }, Mounts: c.mounts,
+        };
+    }
+
+    private createdInspect(c: CreatedContainer): any {
+        const running = c.state === 'running' || c.state === 'paused';
+        return {
+            Id: c.id, Created: '2026-12-04T10:15:00.000000000Z', Path: (c.config.Entrypoint ?? c.config.Cmd ?? [''])[0] ?? '', Args: [...(c.config.Entrypoint?.length ? (c.config.Cmd ?? []) : (c.config.Cmd ?? []).slice(1))],
+            State: { Status: c.state, Running: running, Paused: c.state === 'paused', Restarting: false, OOMKilled: false, Dead: false, Pid: running ? 5000 + c.number : 0, ExitCode: 0, Error: '', StartedAt: running ? '2026-12-04T10:15:00.000000000Z' : '0001-01-01T00:00:00Z', FinishedAt: '0001-01-01T00:00:00Z' },
+            Image: c.imageId, Name: `/${c.name}`, RestartCount: 0, Driver: 'overlayfs', Platform: 'linux', HostConfig: c.hostConfig, Mounts: c.mounts, Config: c.config, NetworkSettings: { Networks: c.networks },
+        };
+    }
+
+    // ---- images the plugin inspects (defaults of a container's image) ----
+
+    private findImage(ref: string): { Id: string; RepoTags: string[] } | undefined {
+        const normalized = /:[^:/]*$/.test(ref) || ref.includes('@') ? ref : `${ref}:latest`;
+        const found = (json('images.json') as any[]).find((i) => i.Id === ref || i.Id === `sha256:${ref}` || (ref.length >= 6 && i.Id.startsWith(`sha256:${ref}`)) || (i.RepoTags ?? []).includes(normalized));
+        if (found) return found;
+        return this.pulled.has(normalized) ? { Id: `sha256:${sha(`image:${normalized}`)}`, RepoTags: [normalized] } : undefined;
+    }
+
+    private imageConfig(image: { RepoTags?: string[] }, ref: string): any {
+        const repo = (image.RepoTags?.[0] ?? ref).replace(/:[^:/]*$/, '');
+        return json('image-config.json')[repo] ?? {};
     }
 
     private findContainer(ref: string): any | undefined {
@@ -226,6 +294,8 @@ export class FakeEngine {
         const body = method === 'POST' || method === 'DELETE' ? await this.readBody(req) : undefined;
         this.requests.push({ method, path, query, ...(body !== undefined ? { body } : {}) });
         if (this.options.hang?.test(path)) return;
+        const failing = this.options.failRequests?.find((f) => f.method === method && f.path.test(path) && Object.entries(f.query ?? {}).every(([k, re]) => re.test(query[k] ?? '')));
+        if (failing) return this.fail(res, failing.status ?? 500, failing.message);
         try {
             await this.route(method, path, query, body, req, res);
         } catch (err) {
@@ -251,13 +321,15 @@ export class FakeEngine {
         if ((m = /^\/containers\/([^/]+)\/json$/.exec(path)) && method === 'GET') {
             const c = this.findContainer(decodeURIComponent(m[1]));
             if (!c) return this.fail(res, 404, `No such container: ${m[1]}`);
-            return this.send(res, 200, json(`container-${c.Names[0].slice(1)}.json`));
+            const made = this.created.find((x) => x.id === c.Id);
+            if (made) return this.send(res, 200, this.createdInspect(made));
+            return this.send(res, 200, { ...json(`container-${this.baseName(c)}.json`), ...(this.renames.has(c.Id) ? { Name: `/${this.renames.get(c.Id)}` } : {}) });
         }
         if ((m = /^\/containers\/([^/]+)\/logs$/.exec(path)) && method === 'GET') return this.logs(decodeURIComponent(m[1]), query, res);
         if ((m = /^\/containers\/([^/]+)\/stats$/.exec(path)) && method === 'GET') {
             const c = this.findContainer(decodeURIComponent(m[1]));
             if (!c) return this.fail(res, 404, `No such container: ${m[1]}`);
-            const name = c.Names[0].slice(1);
+            const name = this.baseName(c);
             const file = `stats-${name.startsWith('clone-') ? 'toolbox' : name}.json`;
             if (!existsSync(join(ENGINE_FIXTURES, file))) return this.fail(res, 409, `container ${c.Id} is not running`);
             if (this.options.statsDelayMs) {
@@ -292,9 +364,49 @@ export class FakeEngine {
             this.resizes.push({ exec: m[1], h: query.h, w: query.w });
             return this.send(res, 200);
         }
+        if (method === 'POST' && path === '/containers/create') return this.create(query, body, res);
+        if ((m = /^\/containers\/([^/]+)\/rename$/.exec(path)) && method === 'POST') {
+            const c = this.findContainer(decodeURIComponent(m[1]));
+            if (!c) return this.fail(res, 404, `No such container: ${m[1]}`);
+            const clash = this.containers().find((x) => x.Names[0] === `/${query.name}` && x.Id !== c.Id);
+            if (clash) return this.fail(res, 409, `Conflict. The container name "/${query.name}" is already in use by container "${clash.Id}". You have to remove (or rename) that container to be able to reuse that name.`);
+            const made = this.created.find((x) => x.id === c.Id);
+            if (made) made.name = query.name;
+            else this.renames.set(c.Id, query.name);
+            return this.send(res, 204);
+        }
+        if ((m = /^\/containers\/([^/]+)\/update$/.exec(path)) && method === 'POST') {
+            const c = this.findContainer(decodeURIComponent(m[1]));
+            if (!c) return this.fail(res, 404, `No such container: ${m[1]}`);
+            const made = this.created.find((x) => x.id === c.Id);
+            if (made) Object.assign(made.hostConfig, body ?? {});
+            return this.send(res, 200, { Warnings: [] });
+        }
+        if ((m = /^\/networks\/([^/]+)\/connect$/.exec(path)) && method === 'POST') {
+            const ref = decodeURIComponent(m[1]);
+            const network = this.networks().find((n) => n.Name === ref || n.Id === ref);
+            if (!network) return this.fail(res, 404, `network ${ref} not found`);
+            const c = this.findContainer(String(body?.Container ?? ''));
+            if (!c) return this.fail(res, 404, `No such container: ${body?.Container}`);
+            const made = this.created.find((x) => x.id === c.Id);
+            if (made) made.networks[network.Name] = this.networkEndpoint(network, made.number, body?.EndpointConfig);
+            return this.send(res, 200);
+        }
+        if ((m = /^\/images\/(.+)\/json$/.exec(path)) && method === 'GET') {
+            const ref = decodeURIComponent(m[1]);
+            const image = this.findImage(ref);
+            if (!image) return this.fail(res, 404, `No such image: ${ref}`);
+            return this.send(res, 200, { Id: image.Id, RepoTags: image.RepoTags, Config: this.imageConfig(image, ref) });
+        }
         if ((m = /^\/containers\/([^/]+)$/.exec(path)) && method === 'DELETE') {
             const c = this.findContainer(decodeURIComponent(m[1]));
             if (!c) return this.fail(res, 404, `No such container: ${m[1]}`);
+            const made = this.created.find((x) => x.id === c.Id);
+            if (made) {
+                if ((made.state === 'running' || made.state === 'paused') && query.force !== '1') return this.fail(res, 409, `You cannot remove a running container ${c.Id}. Stop the container before attempting removal or force remove`);
+                this.created.splice(this.created.indexOf(made), 1);
+                return this.send(res, 204);
+            }
             if (c.State !== 'exited' && !this.stoppedContainers.has(c.Id) && query.force !== '1') return this.fail(res, 409, `You cannot remove a running container ${c.Id}. Stop the container before attempting removal or force remove`);
             this.removedContainers.add(c.Id);
             return this.send(res, 204);
@@ -389,7 +501,7 @@ export class FakeEngine {
     private logs(ref: string, query: Record<string, string>, res: http.ServerResponse): void {
         const c = this.findContainer(ref);
         if (!c) return this.fail(res, 404, `No such container: ${ref}`);
-        const name = c.Names[0].slice(1);
+        const name = this.baseName(c);
         const tty = json(`container-${name}.json`).Config.Tty === true;
         let entries = json(`logs-${name}.json`) as Array<{ stream: 'stdout' | 'stderr'; time: string; text: string }>;
         if (name === 'web' && this.options.longLogLine) entries = [...entries, { stream: 'stdout', time: '2026-12-04T10:14:59.000000000Z', text: 'x'.repeat(this.options.longLogLine) }];
@@ -408,6 +520,8 @@ export class FakeEngine {
     private action(ref: string, action: string, res: http.ServerResponse): void {
         const c = this.findContainer(ref);
         if (!c) return this.fail(res, 404, `No such container: ${ref}`);
+        const made = this.created.find((x) => x.id === c.Id);
+        if (made) return this.actionCreated(made, action, res);
         const state = c.State as string;
         switch (action) {
             case 'start':
@@ -431,6 +545,7 @@ export class FakeEngine {
         const repo = query.fromImage.replace(/@.*$/, '');
         const file = `pull-${repo.replace(/\//g, '_')}.json`;
         if (!existsSync(join(ENGINE_FIXTURES, file))) return this.fail(res, 404, `pull access denied for ${repo}, repository does not exist or may require 'docker login'`);
+        this.pulled.add(query.tag ? `${query.fromImage}:${query.tag}` : query.fromImage.includes('@') ? query.fromImage : `${query.fromImage}:latest`);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         const lines = json(file) as any[];
         res.write(lines.slice(0, 4).map((l) => JSON.stringify(l)).join('\r\n') + '\r\n');
@@ -442,6 +557,86 @@ export class FakeEngine {
         if (this.options.pullSilent) return;
         await this.pullGate;
         res.end(lines.slice(4).map((l) => JSON.stringify(l)).join('\r\n') + '\r\n');
+    }
+
+    private actionCreated(made: CreatedContainer, action: string, res: http.ServerResponse): void {
+        const state = made.state;
+        switch (action) {
+            case 'start':
+                if (this.options.failCreatedStart) return this.fail(res, 500, `driver failed programming external connectivity on endpoint ${made.name}: Bind for 0.0.0.0:8080 failed: port is already allocated`);
+                made.state = 'running';
+                return state === 'running' ? this.send(res, 304) : this.send(res, 204);
+            case 'stop':
+                made.state = 'exited';
+                return state === 'exited' || state === 'created' ? this.send(res, 304) : this.send(res, 204);
+            case 'restart':
+                made.state = 'running';
+                return this.send(res, 204);
+            case 'kill':
+                if (state !== 'running' && state !== 'paused') return this.fail(res, 409, `Cannot kill container: ${made.name}: Container ${made.id} is not running`);
+                made.state = 'exited';
+                return this.send(res, 204);
+            case 'pause':
+                if (state !== 'running') return this.fail(res, 409, `Container ${made.id} is not running`);
+                made.state = 'paused';
+                return this.send(res, 204);
+            case 'unpause':
+                if (state !== 'paused') return this.fail(res, 409, `Container ${made.id} is not paused`);
+                made.state = 'running';
+                return this.send(res, 204);
+        }
+    }
+
+    /** An endpoint of a network as the engine reports it (addresses are counted per created container). */
+    private networkEndpoint(network: any, number: number, config: any): any {
+        return {
+            NetworkID: network.Id, EndpointID: sha(`endpoint:${network.Name}:${number}`), Gateway: '172.30.0.1', IPAddress: config?.IPAMConfig?.IPv4Address ?? `172.30.0.${number + 1}`, MacAddress: `02:42:ac:1e:00:0${number}`,
+            ...(config?.Aliases ? { Aliases: config.Aliases } : {}), ...(config?.IPAMConfig ? { IPAMConfig: config.IPAMConfig } : {}),
+        };
+    }
+
+    /** `POST /containers/create`: keeps the container in memory with the image's defaults merged into its configuration (as the engine does). */
+    private create(query: Record<string, string>, body: any, res: http.ServerResponse): void {
+        const ref = String(body?.Image ?? '');
+        const image = this.findImage(ref);
+        if (!image) return this.fail(res, 404, `No such image: ${ref}`);
+        const number = ++this.createCount;
+        const id = sha(`created:${number}`);
+        const name = query.name ?? `fake_${number}`;
+        const clash = this.containers().find((c) => c.Names[0] === `/${name}`);
+        if (clash) return this.fail(res, 409, `Conflict. The container name "/${name}" is already in use by container "${clash.Id}". You have to remove (or rename) that container to be able to reuse that name.`);
+        const defaults = this.imageConfig(image, ref);
+        const { HostConfig, NetworkingConfig, ...own } = body ?? {};
+        const env = new Map<string, string>();
+        for (const e of [...(defaults.Env ?? []), ...(own.Env ?? [])] as string[]) env.set(e.slice(0, e.indexOf('=')), e);
+        const entrypoint = own.Entrypoint !== undefined ? own.Entrypoint.filter((x: string) => x !== '') : (defaults.Entrypoint ?? []);
+        const config = {
+            ...own,
+            Hostname: own.Hostname ?? id.slice(0, 12),
+            Env: Array.from(env.values()),
+            Cmd: own.Cmd ?? (own.Entrypoint !== undefined ? null : (defaults.Cmd ?? null)),
+            Entrypoint: entrypoint.length ? entrypoint : null,
+            WorkingDir: own.WorkingDir ?? defaults.WorkingDir ?? '',
+            User: own.User ?? defaults.User ?? '',
+            Labels: { ...(defaults.Labels ?? {}), ...(own.Labels ?? {}) },
+            ...(own.Healthcheck ?? defaults.Healthcheck ? { Healthcheck: own.Healthcheck ?? defaults.Healthcheck } : {}),
+            ...(own.StopSignal ?? defaults.StopSignal ? { StopSignal: own.StopSignal ?? defaults.StopSignal } : {}),
+        };
+        const hostConfig = { NetworkMode: 'default', RestartPolicy: { Name: 'no', MaximumRetryCount: 0 }, ...(HostConfig ?? {}) };
+        const mounts = ((hostConfig.Mounts ?? []) as any[]).map((m) => {
+            const named = m.Type === 'volume' ? (m.Source || sha(`volume:anonymous:${id}:${m.Target}`)) : undefined;
+            return { Type: m.Type, ...(named ? { Name: named } : {}), Source: named ? `/var/lib/docker/volumes/${named}/_data` : (m.Source ?? ''), Destination: m.Target, Mode: '', RW: m.ReadOnly !== true, Propagation: '' };
+        });
+        const networks: Record<string, any> = {};
+        const mode = String(hostConfig.NetworkMode);
+        const attach = Object.keys(NetworkingConfig?.EndpointsConfig ?? {});
+        for (const n of attach.length ? attach : mode === 'host' || mode === 'none' || mode.startsWith('container:') ? [] : [mode === 'default' ? 'bridge' : mode]) {
+            const network = this.networks().find((x) => x.Name === n);
+            if (!network) return this.fail(res, 404, `network ${n} not found`);
+            networks[n] = this.networkEndpoint(network, number, NetworkingConfig?.EndpointsConfig?.[n]);
+        }
+        this.created.push({ id, name, image: ref, imageId: image.Id, state: 'created', config, hostConfig, networks, mounts, number });
+        this.send(res, 201, { Id: id, Warnings: [] });
     }
 
     private execFixture(e: ExecRecord): any {

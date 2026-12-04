@@ -11,6 +11,7 @@ import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { DOCKER, normalizeEndpoint, startDocker, until, type DockerHarness } from './docker-test-helpers';
+import type { FakeEngineOptions } from './fake-engine';
 
 type Settings = Partial<DockerSettings>;
 
@@ -23,6 +24,8 @@ export interface CommandScenario {
     sessions?: boolean;
     /** Prepares the harness before the command runs (compose folders). */
     setup?: (h: DockerHarness) => void;
+    /** Options of the fake engine (a created container that fails to start). */
+    engine?: FakeEngineOptions;
 }
 
 export interface RestScenario {
@@ -34,6 +37,9 @@ export interface RestScenario {
     /** Wait for operation `op-1` to end before answering (pulls), and also report it. */
     waitOperation?: boolean;
     setup?: (h: DockerHarness) => void;
+    engine?: FakeEngineOptions;
+    /** The body is `{ spec: change(<the spec of this container>), ...extra }`, the spec read from `GET /admin/containers/<container>/spec` first. */
+    edit?: { container: string; change: (spec: any) => unknown; extra?: Record<string, unknown> };
 }
 
 /** A stack folder with a compose file under the harness's `/srv` (the fake compose CLI fails `up` of a `fail-*` project). */
@@ -183,6 +189,52 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker system events --since 5m', settings: HIDE },
     { line: 'docker system events --since soon' },
     { line: 'docker system events --follow' },
+    { line: 'docker run --name demo -p 8081:80 -e MODE=test --restart unless-stopped nginx:1.27' },
+    { line: 'docker run --name demo2 nginx:1.27 nginx -g "daemon off;"' },
+    { line: 'docker run -d --rm --name tmp alpine:3.20 echo hi' },
+    { line: 'docker run --name nets --network shop_default --network-alias app --network backnet nginx:1.27' },
+    { line: 'docker run --name vols -v data:/data -v /srv/data:/host:ro --tmpfs /scratch:size=64m nginx:1.27', settings: { bindMounts: ['/srv'] } },
+    { line: 'docker run --name big -m 512m --memory-swap 1g --cpus 1.5 --cpu-shares 512 --pids-limit 200 --ulimit nofile=1024:2048 --shm-size 128m nginx:1.27' },
+    { line: 'docker run --name checked --health-cmd "curl -f http://localhost/" --health-interval 30s --health-retries 3 --stop-signal SIGQUIT --stop-timeout 20 nginx:1.27' },
+    { line: 'docker run --name quoted -e "GREETING=hello world" -l team=web --entrypoint sh alpine:3.20 -c "echo $GREETING"' },
+    { line: 'docker run --pull never nginx:1.26' },
+    { line: 'docker run --pull always --name fresh alpine:3.20' },
+    { line: 'docker run --privileged nginx:1.27' },
+    { line: 'docker run --name priv --privileged --cap-add NET_ADMIN --network host nginx:1.27', settings: { allowPrivileged: true } },
+    { line: 'docker run -v /etc:/host nginx:1.27' },
+    { line: 'docker run -v /etc:/host nginx:1.27', settings: { bindMounts: ['/srv'] } },
+    { line: 'docker run --name web nginx:1.27' },
+    { line: 'docker run --name internal-x nginx:1.27', settings: HIDE },
+    { line: 'docker run --name boom nginx:1.27', engine: { failCreatedStart: true } },
+    { line: 'docker create --name later -p 8082:80 nginx:1.27' },
+    { line: 'docker create --name later --restart on-failure:3 -m 256m nginx:1.27', settings: { readOnly: true } },
+    { line: 'docker run nothing/here:1' },
+    { line: 'docker run' },
+    { line: 'docker run --bogus nginx:1.27' },
+    { line: 'docker run -z nginx:1.27' },
+    { line: 'docker run --env-file app.env nginx:1.27' },
+    { line: 'docker run -m 1000 nginx:1.27' },
+    { line: 'docker run -m lots nginx:1.27' },
+    { line: 'docker run -p 99999:80 nginx:1.27' },
+    { line: 'docker run --restart sometimes nginx:1.27' },
+    { line: 'docker run --network-alias app nginx:1.27' },
+    { line: 'docker run --network host --network backnet nginx:1.27', settings: { allowPrivileged: true } },
+    { line: 'docker run --name Bad_Name! nginx:1.27' },
+    { line: 'docker run nginx:1.27', settings: { allowUnprotected: false } },
+    { line: 'docker --host nope run nginx:1.27' },
+    { line: 'docker update --memory 512m --restart always toolbox' },
+    { line: 'docker update toolbox --cpus 2 --pids-limit 50 --restart on-failure:5' },
+    { line: 'docker update toolbox' },
+    { line: 'docker update --memory 0 toolbox' },
+    { line: 'docker update --name other toolbox' },
+    { line: 'docker update --memory 512m postgres-prod', settings: PROTECT },
+    { line: 'docker update --memory 512m web' },
+    { line: 'docker update --memory 512m nope' },
+    { line: 'docker update --memory 512m internal-agent', settings: HIDE },
+    { line: 'docker update --memory 1000 toolbox' },
+    { line: 'docker update --memory 512m toolbox', settings: { readOnly: true } },
+    { line: 'docker update --memory 512m' },
+    { line: 'docker update --memory 512m toolbox web' },
 ];
 
 /** The REST answers, one file each (`rest/<name>.json`). */
@@ -266,10 +318,59 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'stats-duplicates', method: 'GET', path: '/stats?ids=web,aa11bb2,web' },
     { name: 'stack-down-protected', method: 'POST', path: '/admin/stacks/shop/down', settings: { protect: ['db'] } },
     { name: 'unknown-host', method: 'GET', path: '/containers?host=nope' },
+    // ---- creating and editing containers (section 13) ----
+    { name: 'container-spec-toolbox', method: 'GET', path: '/admin/containers/toolbox/spec' },
+    { name: 'container-spec-stack', method: 'GET', path: '/admin/containers/web/spec' },
+    { name: 'container-spec-protected', method: 'GET', path: '/admin/containers/postgres-prod/spec', settings: PROTECT },
+    { name: 'container-spec-hidden', method: 'GET', path: '/admin/containers/internal-agent/spec', settings: HIDE },
+    { name: 'container-create', method: 'POST', path: '/admin/containers', body: { spec: { name: 'demo', image: 'nginx:1.27', ports: [{ private: 80, public: 8081 }], env: ['MODE=test'], restartPolicy: 'unless-stopped' } }, waitOperation: true },
+    { name: 'container-create-unnamed', method: 'POST', path: '/admin/containers', body: { spec: { image: 'alpine:3.20', command: ['sleep', '30'] } }, waitOperation: true },
+    { name: 'container-create-no-start', method: 'POST', path: '/admin/containers', body: { spec: { name: 'later', image: 'nginx:1.27' }, start: false }, waitOperation: true },
+    { name: 'container-create-pull', method: 'POST', path: '/admin/containers', body: { spec: { name: 'older', image: 'nginx:1.26' } }, waitOperation: true },
+    { name: 'container-create-pull-never', method: 'POST', path: '/admin/containers', body: { spec: { name: 'older', image: 'nginx:1.26' }, pull: 'never' }, waitOperation: true },
+    { name: 'container-create-pull-denied', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nothing/here:1' } }, waitOperation: true },
+    { name: 'container-create-start-failed', method: 'POST', path: '/admin/containers', body: { spec: { name: 'boom', image: 'nginx:1.27', ports: [{ private: 80, public: 8080 }] } }, waitOperation: true, engine: { failCreatedStart: true } },
+    { name: 'container-create-networks', method: 'POST', path: '/admin/containers', body: { spec: { name: 'nets', image: 'nginx:1.27', networks: [{ name: 'shop_default', aliases: ['app'] }, { name: 'backnet' }] } }, waitOperation: true },
+    { name: 'container-create-bind', method: 'POST', path: '/admin/containers', body: { spec: { name: 'bound', image: 'nginx:1.27', mounts: [{ type: 'bind', source: '/srv/data/../data', destination: '/data', readOnly: true }, { type: 'volume', source: 'bound_data', destination: '/var/lib/data' }, { type: 'tmpfs', destination: '/scratch', tmpfsSizeBytes: 1048576 }] } }, settings: { bindMounts: ['/srv/'] }, waitOperation: true },
+    { name: 'container-create-bind-refused', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', mounts: [{ type: 'bind', source: '/srv/data', destination: '/data' }] } } },
+    { name: 'container-create-bind-outside', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', mounts: [{ type: 'bind', source: '/srv/../etc', destination: '/data' }] } }, settings: { bindMounts: ['/srv'] } },
+    { name: 'container-create-privileged-refused', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', privileged: true } } },
+    { name: 'container-create-host-network-refused', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networkMode: 'host' } } },
+    { name: 'container-create-privileged', method: 'POST', path: '/admin/containers', body: { spec: { name: 'priv', image: 'nginx:1.27', privileged: true, capAdd: ['NET_ADMIN'], networkMode: 'host' } }, settings: { allowPrivileged: true }, waitOperation: true },
+    { name: 'container-create-unknown-field', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', colour: 'red' } } },
+    { name: 'container-create-no-image', method: 'POST', path: '/admin/containers', body: { spec: { name: 'x' } } },
+    { name: 'container-create-memory', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', memoryBytes: 1000 } } },
+    { name: 'container-create-labels-reserved', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', labels: { 'com.docker.compose.project': 'x' } } } },
+    { name: 'container-create-networks-host', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networkMode: 'host', networks: [{ name: 'backnet' }] } }, settings: { allowPrivileged: true } },
+    { name: 'container-create-unknown-network', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networks: [{ name: 'nope' }] } } },
+    { name: 'container-create-name-conflict', method: 'POST', path: '/admin/containers', body: { spec: { name: 'web', image: 'nginx:1.27' } } },
+    { name: 'container-create-hidden-name', method: 'POST', path: '/admin/containers', body: { spec: { name: 'internal-x', image: 'nginx:1.27' } }, settings: HIDE },
+    { name: 'container-create-protected-name', method: 'POST', path: '/admin/containers', body: { spec: { name: 'postgres-test', image: 'postgres:17' } }, settings: PROTECT },
+    { name: 'container-create-hidden-label', method: 'POST', path: '/admin/containers', body: { spec: { name: 'sneaky', image: 'nginx:1.27', labels: { 'qodalis.hidden': 'true' } } }, settings: { hide: ['label:qodalis.hidden=true'] } },
+    { name: 'container-create-read-only', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27' } }, settings: { readOnly: true } },
+    { name: 'container-create-unprotected-refused', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27' } }, settings: { allowUnprotected: false } },
+    { name: 'container-update-in-place', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, restartPolicy: 'always', maxRetries: undefined, memoryBytes: 536870912, cpus: 1, pidsLimit: 200 }) }, waitOperation: true },
+    { name: 'container-update-unchanged', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => s }, waitOperation: true },
+    { name: 'container-update-recreate', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, workdir: '/srv', env: [...s.env, 'EXTRA=1'], ports: [{ private: 22, public: 2223, ip: '127.0.0.1' }] }) }, waitOperation: true },
+    { name: 'container-update-rename', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, name: 'toolbox2' }) }, waitOperation: true },
+    { name: 'container-update-limit-removed', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, memoryBytes: undefined, memorySwapBytes: undefined }) }, waitOperation: true },
+    { name: 'container-update-pull-always', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => s, extra: { pull: 'always' } }, waitOperation: true },
+    { name: 'container-update-restore', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, workdir: '/srv' }) }, waitOperation: true, engine: { failCreatedStart: true } },
+    { name: 'container-update-privileged-kept', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, env: [...s.env, 'EXTRA=1'] }) }, waitOperation: true },
+    { name: 'container-update-privileged-added', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, capAdd: [...s.capAdd, 'SYS_ADMIN'] }) } },
+    { name: 'container-update-bind-added', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, mounts: [...s.mounts, { type: 'bind', source: '/etc', destination: '/host-etc' }] }) } },
+    { name: 'container-update-masked-missing', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, env: [...s.env, 'NOPE_TOKEN=••••••'] }) } },
+    { name: 'container-update-name-conflict', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, name: 'web' }) } },
+    { name: 'container-update-protected', method: 'PUT', path: '/admin/containers/postgres-prod', body: { spec: { image: 'postgres:17' } }, settings: PROTECT },
+    { name: 'container-update-stack', method: 'PUT', path: '/admin/containers/web', body: { spec: { image: 'nginx:1.27' } } },
+    { name: 'container-update-hidden', method: 'PUT', path: '/admin/containers/internal-agent', body: { spec: { image: 'qodalis/agent:1' } }, settings: HIDE },
+    { name: 'container-update-unknown', method: 'PUT', path: '/admin/containers/nope', body: { spec: { image: 'nginx:1.27' } } },
+    { name: 'container-update-invalid', method: 'PUT', path: '/admin/containers/toolbox', body: { spec: { image: 'alpine:3.20', cpus: 5000 } } },
+    { name: 'container-update-read-only', method: 'PUT', path: '/admin/containers/toolbox', body: { spec: { image: 'alpine:3.20' } }, settings: { readOnly: true } },
 ];
 
-async function withHarness<T>(label: string, settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness, app: http.Server) => Promise<T>, setup?: (h: DockerHarness) => void): Promise<T> {
-    const h = await startDocker({ unix: true, settings });
+async function withHarness<T>(label: string, settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness, app: http.Server) => Promise<T>, setup?: (h: DockerHarness) => void, engine?: FakeEngineOptions): Promise<T> {
+    const h = await startDocker({ unix: true, settings, ...(engine ? { engine } : {}) });
     // The server is bound to 127.0.0.1 explicitly and handed to supertest listening. `request(app)` would let supertest
     // bind the wildcard address on a random port for every request, and on macOS another process that holds the same port
     // on 127.0.0.1 (any other test run's fake engine) then takes the connection: "socket hang up", a stray 404, a hang.
@@ -301,7 +402,7 @@ async function execute(h: DockerHarness, app: http.Server, line: string, outputV
         const flag = /^--?([A-Za-z][\w-]*)$/.exec(w);
         if (flag) {
             const next = words[i + 1];
-            if (next !== undefined && !/^--?[A-Za-z]/.test(next) && !['--json', '--all', '--yes', '--force', '--volumes', '--internal', '--timestamps', '--follow'].includes(w)) {
+            if (next !== undefined && !/^--?[A-Za-z]/.test(next) && !['--json', '--all', '--yes', '--force', '--volumes', '--internal', '--timestamps', '--follow', '--rm', '--privileged', '--init', '--no-healthcheck', '-d', '-P', '-t', '-i', '-it', '--read-only'].includes(w)) {
                 args[flag[1]] = next;
                 i++;
             } else {
@@ -330,8 +431,8 @@ export async function buildCommandTranscripts(): Promise<{ v2: string; v1: strin
         for (const version of [2, 1] as const) {
             const text = await withHarness(`command v${version}: ${scenario.line}`, scenario.settings, scenario.deadHost, async (h, app) => {
                 const result = await execute(h, app, scenario.line, version, scenario.sessions);
-                return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : '') + (scenario.sessions ? ' [sessions]' : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint, h.composeRoot);
-            }, scenario.setup);
+                return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : '') + (scenario.sessions ? ' [sessions]' : '') + (scenario.engine ? ` [engine ${JSON.stringify(scenario.engine)}]` : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint, h.composeRoot);
+            }, scenario.setup, scenario.engine);
             lines[version === 2 ? 'v2' : 'v1'].push(text);
         }
     }
@@ -344,16 +445,21 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
     for (const s of REST_SCENARIOS) {
         files[`${s.name}.json`] =
             (await withHarness(`rest: ${s.name}`, s.settings, false, async (h, app) => {
+                let body = s.body;
+                if (s.edit) {
+                    const read = await request(app).get(`${DOCKER}/admin/containers/${s.edit.container}/spec`);
+                    body = { spec: s.edit.change(read.body.spec), ...(s.edit.extra ?? {}) };
+                }
                 let req = request(app)[s.method.toLowerCase() as 'get' | 'post' | 'put' | 'delete'](`${DOCKER}${s.path}`);
-                if (s.body !== undefined) req = req.send(s.body as object);
+                if (body !== undefined) req = req.send(body as object);
                 const res = await req;
-                const entry: Record<string, unknown> = { request: `${s.method} ${s.path}${s.body !== undefined ? ` ${JSON.stringify(s.body)}` : ''}`, status: res.status, body: res.body };
+                const entry: Record<string, unknown> = { request: `${s.method} ${s.path}${body !== undefined ? ` ${JSON.stringify(body)}` : ''}`, status: res.status, body: res.body };
                 if (s.waitOperation) {
                     await until(async () => (await request(app).get(`${DOCKER}/operations/op-1`)).body.operation.state !== 'running');
                     entry.operation = (await request(app).get(`${DOCKER}/operations/op-1`)).body.operation;
                 }
                 return normalizeEndpoint(JSON.stringify(entry, null, 2), h.engine.endpoint, h.composeRoot) + '\n';
-            }, s.setup));
+            }, s.setup, s.engine));
     }
     return files;
 }
