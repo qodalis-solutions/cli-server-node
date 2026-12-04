@@ -412,3 +412,19 @@ describe('E1: a --host before exec', () => {
         expect(JSON.stringify(after.body.outputs)).toContain('This command opens an interactive session (web)');
     });
 });
+
+describe('the temp file of config --quiet is not shown', () => {
+    it('compose\'s message names compose.yaml, not the server\'s temp path (as given and real)', async () => {
+        const real = folder();
+        const link = join(folder(), 'link');
+        symlinkSync(real, link);
+        const script = join(real, 'cli');
+        writeFileSync(script, `#!/bin/sh\ncase "$*" in *version*) echo v5.7.1; exit 0;; esac\nf="\${@#--file=}"\nfor a in "$@"; do case "$a" in --file=*) f="\${a#--file=}";; esac; done\necho "failed to parse $f: yaml: line 4: bad" >&2\necho "again $f" >&2\nexit 1\n`);
+        chmodSync(script, 0o755);
+        const { put } = await start({ settings: { composeRoots: [link], composeCommand: script } });
+        const res = await put('/admin/stacks/bad/compose', { content: 'x: 1\n' });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('failed to parse compose.yaml: yaml: line 4: bad\nagain compose.yaml');
+        expect(res.body.error).not.toContain('.qcli-');
+    });
+});
