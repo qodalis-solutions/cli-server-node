@@ -153,7 +153,8 @@ function writeContainers(out: ICliOutput, containers: DockerContainer[], withSta
 async function followOperation(service: DockerService, start: DockerOperation, out: ICliOutput, running: string, done: string, failed: string): Promise<number> {
     const progress = out.progress(running);
     let last = '';
-    const tick = setInterval(() => {
+    const tickMs = service.progressTickMs;
+    const tick = tickMs > 0 ? setInterval(() => {
         try {
             const op = service.operation(start.id, callerOf()).operation;
             const label = op.progress && (op.kind === 'pull' || op.kind.startsWith('container-')) ? `${running}: ${formatBytes(op.progress.current)} / ${formatBytes(op.progress.total)}` : op.message ? `${running}: ${op.message}` : running;
@@ -164,9 +165,9 @@ async function followOperation(service: DockerService, start: DockerOperation, o
         } catch {
             // the operation is gone
         }
-    }, 150);
+    }, tickMs) : undefined;
     const final = await service.waitOperation(start.id);
-    clearInterval(tick);
+    if (tick) clearInterval(tick);
     if (final.state === 'failed') {
         progress.fail(failed);
         out.error(`Error: ${final.error}`);

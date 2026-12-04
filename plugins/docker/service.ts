@@ -147,6 +147,8 @@ export interface DockerServiceOptions {
     composeDownTimeoutMs?: number;
     /** The six hex digits of the temporary names of a recreate (`<name>-next-<hex>`, `<name>-old-<hex>`); tests fix them. */
     suffix?: () => string;
+    /** How often a command following an operation re-reads its progress (default 150 ms; 0 = never, so transcripts do not depend on timing). */
+    progressTickMs?: number;
 }
 
 export interface DockerHostInfo {
@@ -226,6 +228,11 @@ export class DockerService {
     private readonly warned = new Set<string>();
     private readonly now: () => Date;
     private readonly newId: () => string;
+
+    /** The interval of the progress tick of commands that follow an operation (0: no tick). */
+    get progressTickMs(): number {
+        return this.options.progressTickMs ?? 150;
+    }
 
     constructor(private readonly options: DockerServiceOptions) {
         this.now = options.now ?? (() => new Date());
