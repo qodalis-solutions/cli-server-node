@@ -46,7 +46,7 @@ const waitOp = async (get: (p: string) => request.Test, id: string) => {
     await until(async () => (await get(`/operations/${id}`)).body.operation.state !== 'running');
     return (await get(`/operations/${id}`)).body.operation;
 };
-const UP = (project: string, file: string) => ['-p', project, '-f', file, 'up', '-d', '--remove-orphans'];
+const UP = (project: string, file: string) => [`--project-name=${project}`, `--file=${file}`, 'up', '-d', '--remove-orphans'];
 /** The arguments of a call without the leading `--host <engine>` the tests' TCP (or temporary unix) host adds. */
 const own = (call: { args: string[] }): string[] => (call.args[0] === '--host' ? call.args.slice(2) : call.args);
 /** A compose CLI of the tests: answers `version`, and runs `body` for every other call. */
@@ -75,7 +75,7 @@ describe('GET /compose', () => {
         await get('/compose').expect(200);
         const versions = h.composeCalls().filter((c) => c.args.includes('version'));
         expect(versions).toHaveLength(1);
-        expect(versions[0].args).toEqual(['version', '--short']);
+        expect(own(versions[0])).toEqual(['version', '--short']);
     });
 
     it('a CLI that cannot be started, and empty roots, say so', async () => {
@@ -178,9 +178,9 @@ describe('PUT /admin/stacks/:name/compose', () => {
         expect(readFileSync(join(root, 'newapp', 'compose.yaml'), 'utf8')).toBe(content);
         const config = h.composeCalls().find((c) => c.args.includes('config'))!;
         expect(config.cwd).toBe(join(root, 'newapp'));
-        expect(own(config).slice(0, 3)).toEqual(['-p', 'newapp', '-f']);
-        expect(own(config)[3]).toMatch(new RegExp(`^${join(root, 'newapp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.qcli-newapp-`));
-        expect(own(config).slice(4)).toEqual(['config', '--quiet']);
+        expect(own(config)[0]).toBe('--project-name=newapp');
+        expect(own(config)[1]).toMatch(new RegExp(`^--file=${join(root, 'newapp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.qcli-newapp-`));
+        expect(own(config).slice(2)).toEqual(['config', '--quiet']);
         expect(readdirSync(join(root, 'newapp'))).toEqual(['compose.yaml']); // no temp file left
         expect((await get('/stacks/newapp')).body.composeFile.content).toBe(content);
     });
@@ -339,7 +339,7 @@ describe('POST /admin/stacks/:name/up', () => {
         expect((await post('/admin/stacks/Bad/up', {})).body).toEqual({ error: 'invalid stack name' });
         await post('/admin/stacks/analytics/up', { file: custom }).expect(202);
         await waitOp(get, 'op-2');
-        expect(own(h.composeCalls().filter((c) => c.args.includes('up')).at(-1)!)[3]).toBe(join(h.composeRoot, 'analytics', 'compose.yaml'));
+        expect(own(h.composeCalls().filter((c) => c.args.includes('up')).at(-1)!)[1]).toBe(`--file=${join(h.composeRoot, 'analytics', 'compose.yaml')}`);
     });
 
     it('a stack with a protected container (running or not) or a hidden one is 409, nothing runs; audited', async () => {
@@ -388,7 +388,7 @@ describe('compose down and deleting the file', () => {
         const res = await post('/admin/stacks/shop/down', { volumes: true }).expect(200);
         expect(res.body).toEqual({ ok: true, removedContainers: ['cache', 'db', 'web'], removedNetworks: ['shop_default'], errors: [] });
         const call = h.composeCalls().find((c) => c.args.includes('down'))!;
-        expect(own(call)).toEqual(['-p', 'shop', '-f', join(h.composeRoot, 'shop', 'docker-compose.yml'), 'down', '--volumes']);
+        expect(own(call)).toEqual(['--project-name=shop', `--file=${join(h.composeRoot, 'shop', 'docker-compose.yml')}`, 'down', '--volumes']);
         expect(call.cwd).toBe(realpathSync(join(h.composeRoot, 'shop')));
         expect(h.engine.calls('DELETE', '/containers/')).toHaveLength(0); // not the Engine API way
         expect(h.audit[0]).toMatchObject({ event: 'docker.stack.down', properties: { stack: 'shop', compose: true, volumes: true, removedContainers: 3, removedNetworks: 1 } });
@@ -398,7 +398,7 @@ describe('compose down and deleting the file', () => {
     it('without --volumes the call has no --volumes; a stack without a file uses the Engine API way', async () => {
         const { h, post } = await start();
         await post('/admin/stacks/shop/down', {}).expect(200);
-        expect(own(h.composeCalls().find((c) => c.args.includes('down'))!)).toEqual(['-p', 'shop', '-f', join(h.composeRoot, 'shop', 'docker-compose.yml'), 'down']);
+        expect(own(h.composeCalls().find((c) => c.args.includes('down'))!)).toEqual(['--project-name=shop', `--file=${join(h.composeRoot, 'shop', 'docker-compose.yml')}`, 'down']);
         const jobs = await start();
         await jobs.post('/admin/stacks/jobs/down', {}).expect(200);
         expect(jobs.h.composeCalls().filter((c) => c.args.includes('down'))).toHaveLength(0);
@@ -424,7 +424,7 @@ describe('compose down and deleting the file', () => {
         expect((await hidden.post('/admin/stacks/shop/down', {})).body).toEqual({ error: 'stack shop has containers this plugin may not change' });
         const { h, post } = await start();
         expect((await post('/admin/stacks/analytics/down', {})).body).toEqual({ ok: true, removedContainers: [], removedNetworks: [], errors: [] });
-        expect(own(h.composeCalls().find((c) => c.args.includes('down'))!).slice(0, 2)).toEqual(['-p', 'analytics']);
+        expect(own(h.composeCalls().find((c) => c.args.includes('down'))!).slice(0, 1)).toEqual(['--project-name=analytics']);
     });
 
     it('DELETE /compose removes the file (not the folder) of a down stack; a stack with containers is 409; none is 404; read-only and unavailable are refused; audited', async () => {
@@ -487,10 +487,11 @@ describe('the CLI is started safely', () => {
         await tcp.post('/admin/stacks/one/up', {}).expect(202);
         await until(() => tcp.h.composeCalls().filter((c) => c.args.includes('up')).length === 2);
         const legacy = tcp.h.composeCalls().filter((c) => c.args.includes('up')).at(-1)!;
-        expect(legacy.args[0]).toBe('-p');
+        expect(legacy.args[0]).toBe('--project-name=one');
         expect(legacy.env.DOCKER_HOST).toBe(tcp.h.engine.endpoint);
         // a TLS host with docker-compose
         tcp.h.settings.hosts = { secure: { endpoint: 'tcp://127.0.0.1:2376' } };
+        tcp.h.settings.composeHosts = ['local', 'secure'];
         const refused = await tcp.post('/admin/stacks/one/up?host=secure', {});
         expect([refused.status, refused.body]).toEqual([400, { error: 'compose on a TLS host needs "docker compose"' }]);
     });

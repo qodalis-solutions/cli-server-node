@@ -14,6 +14,7 @@ import {
     splitShellWords,
     quoteShellWord,
     getCliCaller,
+    hasCliPermission,
     type CliOutputTone,
     type CliProcessCommand,
     type ICliCommandProcessor,
@@ -56,7 +57,7 @@ const flag = (command: CliProcessCommand, name: string, alias?: string): boolean
 const callerOf = (): DockerCaller => {
     const caller = getCliCaller();
     const name = caller?.userName;
-    return { ...(name ? { name } : {}), signedIn: !!caller };
+    return { ...(name ? { name } : {}), signedIn: !!caller, admin: caller ? hasCliPermission((caller as { permissions?: string[] }).permissions, 'docker:admin') : true };
 };
 
 /** `Error: <message>` (error style); exit code 1. */
@@ -153,7 +154,7 @@ async function followOperation(service: DockerService, start: DockerOperation, o
     let last = '';
     const tick = setInterval(() => {
         try {
-            const op = service.operation(start.id).operation;
+            const op = service.operation(start.id, callerOf()).operation;
             const label = op.progress && op.kind === 'pull' ? `${running}: ${formatBytes(op.progress.current)} / ${formatBytes(op.progress.total)}` : op.message ? `${running}: ${op.message}` : running;
             if (label !== last) {
                 last = label;
@@ -504,6 +505,11 @@ function parseExec(command: CliProcessCommand): ExecInvocation {
     const start = tokens.indexOf('exec');
     if (start < 0) return fromParsedArgs(command);
     const result: ExecInvocation = { interactive: false, words: [] };
+    // a host given before `exec` (`docker --host prod exec web ls`) is the command's own option
+    for (let k = 0; k < start; k++) {
+        const m = /^--host(?:=(.*))?$/.exec(tokens[k]);
+        if (m) result.host = m[1] ?? tokens[k + 1];
+    }
     let i = start + 1;
     for (; i < tokens.length; i++) {
         const t = tokens[i];
@@ -789,8 +795,9 @@ class StackDownProcessor extends DockerProcessor {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a stack: docker stacks down <name>');
             this.service.assertWritable();
-            await this.service.stack(hostOf(command), name);
+            const shown = await this.service.stack(hostOf(command), name);
             const volumes = flag(command, 'volumes', 'v');
+            if (volumes && !shown.stack.composeFile) return fail(out, 'volumes needs a compose file');
             if (!(await confirmed(command, out, volumes ? `Remove the containers, networks and volumes of stack ${name}?` : `Remove the containers and networks of stack ${name}?`))) {
                 out.info('Not removed.');
                 return;
@@ -824,7 +831,7 @@ class StackUpProcessor extends DockerProcessor {
             const file = command.args?.file;
             const op = await this.service.upStack(hostOf(command), name, { ...(typeof file === 'string' && file ? { file } : {}), ...(flag(command, 'pull') ? { pull: true } : {}) }, callerOf());
             const code = await followOperation(this.service, op, out, `Deploying stack ${name}`, `Deployed stack ${name}`, `Could not deploy stack ${name}`);
-            const log = this.service.operation(op.id).operation.log;
+            const log = this.service.operation(op.id, callerOf()).operation.log;
             if (code !== 0 && log.length) out.code(log.join('\n'), { title: 'Compose output' });
             return code;
         });

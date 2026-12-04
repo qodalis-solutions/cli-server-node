@@ -11,7 +11,7 @@ import {
 import { createDockerController, DOCKER_PREFIX, DockerPermissions } from './controller';
 import { dockerConsolePage } from './console-page';
 import { dockerInstalledPlugin } from './package-info';
-import { DockerService, type DockerSettings } from './service';
+import { DockerService, OPERATION_EVENT, type DockerSettings } from './service';
 import { createDockerModule } from './commands';
 import { DockerMcpToolProvider } from './mcp';
 import { createExecSocket } from './exec-socket';
@@ -39,6 +39,10 @@ export interface CliDockerPluginResult {
     mcpProviders: DockerMcpToolProvider[];
     /** The exec WebSocket (`/ws/v1/qcli/docker/exec`). */
     sockets: CliPluginSocket[];
+    /** Only `docker:admin` sees the log and message of a compose operation in the `docker:operation` event. */
+    eventPersonalizers: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean): Record<string, unknown> | undefined }>;
+    /** Kills the compose processes that are running (the server is stopping). */
+    dispose(): void;
     /** The service the routes, commands, socket and MCP tools share. */
     service: DockerService;
     setEventBus(eventBus: ICliEventBus): void;
@@ -55,7 +59,7 @@ export interface CliDockerPluginResult {
  * ```
  */
 export class CliDockerBuilder {
-    private _settings: () => DockerSettings = () => ({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900 });
+    private _settings: () => DockerSettings = () => ({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900, composeHosts: ['local'], composeEnv: [] });
     private _audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
     private _consoleDir?: string | false;
     private _statsGapMs?: number;
@@ -128,6 +132,9 @@ export class CliDockerBuilder {
             consolePages: page ? [page] : [],
             mcpProviders: [new DockerMcpToolProvider(service)],
             sockets: [createExecSocket(service)],
+            // only docker:admin sees the log and message of a compose operation: the other sockets get them blanked
+            eventPersonalizers: [{ type: OPERATION_EVENT, personalize: (message, can) => (can(DockerPermissions.Admin) ? message : (service.operationForReaders(message as any) as unknown as Record<string, unknown>)) }],
+            dispose: () => service.dispose(),
             service,
             setEventBus: (bus) => {
                 this._eventBus = bus;

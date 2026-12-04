@@ -78,22 +78,41 @@ export function readComposeFile(path: string, roots: string[], maxBytes = COMPOS
     }
 }
 
-/** `<root>/<name>/compose.yaml|compose.yml|docker-compose.yml|docker-compose.yaml`, the first that passes the checks, in the order of the roots. */
-export function findRootComposeFile(name: string, roots: string[]): string | null {
+/** A compose file found by a rule: the path it is known by and its real path (what the CLI is given). */
+export interface FoundComposeFile {
+    path: string;
+    real: string;
+}
+
+/** The stack folder `<root>/<name>`: a real directory (not a link) directly under the root. */
+const isStackFolder = (root: string, name: string): boolean => {
+    try {
+        return lstatSync(join(root, name)).isDirectory();
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * `<root>/<name>/compose.yaml|compose.yml|docker-compose.yml|docker-compose.yaml`, the first that passes the checks, in
+ * the order of the roots. The stack folder must be a real folder directly under the root: a link `a -> b` is not the stack `a`.
+ */
+export function findRootComposeFile(name: string, roots: string[]): FoundComposeFile | null {
     if (!STACK_NAME.test(name)) return null;
     for (const root of roots) {
-        if (typeof root !== 'string' || !isAbsolute(root)) continue;
+        if (typeof root !== 'string' || !isAbsolute(root) || !isStackFolder(root, name)) continue;
         for (const file of COMPOSE_FILE_NAMES) {
             const path = join(root, name, file);
-            if (checkComposeFile(path, roots)) return path;
+            const real = checkComposeFile(path, roots);
+            if (real) return { path, real };
         }
     }
     return null;
 }
 
 /** The stacks of the roots' immediate sub-folders (at most 200 per root): a valid name and one of the four files. */
-export function discoverComposeStacks(roots: string[]): Array<{ name: string; file: string }> {
-    const found = new Map<string, string>();
+export function discoverComposeStacks(roots: string[]): Array<{ name: string; file: FoundComposeFile }> {
+    const found = new Map<string, FoundComposeFile>();
     for (const root of roots) {
         if (typeof root !== 'string' || !isAbsolute(root)) continue;
         let entries: string[];
@@ -104,7 +123,8 @@ export function discoverComposeStacks(roots: string[]): Array<{ name: string; fi
         }
         for (const name of entries) {
             if (found.has(name) || !STACK_NAME.test(name)) continue;
-            const file = findRootComposeFile(name, [root, ...roots.filter((r) => r !== root)]);
+            // the order of the roots decides: a folder of an earlier root hides the same name in a later one
+            const file = findRootComposeFile(name, roots);
             if (file) found.set(name, file);
         }
     }
@@ -140,6 +160,8 @@ export interface ComposeRunOptions {
     timeoutMs: number;
     /** Called with the last (at most 200) lines whenever there is a new line. */
     onLines?: (lines: string[]) => void;
+    /** Running processes are added here (killed when the plugin stops). */
+    registry?: Set<{ kill(): void }>;
 }
 
 export interface ComposeRunResult {
@@ -179,20 +201,31 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
             if (text.length < MAX_OUTPUT) text += `${cut}\n`;
             options.onLines?.(lines.slice());
         };
+        // a line that never ends is cut at the line limit and the rest of it is dropped
+        const dropping = { out: false, err: false };
         const feed = (kind: 'out' | 'err') => (chunk: Buffer) => {
             // a progress display redraws a line with \r: every redraw is a line of its own
             const parts = (partial[kind] + chunk.toString('utf8')).split(/\n|\r(?!\n)/);
             partial[kind] = parts.pop() ?? '';
-            for (const part of parts) push(part);
+            for (const part of parts) {
+                push(part);
+                dropping[kind] = false;
+            }
+            if (partial[kind].length > MAX_LINE) {
+                partial[kind] = `${partial[kind].slice(0, MAX_LINE)}…`;
+                dropping[kind] = true;
+            } else if (dropping[kind]) {
+                partial[kind] = '';
+            }
         };
         const flush = () => {
+            if (options.registry) options.registry.delete(handle);
             for (const kind of ['out', 'err'] as const) {
                 if (partial[kind]) push(partial[kind]);
                 partial[kind] = '';
             }
         };
-        const timer = setTimeout(() => {
-            timedOut = true;
+        const kill = () => {
             // the whole process group: a child of the CLI would keep the pipes open
             try {
                 if (child?.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
@@ -200,6 +233,11 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
             } catch {
                 child?.kill('SIGKILL');
             }
+        };
+        const handle = { kill };
+        const timer = setTimeout(() => {
+            timedOut = true;
+            kill();
             finish({ exitCode: null });
         }, options.timeoutMs);
         try {
@@ -208,6 +246,7 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
             finish({ spawnError: err as NodeJS.ErrnoException });
             return;
         }
+        options.registry?.add(handle);
         child.stdout?.on('data', feed('out'));
         child.stderr?.on('data', feed('err'));
         child.on('error', (err) => finish({ spawnError: err as NodeJS.ErrnoException }));

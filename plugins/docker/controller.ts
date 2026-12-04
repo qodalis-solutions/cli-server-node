@@ -1,3 +1,4 @@
+import { hasCliPermission } from '@qodalis/cli-server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { DockerError } from './engine';
 import { CONTAINER_ACTIONS, type ContainerAction, type DockerCaller, type DockerService } from './service';
@@ -14,9 +15,10 @@ export const DOCKER_PREFIX = '/api/v1/qcli/docker';
 
 /** The signed-in caller of a request (protected servers), for the audit log and the operations. */
 export function callerOf(req: Request): DockerCaller {
-    const auth = (req as Request & { qcliServerAuth?: { userName?: string } }).qcliServerAuth;
+    const auth = (req as Request & { qcliServerAuth?: { userName?: string; permissions?: string[] } }).qcliServerAuth;
     const name = auth?.userName;
-    return { ...(name ? { name } : {}), signedIn: !!auth };
+    // without an identity (a server that is not protected, allowUnprotected) the caller can do everything
+    return { ...(name ? { name } : {}), signedIn: !!auth, admin: auth ? hasCliPermission(auth.permissions, DockerPermissions.Admin) : true };
 }
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
@@ -84,7 +86,7 @@ export function createDockerController(service: DockerService): Router {
             res.json(await service.stats(host(req), ids));
         }),
     );
-    router.get('/compose', wrap(async (_req, res) => void res.json(await service.compose())));
+    router.get('/compose', wrap(async (req, res) => void res.json(await service.compose(host(req)))));
     router.get('/images', wrap(async (req, res) => void res.json(await service.images(host(req)))));
     router.get('/stacks', wrap(async (req, res) => void res.json(await service.stacks(host(req)))));
     router.get('/stacks/:name', wrap(async (req, res) => void res.json(await service.stack(host(req), req.params.name))));
@@ -92,8 +94,8 @@ export function createDockerController(service: DockerService): Router {
     router.get('/volumes/:name', wrap(async (req, res) => void res.json(await service.volume(host(req), req.params.name))));
     router.get('/networks', wrap(async (req, res) => void res.json(await service.networks(host(req)))));
     router.get('/networks/:id', wrap(async (req, res) => void res.json(await service.network(host(req), req.params.id))));
-    router.get('/operations', wrap((_req, res) => void res.json(service.operations())));
-    router.get('/operations/:id', wrap((req, res) => void res.json(service.operation(req.params.id))));
+    router.get('/operations', wrap((req, res) => void res.json(service.operations(callerOf(req)))));
+    router.get('/operations/:id', wrap((req, res) => void res.json(service.operation(req.params.id, callerOf(req)))));
 
     // ---- manage ----
     router.post(

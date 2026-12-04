@@ -21,7 +21,7 @@ import {
     trustedProxyHops,
     authHasPermission,
 } from './auth/cli-server-auth';
-import { DataExplorerCaller } from '@qodalis/cli-server-abstractions';
+import { DataExplorerCaller, hasCliPermission } from '@qodalis/cli-server-abstractions';
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
 import { getCliCaller } from './auth/cli-caller';
 import { createServerAuthGate, isUnderPrefix, normalizePath, type CliRoutePermission } from './auth/cli-server-auth-gate';
@@ -155,6 +155,12 @@ export interface MountablePlugin {
      * (same origin and ticket checks; each endpoint's `permission` is checked on a protected server).
      */
     sockets?: CliPluginSocket[];
+    /**
+     * Per-socket changes to the messages of an event type the plugin publishes (one personalizer per type): a socket
+     * that lacks a permission gets a reduced message. `can(permission)` is the receiving socket's check (always true on a
+     * server that is not protected). Return undefined to send nothing to that socket.
+     */
+    eventPersonalizers?: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean): Record<string, unknown> | undefined }>;
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
     /** Releases the plugin's resources (timers, pools); called by a restart's graceful shutdown. */
@@ -890,6 +896,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         plugin.setEventBus?.(eventBus);
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);
+            for (const p of plugin.eventPersonalizers ?? []) {
+                eventSocketManager.setPersonalizer(p.type, (message, ctx) => p.personalize(message, (permission) => !ctx || hasCliPermission(ctx.permissions, permission)));
+            }
         }
         if (!cliRoutes && !hostRoutes) {
             // Installed (events, catalog, auth hooks above) but its CLI routes are not served
