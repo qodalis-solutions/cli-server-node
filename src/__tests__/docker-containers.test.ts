@@ -6,7 +6,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { createHash } from 'crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -25,7 +25,8 @@ afterEach(async () => {
 });
 
 async function start(options: DockerHarnessOptions = {}) {
-    const h = await startDocker(options);
+    // the fixture container `toolbox` has fields allowPrivileged gates, so its recreating edits need the setting: on unless a test says otherwise
+    const h = await startDocker({ ...options, settings: { allowPrivileged: true, ...options.settings } });
     harnesses.push(h);
     const api = (path: string) => `${DOCKER}${path}`;
     return {
@@ -583,7 +584,7 @@ describe('the rules of the settings and the names', () => {
     });
 
     it('allowPrivileged: every field of the list is refused with its own name; allowed with the setting', async () => {
-        const a = await start();
+        const a = await start({ settings: { allowPrivileged: false } });
         const refused: Array<[string, object]> = [
             ['privileged', { privileged: true }], ['capAdd', { capAdd: ['NET_ADMIN'] }], ['devices', { devices: [{ host: '/dev/fuse' }] }], ['securityOpt', { securityOpt: ['seccomp=unconfined'] }], ['networkMode', { networkMode: 'host' }],
             ['pidMode', { pidMode: 'host' }], ['ipcMode', { ipcMode: 'host' }], ['usernsMode', { usernsMode: 'host' }], ['cgroupnsMode', { cgroupnsMode: 'host' }],
@@ -638,7 +639,8 @@ describe('the rules of the settings and the names', () => {
         // two edits of one container: the second finds the first running (its pull is held)
         const edit = await put('/admin/containers/toolbox', { spec, pull: 'always' });
         expect(edit.status).toBe(202);
-        expect((await put('/admin/containers/toolbox', { spec })).body).toEqual({ error: 'container toolbox is already being updated' });
+        // (the name lock answers first: the container itself is being updated)
+        expect((await put('/admin/containers/toolbox', { spec })).body).toEqual({ error: 'container toolbox is being updated' });
         // a create onto the name the edit renames to is refused too
         const renaming = (await get('/admin/containers/toolbox/spec')).body.spec;
         expect((await post('/admin/containers', { spec: { name: renaming.name, image: 'nginx:1.27' } })).status).toBe(409);
@@ -828,10 +830,10 @@ describe('edit', () => {
     });
 
     it('an edit that adds a bind mount or a privileged value is checked, one that keeps the container\'s own is not', async () => {
-        const { put, get, edit } = await start();
+        const { put, get, edit } = await start({ settings: { allowPrivileged: false } });
         const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
-        // toolbox already has a bind mount, cap NET_ADMIN and no-new-privileges: sending them back is fine without the settings
-        expect((await edit('toolbox', (s) => ({ ...s, env: [...s.env, 'X=1'] }))).state).toBe('done');
+        // toolbox already has a bind mount, cap NET_ADMIN and no-new-privileges: sending them back is fine without the settings (an in-place edit)
+        expect((await edit('toolbox', (s) => ({ ...s, memoryBytes: 67108864 }))).state).toBe('done');
         // widening the existing read-only bind to read-write is a new bind mount
         let res = await put('/admin/containers/toolbox', { spec: { ...spec, mounts: spec.mounts.map((m: any) => (m.type === 'bind' ? { ...m, readOnly: false } : m)) } });
         expect([res.status, res.body.error]).toEqual([400, 'bind mounts are not allowed (see the bindMounts setting)']);
@@ -855,11 +857,14 @@ describe('edit', () => {
         h.settings.allowPrivileged = false;
         const spec = await specOf('priv');
         expect(spec).toMatchObject({ privileged: true, networkMode: 'host', pidMode: 'host' });
-        const op = await edit('priv', (s) => ({ ...s, env: ['A=1'] }));
+        // in place, still allowed; a recreate is not (it has powers over the host)
+        const op = await edit('priv', (s) => ({ ...s, memoryBytes: 67108864 }));
         expect(op.state, op.error).toBe('done');
-        expect(h.engine.calls('POST', '/containers/create').at(-1)!.body.HostConfig).toMatchObject({ Privileged: true, NetworkMode: 'host', PidMode: 'host' });
+        let res = await put('/admin/containers/priv', { spec: { ...spec, env: ['A=1'] } });
+        expect([res.status, res.body.error]).toEqual([400, 'env needs the allowPrivileged setting']);
+        expect(h.engine.calls('POST', '/containers/create')).toHaveLength(1);
         // adding another one is refused
-        const res = await put('/admin/containers/priv', { spec: { ...spec, ipcMode: 'host' } });
+        res = await put('/admin/containers/priv', { spec: { ...spec, ipcMode: 'host' } });
         expect(res.body.error).toBe('ipcMode needs the allowPrivileged setting');
     });
 
@@ -983,14 +988,14 @@ describe('audit', () => {
     });
 
     it('refusals are recorded with the error: read-only, protected, stack, the settings rules, hidden or protected names', async () => {
-        const a = await start({ settings: { readOnly: true } });
+        const a = await start({ settings: { readOnly: true, allowPrivileged: false } });
         await a.post('/admin/containers', { spec: { name: 'x', image: 'a' } });
         await a.put('/admin/containers/toolbox', { spec: { image: 'a' } });
         expect(events(a.h)).toEqual([
             ['docker.container.create', 'docker:local/container/x', 'the Docker plugin is read-only', null],
             ['docker.container.update', 'docker:local/container/toolbox', 'the Docker plugin is read-only', null],
         ]);
-        const b = await start({ settings: { protect: ['postgres*'] } });
+        const b = await start({ settings: { protect: ['postgres*'], allowPrivileged: false } });
         await b.put('/admin/containers/postgres-prod', { spec: { image: 'postgres:17' } });
         await b.put('/admin/containers/web', { spec: { image: 'nginx:1.27' } });
         await b.post('/admin/containers', { spec: { name: 'a', image: 'nginx:1.27', privileged: true } });
@@ -1319,7 +1324,7 @@ describe('rules found in review', () => {
     });
 
     it('4. a container that already has allowPrivileged fields: changing image, command, entrypoint or user needs the setting, other changes do not', async () => {
-        const { get, put, edit, h } = await start();
+        const { get, put, edit, h } = await start({ settings: { allowPrivileged: false } });
         const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
         const tries: Array<[string, object]> = [['image', { image: 'alpine:3.19' }], ['command', { command: ['sh'] }], ['entrypoint', { entrypoint: ['cat'] }], ['user', { user: 'root' }]];
         for (const [field, change] of tries) {
@@ -1327,9 +1332,69 @@ describe('rules found in review', () => {
             expect([field, res.status, res.body.error]).toEqual([field, 400, `${field} needs the allowPrivileged setting`]);
         }
         expect(h.audit.filter((a) => String(a.properties.error).includes('needs the allowPrivileged')).length).toBe(4);
-        expect((await edit('toolbox', (s) => ({ ...s, workdir: '/srv', env: [...s.env, 'X=1'] }))).state).toBe('done');
+        // every edit that recreates it needs the setting (rule 9); an in-place one does not
+        const other = await put('/admin/containers/toolbox', { spec: { ...spec, env: [...spec.env, 'X=1'] } });
+        expect([other.status, other.body.error]).toEqual([400, 'env needs the allowPrivileged setting']);
+        expect((await edit('toolbox', (s) => ({ ...s, memoryBytes: 67108864 }))).state).toBe('done');
         h.settings.allowPrivileged = true;
         expect((await edit('toolbox', (s) => ({ ...s, user: 'root', command: ['sh'] }))).state).toBe('done');
+    });
+
+    it('9. a container that has powers only through a container: target (also a chain of them) counts the same', async () => {
+        const { h, create, put, get } = await start({ settings: { allowPrivileged: true } });
+        await create({ name: 'hostbox', image: 'nginx:1.27', pidMode: 'host' });
+        await create({ name: 'hop1', image: 'nginx:1.27', pidMode: 'container:hostbox' });
+        await create({ name: 'hop2', image: 'nginx:1.27', pidMode: 'container:hop1' });
+        h.settings.allowPrivileged = false;
+        for (const name of ['hop1', 'hop2']) {
+            const spec = (await get(`/admin/containers/${name}/spec`)).body.spec;
+            const res = await put(`/admin/containers/${name}`, { spec: { ...spec, workdir: '/srv' } });
+            expect([name, res.status, res.body.error]).toEqual([name, 400, 'workdir needs the allowPrivileged setting']);
+            expect((await put(`/admin/containers/${name}`, { spec: { ...spec, memoryBytes: 67108864 } })).status).toBe(202);
+        }
+    });
+
+    it('8. container: chains are followed (5 steps at most): the last target\'s powers count', async () => {
+        const { h, create, post } = await start({ settings: { allowPrivileged: true } });
+        await create({ name: 'c0', image: 'nginx:1.27', networkMode: 'host' });
+        for (let i = 1; i <= 6; i++) await create({ name: `c${i}`, image: 'nginx:1.27', networkMode: `container:c${i - 1}` });
+        h.settings.allowPrivileged = false;
+        const make = (target: string) => post('/admin/containers', { spec: { image: 'nginx:1.27', networkMode: `container:${target}` } });
+        for (const target of ['c0', 'c1', 'c3', 'c4']) expect([target, (await make(target)).body.error]).toEqual([target, 'networkMode needs the allowPrivileged setting']);
+        // a chain longer than 5 steps counts as powerful as well
+        expect((await make('c6')).body.error).toBe('networkMode needs the allowPrivileged setting');
+        h.settings.allowPrivileged = true;
+        expect((await make('c3')).status).toBe(202);
+    });
+
+    it('3. a network named host (or the host network\'s id) is the host network', async () => {
+        const { h, post, put, get } = await start({ settings: { allowPrivileged: false } });
+        let res = await post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: 'host' }] } });
+        expect([res.status, res.body.error]).toEqual([400, 'networkMode needs the allowPrivileged setting']);
+        res = await post('/admin/containers', { spec: { image: 'nginx:1.27', networkMode: 'host' } });
+        expect(res.status).toBe(400);
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, networkMode: undefined, networks: [{ name: 'host' }] } });
+        expect([res.status, res.body.error]).toEqual([400, 'networkMode needs the allowPrivileged setting']);
+        res = await post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: '084047555d8af3660ca7a5c51374ba3d467cbeeb4c9745a8aa6a413ddeb20424' }] } });
+        expect([res.status, res.body.error]).toEqual([400, 'networkMode needs the allowPrivileged setting']);
+        h.settings.allowPrivileged = true;
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: 'host' }] } })).status).toBe(202);
+    });
+
+    it('7. an edit of the old, new, -next- or -old- container while a recreate runs is 409 `container <name> is being updated`', async () => {
+        const { h, put, get } = await start({ engine: { hang: /\/containers\/[0-9a-f]+\/stop$/ } });
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        const first = await put('/admin/containers/toolbox', { spec: { ...spec, workdir: '/srv' } });
+        expect(first.status).toBe(202);
+        await until(() => h.engine.calls('POST', '/containers/').some((r) => r.path.endsWith('/stop')));
+        for (const ref of ['toolbox', 'bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9']) {
+            const res = await put(`/admin/containers/${ref}`, { spec: { ...spec, workdir: '/other' } });
+            expect([ref, res.status, res.body.error]).toEqual([ref, 409, 'container toolbox is being updated']);
+        }
+        const res = await put('/admin/containers/toolbox-next-000001', { spec: { image: 'nginx:1.27' } });
+        expect([res.status, res.body.error]).toEqual([409, 'container toolbox-next-000001 is being updated']);
+        expect(h.audit.at(-1)).toMatchObject({ event: 'docker.container.update', properties: { error: 'container toolbox-next-000001 is being updated' } });
     });
 
     it('4. a container without such fields is not affected', async () => {
@@ -1448,7 +1513,7 @@ describe('compose follows the same rules', () => {
     const cfg = (services: object, extra: object = {}) => `services: {}\n# fake-config: ${JSON.stringify({ name: 'newapp', services, ...extra })}\n`;
 
     it('privileged fields are refused with the service and the field; the write changes nothing', async () => {
-        const { h, put, get } = await start();
+        const { h, put, get } = await start({ settings: { allowPrivileged: false } });
         const cases: Array<[string, object]> = [
             ['privileged', { privileged: true }], ['cap_add', { cap_add: ['NET_ADMIN'] }], ['devices', { devices: ['/dev/fuse:/dev/fuse:rwm'] }], ['security_opt', { security_opt: ['seccomp=unconfined'] }],
             ['network_mode', { network_mode: 'host' }], ['pid', { pid: 'host' }], ['ipc', { ipc: 'host' }], ['userns_mode', { userns_mode: 'host' }], ['cgroup', { cgroup: 'host' }],
@@ -1474,7 +1539,7 @@ describe('compose follows the same rules', () => {
     });
 
     it('a refused write leaves an existing file as it was and no temp file', async () => {
-        const { h, put } = await start();
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
         const file = join(h.composeRoot, 'analytics', 'compose.yaml');
         const before = readFileSync(file, 'utf8');
         const res = await put('/admin/stacks/analytics/compose', { content: cfg({ web: { privileged: true } }) });
@@ -1484,17 +1549,136 @@ describe('compose follows the same rules', () => {
         expect(h.audit.at(-1)).toMatchObject({ event: 'docker.stack.compose.write', properties: { error: 'service web: privileged needs the allowPrivileged setting' } });
     });
 
-    it('bind sources must be under bindMounts or the stack\'s own folder', async () => {
+    it('bind sources must be under bindMounts or the stack\'s own folder (which must exist; links are resolved)', async () => {
         const { h, put } = await start({ settings: { bindMounts: ['/data/shared'] } });
         const bind = (source: string) => cfg({ web: { volumes: [{ type: 'bind', source, target: '/d' }] } });
         const own = join(h.composeRoot, 'newapp');
+        mkdirSync(join(own, 'data'), { recursive: true });
+        mkdirSync(join(h.composeRoot, 'other'));
+        symlinkSync(join(h.composeRoot, 'other'), join(own, 'escape'));
         for (const ok of [`${own}/data`, own, '/data/shared', '/data/shared/x/../y']) expect([ok, (await put('/admin/stacks/newapp/compose', { content: bind(ok) })).status]).toEqual([ok, 200]);
-        for (const no of ['/etc', `${h.composeRoot}/other/data`, `${own}/../other`, '/data/sharedx', '/']) {
+        // outside the folders, a path under the stack folder that does not exist, and a link that leaves the folder
+        for (const no of ['/etc', `${h.composeRoot}/other/data`, `${own}/../other`, '/data/sharedx', '/', `${own}/missing`, `${own}/escape`, `${own}/escape/x`]) {
             const res = await put('/admin/stacks/newapp/compose', { content: bind(no) });
             expect([no, res.status, res.body.error]).toEqual([no, 400, `service web: bind mount ${no} is outside the allowed folders`]);
         }
         // a relative source is resolved by compose against the folder: the fake answers it absolute
+        mkdirSync(join(own, 'rel'));
         expect((await put('/admin/stacks/newapp/compose', { content: bind('@CWD@/rel') })).status).toBe(200);
+        // the folder of a stack that is not <root>/<name> is not a bind root (a file served by a label from elsewhere): another name
+        mkdirSync(join(h.composeRoot, 'plain'));
+        const plain = join(h.composeRoot, 'plain');
+        const res = await put('/admin/stacks/other/compose', { content: bind(plain) });
+        expect(res.status).toBe(400);
+    });
+
+    it('1. secrets and configs with a file follow the bind rule; environment and content entries are fine', async () => {
+        const { h, put } = await start({ settings: { bindMounts: ['/data/shared'] } });
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(own, { recursive: true });
+        writeFileSync(join(own, 'token.txt'), 'x');
+        const text = (secrets: object, configs: object = {}) => cfg({ web: {} }, { secrets, configs });
+        for (const secrets of [{ t: { file: `${own}/token.txt` } }, { t: { environment: 'TOKEN' } }]) expect((await put('/admin/stacks/newapp/compose', { content: text(secrets) })).status).toBe(200);
+        expect((await put('/admin/stacks/newapp/compose', { content: text({}, { c: { content: 'hello' } }) })).status).toBe(200);
+        let res = await put('/admin/stacks/newapp/compose', { content: text({ t: { file: '/etc/shadow' } }) });
+        expect([res.status, res.body.error]).toEqual([400, 'secret t: file /etc/shadow is outside the allowed folders']);
+        res = await put('/admin/stacks/newapp/compose', { content: text({}, { c: { file: '/etc/passwd' } }) });
+        expect([res.status, res.body.error]).toEqual([400, 'config c: file /etc/passwd is outside the allowed folders']);
+        expect((await put('/admin/stacks/newapp/compose', { content: text({ t: { file: `${own}/missing` } }) })).status).toBe(400);
+    });
+
+    it('2. a top-level volume with driver_opts or a driver other than local needs allowPrivileged', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
+        const vol = (def: object) => cfg({ web: {} }, { volumes: { data: def } });
+        expect((await put('/admin/stacks/newapp/compose', { content: vol({ driver: 'local' }) })).status).toBe(200);
+        for (const def of [{ driver_opts: { type: 'nfs', device: ':/x' } }, { driver: 'local', driver_opts: { o: 'bind', device: '/etc', type: 'none' } }, { driver: 'rexray' }]) {
+            const res = await put('/admin/stacks/newapp/compose', { content: vol(def) });
+            expect([res.status, res.body.error]).toEqual([400, 'volume data: driver options need the allowPrivileged setting']);
+        }
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: vol({ driver_opts: { o: 'bind' } }) })).status).toBe(200);
+    });
+
+    it('3. a compose network named host, or the host network\'s id, is network_mode host', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
+        const nets = (services: object, networks: object) => cfg(services, { networks });
+        for (const [services, networks] of [
+            [{ web: { networks: { host: null } } }, { host: { name: 'host', external: true } }],
+            [{ web: { networks: ['front'] } }, { front: { name: 'host', external: true } }],
+            [{ web: { networks: ['front'] } }, { front: { name: '084047555d8af3660ca7a5c51374ba3d467cbeeb4c9745a8aa6a413ddeb20424', external: true } }],
+        ] as Array<[object, object]>) {
+            const res = await put('/admin/stacks/newapp/compose', { content: nets(services, networks) });
+            expect([res.status, res.body.error]).toEqual([400, 'service web: network_mode needs the allowPrivileged setting']);
+        }
+        expect((await put('/admin/stacks/newapp/compose', { content: nets({ web: { networks: ['front'] } }, { front: { name: 'shop_default', external: true } }) })).status).toBe(200);
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: nets({ web: { networks: ['front'] } }, { front: { name: 'host', external: true } }) })).status).toBe(200);
+    });
+
+    it('4. more privileged compose fields: device_cgroup_rules, uts host, runtime, cgroup_parent, gpus, reserved devices', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
+        const cases: Array<[string, object]> = [
+            ['device_cgroup_rules', { device_cgroup_rules: ['c 1:3 mr'] }], ['uts', { uts: 'host' }], ['runtime', { runtime: 'nvidia' }], ['cgroup_parent', { cgroup_parent: 'm-group' }],
+            ['gpus', { gpus: [{ driver: 'nvidia', count: 1 }] }], ['deploy.resources.reservations.devices', { deploy: { resources: { reservations: { devices: [{ capabilities: ['gpu'] }] } } } }],
+        ];
+        for (const [field, def] of cases) {
+            const res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) });
+            expect([field, res.status, res.body.error]).toEqual([field, 400, `service web: ${field} needs the allowPrivileged setting`]);
+        }
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { uts: 'private', deploy: { resources: { limits: { memory: '1g' } } } } }) })).status).toBe(200);
+        h.settings.allowPrivileged = true;
+        for (const [, def] of cases) expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) })).status).toBe(200);
+    });
+
+    it('6. build: the context and additional contexts under the stack folder; ssh, secrets, entitlements, privileged and network host are refused', async () => {
+        const { h, put } = await start();
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(join(own, 'app'), { recursive: true });
+        const build = (def: object) => cfg({ web: { build: def } });
+        for (const ok of [{ context: own }, { context: `${own}/app` }, { context: own, additional_contexts: { base: `${own}/app`, img: 'docker-image://alpine', other: 'service:db' } }, { context: own, network: 'default', privileged: false, ssh: [] }]) {
+            const res = await put('/admin/stacks/newapp/compose', { content: build(ok) });
+            expect([JSON.stringify(ok), res.status, res.body.error]).toEqual([JSON.stringify(ok), 200, undefined]);
+        }
+        for (const bad of ['/etc', `${own}/missing`, 'https://example.com/repo.git', h.composeRoot]) {
+            const res = await put('/admin/stacks/newapp/compose', { content: build({ context: bad }) });
+            expect([bad, res.status, res.body.error]).toEqual([bad, 400, `service web: build context ${bad} is outside the stack folder`]);
+        }
+        const res = await put('/admin/stacks/newapp/compose', { content: build({ context: own, additional_contexts: { x: '/etc' } }) });
+        expect(res.body.error).toBe('service web: build context /etc is outside the stack folder');
+        for (const [field, def] of [['ssh', { ssh: ['default'] }], ['secrets', { secrets: ['s'] }], ['entitlements', { entitlements: ['network.host'] }], ['privileged', { privileged: true }], ['network', { network: 'host' }]] as Array<[string, object]>) {
+            const r = await put('/admin/stacks/newapp/compose', { content: build({ context: own, ...def }) });
+            expect([field, r.status, r.body.error]).toEqual([field, 400, `service web: build.${field} is not allowed`]);
+        }
+        // allowPrivileged does not lift these
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: build({ context: own, ssh: ['default'] }) })).status).toBe(400);
+    });
+
+    it('10. volumes_from container:<x> is refused when x has binds outside the allowed folders or powers allowPrivileged gates', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false, bindMounts: ['/srv/data'] } });
+        const from = (x: string) => cfg({ web: { volumes_from: [`container:${x}`] } });
+        // toolbox has a bind mount and capabilities
+        const res = await put('/admin/stacks/newapp/compose', { content: from('toolbox') });
+        expect([res.status, res.body.error]).toEqual([400, 'service web: volumes_from toolbox needs the allowPrivileged setting']);
+        // web (no powers; its bind is /srv/shop/...: outside)
+        expect((await put('/admin/stacks/newapp/compose', { content: from('web') })).status).toBe(400);
+        expect((await put('/admin/stacks/newapp/compose', { content: from('db') })).status).toBe(200);
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: from('toolbox') })).status).toBe(200);
+    });
+
+    it('11. replicas: every <project>-<service>-<n> up to scale or deploy.replicas (100 at most) is checked against hide and protect', async () => {
+        const { put } = await start({ settings: { protect: ['newapp-web-3', 'newapp-api-100'] } });
+        let res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { scale: 3 } }) });
+        expect([res.status, res.body.error]).toEqual([409, 'service web: container newapp-web-3 would be hidden or protected']);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { deploy: { replicas: 5 } } }) });
+        expect(res.status).toBe(409);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { scale: 2 } }) })).status).toBe(200);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: {} }) })).status).toBe(200);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ api: { scale: 5000 } }) });
+        expect([res.status, res.body.error]).toEqual([409, 'service api: container newapp-api-100 would be hidden or protected']);
+        // a container_name wins over the replica names
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { scale: 3, container_name: 'single' } }) })).status).toBe(200);
     });
 
     it('volumes: hidden is 404, protected only read-only; named volumes resolve through the top-level name', async () => {
@@ -1539,7 +1723,7 @@ describe('compose follows the same rules', () => {
     });
 
     it('up checks the file before it starts: a refusal is the answer (no operation, no compose up), audited', async () => {
-        const { h, post, put } = await start();
+        const { h, post, put } = await start({ settings: { allowPrivileged: false } });
         mkdirSync(join(h.composeRoot, 'priv'), { recursive: true });
         writeFileSync(join(h.composeRoot, 'priv', 'compose.yaml'), cfg({ web: { privileged: true } }));
         const res = await post('/admin/stacks/priv/up', {});
@@ -1555,7 +1739,7 @@ describe('compose follows the same rules', () => {
     });
 
     it('an existing stack whose file breaks a rule can still be stopped, started and taken down; it cannot be deployed', async () => {
-        const { h, post } = await start();
+        const { h, post } = await start({ settings: { allowPrivileged: false } });
         const file = join(h.composeRoot, 'shop', 'docker-compose.yml');
         writeFileSync(file, `${readFileSync(file, 'utf8')}# fake-config: ${JSON.stringify({ name: 'shop', services: { web: { privileged: true } } })}\n`);
         expect((await post('/stacks/shop/stop')).status).toBe(200);

@@ -61,6 +61,14 @@ const made = (spec: object, privileged = false) => async (h: DockerHarness) => {
 };
 /** A compose file whose `config --format json` the fake CLI answers with this object (`@CWD@` is the stack's folder). */
 const composeWith = (config: object) => `services: {}\n# fake-config: ${JSON.stringify(config)}\n`;
+/** Files and folders in the folder of the stack `newapp` (it exists before the write, as a stack folder with no compose file). */
+const ownFolder = (...paths: string[]) => (h: DockerHarness) => {
+    mkdirSync(join(h.composeRoot, 'newapp'), { recursive: true });
+    for (const path of paths) {
+        if (path.endsWith('/')) mkdirSync(join(h.composeRoot, 'newapp', path), { recursive: true });
+        else writeFileSync(join(h.composeRoot, 'newapp', path), 'x');
+    }
+};
 const HIDE = { hide: ['internal-*'] };
 const PROTECT = { protect: ['postgres*'] };
 
@@ -370,12 +378,13 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'container-create-unprotected-refused', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27' } }, settings: { allowUnprotected: false } },
     { name: 'container-update-in-place', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, restartPolicy: 'always', maxRetries: undefined, memoryBytes: 536870912, cpus: 1, pidsLimit: 200 }) }, waitOperation: true },
     { name: 'container-update-unchanged', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => s }, waitOperation: true },
-    { name: 'container-update-recreate', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, workdir: '/srv', env: [...s.env, 'EXTRA=1'], ports: [{ private: 22, public: 2223, ip: '127.0.0.1' }] }) }, waitOperation: true },
-    { name: 'container-update-rename', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, name: 'toolbox2' }) }, waitOperation: true },
-    { name: 'container-update-limit-removed', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, memoryBytes: undefined, memorySwapBytes: undefined }) }, waitOperation: true },
-    { name: 'container-update-pull-always', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => s, extra: { pull: 'always' } }, waitOperation: true },
-    { name: 'container-update-restore', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, workdir: '/srv' }) }, waitOperation: true, engine: { failCreatedStart: true } },
-    { name: 'container-update-privileged-kept', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, env: [...s.env, 'EXTRA=1'] }) }, waitOperation: true },
+    { name: 'container-update-recreate', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, workdir: '/srv', env: [...s.env, 'EXTRA=1'], ports: [{ private: 22, public: 2223, ip: '127.0.0.1' }] }) }, settings: { allowPrivileged: true }, waitOperation: true },
+    { name: 'container-update-rename', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, name: 'toolbox2' }) }, settings: { allowPrivileged: true }, waitOperation: true },
+    { name: 'container-update-limit-removed', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, memoryBytes: undefined, memorySwapBytes: undefined }) }, settings: { allowPrivileged: true }, waitOperation: true },
+    { name: 'container-update-pull-always', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => s, extra: { pull: 'always' } }, settings: { allowPrivileged: true }, waitOperation: true },
+    { name: 'container-update-restore', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, workdir: '/srv' }) }, settings: { allowPrivileged: true }, waitOperation: true, engine: { failCreatedStart: true } },
+    { name: 'container-update-privileged-kept', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, memoryBytes: 67108864 }) }, waitOperation: true },
+    { name: 'container-update-privileged-recreate', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, env: [...s.env, 'EXTRA=1'] }) } },
     { name: 'container-update-privileged-added', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, capAdd: [...s.capAdd, 'SYS_ADMIN'] }) } },
     { name: 'container-update-bind-added', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, mounts: [...s.mounts, { type: 'bind', source: '/etc', destination: '/host-etc' }] }) } },
     { name: 'container-update-masked-missing', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, env: [...s.env, 'NOPE_TOKEN=••••••'] }) } },
@@ -407,7 +416,8 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'stack-compose-write-host-network', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { network_mode: 'host' } } }) } },
     { name: 'stack-compose-write-privileged-allowed', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { privileged: true, network_mode: 'host' } } }) }, settings: { allowPrivileged: true } },
     { name: 'stack-compose-write-bind-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '/etc', target: '/host' }] } } }) } },
-    { name: 'stack-compose-write-bind-own-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/data', target: '/d' }] } } }) } },
+    { name: 'stack-compose-write-bind-own-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/data', target: '/d' }] } } }) }, setup: ownFolder('data') },
+    { name: 'stack-compose-write-bind-own-folder-missing', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/data', target: '/d' }] } } }) } },
     { name: 'stack-compose-write-bind-allowed-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '/data/shared/x', target: '/d' }] } } }) }, settings: { bindMounts: ['/data/shared'] } },
     { name: 'stack-compose-write-volume-protected', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'volume', source: 'data', target: '/d' }] } }, volumes: { data: { name: 'prod_pgdata', external: true } } }) }, settings: PROTECT },
     { name: 'stack-compose-write-volume-hidden', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'volume', source: 'data', target: '/d', read_only: true }] } }, volumes: { data: { name: 'agent_data', external: true } } }) }, settings: HIDE },
@@ -417,9 +427,23 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'stack-compose-write-mode-hidden', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { network_mode: 'container:internal-agent' } } }) }, settings: HIDE },
     { name: 'stack-compose-write-mode-service', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {}, side: { network_mode: 'service:web' } } }) } },
     { name: 'stack-compose-write-volumes-from-protected', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes_from: ['container:postgres-prod:ro'] } } }) }, settings: PROTECT },
+    { name: 'container-create-network-host-named', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networks: [{ name: 'host' }] } } },
+    { name: 'container-create-mode-chain', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networkMode: 'container:hop' } }, setup: async (h) => { await made({ name: 'hostbox', image: 'nginx:1.27', networkMode: 'host' }, true)(h); await made({ name: 'hop', image: 'nginx:1.27', networkMode: 'container:hostbox' }, true)(h); } },
+    { name: 'stack-compose-write-secret-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {} }, secrets: { token: { file: '/etc/shadow' } } }) } },
+    { name: 'stack-compose-write-secret-own-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {} }, secrets: { token: { file: '@CWD@/token.txt' } } }) }, setup: ownFolder('token.txt') },
+    { name: 'stack-compose-write-config-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {} }, configs: { app: { file: '/etc/passwd' } } }) } },
+    { name: 'stack-compose-write-volume-driver-opts', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {} }, volumes: { data: { driver_opts: { type: 'nfs', device: ':/export' } } } }) } },
+    { name: 'stack-compose-write-network-host-named', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { networks: ['front'] } }, networks: { front: { name: 'host', external: true } } }) } },
+    { name: 'stack-compose-write-runtime', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { runtime: 'nvidia' } } }) } },
+    { name: 'stack-compose-write-gpus', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { gpus: [{ driver: 'nvidia', count: 1 }] } } }) } },
+    { name: 'stack-compose-write-build-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '/srv/other' } } } }) } },
+    { name: 'stack-compose-write-build-ssh', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', ssh: ['default'] } } } }) } },
+    { name: 'stack-compose-write-build-ok', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', additional_contexts: { base: 'docker-image://alpine' } } } } }) } },
+    { name: 'stack-compose-write-volumes-from-privileged', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes_from: ['container:toolbox'] } } }) } },
+    { name: 'stack-compose-write-replica-protected', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { scale: 3 } } }) }, settings: { protect: ['newapp-web-3'] } },
     { name: 'stack-up-privileged', method: 'POST', path: '/admin/stacks/priv-demo/up', body: {}, setup: withStack('priv-demo', composeWith({ name: 'priv-demo', services: { web: { privileged: true } } })) },
     { name: 'stack-up-bind-outside', method: 'POST', path: '/admin/stacks/bind-demo/up', body: {}, setup: withStack('bind-demo', composeWith({ name: 'bind-demo', services: { web: { volumes: [{ type: 'bind', source: '/etc', target: '/host' }] } } })) },
-    { name: 'stack-up-rules-ok', method: 'POST', path: '/admin/stacks/ok-demo/up', body: {}, setup: withStack('ok-demo', composeWith({ name: 'ok-demo', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/html', target: '/h' }] } } })), waitOperation: true },
+    { name: 'stack-up-rules-ok', method: 'POST', path: '/admin/stacks/ok-demo/up', body: {}, setup: (h) => { withStack('ok-demo', composeWith({ name: 'ok-demo', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/html', target: '/h' }] } } }))(h); mkdirSync(join(h.composeRoot, 'ok-demo', 'html')); }, waitOperation: true },
 ];
 
 async function withHarness<T>(label: string, settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness, app: http.Server) => Promise<T>, setup?: (h: DockerHarness) => void | Promise<void>, engine?: FakeEngineOptions): Promise<T> {
