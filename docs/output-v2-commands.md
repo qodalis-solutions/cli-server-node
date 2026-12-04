@@ -1077,7 +1077,8 @@ is a success.
 ### `docker rm <container...>`
 Arguments: `--force`, `--volumes` (`-v`), `--yes` (`-y`). Confirm "Remove container <a, b>?" / "Remove containers <a, b>?"; declined: info "Not removed." Then one line per container as above with `<name>: removed`.
 
-### `docker exec <container> <command...>`
+### `docker exec [options] <container> [command...]`
+Syntax, as in the docker CLI: the options (`-i`, `-t`, `-it`, `--interactive`, `--tty`, `--user`/`-u`, `--workdir`/`-w`, `--timeout`, `--host`, also `--name=value`) are recognised only BEFORE the container; everything after the container word is the command, taken from the raw command line (not from the parsed args, whose parser would take `-a` of `uname -a` or `-c` of `sh -c` for options) and split like a shell line, quotes respected, words that start with `-` included (`docker exec web uname -a`, `docker exec web sh -c "echo a; exit 3"`, `docker exec web echo --host x` runs `echo --host x`). Without a raw line the parsed positionals are used. The container is the first word that is not a known option. The socket's `ready` message labels the session `sh` for the default shell, else the first word of the command.
 Arguments: `--user` (`-u`), `--workdir` (`-w`), `--timeout <s>` (1-300, default 30; `Error: --timeout must be a whole number from 1 to 300`). The command is the words after the container; ONE word containing white space is split like a shell
 line (`docker exec web "ls -la"`). Blocks: the standard output as a `text` block (one trailing newline removed) when not empty, the standard error as a `text` block with style `warning` when not empty, a `text` warning
 "The output was cut at 1 MB." when a stream was cut. Exit code: the command's own. No command: `Error: usage: docker exec <container> <command...>`. A timeout: `Error: the command did not finish in <n> s`, exit 1.
