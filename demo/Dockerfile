@@ -15,6 +15,7 @@ COPY plugins/jobs/package.json plugins/jobs/
 COPY plugins/audit/package.json plugins/audit/
 COPY plugins/users/package.json plugins/users/
 COPY plugins/databases/package.json plugins/databases/
+COPY plugins/docker/package.json plugins/docker/
 COPY plugins/admin/package.json plugins/admin/
 COPY plugins/public-api/package.json plugins/public-api/
 COPY plugins/docs/package.json plugins/docs/
@@ -44,6 +45,7 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../audit && node scripts/copy-console.js && npx tsc \
     && cd ../users && node scripts/copy-console.js && npx tsc \
     && cd ../databases && node scripts/copy-console.js && npx tsc \
+    && cd ../docker && node scripts/copy-console.js && npx tsc \
     && cd ../data-explorer && node scripts/copy-console.js && npx tsc \
     && cd ../data-explorer-sql && npx tsc \
     && cd ../data-explorer-mongo && npx tsc \

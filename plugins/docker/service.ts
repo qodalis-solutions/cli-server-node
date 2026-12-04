@@ -1,0 +1,1304 @@
+/**
+ * All the logic of the Docker plugin: hosts, the hide / protect / read-only rules, container references and the
+ * shapes of the contract. The REST routes, the terminal commands, the exec socket and the MCP tools all call it, so
+ * the rules hold for each of them.
+ */
+import { randomUUID } from 'crypto';
+import { existsSync, readFileSync, statSync } from 'fs';
+import type { Duplex } from 'stream';
+import { DockerError, EngineClient, type DockerHostConfig } from './engine';
+import {
+    BUILTIN_NETWORKS,
+    COMPOSE_CONFIG_FILES,
+    COMPOSE_PROJECT,
+    COMPOSE_WORKING_DIR,
+    containerName,
+    isoSeconds,
+    mapContainer,
+    mapDetail,
+    mapStats,
+    matchesPattern,
+    normalizeImageRef,
+    parseLogs,
+    shortId,
+    type DockerContainer,
+    type DockerContainerDetail,
+    type DockerEvent,
+    type DockerImage,
+    type DockerLogLine,
+    type DockerNetwork,
+    type DockerOperation,
+    type DockerStack,
+    type DockerStats,
+    type DockerVolume,
+} from './shapes';
+
+export const HOST_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const LOCAL_HOST = 'local';
+export const OPERATION_EVENT = 'docker:operation';
+export const DEFAULT_SHELL = ['/bin/sh', '-c', 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'];
+const MAX_OPERATIONS = 50;
+const EXEC_OUTPUT_CAP = 1024 * 1024;
+const COMPOSE_FILE_CAP = 256 * 1024;
+
+/** The settings of the plugin, read on every call. */
+export interface DockerSettings {
+    endpoint: string;
+    tlsCa?: string;
+    tlsCert?: string;
+    tlsKey?: string;
+    tlsVerify: boolean;
+    hosts: Record<string, DockerHostConfig>;
+    readOnly: boolean;
+    hide: string[];
+    protect: string[];
+    timeoutSeconds: number;
+}
+
+/** Who asks (the audit log and the operations say who did it). */
+export interface DockerCaller {
+    name?: string;
+}
+
+export interface DockerAuditEntry {
+    event: string;
+    username: string;
+    actor: string;
+    target: string;
+    details: string;
+    properties: Record<string, unknown>;
+}
+
+export interface DockerServiceOptions {
+    settings: () => DockerSettings;
+    audit?: (entry: DockerAuditEntry) => Promise<void> | void;
+    /** Publishes an event on the server's bus for those holding `permission`. */
+    publish?: (type: string, data: Record<string, unknown>, permission: string) => Promise<void> | void;
+    logger?: { warn(message: string, ...args: unknown[]): void };
+    now?: () => Date;
+    newId?: () => string;
+    /** Pause between the two stats samples (default 1000 ms). */
+    statsGapMs?: number;
+}
+
+export interface DockerHostInfo {
+    name: string;
+    endpoint: string;
+    default: boolean;
+    reachable: boolean;
+    error?: string;
+    version?: string;
+    containers?: number;
+    running?: number;
+}
+
+export type ContainerAction = 'start' | 'stop' | 'restart' | 'kill' | 'pause' | 'unpause';
+export const CONTAINER_ACTIONS: readonly ContainerAction[] = ['start', 'stop', 'restart', 'kill', 'pause', 'unpause'];
+
+export interface ExecResult {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    truncated: boolean;
+}
+
+export interface PruneResult {
+    removed: string[];
+    reclaimedBytes: number;
+}
+
+interface HostContext {
+    name: string;
+    client: EngineClient;
+}
+
+interface OperationRecord {
+    op: DockerOperation;
+    done: Promise<void>;
+    lastProgressEvent: number;
+}
+
+const sortBy = <T>(items: T[], key: (item: T) => string): T[] => items.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** The Docker plugin's service. */
+export class DockerService {
+    private readonly clients = new Map<string, { key: string; client: EngineClient }>();
+    private readonly operationRecords: OperationRecord[] = [];
+    private readonly warned = new Set<string>();
+    private readonly now: () => Date;
+    private readonly newId: () => string;
+
+    constructor(private readonly options: DockerServiceOptions) {
+        this.now = options.now ?? (() => new Date());
+        this.newId = options.newId ?? (() => randomUUID());
+    }
+
+    get settings(): DockerSettings {
+        return this.options.settings();
+    }
+
+    get readOnly(): boolean {
+        return this.settings.readOnly === true;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Hosts
+    // ---------------------------------------------------------------------------------------------------------
+
+    private warnOnce(key: string, text: string): void {
+        if (this.warned.has(key)) return;
+        this.warned.add(key);
+        this.options.logger?.warn(text);
+    }
+
+    /** The configured hosts by name: `local` (the default) first, then the valid entries of `hosts`. */
+    hostConfigs(): Map<string, DockerHostConfig> {
+        const settings = this.settings;
+        const result = new Map<string, DockerHostConfig>();
+        if (settings.endpoint?.trim()) {
+            result.set(LOCAL_HOST, {
+                endpoint: settings.endpoint.trim(),
+                tlsCa: settings.tlsCa || undefined,
+                tlsCert: settings.tlsCert || undefined,
+                tlsKey: settings.tlsKey || undefined,
+                tlsVerify: settings.tlsVerify !== false,
+            });
+        }
+        const extra = settings.hosts && typeof settings.hosts === 'object' ? settings.hosts : {};
+        for (const name of Object.keys(extra).sort()) {
+            const entry = extra[name] as Partial<DockerHostConfig> | undefined;
+            if (!HOST_NAME_PATTERN.test(name) || name === LOCAL_HOST) {
+                this.warnOnce(`name:${name}`, `docker: ignoring the host "${name}": invalid or reserved name`);
+                continue;
+            }
+            if (!entry || typeof entry !== 'object' || typeof entry.endpoint !== 'string' || !entry.endpoint.trim()) {
+                this.warnOnce(`entry:${name}`, `docker: ignoring the host "${name}": it needs an endpoint`);
+                continue;
+            }
+            result.set(name, {
+                endpoint: entry.endpoint.trim(),
+                tlsCa: entry.tlsCa || undefined,
+                tlsCert: entry.tlsCert || undefined,
+                tlsKey: entry.tlsKey || undefined,
+                tlsVerify: entry.tlsVerify !== false,
+            });
+        }
+        return result;
+    }
+
+    private client(name: string, config: DockerHostConfig): EngineClient | undefined {
+        const timeout = Math.min(120, Math.max(1, Number(this.settings.timeoutSeconds) || 15)) * 1000;
+        const key = JSON.stringify([config, timeout]);
+        const cached = this.clients.get(name);
+        if (cached && cached.key === key) return cached.client;
+        try {
+            const client = new EngineClient(name, config, timeout);
+            this.clients.set(name, { key, client });
+            return client;
+        } catch (err) {
+            this.warnOnce(`endpoint:${name}:${key}`, `docker: ignoring the host "${name}": ${message(err)}`);
+            return undefined;
+        }
+    }
+
+    /** The host called `name` (default `local`); 404 when unknown. */
+    host(name?: string): HostContext {
+        const wanted = name && name.trim() ? name.trim() : LOCAL_HOST;
+        const config = this.hostConfigs().get(wanted);
+        const client = config ? this.client(wanted, config) : undefined;
+        if (!client) throw new DockerError(404, `unknown Docker host: ${wanted}`);
+        return { name: wanted, client };
+    }
+
+    /** Every host, probed with a 3 s timeout in parallel. */
+    async hosts(): Promise<{ hosts: DockerHostInfo[]; readOnly: boolean }> {
+        const entries = Array.from(this.hostConfigs().entries());
+        const hosts = await Promise.all(
+            entries.map(async ([name, config]): Promise<DockerHostInfo> => {
+                const client = this.client(name, config);
+                const base = { name, endpoint: client?.display ?? '', default: name === LOCAL_HOST };
+                if (!client) return { ...base, reachable: false, error: 'invalid endpoint' };
+                try {
+                    const [version, list] = await Promise.all([
+                        client.json<any>('GET', '/version', { timeoutMs: 3000 }),
+                        client.json<any[]>('GET', '/containers/json', { query: { all: 1 }, timeoutMs: 3000 }),
+                    ]);
+                    const visible = this.visible(list ?? []);
+                    return {
+                        ...base,
+                        reachable: true,
+                        version: String(version?.Version ?? ''),
+                        containers: visible.length,
+                        running: visible.filter((c) => c.State === 'running').length,
+                    };
+                } catch (err) {
+                    return { ...base, reachable: false, error: message(err) };
+                }
+            }),
+        );
+        return { hosts, readOnly: this.readOnly };
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Rules
+    // ---------------------------------------------------------------------------------------------------------
+
+    private matchesAny(patterns: string[] | undefined, name: string, labels: Record<string, string>): boolean {
+        return (patterns ?? []).some((p) => typeof p === 'string' && matchesPattern(p, name, labels));
+    }
+
+    isHidden(name: string, labels: Record<string, string>): boolean {
+        return this.matchesAny(this.settings.hide, name, labels);
+    }
+
+    isProtected(name: string, labels: Record<string, string>): boolean {
+        return this.matchesAny(this.settings.protect, name, labels);
+    }
+
+    /** The engine's raw container items without the hidden ones. */
+    private visible(raw: any[]): any[] {
+        return raw.filter((c) => !this.isHidden(containerName(c), c.Labels ?? {}));
+    }
+
+    private map(raw: any): DockerContainer {
+        return mapContainer(raw, this.isProtected(containerName(raw), raw.Labels ?? {}));
+    }
+
+    /** 403 while read-only. */
+    assertWritable(): void {
+        if (this.readOnly) throw new DockerError(403, 'the Docker plugin is read-only');
+    }
+
+    private assertNotProtected(c: DockerContainer): void {
+        if (c.protected) throw new DockerError(409, `container ${c.name} is protected`);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Audit
+    // ---------------------------------------------------------------------------------------------------------
+
+    /** Runs a change and records it: the entry on success, with `properties.error` on failure (the error rethrown). */
+    private async audited<T>(
+        caller: DockerCaller,
+        host: string,
+        event: string,
+        target: { kind: string; name: string },
+        details: string,
+        properties: Record<string, unknown>,
+        run: () => Promise<T>,
+        extra?: (result: T) => Record<string, unknown>,
+    ): Promise<T> {
+        const record = async (props: Record<string, unknown>, text: string) => {
+            if (!this.options.audit) return;
+            const user = caller.name || 'anonymous';
+            try {
+                await this.options.audit({ event, username: user, actor: user, target: `docker:${host}/${target.kind}/${target.name}`, details: text, properties: { host, ...props } });
+            } catch (err) {
+                this.options.logger?.warn(`docker: audit failed: ${message(err)}`);
+            }
+        };
+        try {
+            const result = await run();
+            await record({ ...properties, ...(extra ? extra(result) : {}) }, details);
+            return result;
+        } catch (err) {
+            await record({ ...properties, error: message(err) }, `${details} (failed: ${message(err)})`);
+            throw err;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Containers
+    // ---------------------------------------------------------------------------------------------------------
+
+    private async rawContainers(h: HostContext, all = true, size = false): Promise<any[]> {
+        const list = await h.client.json<any[]>('GET', '/containers/json', { query: { all: all ? 1 : 0, size: size ? 1 : undefined } });
+        return this.visible(list ?? []);
+    }
+
+    async listContainers(hostName?: string, options: { all?: boolean; stack?: string } = {}): Promise<{ host: string; containers: DockerContainer[] }> {
+        const h = this.host(hostName);
+        let containers = (await this.rawContainers(h, options.all !== false)).map((c) => this.map(c));
+        if (options.stack) containers = containers.filter((c) => c.stack === options.stack);
+        return { host: h.name, containers: sortBy(containers, (c) => c.name) };
+    }
+
+    /** The visible container a reference (full id, id prefix of 3+ characters, or name) names; 404 / 400. */
+    private async resolve(h: HostContext, ref: string): Promise<any> {
+        const wanted = String(ref ?? '').trim();
+        if (!wanted) throw new DockerError(400, 'a container is required');
+        const list = await this.rawContainers(h);
+        const exact = list.filter((c) => c.Id === wanted || containerName(c) === wanted);
+        if (exact.length === 1) return exact[0];
+        if (exact.length > 1) throw new DockerError(400, `more than one container matches ${wanted}`);
+        if (wanted.length >= 3 && /^[0-9a-f]+$/i.test(wanted)) {
+            const lower = wanted.toLowerCase();
+            const byPrefix = list.filter((c) => String(c.Id).startsWith(lower));
+            if (byPrefix.length === 1) return byPrefix[0];
+            if (byPrefix.length > 1) throw new DockerError(400, `more than one container matches ${wanted}`);
+        }
+        throw new DockerError(404, `no such container: ${wanted}`);
+    }
+
+    async getContainer(hostName: string | undefined, ref: string): Promise<{ host: string; container: DockerContainerDetail }> {
+        const h = this.host(hostName);
+        const raw = await this.resolve(h, ref);
+        const inspect = await h.client.json<any>('GET', `/containers/${raw.Id}/json`);
+        return { host: h.name, container: mapDetail(this.map(raw), inspect) };
+    }
+
+    async logs(
+        hostName: string | undefined,
+        ref: string,
+        options: { tail?: number; since?: string; timestamps?: boolean } = {},
+    ): Promise<{ host: string; lines: DockerLogLine[] }> {
+        const h = this.host(hostName);
+        const tail = options.tail ?? 100;
+        if (!Number.isInteger(tail) || tail < 1 || tail > 2000) throw new DockerError(400, 'tail must be a whole number from 1 to 2000');
+        let since: number | undefined;
+        if (options.since !== undefined && options.since !== '') {
+            const t = Date.parse(options.since);
+            if (isNaN(t)) throw new DockerError(400, 'since must be an ISO 8601 time');
+            since = t / 1000;
+        }
+        const timestamps = options.timestamps !== false;
+        const raw = await this.resolve(h, ref);
+        const inspect = await h.client.json<any>('GET', `/containers/${raw.Id}/json`);
+        const res = await h.client.request('GET', `/containers/${raw.Id}/logs`, {
+            query: { stdout: 1, stderr: 1, tail, since, timestamps: timestamps ? 1 : 0 },
+            timeoutMs: 30_000,
+        });
+        return { host: h.name, lines: parseLogs(res.body, inspect?.Config?.Tty === true, timestamps) };
+    }
+
+    /** A live log stream for `--follow`: lines as they come until `signal` aborts. */
+    async followLogs(
+        hostName: string | undefined,
+        ref: string,
+        options: { tail?: number; since?: string; timestamps?: boolean; signal: AbortSignal },
+        onLines: (lines: DockerLogLine[]) => void,
+    ): Promise<void> {
+        const h = this.host(hostName);
+        const raw = await this.resolve(h, ref);
+        const inspect = await h.client.json<any>('GET', `/containers/${raw.Id}/json`);
+        const tty = inspect?.Config?.Tty === true;
+        const timestamps = options.timestamps !== false;
+        const since = options.since ? Date.parse(options.since) / 1000 : undefined;
+        if (since !== undefined && isNaN(since)) throw new DockerError(400, 'since must be an ISO 8601 time');
+        const res = await h.client.stream('GET', `/containers/${raw.Id}/logs`, {
+            query: { stdout: 1, stderr: 1, follow: 1, tail: options.tail ?? 100, since, timestamps: timestamps ? 1 : 0 },
+            signal: options.signal,
+            timeoutMs: 30_000,
+        });
+        let buffer = Buffer.alloc(0);
+        await new Promise<void>((resolve) => {
+            res.on('data', (chunk: Buffer) => {
+                buffer = Buffer.concat([buffer, chunk]);
+                // only whole frames (multiplexed) or whole lines (tty) are parsed; the rest waits for more
+                let end = buffer.length;
+                if (tty) {
+                    end = buffer.lastIndexOf(0x0a) + 1;
+                } else {
+                    let offset = 0;
+                    while (offset + 8 <= buffer.length && offset + 8 + buffer.readUInt32BE(offset + 4) <= buffer.length) offset += 8 + buffer.readUInt32BE(offset + 4);
+                    end = offset;
+                }
+                if (end > 0) {
+                    const lines = parseLogs(buffer.subarray(0, end), tty, timestamps);
+                    buffer = buffer.subarray(end);
+                    if (lines.length) onLines(lines);
+                }
+            });
+            res.on('end', resolve);
+            res.on('close', resolve);
+            res.on('error', () => resolve());
+        });
+    }
+
+    async stats(hostName: string | undefined, ids?: string[]): Promise<{ host: string; at: string; stats: DockerStats[] }> {
+        const h = this.host(hostName);
+        const all = await this.rawContainers(h, false);
+        let targets = all.filter((c) => c.State === 'running');
+        if (ids && ids.length) {
+            targets = [];
+            for (const ref of ids) targets.push(await this.resolve(h, ref));
+        }
+        const gap = this.options.statsGapMs ?? 1000;
+        const sample = (id: string) => h.client.json<any>('GET', `/containers/${id}/stats`, { query: { stream: 0, 'one-shot': 1 }, timeoutMs: 30_000 });
+        const stats = await Promise.all(
+            targets.map(async (c) => {
+                const first = await sample(c.Id);
+                if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+                const second = await sample(c.Id);
+                return mapStats(c.Id, containerName(c), first, second);
+            }),
+        );
+        return { host: h.name, at: this.now().toISOString().replace(/\.\d{3}Z$/, 'Z'), stats: sortBy(stats, (s) => s.name) };
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Info, disk usage, events
+    // ---------------------------------------------------------------------------------------------------------
+
+    async info(hostName?: string) {
+        const h = this.host(hostName);
+        const [info, version, list] = await Promise.all([
+            h.client.json<any>('GET', '/info'),
+            h.client.json<any>('GET', '/version'),
+            this.rawContainers(h),
+        ]);
+        const count = (state: string) => list.filter((c) => c.State === state).length;
+        return {
+            host: h.name,
+            version: String(info.ServerVersion ?? version.Version ?? ''),
+            apiVersion: String(version.ApiVersion ?? ''),
+            os: String(info.OperatingSystem ?? ''),
+            kernel: String(info.KernelVersion ?? ''),
+            arch: String(info.Architecture ?? ''),
+            cpus: Number(info.NCPU ?? 0),
+            memoryBytes: Number(info.MemTotal ?? 0),
+            name: String(info.Name ?? ''),
+            storageDriver: String(info.Driver ?? ''),
+            rootDir: String(info.DockerRootDir ?? ''),
+            containers: {
+                total: list.length,
+                running: count('running'),
+                paused: count('paused'),
+                stopped: list.filter((c) => c.State !== 'running' && c.State !== 'paused').length,
+            },
+            images: Number(info.Images ?? 0),
+        };
+    }
+
+    async df(hostName?: string) {
+        const h = this.host(hostName);
+        const [df, list] = await Promise.all([h.client.json<any>('GET', '/system/df'), this.rawContainers(h)]);
+        const visibleIds = new Set(list.map((c) => c.Id));
+        const sum = (items: any[], pick: (i: any) => number) => items.reduce((total, i) => total + Math.max(0, pick(i)), 0);
+        const images: any[] = df.Images ?? [];
+        const containers = ((df.Containers ?? []) as any[]).filter((c) => visibleIds.has(c.Id));
+        const volumes: any[] = df.Volumes ?? [];
+        const cache: any[] = df.BuildCache ?? [];
+        return {
+            host: h.name,
+            images: {
+                count: images.length,
+                sizeBytes: sum(images, (i) => Number(i.Size ?? 0)),
+                reclaimableBytes: sum(images.filter((i) => Number(i.Containers ?? 0) === 0), (i) => Number(i.Size ?? 0)),
+            },
+            containers: {
+                count: containers.length,
+                sizeBytes: sum(containers, (c) => Number(c.SizeRw ?? 0)),
+                reclaimableBytes: sum(containers.filter((c) => c.State !== 'running' && c.State !== 'paused'), (c) => Number(c.SizeRw ?? 0)),
+            },
+            volumes: {
+                count: volumes.length,
+                sizeBytes: sum(volumes, (v) => Number(v.UsageData?.Size ?? 0)),
+                reclaimableBytes: sum(volumes.filter((v) => Number(v.UsageData?.RefCount ?? 0) === 0), (v) => Number(v.UsageData?.Size ?? 0)),
+            },
+            buildCache: {
+                count: cache.length,
+                sizeBytes: sum(cache, (c) => Number(c.Size ?? 0)),
+                reclaimableBytes: sum(cache.filter((c) => !c.InUse), (c) => Number(c.Size ?? 0)),
+            },
+        };
+    }
+
+    private mapEvent(raw: any): DockerEvent {
+        const attributes: Record<string, string> = {};
+        for (const [k, v] of Object.entries((raw.Actor?.Attributes ?? {}) as Record<string, unknown>)) attributes[k] = String(v);
+        return {
+            time: isoSeconds(raw.time ?? (raw.timeNano ? raw.timeNano / 1e9 : undefined)),
+            type: String(raw.Type ?? raw.type ?? ''),
+            action: String(raw.Action ?? raw.status ?? ''),
+            id: String(raw.Actor?.ID ?? raw.id ?? ''),
+            name: String(attributes.name ?? ''),
+            attributes,
+        };
+    }
+
+    async events(hostName: string | undefined, options: { since?: number; limit?: number } = {}): Promise<{ host: string; events: DockerEvent[] }> {
+        const h = this.host(hostName);
+        const since = options.since ?? 3600;
+        const limit = options.limit ?? 200;
+        if (!Number.isInteger(since) || since < 1 || since > 86400) throw new DockerError(400, 'since must be a whole number of seconds from 1 to 86400');
+        if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new DockerError(400, 'limit must be a whole number from 1 to 1000');
+        const now = Math.floor(this.now().getTime() / 1000);
+        const res = await h.client.request('GET', '/events', { query: { since: now - since, until: now }, timeoutMs: 30_000 });
+        const events = this.parseEvents(res.body.toString('utf8'));
+        const kept = events.filter((e) => !(e.type === 'container' && this.isHidden(e.name, e.attributes)));
+        // newest first; the engine's order is oldest first
+        return { host: h.name, events: kept.slice().reverse().slice(0, limit) };
+    }
+
+    private parseEvents(text: string): DockerEvent[] {
+        const events: DockerEvent[] = [];
+        for (const line of text.split('\n')) {
+            if (!line.trim()) continue;
+            try {
+                events.push(this.mapEvent(JSON.parse(line)));
+            } catch {
+                // a partial line
+            }
+        }
+        return events;
+    }
+
+    /** Events as they happen, for `docker system events --follow`. */
+    async followEvents(hostName: string | undefined, since: number, signal: AbortSignal, onEvents: (events: DockerEvent[]) => void): Promise<void> {
+        const h = this.host(hostName);
+        const now = Math.floor(this.now().getTime() / 1000);
+        const res = await h.client.stream('GET', '/events', { query: { since: now - since }, signal, timeoutMs: 30_000 });
+        let buffer = '';
+        await new Promise<void>((resolve) => {
+            res.on('data', (chunk: Buffer) => {
+                buffer += chunk.toString('utf8');
+                const parts = buffer.split('\n');
+                buffer = parts.pop() ?? '';
+                const events = this.parseEvents(parts.join('\n')).filter((e) => !(e.type === 'container' && this.isHidden(e.name, e.attributes)));
+                if (events.length) onEvents(events);
+            });
+            res.on('end', resolve);
+            res.on('close', resolve);
+            res.on('error', () => resolve());
+        });
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Container actions
+    // ---------------------------------------------------------------------------------------------------------
+
+    private async refreshed(h: HostContext, id: string): Promise<DockerContainer> {
+        const list = await h.client.json<any[]>('GET', '/containers/json', { query: { all: 1, filters: JSON.stringify({ id: [id] }) } });
+        const raw = (list ?? []).find((c) => c.Id === id);
+        if (!raw) throw new DockerError(404, `no such container: ${id}`);
+        return this.map(raw);
+    }
+
+    private async runAction(h: HostContext, id: string, action: ContainerAction): Promise<void> {
+        const slow = action === 'stop' || action === 'restart';
+        await h.client.request('POST', `/containers/${id}/${action}`, { allow304: true, timeoutMs: slow ? 90_000 : undefined });
+    }
+
+    async containerAction(hostName: string | undefined, ref: string, action: ContainerAction, caller: DockerCaller = {}): Promise<{ ok: true; container: DockerContainer }> {
+        if (!CONTAINER_ACTIONS.includes(action)) throw new DockerError(400, `unknown action: ${action}`);
+        this.assertWritable();
+        const h = this.host(hostName);
+        const raw = await this.resolve(h, ref);
+        const container = this.map(raw);
+        this.assertNotProtected(container);
+        await this.audited(caller, h.name, `docker.container.${action}`, { kind: 'container', name: container.name }, `${action} container ${container.name}`, { container: container.name, id: container.shortId }, () =>
+            this.runAction(h, container.id, action),
+        );
+        return { ok: true, container: await this.refreshed(h, container.id) };
+    }
+
+    async removeContainer(hostName: string | undefined, ref: string, options: { force?: boolean; volumes?: boolean }, caller: DockerCaller = {}): Promise<{ ok: true }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        const container = this.map(await this.resolve(h, ref));
+        this.assertNotProtected(container);
+        await this.audited(
+            caller,
+            h.name,
+            'docker.container.remove',
+            { kind: 'container', name: container.name },
+            `remove container ${container.name}`,
+            { container: container.name, id: container.shortId, force: options.force === true, volumes: options.volumes === true },
+            () => h.client.request('DELETE', `/containers/${container.id}`, { query: { force: options.force ? 1 : 0, v: options.volumes ? 1 : 0 } }),
+        );
+        return { ok: true };
+    }
+
+    async pruneContainers(hostName: string | undefined, caller: DockerCaller = {}): Promise<PruneResult> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        const stopped = (await this.rawContainers(h, true, true)).filter((c) => ['exited', 'dead', 'created'].includes(c.State) && !this.map(c).protected);
+        return this.audited(
+            caller,
+            h.name,
+            'docker.containers.prune',
+            { kind: 'containers', name: 'stopped' },
+            'prune stopped containers',
+            {},
+            async () => {
+                const removed: string[] = [];
+                let reclaimedBytes = 0;
+                for (const c of sortBy(stopped, containerName)) {
+                    try {
+                        await h.client.request('DELETE', `/containers/${c.Id}`, { query: { force: 0, v: 0 } });
+                        removed.push(containerName(c));
+                        reclaimedBytes += Number(c.SizeRw ?? 0);
+                    } catch (err) {
+                        if (!(err instanceof DockerError) || err.status !== 404) this.options.logger?.warn(`docker: prune skipped ${containerName(c)}: ${message(err)}`);
+                    }
+                }
+                return { removed, reclaimedBytes };
+            },
+            (r) => ({ removed: r.removed.length, reclaimedBytes: r.reclaimedBytes }),
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Exec
+    // ---------------------------------------------------------------------------------------------------------
+
+    private validateExec(options: { command: unknown; user?: unknown; workdir?: unknown; timeoutSeconds?: unknown }) {
+        const command = options.command;
+        if (!Array.isArray(command) || command.length === 0 || command.some((c) => typeof c !== 'string')) throw new DockerError(400, 'command must be a non-empty array of strings');
+        if (command.length > 256 || command.some((c: string) => c.length > 65536)) throw new DockerError(400, 'command is too long');
+        for (const key of ['user', 'workdir'] as const) {
+            const v = options[key];
+            if (v !== undefined && v !== null && (typeof v !== 'string' || v.length > 256)) throw new DockerError(400, `${key} must be a string`);
+        }
+        const timeout = options.timeoutSeconds === undefined || options.timeoutSeconds === null ? 30 : Number(options.timeoutSeconds);
+        if (!Number.isInteger(timeout) || timeout < 1 || timeout > 300) throw new DockerError(400, 'timeoutSeconds must be a whole number from 1 to 300');
+        return { command: command as string[], user: (options.user as string | undefined) || undefined, workdir: (options.workdir as string | undefined) || undefined, timeout };
+    }
+
+    /** Runs a command in a container and returns its output (each stream capped at 1 MB). */
+    async exec(
+        hostName: string | undefined,
+        ref: string,
+        options: { command: unknown; user?: unknown; workdir?: unknown; timeoutSeconds?: unknown },
+        caller: DockerCaller = {},
+    ): Promise<ExecResult> {
+        const input = this.validateExec(options);
+        this.assertWritable();
+        const h = this.host(hostName);
+        const container = this.map(await this.resolve(h, ref));
+        this.assertNotProtected(container);
+        const text = input.command.join(' ');
+        return this.audited(
+            caller,
+            h.name,
+            'docker.exec.run',
+            { kind: 'container', name: container.name },
+            `run in ${container.name}: ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`,
+            { container: container.name, command: input.command, ...(input.user ? { user: input.user } : {}), ...(input.workdir ? { workdir: input.workdir } : {}) },
+            async () => {
+                const created = await h.client.json<{ Id: string }>('POST', `/containers/${container.id}/exec`, {
+                    body: { AttachStdout: true, AttachStderr: true, Tty: false, Cmd: input.command, ...(input.user ? { User: input.user } : {}), ...(input.workdir ? { WorkingDir: input.workdir } : {}) },
+                });
+                const { socket, head } = await h.client.upgrade(`/exec/${created.Id}/start`, { Detach: false, Tty: false });
+                const out = await this.collectExec(socket, head, input.timeout);
+                const inspect = await h.client.json<any>('GET', `/exec/${created.Id}/json`);
+                return { exitCode: Number(inspect?.ExitCode ?? 0), ...out };
+            },
+            (r) => ({ exitCode: r.exitCode }),
+        );
+    }
+
+    private collectExec(socket: Duplex, head: Buffer, timeoutSeconds: number): Promise<{ stdout: string; stderr: string; truncated: boolean }> {
+        return new Promise((resolve, reject) => {
+            const chunks: Record<'stdout' | 'stderr', Buffer[]> = { stdout: [], stderr: [] };
+            const sizes = { stdout: 0, stderr: 0 };
+            let truncated = false;
+            let pending = Buffer.alloc(0);
+            const feed = (data: Buffer) => {
+                pending = Buffer.concat([pending, data]);
+                while (pending.length >= 8) {
+                    const size = pending.readUInt32BE(4);
+                    if (pending.length < 8 + size) break;
+                    const stream = pending[0] === 2 ? 'stderr' : 'stdout';
+                    const payload = pending.subarray(8, 8 + size);
+                    pending = pending.subarray(8 + size);
+                    const room = EXEC_OUTPUT_CAP - sizes[stream];
+                    if (payload.length > room) truncated = true;
+                    if (room > 0) {
+                        const part = payload.subarray(0, room);
+                        chunks[stream].push(Buffer.from(part));
+                        sizes[stream] += part.length;
+                    }
+                }
+            };
+            const timer = setTimeout(() => {
+                socket.destroy();
+                reject(new DockerError(504, `the command did not finish in ${timeoutSeconds} s`));
+            }, timeoutSeconds * 1000);
+            const finish = () => {
+                clearTimeout(timer);
+                resolve({ stdout: Buffer.concat(chunks.stdout).toString('utf8'), stderr: Buffer.concat(chunks.stderr).toString('utf8'), truncated });
+            };
+            if (head?.length) feed(head);
+            socket.on('data', feed);
+            socket.on('end', finish);
+            socket.on('close', finish);
+            socket.on('error', (err) => {
+                clearTimeout(timer);
+                reject(new DockerError(502, `cannot reach Docker: ${message(err)}`));
+            });
+        });
+    }
+
+    /**
+     * Prepares an interactive exec session (a TTY): the rules, the container and the exec created; the socket route
+     * refuses the upgrade with the status of the error, and starts it (`startExecSession`) once upgraded.
+     */
+    async prepareExecSession(
+        hostName: string | undefined,
+        ref: string,
+        options: { command?: string[]; user?: string },
+    ): Promise<{ host: string; container: DockerContainer; execId: string; command: string[]; user?: string }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        const container = this.map(await this.resolve(h, ref));
+        this.assertNotProtected(container);
+        const command = options.command && options.command.length ? options.command : DEFAULT_SHELL;
+        const created = await h.client.json<{ Id: string }>('POST', `/containers/${container.id}/exec`, {
+            body: {
+                AttachStdin: true,
+                AttachStdout: true,
+                AttachStderr: true,
+                Tty: true,
+                Cmd: command,
+                Env: ['TERM=xterm-256color'],
+                ...(options.user ? { User: options.user } : {}),
+            },
+        });
+        return { host: h.name, container, execId: created.Id, command, ...(options.user ? { user: options.user } : {}) };
+    }
+
+    /** Starts a prepared exec and hands over the raw TTY stream (plus a `resize`). */
+    async startExecSession(
+        prepared: { host: string; container: DockerContainer; execId: string; command: string[]; user?: string },
+        size: { cols?: number; rows?: number },
+        caller: DockerCaller = {},
+    ): Promise<{ socket: Duplex; head: Buffer; resize(cols: number, rows: number): Promise<void> }> {
+        const h = this.host(prepared.host);
+        const resize = async (cols: number, rows: number) => {
+            try {
+                await h.client.request('POST', `/exec/${prepared.execId}/resize`, { query: { h: rows, w: cols } });
+            } catch {
+                // the exec may have ended
+            }
+        };
+        const { socket, head } = await this.audited(
+            caller,
+            h.name,
+            'docker.exec.session',
+            { kind: 'container', name: prepared.container.name },
+            `interactive session in ${prepared.container.name}: ${prepared.command.join(' ')}`,
+            { container: prepared.container.name, command: prepared.command, ...(prepared.user ? { user: prepared.user } : {}) },
+            () => h.client.upgrade(`/exec/${prepared.execId}/start`, { Detach: false, Tty: true }),
+        );
+        if (size.cols && size.rows) await resize(size.cols, size.rows);
+        return { socket, head, resize };
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Images
+    // ---------------------------------------------------------------------------------------------------------
+
+    async images(hostName?: string): Promise<{ host: string; images: DockerImage[] }> {
+        const h = this.host(hostName);
+        const [raw, containers] = await Promise.all([h.client.json<any[]>('GET', '/images/json'), this.rawContainers(h)]);
+        const images = (raw ?? []).map((i): DockerImage => {
+            const tags = ((i.RepoTags ?? []) as string[]).filter((t) => t && t !== '<none>:<none>');
+            return {
+                id: String(i.Id),
+                shortId: shortId(i.Id),
+                tags,
+                sizeBytes: Number(i.Size ?? 0),
+                createdAt: isoSeconds(i.Created),
+                containers: containers.filter((c) => c.ImageID === i.Id).length,
+                dangling: tags.length === 0,
+            };
+        });
+        images.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || a.id.localeCompare(b.id));
+        return { host: h.name, images };
+    }
+
+    async removeImage(hostName: string | undefined, id: string, options: { force?: boolean }, caller: DockerCaller = {}): Promise<{ ok: true; untagged: string[]; deleted: string[] }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        if (!id || !id.trim()) throw new DockerError(400, 'an image is required');
+        return this.audited(
+            caller,
+            h.name,
+            'docker.image.remove',
+            { kind: 'image', name: id },
+            `remove image ${id}`,
+            { image: id, force: options.force === true },
+            async () => {
+                const items = (await h.client.json<any[]>('DELETE', `/images/${encodeURIComponent(id)}`, { query: { force: options.force ? 1 : 0 } })) ?? [];
+                return {
+                    ok: true as const,
+                    untagged: items.filter((i) => i.Untagged).map((i) => String(i.Untagged)),
+                    deleted: items.filter((i) => i.Deleted).map((i) => String(i.Deleted)),
+                };
+            },
+        );
+    }
+
+    async pruneImages(hostName: string | undefined, options: { all?: boolean }, caller: DockerCaller = {}): Promise<PruneResult> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        return this.audited(
+            caller,
+            h.name,
+            'docker.images.prune',
+            { kind: 'images', name: options.all ? 'unused' : 'dangling' },
+            options.all ? 'prune every unused image' : 'prune dangling images',
+            { all: options.all === true },
+            async () => {
+                const res = await h.client.json<any>('POST', '/images/prune', { query: { filters: JSON.stringify({ dangling: [options.all ? 'false' : 'true'] }) }, timeoutMs: 120_000 });
+                const removed: string[] = [];
+                for (const i of (res?.ImagesDeleted ?? []) as any[]) removed.push(String(i.Untagged ?? i.Deleted));
+                return { removed, reclaimedBytes: Number(res?.SpaceReclaimed ?? 0) };
+            },
+            (r) => ({ removed: r.removed.length, reclaimedBytes: r.reclaimedBytes }),
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Operations (pulls)
+    // ---------------------------------------------------------------------------------------------------------
+
+    operations(): { operations: DockerOperation[] } {
+        return { operations: this.operationRecords.slice(-MAX_OPERATIONS).map((r) => ({ ...r.op })).reverse() };
+    }
+
+    operation(id: string): { operation: DockerOperation } {
+        const record = this.operationRecords.find((r) => r.op.id === id);
+        if (!record) throw new DockerError(404, `no such operation: ${id}`);
+        return { operation: { ...record.op } };
+    }
+
+    /** Resolves when the operation ended (done or failed). */
+    async waitOperation(id: string): Promise<DockerOperation> {
+        const record = this.operationRecords.find((r) => r.op.id === id);
+        if (!record) throw new DockerError(404, `no such operation: ${id}`);
+        await record.done;
+        return { ...record.op };
+    }
+
+    private iso(): string {
+        return this.now().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    }
+
+    private startOperation(kind: DockerOperation['kind'], title: string, host: string, caller: DockerCaller, run: (update: (patch: Partial<DockerOperation>) => void) => Promise<string | undefined>): DockerOperation {
+        const op: DockerOperation = { id: this.newId(), kind, title, state: 'running', startedAt: this.iso(), progress: null, ...(caller.name ? { user: caller.name } : {}), host };
+        const record: OperationRecord = { op, done: Promise.resolve(), lastProgressEvent: 0 };
+        const emit = (force: boolean) => {
+            const now = Date.now();
+            if (!force && now - record.lastProgressEvent < 1000) return;
+            record.lastProgressEvent = now;
+            void Promise.resolve(this.options.publish?.(OPERATION_EVENT, { ...op }, 'docker:read')).catch(() => undefined);
+        };
+        const update = (patch: Partial<DockerOperation>) => {
+            Object.assign(op, patch);
+            emit(false);
+        };
+        this.operationRecords.push(record);
+        if (this.operationRecords.length > MAX_OPERATIONS * 2) this.operationRecords.splice(0, this.operationRecords.length - MAX_OPERATIONS);
+        emit(true);
+        record.done = (async () => {
+            try {
+                const final = await run(update);
+                op.state = 'done';
+                op.finishedAt = this.iso();
+                if (final) op.message = final;
+            } catch (err) {
+                op.state = 'failed';
+                op.finishedAt = this.iso();
+                op.error = message(err);
+            }
+            emit(true);
+        })();
+        return { ...op };
+    }
+
+    /** Pulls one image (progress as bytes of the layers) and returns the last status line. */
+    private async pullInto(h: HostContext, image: string, update: (patch: Partial<DockerOperation>) => void): Promise<string | undefined> {
+        const { name, tag } = normalizeImageRef(image);
+        const query = tag.startsWith('@') ? { fromImage: `${name}${tag}` } : { fromImage: name, tag };
+        const res = await h.client.stream('POST', '/images/create', { query, timeoutMs: 60_000 });
+        const layers = new Map<string, { current: number; total: number }>();
+        let last: string | undefined;
+        let error: string | undefined;
+        let buffer = '';
+        const line = (text: string) => {
+            if (!text.trim()) return;
+            let item: any;
+            try {
+                item = JSON.parse(text);
+            } catch {
+                return;
+            }
+            if (item.error) error = String(item.error);
+            if (item.status) last = String(item.status);
+            const d = item.progressDetail;
+            if (item.id && d && Number(d.total) > 0) layers.set(String(item.id), { current: Number(d.current ?? 0), total: Number(d.total) });
+            if (layers.size) {
+                let current = 0;
+                let total = 0;
+                for (const l of layers.values()) {
+                    current += Math.min(l.current, l.total);
+                    total += l.total;
+                }
+                update({ progress: { current, total }, ...(last ? { message: last } : {}) });
+            } else if (last) {
+                update({ message: last });
+            }
+        };
+        await new Promise<void>((resolve, reject) => {
+            res.on('data', (chunk: Buffer) => {
+                buffer += chunk.toString('utf8');
+                const parts = buffer.split('\n');
+                buffer = parts.pop() ?? '';
+                parts.forEach(line);
+            });
+            res.on('end', () => {
+                line(buffer);
+                resolve();
+            });
+            res.on('error', reject);
+        });
+        if (error) throw new Error(error);
+        return last;
+    }
+
+    /** Starts a pull in the background; 202 with the operation. */
+    pull(hostName: string | undefined, image: unknown, caller: DockerCaller = {}): DockerOperation {
+        if (typeof image !== 'string' || !image.trim() || image.length > 512 || /\s/.test(image.trim())) throw new DockerError(400, 'image must be an image name, for example nginx:1.27');
+        this.assertWritable();
+        const h = this.host(hostName);
+        const ref = normalizeImageRef(image).ref;
+        return this.startOperation('pull', `Pull ${ref}`, h.name, caller, (update) =>
+            this.audited(caller, h.name, 'docker.image.pull', { kind: 'image', name: ref }, `pull image ${ref}`, { image: ref }, () => this.pullInto(h, ref, update)),
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Stacks
+    // ---------------------------------------------------------------------------------------------------------
+
+    private stackOf(name: string, containers: DockerContainer[]): DockerStack {
+        const running = containers.filter((c) => c.state === 'running').length;
+        const first = containers.find((c) => c.labels[COMPOSE_WORKING_DIR] || c.labels[COMPOSE_CONFIG_FILES]);
+        return {
+            name,
+            state: running === 0 ? 'stopped' : running === containers.length ? 'running' : 'partial',
+            containers: containers.length,
+            running,
+            services: Array.from(new Set(containers.map((c) => c.service).filter((s): s is string => !!s))).sort(),
+            workingDir: first?.labels[COMPOSE_WORKING_DIR] ?? '',
+            configFiles: (first?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+        };
+    }
+
+    async stacks(hostName?: string): Promise<{ host: string; stacks: DockerStack[] }> {
+        const h = this.host(hostName);
+        const containers = (await this.rawContainers(h)).map((c) => this.map(c));
+        const groups = new Map<string, DockerContainer[]>();
+        for (const c of containers) if (c.stack) groups.set(c.stack, [...(groups.get(c.stack) ?? []), c]);
+        return { host: h.name, stacks: sortBy(Array.from(groups.entries()).map(([name, list]) => this.stackOf(name, list)), (s) => s.name) };
+    }
+
+    private async stackContainers(h: HostContext, name: string): Promise<DockerContainer[]> {
+        const containers = (await this.rawContainers(h)).map((c) => this.map(c)).filter((c) => c.stack === name);
+        if (containers.length === 0) throw new DockerError(404, `no such stack: ${name}`);
+        return sortBy(containers, (c) => c.name);
+    }
+
+    async stack(hostName: string | undefined, name: string) {
+        const h = this.host(hostName);
+        const containers = await this.stackContainers(h, name);
+        const stack = this.stackOf(name, containers);
+        let composeFile: { path: string; content: string } | null = null;
+        const path = stack.configFiles[0];
+        if (path && h.client.isUnixSocket) {
+            try {
+                if (existsSync(path) && statSync(path).size <= COMPOSE_FILE_CAP) composeFile = { path, content: readFileSync(path, 'utf8') };
+            } catch {
+                composeFile = null;
+            }
+        }
+        return { host: h.name, stack, containers, composeFile };
+    }
+
+    async stackAction(
+        hostName: string | undefined,
+        name: string,
+        action: 'start' | 'stop' | 'restart',
+        caller: DockerCaller = {},
+    ): Promise<{ ok: boolean; results: Array<{ container: string; ok: boolean; error?: string }> }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        const containers = await this.stackContainers(h, name);
+        return this.audited(
+            caller,
+            h.name,
+            `docker.stack.${action}`,
+            { kind: 'stack', name },
+            `${action} stack ${name}`,
+            { stack: name, containers: containers.length },
+            async () => {
+                const results = await Promise.all(
+                    containers.map(async (c) => {
+                        if (c.protected) return { container: c.name, ok: false, error: `container ${c.name} is protected` };
+                        try {
+                            await this.runAction(h, c.id, action);
+                            return { container: c.name, ok: true };
+                        } catch (err) {
+                            return { container: c.name, ok: false, error: message(err) };
+                        }
+                    }),
+                );
+                return { ok: results.every((r) => r.ok), results };
+            },
+            (r) => ({ failed: r.results.filter((x) => !x.ok).length }),
+        );
+    }
+
+    stackPull(hostName: string | undefined, name: string, caller: DockerCaller = {}): Promise<DockerOperation> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        return this.stackContainers(h, name).then((containers) => {
+            const images = Array.from(new Set(containers.map((c) => c.image))).filter((i) => i && !/^(sha256:)?[0-9a-f]{12,64}$/.test(i)).sort();
+            return this.startOperation('stack-pull', `Pull stack ${name}`, h.name, caller, (update) =>
+                this.audited(
+                    caller,
+                    h.name,
+                    'docker.stack.pull',
+                    { kind: 'stack', name },
+                    `pull the images of stack ${name}`,
+                    { stack: name, images },
+                    async () => {
+                        update({ progress: { current: 0, total: images.length } });
+                        for (let i = 0; i < images.length; i++) {
+                            update({ message: `pulling ${images[i]} (${i + 1}/${images.length})` });
+                            await this.pullInto(h, images[i], () => undefined);
+                            update({ progress: { current: i + 1, total: images.length } });
+                        }
+                        return images.length ? `pulled ${images.length} image(s)` : 'no image to pull';
+                    },
+                ),
+            );
+        });
+    }
+
+    async stackDown(hostName: string | undefined, name: string, caller: DockerCaller = {}): Promise<{ ok: boolean; removedContainers: string[]; removedNetworks: string[]; errors: string[] }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        const containers = await this.stackContainers(h, name);
+        const blocked = containers.find((c) => c.protected);
+        if (blocked) throw new DockerError(409, `container ${blocked.name} is protected`);
+        return this.audited(
+            caller,
+            h.name,
+            'docker.stack.down',
+            { kind: 'stack', name },
+            `take down stack ${name}`,
+            { stack: name, containers: containers.length },
+            async () => {
+                const removedContainers: string[] = [];
+                const removedNetworks: string[] = [];
+                const errors: string[] = [];
+                for (const c of containers) {
+                    try {
+                        if (c.state === 'running' || c.state === 'paused' || c.state === 'restarting') {
+                            if (c.state === 'paused') await this.runAction(h, c.id, 'unpause');
+                            await this.runAction(h, c.id, 'stop');
+                        }
+                        await h.client.request('DELETE', `/containers/${c.id}`, { query: { force: 0, v: 0 } });
+                        removedContainers.push(c.name);
+                    } catch (err) {
+                        errors.push(`container ${c.name}: ${message(err)}`);
+                    }
+                }
+                const networks = (await h.client.json<any[]>('GET', '/networks', { query: { filters: JSON.stringify({ label: [`${COMPOSE_PROJECT}=${name}`] }) } })) ?? [];
+                for (const n of sortBy(networks.filter((x) => !BUILTIN_NETWORKS.has(x.Name)), (x) => String(x.Name))) {
+                    try {
+                        await h.client.request('DELETE', `/networks/${n.Id}`);
+                        removedNetworks.push(String(n.Name));
+                    } catch (err) {
+                        errors.push(`network ${n.Name}: ${message(err)}`);
+                    }
+                }
+                return { ok: errors.length === 0, removedContainers, removedNetworks, errors };
+            },
+            (r) => ({ removedContainers: r.removedContainers.length, removedNetworks: r.removedNetworks.length, errors: r.errors.length }),
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Volumes
+    // ---------------------------------------------------------------------------------------------------------
+
+    private mapVolume(raw: any, inUse: Set<string>): DockerVolume {
+        const labels: Record<string, string> = {};
+        for (const [k, v] of Object.entries((raw.Labels ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))) labels[k] = String(v);
+        return {
+            name: String(raw.Name),
+            driver: String(raw.Driver ?? ''),
+            mountpoint: String(raw.Mountpoint ?? ''),
+            createdAt: isoSeconds(raw.CreatedAt),
+            labels,
+            stack: labels[COMPOSE_PROJECT] ?? null,
+            inUse: inUse.has(String(raw.Name)),
+        };
+    }
+
+    /** Volumes used by any container, hidden ones included (so a volume of a hidden container never looks unused). */
+    private async volumesInUse(h: HostContext): Promise<Set<string>> {
+        const all = (await h.client.json<any[]>('GET', '/containers/json', { query: { all: 1 } })) ?? [];
+        const used = new Set<string>();
+        for (const c of all) for (const m of (c.Mounts ?? []) as any[]) if (m.Type === 'volume' && m.Name) used.add(String(m.Name));
+        return used;
+    }
+
+    async volumes(hostName?: string): Promise<{ host: string; volumes: DockerVolume[] }> {
+        const h = this.host(hostName);
+        const [res, used] = await Promise.all([h.client.json<any>('GET', '/volumes'), this.volumesInUse(h)]);
+        return { host: h.name, volumes: sortBy(((res?.Volumes ?? []) as any[]).map((v) => this.mapVolume(v, used)), (v) => v.name) };
+    }
+
+    async volume(hostName: string | undefined, name: string): Promise<{ host: string; volume: DockerVolume }> {
+        const h = this.host(hostName);
+        const [raw, used] = await Promise.all([h.client.json<any>('GET', `/volumes/${encodeURIComponent(name)}`), this.volumesInUse(h)]);
+        return { host: h.name, volume: this.mapVolume(raw, used) };
+    }
+
+    async createVolume(hostName: string | undefined, body: { name?: unknown; driver?: unknown; labels?: unknown }, caller: DockerCaller = {}): Promise<{ volume: DockerVolume }> {
+        const name = body?.name;
+        if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(name)) throw new DockerError(400, 'name must start with a letter or digit and contain only letters, digits, _ . -');
+        if (body.driver !== undefined && (typeof body.driver !== 'string' || !body.driver.trim() || body.driver.length > 64)) throw new DockerError(400, 'driver must be a driver name');
+        let labels: Record<string, string> | undefined;
+        if (body.labels !== undefined && body.labels !== null) {
+            if (typeof body.labels !== 'object' || Array.isArray(body.labels) || Object.values(body.labels as object).some((v) => typeof v !== 'string')) throw new DockerError(400, 'labels must be an object of strings');
+            labels = body.labels as Record<string, string>;
+        }
+        this.assertWritable();
+        const h = this.host(hostName);
+        const raw = await this.audited(caller, h.name, 'docker.volume.create', { kind: 'volume', name }, `create volume ${name}`, { volume: name, ...(body.driver ? { driver: body.driver } : {}) }, () =>
+            h.client.json<any>('POST', '/volumes/create', { body: { Name: name, ...(body.driver ? { Driver: body.driver } : {}), ...(labels ? { Labels: labels } : {}) } }),
+        );
+        return { volume: this.mapVolume(raw, new Set()) };
+    }
+
+    async removeVolume(hostName: string | undefined, name: string, options: { force?: boolean }, caller: DockerCaller = {}): Promise<{ ok: true }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        await this.audited(caller, h.name, 'docker.volume.remove', { kind: 'volume', name }, `remove volume ${name}`, { volume: name, force: options.force === true }, () =>
+            h.client.request('DELETE', `/volumes/${encodeURIComponent(name)}`, { query: { force: options.force ? 1 : 0 } }),
+        );
+        return { ok: true };
+    }
+
+    async pruneVolumes(hostName: string | undefined, caller: DockerCaller = {}): Promise<PruneResult> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        return this.audited(
+            caller,
+            h.name,
+            'docker.volumes.prune',
+            { kind: 'volumes', name: 'unused' },
+            'prune unused volumes',
+            {},
+            async () => {
+                let res: any;
+                try {
+                    res = await h.client.json<any>('POST', '/volumes/prune', { query: { filters: JSON.stringify({ all: ['true'] }) }, timeoutMs: 120_000 });
+                } catch (err) {
+                    // engines before API 1.42 do not know the `all` filter (they prune every unused volume anyway)
+                    if (!(err instanceof DockerError) || err.status !== 400) throw err;
+                    res = await h.client.json<any>('POST', '/volumes/prune', { timeoutMs: 120_000 });
+                }
+                return { removed: ((res?.VolumesDeleted ?? []) as string[]).map(String), reclaimedBytes: Number(res?.SpaceReclaimed ?? 0) };
+            },
+            (r) => ({ removed: r.removed.length, reclaimedBytes: r.reclaimedBytes }),
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Networks
+    // ---------------------------------------------------------------------------------------------------------
+
+    private mapNetwork(raw: any, containers: any[]): DockerNetwork {
+        const labels = (raw.Labels ?? {}) as Record<string, string>;
+        const count = containers.filter((c) => Object.values((c.NetworkSettings?.Networks ?? {}) as Record<string, any>).some((n) => n.NetworkID === raw.Id)).length;
+        return {
+            id: String(raw.Id),
+            shortId: String(raw.Id).slice(0, 12),
+            name: String(raw.Name),
+            driver: String(raw.Driver ?? ''),
+            scope: String(raw.Scope ?? ''),
+            internal: raw.Internal === true,
+            createdAt: isoSeconds(raw.Created),
+            subnets: ((raw.IPAM?.Config ?? []) as any[]).map((c) => String(c.Subnet ?? '')).filter(Boolean),
+            containers: count,
+            stack: labels[COMPOSE_PROJECT] ?? null,
+            builtin: BUILTIN_NETWORKS.has(String(raw.Name)),
+        };
+    }
+
+    async networks(hostName?: string): Promise<{ host: string; networks: DockerNetwork[] }> {
+        const h = this.host(hostName);
+        const [raw, containers] = await Promise.all([h.client.json<any[]>('GET', '/networks'), this.rawContainers(h)]);
+        return { host: h.name, networks: sortBy((raw ?? []).map((n) => this.mapNetwork(n, containers)), (n) => n.name) };
+    }
+
+    async network(hostName: string | undefined, id: string) {
+        const h = this.host(hostName);
+        const [raw, containers] = await Promise.all([h.client.json<any>('GET', `/networks/${encodeURIComponent(id)}`), this.rawContainers(h)]);
+        const byId = new Map(containers.map((c) => [c.Id, c]));
+        const attached = Object.entries((raw.Containers ?? {}) as Record<string, any>)
+            .filter(([cid]) => byId.has(cid))
+            .map(([cid, c]) => ({ id: cid, name: String(c.Name ?? containerName(byId.get(cid))), ip: String(c.IPv4Address ?? '').replace(/\/\d+$/, '') }));
+        return { host: h.name, network: this.mapNetwork(raw, containers), containers: sortBy(attached, (c) => c.name) };
+    }
+
+    async createNetwork(hostName: string | undefined, body: { name?: unknown; driver?: unknown; internal?: unknown; subnet?: unknown }, caller: DockerCaller = {}): Promise<{ network: DockerNetwork }> {
+        const name = body?.name;
+        if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(name)) throw new DockerError(400, 'name must start with a letter or digit and contain only letters, digits, _ . -');
+        if (body.driver !== undefined && (typeof body.driver !== 'string' || !body.driver.trim() || body.driver.length > 64)) throw new DockerError(400, 'driver must be a driver name');
+        if (body.internal !== undefined && typeof body.internal !== 'boolean') throw new DockerError(400, 'internal must be true or false');
+        if (body.subnet !== undefined && (typeof body.subnet !== 'string' || !/^[0-9a-fA-F:.]+\/\d{1,3}$/.test(body.subnet))) throw new DockerError(400, 'subnet must be a CIDR, for example 10.20.0.0/24');
+        this.assertWritable();
+        const h = this.host(hostName);
+        const created = await this.audited(
+            caller,
+            h.name,
+            'docker.network.create',
+            { kind: 'network', name },
+            `create network ${name}`,
+            { network: name, driver: body.driver ?? 'bridge', internal: body.internal === true, ...(body.subnet ? { subnet: body.subnet } : {}) },
+            () =>
+                h.client.json<{ Id: string }>('POST', '/networks/create', {
+                    body: { Name: name, Driver: body.driver ?? 'bridge', Internal: body.internal === true, ...(body.subnet ? { IPAM: { Config: [{ Subnet: body.subnet }] } } : {}) },
+                }),
+        );
+        return { network: (await this.network(h.name, created.Id)).network };
+    }
+
+    async removeNetwork(hostName: string | undefined, id: string, caller: DockerCaller = {}): Promise<{ ok: true }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        const raw = await h.client.json<any>('GET', `/networks/${encodeURIComponent(id)}`);
+        const name = String(raw.Name);
+        if (BUILTIN_NETWORKS.has(name)) throw new DockerError(409, `${name} is a built-in network`);
+        await this.audited(caller, h.name, 'docker.network.remove', { kind: 'network', name }, `remove network ${name}`, { network: name }, () => h.client.request('DELETE', `/networks/${raw.Id}`));
+        return { ok: true };
+    }
+
+    async pruneNetworks(hostName: string | undefined, caller: DockerCaller = {}): Promise<{ removed: string[] }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        return this.audited(
+            caller,
+            h.name,
+            'docker.networks.prune',
+            { kind: 'networks', name: 'unused' },
+            'prune unused networks',
+            {},
+            async () => {
+                const res = await h.client.json<any>('POST', '/networks/prune');
+                return { removed: ((res?.NetworksDeleted ?? []) as string[]).map(String) };
+            },
+            (r) => ({ removed: r.removed.length }),
+        );
+    }
+}
