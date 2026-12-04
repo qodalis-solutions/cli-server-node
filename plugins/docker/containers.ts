@@ -469,7 +469,8 @@ export const HOST_CONFIG_KEYS = [
     'PidsLimit', 'ShmSize', 'Ulimits', 'Init', 'ReadonlyRootfs', 'AutoRemove', 'LogConfig', 'Sysctls', 'CapAdd', 'CapDrop', 'Privileged', 'Devices', 'SecurityOpt', 'PidMode', 'IpcMode', 'UsernsMode', 'CgroupnsMode',
 ];
 
-const ns = (seconds: number): number => Math.round(seconds * 1e9);
+/** Seconds (fractions allowed) as nanoseconds, rounded down (the product is trimmed first: 0.29 * 1e9 is 289999999.99999994). */
+const ns = (seconds: number): number => Math.floor(Number((seconds * 1e9).toFixed(3)));
 
 /** The network a container is created on and the ones connected after: the mode when it names a network, else the first. */
 export function networkPlan(spec: ContainerSpec): { mode?: string; first?: NetworkSpec; extra: NetworkSpec[] } {
@@ -488,8 +489,19 @@ const endpoint = (n: NetworkSpec): Record<string, unknown> => ({
 /** The body of the connect call of an extra network. */
 export const connectBody = (containerId: string, n: NetworkSpec): Record<string, unknown> => ({ Container: containerId, EndpointConfig: endpoint(n) });
 
+/** `0`, `""`, `false`, `[]` and `{}` mean what leaving the field out means (a pids limit of 0 or -1, a swap of 0 too): they are dropped. */
+function withoutDefaults(spec: ContainerSpec): ContainerSpec {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(spec)) {
+        const unset = value === false || value === '' || value === 0 || (Array.isArray(value) && value.length === 0) || (isObject(value) && Object.keys(value).length === 0) || (key === 'pidsLimit' && value === -1);
+        if (!unset || key === 'image') out[key] = value;
+    }
+    return out as unknown as ContainerSpec;
+}
+
 /** A spec as the engine's create call takes it (section 13, "Engine mapping"): only the fields the spec sets are sent. */
-export function mapSpec(spec: ContainerSpec): EngineCreate {
+export function mapSpec(given: ContainerSpec): EngineCreate {
+    const spec = withoutDefaults(given);
     const config: Record<string, unknown> = { Image: normalizeImageRef(spec.image).ref };
     const set = (target: Record<string, unknown>, key: string, value: unknown) => {
         if (value !== undefined) target[key] = value;

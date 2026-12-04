@@ -196,6 +196,7 @@ the engine's create call.
 - Create: pull as asked (`pull`: `missing` (default), `always`, `never`: with the image missing it fails `image <image> is not on host <host>`),
   create, connect the other networks, start when `start` (default true). A failed start leaves the created container (as
   `docker run` does): the operation fails with the engine's message and carries `result.container`.
+- The spec of an edit is the whole desired state of the fields a ContainerSpec has: a field left out means the image's or the engine's default (a limit is removed, `command` is the image's), and an explicit `0`, `""`, `false` or `[]` means the same; only settings a spec cannot express are kept from the container. An existing bind mount (same source and destination) is kept without the `bindMounts` check. Health check durations may be fractional seconds (nanoseconds, rounded down).
 - Edit: when only `restartPolicy`, `maxRetries`, `memoryBytes`, `memoryReservationBytes`, `memorySwapBytes`, `cpus`,
   `cpuShares`, `cpusetCpus` and `pidsLimit` differ, the engine's update call runs (no restart; message `updated in place`).
   Otherwise the container is recreated: the new one is made as `<name>-next-<6 hex>` from the old one's whole configuration with

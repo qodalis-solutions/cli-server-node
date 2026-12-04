@@ -1129,3 +1129,99 @@ describe('canonical specs', () => {
         expect(specFromInspect(inspect, { Cmd: ['nginx'], Env: ['PATH=/bin'] })).toEqual({ name: 'x', image: 'nginx', env: ['A=1'], labels: { team: 't' } });
     });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('contract amendments: the spec of an edit is the whole state, bind mounts are kept, /compose always answers the settings, fractional health durations', () => {
+    it('1. a field left out of an edit means the image\'s or engine\'s default (the same as an explicit 0, "", false or [])', async () => {
+        const { h, edit } = await start();
+        await edit('toolbox', (s) => {
+            const { command: _c, user: _u, workdir: _w, memoryBytes: _m, cpus: _cpu, restartPolicy: _r, maxRetries: _mr, labels: _l, ports: _p, tty: _t, dns: _d, ...rest } = s;
+            return rest;
+        });
+        const body = h.engine.calls('POST', '/containers/create')[0].body;
+        // the image's command, user and workdir apply again: nothing is sent for them, and the old container's values are not carried over
+        for (const key of ['Cmd', 'User', 'WorkingDir', 'Tty']) expect(body, key).not.toHaveProperty(key);
+        expect(body.Labels).toBeUndefined();
+        for (const key of ['Memory', 'NanoCpus', 'RestartPolicy', 'PortBindings', 'Dns']) expect(body.HostConfig, key).not.toHaveProperty(key);
+        // only what a spec cannot express is kept
+        expect(body.HostConfig).toMatchObject({ OomKillDisable: true, GroupAdd: ['audio'] });
+        const fresh = await h.plugin.service.containerSpec(undefined, 'toolbox');
+        expect(fresh.spec).not.toHaveProperty('memoryBytes');
+        expect(fresh.spec).not.toHaveProperty('workdir');
+    });
+
+    it('1. explicit zero values equal leaving the field out: removing a limit with 0 or "" or false changes the same fields', () => {
+        const base = validateSpec({ image: 'a', name: 'x', memoryBytes: 10485760, cpus: 1, cpusetCpus: '0', tty: true, restartPolicy: 'always', env: ['A=1'] });
+        const omitted = validateSpec({ image: 'a', name: 'x' });
+        const zeros = validateSpec({ image: 'a', name: 'x', memoryBytes: 0, cpus: 0, cpusetCpus: undefined, tty: false, restartPolicy: 'no', env: [], dns: [], labels: {} });
+        expect(canonicalSpec(zeros)).toEqual(canonicalSpec(omitted));
+        expect(changedFields(zeros, base)).toEqual(changedFields(omitted, base));
+        expect(changedFields(omitted, base)).toEqual(['cpus', 'cpusetCpus', 'env', 'memoryBytes', 'restartPolicy', 'tty']);
+    });
+
+    it('1. a limit left out is removed (the container is recreated without it); the old values are gone from the new container\'s spec', async () => {
+        const { h, edit } = await start();
+        const op = await edit('toolbox', (s) => ({ ...s, memoryBytes: 0, cpus: 0, pidsLimit: undefined, cpuShares: undefined }));
+        expect(op.message).toBe('recreated toolbox');
+        const body = h.engine.calls('POST', '/containers/create')[0].body.HostConfig;
+        for (const key of ['Memory', 'NanoCpus', 'PidsLimit', 'CpuShares']) expect(body, key).not.toHaveProperty(key);
+        const spec = (await h.plugin.service.containerSpec(undefined, 'toolbox')).spec;
+        for (const key of ['memoryBytes', 'cpus', 'pidsLimit', 'cpuShares']) expect(spec).not.toHaveProperty(key);
+    });
+
+    it('2. a bind mount the container already has is kept without the bindMounts check; a new or changed source is checked', async () => {
+        const { put, get, edit } = await start({ settings: { bindMounts: ['/data'] } });
+        // toolbox has /srv/tools -> /srv/tools (read-only), outside the allowed folders: sending it back is fine
+        expect((await edit('toolbox', (s) => ({ ...s, env: [...s.env, 'X=1'] }))).state).toBe('done');
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        const bind = spec.mounts.find((m: any) => m.type === 'bind');
+        const withBind = (m: object) => ({ spec: { ...spec, mounts: [...spec.mounts.filter((x: any) => x !== bind), m] } });
+        // the same destination from another source, a second destination of the same source, and a widened mount are new
+        let res = await put('/admin/containers/toolbox', withBind({ ...bind, source: '/srv/other' }));
+        expect([res.status, res.body.error]).toEqual([400, 'bind mount /srv/other is outside the allowed folders']);
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, mounts: [...spec.mounts, { ...bind, destination: '/elsewhere' }] } });
+        expect([res.status, res.body.error]).toEqual([400, 'bind mount /srv/tools is outside the allowed folders']);
+        res = await put('/admin/containers/toolbox', withBind({ ...bind, readOnly: false }));
+        expect(res.status).toBe(400);
+        // a source inside an allowed folder is fine
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, mounts: [...spec.mounts, { type: 'bind', source: '/data/x', destination: '/x' }] } });
+        expect(res.status).toBe(202);
+    });
+
+    it('3. GET /compose always answers bindMounts and allowPrivileged: compose available, CLI missing, no roots, a host compose is off for', async () => {
+        const { get, h } = await start({ settings: { bindMounts: ['/srv/a/'], allowPrivileged: true } });
+        const policy = { bindMounts: ['/srv/a'], allowPrivileged: true };
+        expect((await get('/compose')).body).toMatchObject({ available: true, ...policy });
+        expect((await get('/compose?host=other')).status).toBe(404);
+        h.settings.hosts = { other: { endpoint: h.engine.endpoint } };
+        expect((await get('/compose?host=other')).body).toEqual({ available: false, roots: [h.composeRoot], error: 'compose is not enabled for host other', ...policy });
+        h.settings.composeCommand = '/nonexistent/docker compose';
+        expect((await get('/compose')).body).toMatchObject({ available: false, error: 'the docker compose CLI was not found on this server', ...policy });
+        h.settings.composeRoots = [];
+        h.settings.allowPrivileged = false;
+        expect((await get('/compose')).body).toEqual({ available: false, roots: [], error: 'no composeRoots are set', bindMounts: ['/srv/a'], allowPrivileged: false });
+    });
+
+    it('4. health check durations may be fractional seconds: nanoseconds, rounded down', () => {
+        const hc = (intervalSeconds: number, timeoutSeconds?: number, startPeriodSeconds?: number) => mapSpec(validateSpec({ image: 'a', healthcheck: { test: ['CMD-SHELL', 'x'], intervalSeconds, timeoutSeconds, startPeriodSeconds } })).config.Healthcheck;
+        expect(hc(0.5, 1.25, 0.001)).toMatchObject({ Interval: 500_000_000, Timeout: 1_250_000_000, StartPeriod: 1_000_000 });
+        expect(hc(0.29)).toMatchObject({ Interval: 290_000_000 });
+        expect(hc(1.0000000019)).toMatchObject({ Interval: 1_000_000_001 });
+        expect(hc(0.0000000009)).toMatchObject({ Interval: 0 });
+        expect(hc(30)).toMatchObject({ Interval: 30_000_000_000 });
+    });
+
+    it('4. a fractional health check is accepted by create and read back in seconds', async () => {
+        const { create, specOf } = await start();
+        const op = await create({ name: 'hc', image: 'nginx:1.27', healthcheck: { test: ['CMD-SHELL', 'true'], intervalSeconds: 0.5, timeoutSeconds: 2.5, retries: 3 } }, { start: false });
+        expect(op.state, op.error).toBe('done');
+        expect((await specOf('hc')).healthcheck).toEqual({ test: ['CMD-SHELL', 'true'], intervalSeconds: 0.5, timeoutSeconds: 2.5, retries: 3 });
+    });
+
+    it('the masked value "••••••" sent back keeps the value on edit, also when the secret is the only change of the env order', async () => {
+        const { h, edit } = await start();
+        await edit('toolbox', (s) => ({ ...s, env: ['LOG_LEVEL=debug', 'API_KEY=••••••'], workdir: '/x' }));
+        expect(h.engine.calls('POST', '/containers/create')[0].body.Env).toEqual(['LOG_LEVEL=debug', 'API_KEY=very-secret']);
+    });
+});
+
