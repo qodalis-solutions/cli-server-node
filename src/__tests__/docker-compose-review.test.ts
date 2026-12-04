@@ -374,7 +374,7 @@ describe('L4: version check and processes', () => {
         const root = folder();
         const log = join(root, 'concurrency.log');
         const script = join(root, 'cli');
-        writeFileSync(script, `#!/bin/sh\ncase "$*" in *version*) echo v5.7.1; exit 0;; esac\necho s >> ${log}\nsleep 0.5\necho e >> ${log}\nexit 0\n`);
+        writeFileSync(script, `#!/bin/sh\ncase "$*" in *version*) echo v5.7.1; exit 0;; esac\ncase "$*" in *json*) echo '{"services":{}}'; exit 0;; esac\necho s >> ${log}\nsleep 0.5\necho e >> ${log}\nexit 0\n`);
         chmodSync(script, 0o755);
         const { put } = await start({ settings: { composeRoots: [root], composeCommand: script } });
         const results = await Promise.all(Array.from({ length: 8 }, (_, i) => put(`/admin/stacks/n${i}/compose`, { content: 'services: {}\n' })));
@@ -458,7 +458,7 @@ describe('the temp file of config --quiet is not shown', () => {
 const slowCli = (dir: string, seconds = 1) => {
     const script = join(dir, 'slow-cli');
     const marker = join(dir, 'started');
-    writeFileSync(script, `#!/bin/sh\ncase "$*" in\n*version*) echo v5.7.1;;\n*config*) touch "${marker}.config"; sleep ${seconds};;\n*" down"*) touch "${marker}.down"; sleep ${seconds};;\n*" up "*) echo up;;\nesac\nexit 0\n`);
+    writeFileSync(script, `#!/bin/sh\ncase "$*" in\n*version*) echo v5.7.1;;\n*json*) echo '{"services":{}}';;\n*config*) touch "${marker}.config"; sleep ${seconds};;\n*" down"*) touch "${marker}.down"; sleep ${seconds};;\n*" up "*) echo up;;\nesac\nexit 0\n`);
     chmodSync(script, 0o755);
     return { script, started: (sub: string) => existsSync(`${marker}.${sub}`) };
 };
@@ -600,6 +600,7 @@ describe('TLS file paths are not shown or logged', () => {
             script,
             `#!/bin/sh\nca=""; cert=""; key=""; prev=""\nfor a in "$@"; do case "$prev" in --tlscacert) ca="$a";; --tlscert) cert="$a";; --tlskey) key="$a";; esac; prev="$a"; done\n` +
                 `case "$*" in *version*) [ -n "$FAIL_VERSION" ] && { echo "could not read CA certificate \\"$ca\\"" >&2; exit 1; }; echo v5.7.1; exit 0;; esac\n` +
+                `case "$*" in *json*) echo '{"services":{}}'; exit 0;; esac\n` +
                 `echo "could not read CA certificate \\"$ca\\": open $cert: no such file; key $key" >&2\nexit 1\n`,
         );
         chmodSync(script, 0o755);
