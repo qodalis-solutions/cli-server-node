@@ -4,7 +4,7 @@
  * the rules hold for each of them.
  */
 import { randomBytes, randomUUID } from 'crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { splitShellWords } from '@qodalis/cli-server-abstractions';
@@ -226,19 +226,43 @@ function dockerfilePathOf(build: any, folder: string): string | undefined {
 
 const INLINE_CAP = 1024 * 1024;
 
-/** The text of a file by its real path (1 MB at most), for inlining; a missing optional file is undefined. */
-function readCapped(path: string, key: string, service: string, optional: boolean): string | undefined {
-    let real: string;
-    try {
-        real = realpathSync(path);
-    } catch {
-        if (optional) return undefined;
+/**
+ * The text of a file a stack names, read safely: opened without following a final link (`O_NOFOLLOW`), checked on the open file
+ * (regular, 1 MB at most), its real path checked again under the stack folder and against the open file (same device and inode: a
+ * swap between the check and the read is caught), then read from that open file. A missing optional file is undefined.
+ */
+function readSafe(path: string, key: string, service: string, optional: boolean, ownFolder: string | undefined): string | undefined {
+    const outside = (): never => {
         throw new DockerError(400, `service ${service}: ${key} ${path} is outside the stack folder`);
+    };
+    let fd: number;
+    try {
+        fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    } catch (err) {
+        if (optional && (err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        return outside();
     }
-    const stat = statSync(real);
-    if (!stat.isFile() || stat.size > INLINE_CAP) throw new DockerError(400, `service ${service}: ${key} ${path} is not a file of 1 MB or less`);
-    return readFileSync(real, 'utf8');
+    try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile() || stat.size > INLINE_CAP) throw new DockerError(400, `service ${service}: ${key} ${path} is not a file of 1 MB or less`);
+        let real: string;
+        let same: boolean;
+        try {
+            real = realpathSync(path);
+            const onDisk = statSync(real);
+            same = onDisk.dev === stat.dev && onDisk.ino === stat.ino;
+        } catch {
+            return outside();
+        }
+        if (!same || ownFolder === undefined || !isUnder(real, ownFolder)) return outside();
+        return readFileSync(fd, 'utf8');
+    } finally {
+        closeSync(fd);
+    }
 }
+
+/** Text that goes into the configuration that is resolved again: every `$` doubled, so compose does not interpolate it. */
+const literal = (text: string): string => text.replace(/\$/g, '$$$$');
 
 /** The real path of a path that exists, else the path normalized as text. */
 const realOrText = (path: string): string => {
@@ -1490,9 +1514,13 @@ export class DockerService {
 
     /** A new private folder (0700) for the compose files of one check or `up`: `<dataDir>/tmp/<random>`, never the system temporary folder. */
     private makePrivateDir(): string {
-        const root = join(this.options.dataDir ?? join(tmpdir(), 'qcli-docker'), 'tmp');
+        // without a data folder (library use) a fresh 0700 folder straight under the system temporary folder, which only this user can open
+        if (!this.options.dataDir) return mkdtempSync(join(tmpdir(), 'qcli-docker-'));
+        const root = join(this.options.dataDir, 'tmp');
         mkdirSync(root, { recursive: true, mode: 0o700 });
         chmodSync(root, 0o700);
+        const owner = statSync(root).uid;
+        if (typeof process.getuid === 'function' && owner !== process.getuid()) throw new DockerError(500, `the private folder ${root} is not owned by the server's user`);
         return mkdtempSync(join(root, 'c-'));
     }
 
@@ -1732,7 +1760,7 @@ export class DockerService {
         let text: string;
         let config: any;
         try {
-            const inlined = this.inlineFiles(raw, ownFolder, folder);
+            const inlined = this.inlineFiles(raw, ownFolder, folder, privateDir);
             const resolvable = join(privateDir, 'stack.json');
             writeFileSync(resolvable, JSON.stringify(inlined), { flag: 'wx', mode: 0o600 });
             ({ text, config } = await this.composeConfig(h, name, resolvable, folder, { globals: [`--project-directory=${folder}`, '--env-file=/dev/null'] }));
@@ -1890,19 +1918,35 @@ export class DockerService {
      * What `up` would read again, put into the configuration that is resolved and run: each `label_file` merged into `labels` (the
      * explicit labels win) and removed, the Dockerfile (real path, 1 MB at most) into `build.dockerfile_inline` with `dockerfile` removed.
      */
-    private inlineFiles(raw: any, ownFolder: string | undefined, folder: string): any {
+    private inlineFiles(raw: any, ownFolder: string | undefined, folder: string, privateDir: string): any {
         const config = JSON.parse(JSON.stringify(raw ?? {}));
         for (const [service, def] of Object.entries((config.services ?? {}) as Record<string, any>)) {
+            // env files are read the same safe way and copied into the private folder: the second config reads nothing from the stack folder
+            if (def?.env_file !== undefined && def.env_file !== null) {
+                const copies: any[] = [];
+                let n = 0;
+                for (const entry of Array.isArray(def.env_file) ? def.env_file : [def.env_file]) {
+                    const path = typeof entry === 'string' ? entry : entry?.path;
+                    if (typeof path !== 'string') continue;
+                    const content = readSafe(path, 'env_file', service, entry?.required === false, ownFolder);
+                    if (content === undefined) continue;
+                    const copy = join(privateDir, `env-${service.replace(/[^A-Za-z0-9_.-]/g, '_')}-${n++}`);
+                    writeFileSync(copy, content, { flag: 'wx', mode: 0o600 });
+                    copies.push(typeof entry === 'string' ? { path: copy } : { ...entry, path: copy });
+                }
+                if (copies.length) def.env_file = copies;
+                else delete def.env_file;
+            }
             const list = def?.label_file;
             if (list !== undefined) {
                 const labels: Record<string, string> = {};
                 for (const entry of Array.isArray(list) ? list : [list]) {
                     const path = typeof entry === 'string' ? entry : entry?.path;
                     if (typeof path !== 'string') continue;
-                    const content = readCapped(path, 'label_file', service, entry?.required === false);
+                    const content = readSafe(path, 'label_file', service, entry?.required === false, ownFolder);
                     for (const line of content === undefined ? [] : content.split(/\r?\n/)) {
                         const m = /^\s*([^#=\s][^=]*?)\s*=\s*(.*)$/.exec(line);
-                        if (m) labels[m[1]] = m[2];
+                        if (m) labels[m[1]] = literal(m[2]);
                     }
                 }
                 const explicit = def.labels && typeof def.labels === 'object' && !Array.isArray(def.labels) ? def.labels : {};
@@ -1913,7 +1957,7 @@ export class DockerService {
             if (build && typeof build === 'object') {
                 if (build.dockerfile_inline === undefined) {
                     const path = dockerfilePathOf(build, folder);
-                    if (path !== undefined) build.dockerfile_inline = readCapped(path, 'build.dockerfile', service, false) ?? '';
+                    if (path !== undefined) build.dockerfile_inline = literal(readSafe(path, 'build.dockerfile', service, false, ownFolder) ?? '');
                 }
                 delete build.dockerfile;
             }
