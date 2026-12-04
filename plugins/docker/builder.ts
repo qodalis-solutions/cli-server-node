@@ -67,6 +67,7 @@ export class CliDockerBuilder {
     private _newId?: () => string;
     private _suffix?: () => string;
     private _pullSilenceMs?: number;
+    private _progressTickMs?: number;
     private _composeTimeoutMs?: number;
     private _composeDownTimeoutMs?: number;
     private _logger?: { warn(message: string, ...args: unknown[]): void };
@@ -95,8 +96,9 @@ export class CliDockerBuilder {
     }
 
     /** Tests: the pause between the two stats samples, the clock and the operation ids. */
-    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; suffix?: () => string; pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number }): this {
+    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; suffix?: () => string; progressTickMs?: number; pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number }): this {
         this._pullSilenceMs = options.pullSilenceMs;
+        this._progressTickMs = options.progressTickMs;
         this._composeTimeoutMs = options.composeTimeoutMs;
         this._composeDownTimeoutMs = options.composeDownTimeoutMs;
         this._statsGapMs = options.statsGapMs;
@@ -117,6 +119,7 @@ export class CliDockerBuilder {
             newId: this._newId,
             suffix: this._suffix,
             pullSilenceMs: this._pullSilenceMs,
+            progressTickMs: this._progressTickMs,
             composeTimeoutMs: this._composeTimeoutMs,
             composeDownTimeoutMs: this._composeDownTimeoutMs,
         });

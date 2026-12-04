@@ -42,7 +42,7 @@ export interface DockerHarnessOptions {
     /** Turn the server's MCP endpoint on. */
     mcp?: boolean;
     /** The service's test hooks (`pullSilenceMs`). */
-    testing?: { pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number; suffix?: () => string };
+    testing?: { pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number; suffix?: () => string; progressTickMs?: number };
     /** Add the plugin's audit to this array (default true). */
     withAudit?: boolean;
 }
@@ -87,7 +87,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
     const builder = new CliDockerBuilder()
         .setSettings(() => settings)
         .setConsoleDir(false)
-        .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, suffix: () => (++suffixes).toString(16).padStart(6, '0'), ...options.testing });
+        .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, progressTickMs: 0, suffix: () => (++suffixes).toString(16).padStart(6, '0'), ...options.testing });
     if (options.withAudit !== false) builder.setAudit(async (entry) => void audit.push({ timestamp: FIXTURE_NOW.getTime(), ...entry }));
     const plugin = builder.build();
     const cli = createCliServer({ serverPlugins: false, ...(options.mcp ? { mcp: {} } : {}) });
