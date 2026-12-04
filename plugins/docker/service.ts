@@ -38,6 +38,10 @@ import {
     removesLimit,
     resolveMasked,
     privilegedFields,
+    hostNetworkNamed,
+    hasGatedPowers,
+    composeSourceAllowed,
+    isUnder,
     specFromInspect,
     updateBody,
     usesHostPower,
@@ -1626,10 +1630,21 @@ export class DockerService {
             throw new DockerError(400, 'compose config did not answer JSON');
         }
         const allowPrivileged = this.settings.allowPrivileged === true;
-        const allowedFolders = [...this.bindMounts(), folder];
+        const bindMounts = this.bindMounts();
+        // the stack's own folder is a bind source only when the file's real folder is exactly <root>/<name> and the host is local
+        const ownFolder = this.stackOwnFolder(name, folder);
+        const bindFolder = h.name === LOCAL_HOST ? ownFolder : undefined;
+        const localDisk = h.name === LOCAL_HOST;
+        const sourceAllowed = (source: string): boolean => (localDisk ? composeSourceAllowed(source, bindMounts, bindFolder) : bindAllowed(source, bindMounts));
         const all = await this.allRawContainers(h);
         const visible = this.visible(all);
         const volumeNames: Record<string, any> = config?.volumes && typeof config.volumes === 'object' ? config.volumes : {};
+        let engineNetworks: any[] | undefined;
+        const hostNetworkIds = async (): Promise<Set<string>> => {
+            engineNetworks ??= (await h.client.json<any[]>('GET', '/networks')) ?? [];
+            return new Set(engineNetworks.filter((n) => n.Driver === 'host' || n.Name === 'host').flatMap((n) => [String(n.Name), String(n.Id)]));
+        };
+        const networkNames: Record<string, any> = config?.networks && typeof config.networks === 'object' ? config.networks : {};
         for (const [service, def] of Object.entries((config?.services ?? {}) as Record<string, any>)) {
             const at = `service ${service}: `;
             const refuse = (field: string): never => {
@@ -1640,7 +1655,22 @@ export class DockerService {
                 if (Array.isArray(def.cap_add) && def.cap_add.length) refuse('cap_add');
                 if (Array.isArray(def.devices) && def.devices.length) refuse('devices');
                 if (Array.isArray(def.security_opt) && def.security_opt.length) refuse('security_opt');
-                for (const field of ['network_mode', 'pid', 'ipc', 'userns_mode', 'cgroup']) if (def[field] === 'host') refuse(field);
+                if (Array.isArray(def.device_cgroup_rules) && def.device_cgroup_rules.length) refuse('device_cgroup_rules');
+                for (const field of ['network_mode', 'pid', 'ipc', 'userns_mode', 'cgroup', 'uts']) if (def[field] === 'host') refuse(field);
+                if (typeof def.runtime === 'string' && def.runtime) refuse('runtime');
+                if (typeof def.cgroup_parent === 'string' && def.cgroup_parent) refuse('cgroup_parent');
+                if (Array.isArray(def.gpus) ? def.gpus.length : def.gpus) refuse('gpus');
+                const reserved = def.deploy?.resources?.reservations?.devices;
+                if (Array.isArray(reserved) && reserved.length) refuse('deploy.resources.reservations.devices');
+                // a network named host (or the host network's id) is the host network
+                const used = Array.isArray(def.networks) ? def.networks : def.networks && typeof def.networks === 'object' ? Object.keys(def.networks) : [];
+                if (used.length) {
+                    const hostIds = await hostNetworkIds();
+                    for (const key of used) {
+                        const actual = String(networkNames[key]?.name ?? (key === 'host' ? 'host' : `${name}_${key}`));
+                        if (actual === 'host' || hostIds.has(actual)) refuse('network_mode');
+                    }
+                }
             }
             for (const field of ['network_mode', 'pid', 'ipc']) {
                 const ref = containerModeRef(typeof def[field] === 'string' ? def[field] : undefined);
@@ -1649,20 +1679,92 @@ export class DockerService {
             for (const m of Array.isArray(def.volumes) ? def.volumes : []) {
                 if (m?.type === 'bind') {
                     const source = String(m.source ?? '');
-                    if (!bindAllowed(source, allowedFolders)) throw new DockerError(400, `${at}bind mount ${source} is outside the allowed folders`);
+                    if (!sourceAllowed(source)) throw new DockerError(400, `${at}bind mount ${source} is outside the allowed folders`);
                 } else if (m?.type === 'volume' && m.source) {
                     const actual = String(volumeNames[m.source]?.name ?? `${name}_${m.source}`);
                     this.checkVolumeUse(all, actual, m.read_only === true);
                 }
             }
-            const containerNameOf = typeof def.container_name === 'string' && def.container_name ? def.container_name : `${name}-${service}-1`;
+            this.checkComposeBuild(at, def.build, ownFolder);
+            const replicas = Math.min(100, Math.max(1, Math.floor(Number(def.scale ?? def.deploy?.replicas ?? 1)) || 1));
             const labels: Record<string, string> = def.labels && typeof def.labels === 'object' && !Array.isArray(def.labels) ? def.labels : {};
-            if (this.isHidden(containerNameOf, labels) || this.isProtected(containerNameOf, labels)) throw new DockerError(409, `${at}container ${containerNameOf} would be hidden or protected`);
+            const containerNames = typeof def.container_name === 'string' && def.container_name ? [def.container_name] : Array.from({ length: replicas }, (_, n) => `${name}-${service}-${n + 1}`);
+            for (const containerNameOf of containerNames) {
+                if (this.isHidden(containerNameOf, labels) || this.isProtected(containerNameOf, labels)) throw new DockerError(409, `${at}container ${containerNameOf} would be hidden or protected`);
+            }
             for (const entry of Array.isArray(def.volumes_from) ? def.volumes_from : []) {
                 const ref = containerModeRef(typeof entry === 'string' ? entry : undefined);
                 if (ref === undefined) continue;
-                this.assertNotProtected(this.map(this.resolveIn(visible, ref.split(':')[0])));
+                const shown = ref.split(':')[0];
+                const target = this.map(this.resolveIn(visible, shown));
+                this.assertNotProtected(target);
+                if (allowPrivileged) continue;
+                const inspect = await h.client.json<any>('GET', `/containers/${target.id}/json`);
+                const outside = ((inspect?.Mounts ?? []) as any[]).some((x) => x.Type === 'bind' && !bindAllowed(String(x.Source ?? ''), [...bindMounts, ...(bindFolder ? [bindFolder] : [])]));
+                if (hasGatedPowers(inspect) || outside) throw new DockerError(400, `${at}volumes_from ${shown} needs the allowPrivileged setting`);
             }
+        }
+        if (!allowPrivileged) {
+            for (const [volume, def] of Object.entries(volumeNames)) {
+                const opts = (def as any)?.driver_opts;
+                const driver = (def as any)?.driver;
+                if ((opts && typeof opts === 'object' && Object.keys(opts).length) || (typeof driver === 'string' && driver && driver !== 'local')) {
+                    throw new DockerError(400, `volume ${volume}: driver options need the allowPrivileged setting`);
+                }
+            }
+        }
+        // secrets and configs with a file are bind mounts of the server's disk
+        for (const [kind, entries] of [['secret', config?.secrets], ['config', config?.configs]] as const) {
+            for (const [entry, def] of Object.entries((entries && typeof entries === 'object' ? entries : {}) as Record<string, any>)) {
+                const file = typeof def?.file === 'string' ? def.file : undefined;
+                if (file !== undefined && !sourceAllowed(file)) throw new DockerError(400, `${kind} ${entry}: file ${file} is outside the allowed folders`);
+            }
+        }
+    }
+
+    /** The real folder of the stack when it is exactly `<root>/<name>` (a root's real path), else undefined. */
+    private stackOwnFolder(name: string, folder: string): string | undefined {
+        let real: string;
+        try {
+            real = realpathSync(folder);
+        } catch {
+            return undefined;
+        }
+        return this.composeRoots().some((r) => {
+            try {
+                return join(realpathSync(r), name) === real;
+            } catch {
+                return false;
+            }
+        })
+            ? real
+            : undefined;
+    }
+
+    /** Compose `build`: the context and `additional_contexts` under the stack's own folder; `ssh`, `secrets`, `entitlements`, `privileged` and `network: host` are refused. */
+    private checkComposeBuild(at: string, build: any, ownFolder: string | undefined): void {
+        if (build === undefined || build === null) return;
+        const def = typeof build === 'string' ? { context: build } : build;
+        const present = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 : v && typeof v === 'object' ? Object.keys(v).length > 0 : Boolean(v));
+        for (const field of ['ssh', 'secrets', 'entitlements']) if (present(def[field])) throw new DockerError(400, `${at}build.${field} is not allowed`);
+        if (def.privileged === true) throw new DockerError(400, `${at}build.privileged is not allowed`);
+        if (def.network === 'host') throw new DockerError(400, `${at}build.network is not allowed`);
+        const inside = (path: unknown): boolean => {
+            if (typeof path !== 'string' || ownFolder === undefined) return false;
+            const real = (() => {
+                try {
+                    return realpathSync(path);
+                } catch {
+                    return null;
+                }
+            })();
+            return real !== null && isUnder(real, ownFolder);
+        };
+        const contexts: unknown[] = [def.context ?? ownFolder];
+        const extra = def.additional_contexts;
+        const extras = Array.isArray(extra) ? extra.map((x: unknown) => String(x).split('=').slice(1).join('=')) : extra && typeof extra === 'object' ? Object.values(extra) : [];
+        for (const path of [...contexts, ...extras.filter((x) => !(typeof x === 'string' && (x.startsWith('service:') || x.startsWith('docker-image://'))))]) {
+            if (!inside(path)) throw new DockerError(400, `${at}build context ${String(path)} is outside the stack folder`);
         }
     }
 
@@ -2028,18 +2130,66 @@ export class DockerService {
         const plan = networkPlan(spec);
         const wanted = [...(spec.networks ?? []).map((n) => n.name), ...(plan.mode && !spec.networks?.length && !['bridge', 'default', 'host', 'none'].includes(plan.mode) && !plan.mode.startsWith('container:') ? [plan.mode] : [])];
         if (wanted.length) {
-            const known = new Set(((await h.client.json<any[]>('GET', '/networks')) ?? []).flatMap((n) => [String(n.Name), String(n.Id)]));
+            const networks = (await h.client.json<any[]>('GET', '/networks')) ?? [];
+            const known = new Set(networks.flatMap((n) => [String(n.Name), String(n.Id)]));
             const missing = wanted.find((n) => !known.has(n) && !['bridge', 'host', 'none'].includes(n));
             if (missing) throw new DockerError(404, `no such network: ${missing}`);
+            // the host network by its id is the host network
+            const hostIds = new Set(networks.filter((n) => n.Driver === 'host' || n.Name === 'host').flatMap((n) => [String(n.Name), String(n.Id)]));
+            const had = (n: string) => (current?.networks ?? []).some((x) => x.name === n) || current?.networkMode === n;
+            const added = wanted.find((n) => hostIds.has(n) && !had(n));
+            if (added && settings.allowPrivileged !== true) {
+                await refuse(() => {
+                    throw new DockerError(400, 'networkMode needs the allowPrivileged setting');
+                });
+            }
         }
     }
 
-    /** `container:<x>`: resolved like a container reference (404 hidden or unknown, 409 protected); a privileged target or one on a host namespace needs `allowPrivileged`. */
+    /** `container:<x>`: resolved like a container reference (404 hidden or unknown, 409 protected); a target that (directly or down its `container:` chain) is privileged or on a host namespace needs `allowPrivileged`. */
     private async checkContainerMode(h: HostContext, field: string, ref: string, prefix = ''): Promise<void> {
         const target = this.map(this.resolveIn(await this.rawContainers(h), ref));
         this.assertNotProtected(target);
         if (this.settings.allowPrivileged === true) return;
-        if (usesHostPower(await h.client.json<any>('GET', `/containers/${target.id}/json`))) throw new DockerError(400, `${prefix}${field} needs the allowPrivileged setting`);
+        if (await this.chainHasPower(h, field, target.id)) throw new DockerError(400, `${prefix}${field} needs the allowPrivileged setting`);
+    }
+
+    /**
+     * Follows `container:<y>` modes of the same kind from a container (at most 5 steps) and tells whether any container on the way
+     * is privileged or uses a host namespace: the last target's powers count as the container's own. A longer chain counts as powerful.
+     */
+    private async chainHasPower(h: HostContext, field: string, firstId: string): Promise<boolean> {
+        const key = ({ networkMode: 'NetworkMode', network_mode: 'NetworkMode', pidMode: 'PidMode', pid: 'PidMode', ipcMode: 'IpcMode', ipc: 'IpcMode' } as Record<string, string>)[field] ?? 'NetworkMode';
+        let id: string | undefined = firstId;
+        for (let step = 0; step < 5 && id !== undefined; step++) {
+            const inspect = await h.client.json<any>('GET', `/containers/${id}/json`);
+            if (usesHostPower(inspect)) return true;
+            const next = containerModeRef(inspect?.HostConfig?.[key]);
+            if (next === undefined) return false;
+            try {
+                id = String(this.resolveIn(await this.allRawContainers(h), next).Id);
+            } catch {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether a container's current spec has powers `allowPrivileged` gates, directly or through a `container:` target. */
+    private async currentHasGatedPowers(h: HostContext, current: ContainerSpec): Promise<boolean> {
+        if (privilegedFields(current).length) return true;
+        for (const field of ['networkMode', 'pidMode', 'ipcMode'] as const) {
+            const ref = containerModeRef(current[field]);
+            if (ref === undefined) continue;
+            let id: string;
+            try {
+                id = String(this.resolveIn(await this.allRawContainers(h), ref).Id);
+            } catch {
+                continue;
+            }
+            if (await this.chainHasPower(h, field, id)) return true;
+        }
+        return false;
     }
 
     private async checkContainerModes(h: HostContext, spec: ContainerSpec, current: ContainerSpec | undefined, refuse: (check: () => void) => Promise<void>): Promise<void> {
@@ -2161,6 +2311,7 @@ export class DockerService {
         await this.refusing(caller, h.name, event, { kind: 'container', name: container.name }, `update container ${container.name}`, properties, () => {
             this.assertNotProtected(container);
             if (container.stack) throw new DockerError(409, `container ${container.name} belongs to stack ${container.stack}; change the stack's compose file`);
+            this.assertNotLocked(h.name, container);
         });
         const inspect = await h.client.json<any>('GET', `/containers/${container.id}/json`);
         const current = await this.specOf(h, inspect);
@@ -2174,16 +2325,14 @@ export class DockerService {
                 throw new DockerError(409, `container ${container.name} removes itself when stopped (autoRemove); it cannot be recreated`);
             });
         }
-        // a container with powers over the host keeps them: running another program with them needs the setting too
-        if (this.settings.allowPrivileged !== true && privilegedFields(current).length) {
-            const field = ['image', 'command', 'entrypoint', 'user'].find((k) => changed.includes(k));
-            if (field) {
-                await refuse(() => {
-                    throw new DockerError(400, `${field} needs the allowPrivileged setting`);
-                });
-            }
-        }
         if (options.inPlaceOnly && !inPlace) throw new DockerError(400, 'the change cannot be applied in place (the engine cannot remove a limit; edit the container to recreate it)');
+        // a container with powers over the host (its own, or through a `container:` target) keeps them: any edit that recreates it needs the setting; in-place updates do not
+        if (!inPlace && this.settings.allowPrivileged !== true && (await this.currentHasGatedPowers(h, current))) {
+            const field = changed.find((k) => !IN_PLACE_FIELDS.has(k)) ?? 'image';
+            await refuse(() => {
+                throw new DockerError(400, `${field} needs the allowPrivileged setting`);
+            });
+        }
         const finalName = spec.name!;
         const target = { kind: 'container', name: container.name };
         const details = `update container ${container.name}`;
