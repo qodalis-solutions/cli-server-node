@@ -211,13 +211,14 @@ describe('stacks down', () => {
     });
 
     it('with hidden containers in the stack they and the stack\'s networks are left alone', async () => {
-        const { h, post } = await start({ settings: { hide: ['cache'] } });
-        const res = await post('/admin/stacks/shop/down').expect(200);
-        expect(res.body).toEqual({ ok: true, removedContainers: ['db', 'web'], removedNetworks: [], errors: [] });
+        // jobs has no compose file: the Engine API way
+        const { h, post } = await start({ settings: { hide: ['worker'] } });
+        const res = await post('/admin/stacks/jobs/down').expect(200);
+        expect(res.body).toEqual({ ok: true, removedContainers: ['scheduler'], removedNetworks: [], errors: [] });
         expect(h.engine.calls('DELETE', '/networks/')).toHaveLength(0);
         // without hidden containers the networks go
         const t = await start();
-        expect((await t.post('/admin/stacks/shop/down').expect(200)).body.removedNetworks).toEqual(['shop_default']);
+        expect((await t.post('/admin/stacks/jobs/down').expect(200)).body.removedNetworks).toEqual(['jobs_default']);
     });
 });
 

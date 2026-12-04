@@ -137,7 +137,11 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         builder.addPlugin(weatherPluginEntry);
         // Docker: opt-in, only when an endpoint is given (QCLI_DOCKER_ENDPOINT=unix:///var/run/docker.sock)
         if (process.env.QCLI_DOCKER_ENDPOINT) {
-            builder.addPlugin(dockerPluginEntry, { endpoint: process.env.QCLI_DOCKER_ENDPOINT, allowUnprotected: process.env.QCLI_DOCKER_ALLOW_UNPROTECTED === 'true' });
+            builder.addPlugin(dockerPluginEntry, {
+                endpoint: process.env.QCLI_DOCKER_ENDPOINT,
+                allowUnprotected: process.env.QCLI_DOCKER_ALLOW_UNPROTECTED === 'true',
+                composeRoots: process.env.QCLI_DOCKER_COMPOSE_ROOTS?.split(',').filter(Boolean),
+            });
         }
         builder
             .addModule(new DemoModule())

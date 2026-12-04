@@ -69,12 +69,14 @@ export interface DockerImage {
 
 export interface DockerStack {
     name: string;
-    state: 'running' | 'partial' | 'stopped';
+    state: 'running' | 'partial' | 'stopped' | 'down';
     containers: number;
     running: number;
     services: string[];
     workingDir: string;
     configFiles: string[];
+    /** The compose file found by the rule (a label under the composeRoots, else a file of a root's sub-folder), or null. */
+    composeFile: string | null;
 }
 
 export interface DockerVolume {
@@ -103,7 +105,7 @@ export interface DockerNetwork {
 
 export interface DockerOperation {
     id: string;
-    kind: 'pull' | 'stack-pull';
+    kind: 'pull' | 'stack-pull' | 'stack-up';
     title: string;
     state: 'running' | 'done' | 'failed';
     startedAt: string;
@@ -111,6 +113,8 @@ export interface DockerOperation {
     progress: { current: number; total: number } | null;
     message?: string;
     error?: string;
+    /** The last 200 lines of the CLI's output of a `stack-up` (empty for the other kinds). */
+    log: string[];
     user?: string;
     host: string;
 }

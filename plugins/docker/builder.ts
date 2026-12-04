@@ -55,13 +55,15 @@ export interface CliDockerPluginResult {
  * ```
  */
 export class CliDockerBuilder {
-    private _settings: () => DockerSettings = () => ({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, composeRoots: [], allowUnprotected: false });
+    private _settings: () => DockerSettings = () => ({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900 });
     private _audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
     private _consoleDir?: string | false;
     private _statsGapMs?: number;
     private _now?: () => Date;
     private _newId?: () => string;
     private _pullSilenceMs?: number;
+    private _composeTimeoutMs?: number;
+    private _composeDownTimeoutMs?: number;
     private _logger?: { warn(message: string, ...args: unknown[]): void };
     private _eventBus?: ICliEventBus;
 
@@ -88,8 +90,10 @@ export class CliDockerBuilder {
     }
 
     /** Tests: the pause between the two stats samples, the clock and the operation ids. */
-    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; pullSilenceMs?: number }): this {
+    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number }): this {
         this._pullSilenceMs = options.pullSilenceMs;
+        this._composeTimeoutMs = options.composeTimeoutMs;
+        this._composeDownTimeoutMs = options.composeDownTimeoutMs;
         this._statsGapMs = options.statsGapMs;
         this._now = options.now;
         this._newId = options.newId;
@@ -106,6 +110,8 @@ export class CliDockerBuilder {
             now: this._now,
             newId: this._newId,
             pullSilenceMs: this._pullSilenceMs,
+            composeTimeoutMs: this._composeTimeoutMs,
+            composeDownTimeoutMs: this._composeDownTimeoutMs,
         });
         const page = dockerConsolePage(this._consoleDir);
         return {

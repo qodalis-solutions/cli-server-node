@@ -190,13 +190,15 @@ describe('docker API: reads', () => {
         const stacks = (await get('/stacks').expect(200)).body.stacks;
         const root = h.composeRoot; // the fixtures' /srv, a real folder
         expect(stacks).toEqual([
-            { name: 'jobs', state: 'partial', containers: 2, running: 1, services: ['scheduler', 'worker'], workingDir: '/srv/jobs', configFiles: [`${root}/jobs/compose.yaml`, `${root}/jobs/compose.override.yaml`] },
-            { name: 'shop', state: 'partial', containers: 3, running: 2, services: ['cache', 'db', 'web'], workingDir: '/srv/shop', configFiles: [`${root}/shop/docker-compose.yml`] },
+            { name: 'analytics', state: 'down', containers: 0, running: 0, services: [], workingDir: `${root}/analytics`, configFiles: [`${root}/analytics/compose.yaml`], composeFile: `${root}/analytics/compose.yaml` },
+            { name: 'jobs', state: 'partial', containers: 2, running: 1, services: ['scheduler', 'worker'], workingDir: '/srv/jobs', configFiles: [`${root}/jobs/compose.yaml`, `${root}/jobs/compose.override.yaml`], composeFile: null },
+            { name: 'shop', state: 'partial', containers: 3, running: 2, services: ['cache', 'db', 'web'], workingDir: '/srv/shop', configFiles: [`${root}/shop/docker-compose.yml`], composeFile: `${root}/shop/docker-compose.yml` },
         ]);
         const shop = (await get('/stacks/shop').expect(200)).body;
         expect(shop.stack.name).toBe('shop');
         expect(shop.containers.map((c: any) => c.name)).toEqual(['cache', 'db', 'web']);
-        expect(shop.composeFile).toBeNull(); // a TCP host: the file is not read
+        // a TCP host: the label is not read, but the file of the root's sub-folder is found by the rule
+        expect(shop.composeFile).toEqual({ path: `${h.composeRoot}/shop/docker-compose.yml`, content: expect.stringContaining('image: nginx:1.27') });
         expect((await get('/stacks/none')).body).toEqual({ error: 'no such stack: none' });
         expect((await get('/stacks/none')).status).toBe(404);
     });
@@ -422,7 +424,7 @@ describe('docker API: manage', () => {
         const { h, get, post } = await start();
         h.engine.holdPulls();
         const res = await post('/images/pull', { image: 'busybox:musl' }).expect(202);
-        expect(res.body.operation).toEqual({ id: 'op-1', kind: 'pull', title: 'Pull busybox:musl', state: 'running', startedAt: '2026-12-04T10:15:00Z', progress: null, host: 'local' });
+        expect(res.body.operation).toEqual({ id: 'op-1', kind: 'pull', title: 'Pull busybox:musl', state: 'running', startedAt: '2026-12-04T10:15:00Z', progress: null, log: [], host: 'local' });
         await until(async () => ((await get('/operations/op-1')).body.operation.progress?.total ?? 0) > 0);
         expect((await get('/operations/op-1')).body.operation.progress).toEqual({ current: 500000, total: 1000000 });
         h.engine.releasePulls();

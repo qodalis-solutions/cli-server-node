@@ -58,7 +58,7 @@ describe('docker MCP tools', () => {
         expect(logs.content[0].text).toBe('2026-12-04T10:10:45.250000000Z 172.20.0.1 - - "GET /health HTTP/1.1" 200 2');
         expect((await call('docker_stats', { containers: ['web'] })).result.structuredContent.stats[0]).toMatchObject({ name: 'web', cpuPercent: 50 });
         expect((await call('docker_list_images')).result.structuredContent.images).toHaveLength(8);
-        expect((await call('docker_list_stacks')).result.structuredContent.stacks.map((s: any) => s.name)).toEqual(['jobs', 'shop']);
+        expect((await call('docker_list_stacks')).result.structuredContent.stacks.map((s: any) => s.name)).toEqual(['analytics', 'jobs', 'shop']);
         expect((await call('docker_system_info')).result.structuredContent.version).toBe('27.4.1');
         expect((await call('docker_list_containers', { host: 'nope' })).result).toMatchObject({ isError: true, content: [{ text: 'unknown Docker host: nope' }] });
         expect((await call('docker_inspect_container', { container: 'internal-agent' })).result.isError).toBe(true);

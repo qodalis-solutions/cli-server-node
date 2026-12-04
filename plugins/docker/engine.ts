@@ -126,6 +126,20 @@ export class EngineClient {
         return this.endpoint.display;
     }
 
+    /** How a docker CLI reaches this host (the compose CLI is started with it). */
+    get connection(): { unixPath?: string; tcp?: string; tls: boolean; tlsVerify: boolean; tlsCa?: string; tlsCert?: string; tlsKey?: string } {
+        const e = this.endpoint;
+        return {
+            unixPath: e.socketPath,
+            tcp: e.socketPath ? undefined : `tcp://${e.host!.includes(':') ? `[${e.host}]` : e.host}:${e.port}`,
+            tls: e.protocol === 'https',
+            tlsVerify: this.config.tlsVerify !== false,
+            tlsCa: this.config.tlsCa,
+            tlsCert: this.config.tlsCert,
+            tlsKey: this.config.tlsKey,
+        };
+    }
+
     /** Whether the host is a unix socket (the compose file can then be read from the server's disk). */
     get isUnixSocket(): boolean {
         return !!this.endpoint.socketPath;

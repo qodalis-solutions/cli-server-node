@@ -1095,22 +1095,28 @@ with tone `error` and label `Could not pull <ref>`, then a `text` error `Error: 
 ### `docker rmi <image...>`
 Arguments: `--force`, `--yes`. Confirm "Remove image <a>?" / "Remove images <a, b>?"; declined: info "Not removed."; one line per image `<ref>: removed` or `Error: <ref>: <message>`.
 
-### `docker stacks` (alias `stack`)
-`--json`. Table Name, State (status, stack tones), Containers (number), Services (the names joined by `, `); `rowCommands` `docker stacks show <name>`. Empty: info "No stacks."
+### `docker stacks` (aliases `stack`, `compose`)
+`--json`. A folder under a `composeRoots` root with a compose file and no containers is listed with the state `down` (status tone `muted`). Table Name, State (status, stack tones), Containers (number), Services (the names joined by `, `); `rowCommands` `docker stacks show <name>`. Empty: info "No stacks."
 
 ### `docker stacks show <name>`
 `--json`. Blocks: `heading` `Stack <name> (<state>)` (level 1, icon `server`); the table of `docker ps` without the Stack column (`rowCommands` `docker inspect <name>`); `code` block (language `yaml`, title the file's path) with the first compose
-file when the host is a unix socket and the server can read it (at most 256 KB).
+file found by the rule (the label under a root on a unix socket host, else `<root>/<name>/compose.yaml`...) when the server can read it (at most 256 KB); works for a `down` stack (no table rows).
 
-### `docker stacks start|up|stop|restart <name>`
+### `docker stacks start|stop|restart <name>`
 One line per container, in name order: success `<name>: <started|stopped|restarted>`, or error `Error: <name>: <message>` (a protected container: `container <name> is protected`); exit 1 when any failed.
 
 ### `docker stacks pull <name>`
 As `docker pull`: progress `Pulling the images of <name>` (while running `...: <image> (<i>/<n>)`), final `Pulled the images of <name>`, failure `Could not pull the images of <name>` plus the error.
 
+### `docker stacks up <name>` (also `docker compose up <name>`)
+Arguments: `--file <path>` (a compose file under the roots, for a stack that has none by the rule), `--pull`. Starts the `stack-up` operation (needs `docker:admin`): a `progress` block `Deploying stack <name>` whose label follows the last line of compose's output; final label `Deployed stack <name>` (done), or `Could not deploy stack <name>` (tone `error`) followed by the error text (`Error: compose exited with code <n>`) and the log as a `code` block (title `Compose output`); exit 1 on failure. Errors before it starts are the REST ones (`stack <name> has no compose file under composeRoots`, `container <name> is protected`, `the docker compose CLI was not found on this server`, `no composeRoots are set`).
+
 ### `docker stacks down <name>`
-Arguments: `--yes`. Confirm "Remove the containers and networks of stack <name>?"; declined: info "Not removed." Then success `Removed containers: <a, b>` and `Removed networks: <a>` (each only when not empty), one error line `Error: <container|network> <name>: <message>`
+Arguments: `--volumes` (`-v`, a stack with a compose file: `compose down --volumes`), `--yes`. Confirm "Remove the containers and networks of stack <name>?" (with `--volumes`: "Remove the containers, networks and volumes of stack <name>?"); declined: info "Not removed." Then success `Removed containers: <a, b>` and `Removed networks: <a>` (each only when not empty), one error line `Error: <container|network> <name>: <message>`
 per failure; exit 1 when any failed. A stack with a protected container, running or not: `Error: container <name> is protected`, nothing done. When the stack has hidden containers they and the stack's networks are left alone (no `Removed networks` line).
+
+### `docker stacks rm <name>`
+Arguments: `--yes`. Confirm "Delete the compose file of stack <name>?"; declined: info "Not removed."; success `Deleted the compose file of stack <name>`. Errors: `stack <name> still has containers`, `stack <name> has no compose file under composeRoots`.
 
 ### `docker volumes` (alias `volume`), `volumes inspect <name>`, `volumes create <name>`, `volumes rm <name...>`, `volumes prune`
 `volumes`: `--json`; table Name, Driver, Stack, In use (bool), Created (datetime); `rowCommands` `docker volumes inspect <name>`; empty: info "No volumes." `inspect`: key-value Name, Driver, Mountpoint, Created (datetime), Stack, In use (bool), Labels (tags of `key=value`).

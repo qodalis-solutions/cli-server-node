@@ -7,6 +7,8 @@
 import request from 'supertest';
 import { splitShellWords, commandMatches, type ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
 import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
+import { mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import { DOCKER, normalizeEndpoint, startDocker, until, type DockerHarness } from './docker-test-helpers';
 
 type Settings = Partial<DockerSettings>;
@@ -18,17 +20,27 @@ export interface CommandScenario {
     deadHost?: boolean;
     /** The terminal can run interactive sessions: `sessions: true` in the request. */
     sessions?: boolean;
+    /** Prepares the harness before the command runs (compose folders). */
+    setup?: (h: DockerHarness) => void;
 }
 
 export interface RestScenario {
     name: string;
-    method: 'GET' | 'POST' | 'DELETE';
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE';
     path: string;
     body?: unknown;
     settings?: Settings;
     /** Wait for operation `op-1` to end before answering (pulls), and also report it. */
     waitOperation?: boolean;
+    setup?: (h: DockerHarness) => void;
 }
+
+/** A stack folder with a compose file under the harness's `/srv` (the fake compose CLI fails `up` of a `fail-*` project). */
+const withStack = (name: string, content = 'services:\n  web:\n    image: busybox:musl\n') => (h: DockerHarness) => {
+    mkdirSync(join(h.composeRoot, name), { recursive: true });
+    writeFileSync(join(h.composeRoot, name, 'compose.yaml'), content);
+};
+const NEW_STACK = 'services:\n  web:\n    image: nginx:1.27\n';
 
 const HIDE = { hide: ['internal-*'] };
 const PROTECT = { protect: ['postgres*'] };
@@ -127,7 +139,26 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker stacks down jobs' },
     { line: 'docker stacks down shop --yes', settings: { protect: ['db'] } },
     { line: 'docker stacks down jobs --yes', settings: { protect: ['worker'] } },
+    { line: 'docker stacks down jobs --yes', settings: { hide: ['worker'] } },
+    { line: 'docker stacks --json' },
+    { line: 'docker stacks show analytics' },
+    { line: 'docker stacks up analytics' },
+    { line: 'docker stacks up analytics --pull' },
+    { line: 'docker compose up analytics' },
+    { line: 'docker stacks up nofile' },
+    { line: 'docker stacks up fail-demo', setup: withStack('fail-demo') },
+    { line: 'docker stacks up shop', settings: { protect: ['db'] } },
+    { line: 'docker stacks up analytics', settings: { readOnly: true } },
+    { line: 'docker stacks up analytics', settings: { composeCommand: '/nonexistent/docker compose' } },
+    { line: 'docker stacks down analytics --yes' },
+    { line: 'docker stacks down shop --yes' },
+    { line: 'docker stacks down shop --volumes --yes' },
+    { line: 'docker stacks down shop --volumes' },
     { line: 'docker stacks down shop --yes', settings: { hide: ['cache'] } },
+    { line: 'docker stacks rm analytics --yes' },
+    { line: 'docker stacks rm analytics' },
+    { line: 'docker stacks rm shop --yes' },
+    { line: 'docker stacks rm nofile --yes' },
     { line: 'docker volumes' },
     { line: 'docker volumes inspect shop_pgdata' },
     { line: 'docker volumes inspect nope' },
@@ -205,8 +236,29 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'network-rm-builtin', method: 'DELETE', path: '/admin/networks/bridge' },
     { name: 'networks-prune', method: 'POST', path: '/admin/networks/prune' },
     { name: 'stack-down', method: 'POST', path: '/admin/stacks/jobs/down' },
+    { name: 'compose', method: 'GET', path: '/compose' },
+    { name: 'compose-unavailable', method: 'GET', path: '/compose', settings: { composeCommand: '/nonexistent/docker compose' } },
+    { name: 'compose-no-roots', method: 'GET', path: '/compose', settings: { composeRoots: [] } },
+    { name: 'stack-analytics', method: 'GET', path: '/stacks/analytics' },
+    { name: 'stack-compose-write-new', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: NEW_STACK } },
+    { name: 'stack-compose-write-existing', method: 'PUT', path: '/admin/stacks/analytics/compose', body: { content: NEW_STACK } },
+    { name: 'stack-compose-write-invalid', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: 'services:\n  web:\n    image: INVALID\n' } },
+    { name: 'stack-compose-write-name', method: 'PUT', path: '/admin/stacks/Bad/compose', body: { content: NEW_STACK } },
+    { name: 'stack-compose-write-empty', method: 'PUT', path: '/admin/stacks/newapp/compose', body: {} },
+    { name: 'stack-compose-write-read-only', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: NEW_STACK }, settings: { readOnly: true } },
+    { name: 'stack-up', method: 'POST', path: '/admin/stacks/analytics/up', body: {}, waitOperation: true },
+    { name: 'stack-up-pull', method: 'POST', path: '/admin/stacks/analytics/up', body: { pull: true }, waitOperation: true },
+    { name: 'stack-up-failed', method: 'POST', path: '/admin/stacks/fail-demo/up', body: {}, waitOperation: true, setup: withStack('fail-demo') },
+    { name: 'stack-up-no-file', method: 'POST', path: '/admin/stacks/nofile/up', body: {} },
+    { name: 'stack-up-protected', method: 'POST', path: '/admin/stacks/shop/up', body: {}, settings: { protect: ['db'] } },
+    { name: 'stack-up-hidden', method: 'POST', path: '/admin/stacks/shop/up', body: {}, settings: { hide: ['cache'] } },
+    { name: 'stack-down-compose', method: 'POST', path: '/admin/stacks/shop/down', body: { volumes: true } },
+    { name: 'stack-down-compose-hidden', method: 'POST', path: '/admin/stacks/shop/down', body: {}, settings: { hide: ['cache'] } },
+    { name: 'stack-compose-delete', method: 'DELETE', path: '/admin/stacks/analytics/compose' },
+    { name: 'stack-compose-delete-containers', method: 'DELETE', path: '/admin/stacks/shop/compose' },
+    { name: 'stack-compose-delete-none', method: 'DELETE', path: '/admin/stacks/nofile/compose' },
     { name: 'stack-down-protected-stopped', method: 'POST', path: '/admin/stacks/jobs/down', settings: { protect: ['worker'] } },
-    { name: 'stack-down-hidden', method: 'POST', path: '/admin/stacks/shop/down', settings: { hide: ['cache'] } },
+    { name: 'stack-down-hidden', method: 'POST', path: '/admin/stacks/jobs/down', settings: { hide: ['worker'] } },
     { name: 'unprotected-refused', method: 'GET', path: '/containers', settings: { allowUnprotected: false } },
     { name: 'unprotected-refused-write', method: 'POST', path: '/containers/web/restart', settings: { allowUnprotected: false } },
     { name: 'stats-too-many', method: 'GET', path: `/stats?ids=${Array.from({ length: 101 }, (_, i) => `c${i}`).join(',')}` },
@@ -215,9 +267,10 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'unknown-host', method: 'GET', path: '/containers?host=nope' },
 ];
 
-async function withHarness<T>(settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness) => Promise<T>): Promise<T> {
+async function withHarness<T>(settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness) => Promise<T>, setup?: (h: DockerHarness) => void): Promise<T> {
     const h = await startDocker({ unix: true, settings });
     try {
+        setup?.(h);
         if (deadHost) h.settings.hosts = { remote: { endpoint: 'tcp://127.0.0.1:1' } };
         return await run(h);
     } finally {
@@ -265,7 +318,7 @@ export async function buildCommandTranscripts(): Promise<{ v2: string; v1: strin
             const text = await withHarness(scenario.settings, scenario.deadHost, async (h) => {
                 const result = await execute(h, scenario.line, version, scenario.sessions);
                 return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : '') + (scenario.sessions ? ' [sessions]' : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint, h.composeRoot);
-            });
+            }, scenario.setup);
             lines[version === 2 ? 'v2' : 'v1'].push(text);
         }
     }
@@ -278,7 +331,7 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
     for (const s of REST_SCENARIOS) {
         files[`${s.name}.json`] =
             (await withHarness(s.settings, false, async (h) => {
-                let req = request(h.cli.app)[s.method.toLowerCase() as 'get' | 'post' | 'delete'](`${DOCKER}${s.path}`);
+                let req = request(h.cli.app)[s.method.toLowerCase() as 'get' | 'post' | 'put' | 'delete'](`${DOCKER}${s.path}`);
                 if (s.body !== undefined) req = req.send(s.body as object);
                 const res = await req;
                 const entry: Record<string, unknown> = { request: `${s.method} ${s.path}${s.body !== undefined ? ` ${JSON.stringify(s.body)}` : ''}`, status: res.status, body: res.body };
@@ -287,7 +340,7 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
                     entry.operation = (await request(h.cli.app).get(`${DOCKER}/operations/op-1`)).body.operation;
                 }
                 return normalizeEndpoint(JSON.stringify(entry, null, 2), h.engine.endpoint, h.composeRoot) + '\n';
-            }));
+            }, s.setup));
     }
     return files;
 }
