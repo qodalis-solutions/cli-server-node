@@ -415,13 +415,8 @@ export class FakeEngine {
         }
         // interactive: a greeting, then every input echoed back, until the exit input
         const script = json('exec.json').interactive;
-        let skip = Number(req.headers['content-length'] ?? 0);
+        // (the JSON body of the start request is read by the HTTP parser before the upgrade: what comes next is input)
         const feed = (data: Buffer) => {
-            if (skip > 0) {
-                const used = Math.min(skip, data.length);
-                skip -= used;
-                data = data.subarray(used);
-            }
             if (!data.length) return;
             const text = data.toString('utf8');
             this.stdin.push(text);

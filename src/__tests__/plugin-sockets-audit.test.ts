@@ -8,6 +8,9 @@ import http from 'http';
 import { AddressInfo } from 'net';
 import { Router } from 'express';
 import request from 'supertest';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { WebSocket } from 'ws';
 import type { AuditEntry, CliPluginContext, CliPluginSocket, ICliAuditStore } from '@qodalis/cli-server-abstractions';
 import { createCliServer, CliServerResult, type MountablePlugin } from '../create-cli-server';
@@ -28,6 +31,11 @@ class MemoryAuditStore implements ICliAuditStore {
     }
 }
 const disposables: Array<() => unknown> = [];
+const dataDir = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qcli-sockets-'));
+    disposables.push(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+};
 afterEach(async () => {
     while (disposables.length) await disposables.pop()!();
 });
@@ -116,6 +124,7 @@ describe('plugin sockets', () => {
         const store = new MemoryAuditStore();
         let context!: CliPluginContext;
         const cli = createCliServer({
+            dataDir: dataDir(),
             configure: (b) => {
                 b.setConfigAuditStore(store);
                 b.addPlugin({
@@ -141,6 +150,7 @@ describe('plugin sockets', () => {
     it('context.audit is a no-op without an audit log and never throws', async () => {
         let context!: CliPluginContext;
         const cli = createCliServer({
+            dataDir: dataDir(),
             configure: (b) =>
                 b.addPlugin({ createPlugin: (ctx) => void (context = ctx), plugin: { id: 'demo', package: '@acme/cli-server-plugin-demo' } }),
         });
