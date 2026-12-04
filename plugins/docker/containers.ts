@@ -6,6 +6,7 @@
  */
 import { realpathSync } from 'fs';
 import { isIP, isIPv4, isIPv6 } from 'net';
+import { LOG_DRIVERS } from './compose-rules';
 import { DockerError } from './engine';
 import { MASK, maskEnv, normalizeImageRef } from './shapes';
 
@@ -526,6 +527,8 @@ export function checkPrivileged(spec: ContainerSpec, allowed: boolean, current?:
     if (spec.capAdd?.some((c) => !(current?.capAdd ?? []).map((x) => x.toUpperCase()).includes(c.toUpperCase()))) refuse('capAdd');
     if (spec.devices?.some((d) => !(current?.devices ?? []).some((x) => devKey(x) === devKey(d)))) refuse('devices');
     if (spec.securityOpt?.some((o) => !(current?.securityOpt ?? []).includes(o))) refuse('securityOpt');
+    // a log driver other than the built-in local ones sends the container's output to a plugin or a remote endpoint
+    if (spec.logDriver && !LOG_DRIVERS.has(spec.logDriver) && spec.logDriver !== current?.logDriver) bad(`logDriver ${spec.logDriver} needs the allowPrivileged setting`);
     for (const field of ['networkMode', 'pidMode', 'ipcMode', 'usernsMode', 'cgroupnsMode'] as const) {
         if (field === 'networkMode' ? hostNetworkNamed(spec) && !hostNetworkNamed(current) : spec[field] === 'host' && current?.[field] !== 'host') refuse(field);
     }

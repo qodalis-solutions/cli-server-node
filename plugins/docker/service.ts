@@ -4,7 +4,7 @@
  * the rules hold for each of them.
  */
 import { randomBytes, randomUUID } from 'crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { splitShellWords } from '@qodalis/cli-server-abstractions';
@@ -157,6 +157,10 @@ export interface DockerServiceOptions {
     suffix?: () => string;
     /** How often a command following an operation re-reads its progress (default 150 ms; 0 = never, so transcripts do not depend on timing). */
     progressTickMs?: number;
+    /** The plugin's own folder (`<dataDir>/plugin-data/docker`): the private compose files live under `tmp/` there. */
+    dataDir?: string;
+    /** The server's data folder: a `bindMounts` entry that covers it is ignored. */
+    serverDataDir?: string;
 }
 
 export interface DockerHostInfo {
@@ -212,6 +216,29 @@ export const COMPOSE_NOT_FOUND = 'the docker compose CLI was not found on this s
 export const COMPOSE_NO_ROOTS = 'no composeRoots are set';
 const COMPOSE_DOWN_SECONDS = 120;
 const COMPOSE_CONFIG_SECONDS = 60;
+
+/** The Dockerfile a `build` reads: `dockerfile` joined to the context (default `Dockerfile`), undefined with `dockerfile_inline` or without a build. */
+function dockerfilePathOf(build: any, folder: string): string | undefined {
+    if (!build || typeof build !== 'object' || build.dockerfile_inline !== undefined) return undefined;
+    const dockerfile = typeof build.dockerfile === 'string' && build.dockerfile ? build.dockerfile : 'Dockerfile';
+    return dockerfile.startsWith('/') ? dockerfile : join(typeof build.context === 'string' ? build.context : folder, dockerfile);
+}
+
+const INLINE_CAP = 1024 * 1024;
+
+/** The text of a file by its real path (1 MB at most), for inlining; a missing optional file is undefined. */
+function readCapped(path: string, key: string, service: string, optional: boolean): string | undefined {
+    let real: string;
+    try {
+        real = realpathSync(path);
+    } catch {
+        if (optional) return undefined;
+        throw new DockerError(400, `service ${service}: ${key} ${path} is outside the stack folder`);
+    }
+    const stat = statSync(real);
+    if (!stat.isFile() || stat.size > INLINE_CAP) throw new DockerError(400, `service ${service}: ${key} ${path} is not a file of 1 MB or less`);
+    return readFileSync(real, 'utf8');
+}
 
 /** The real path of a path that exists, else the path normalized as text. */
 const realOrText = (path: string): string => {
@@ -1445,7 +1472,28 @@ export class DockerService {
     /** The folders created and edited containers may bind-mount (absolute paths, normalized). */
     bindMounts(): string[] {
         const roots = Array.isArray(this.settings.bindMounts) ? this.settings.bindMounts : [];
-        return roots.filter((p): p is string => typeof p === 'string').map((p) => normalizeHostPath(p.trim())).filter((p): p is string => p !== null);
+        const all = roots.filter((p): p is string => typeof p === 'string').map((p) => normalizeHostPath(p.trim())).filter((p): p is string => p !== null);
+        // an entry that covers the server's data folder would let a container read and rewrite the server's own files: ignored
+        const data = this.options.serverDataDir ? normalizeHostPath(this.options.serverDataDir) : null;
+        const real = this.options.serverDataDir ? realOrText(this.options.serverDataDir) : null;
+        return all.filter((root) => {
+            const covers = (data !== null && isUnder(data, root)) || (real !== null && isUnder(real, root));
+            if (covers && !this.ignoredBindMounts.has(root)) {
+                this.ignoredBindMounts.add(root);
+                this.options.logger?.warn(`docker: the bindMounts entry ${root} covers the server's data folder and is ignored`);
+            }
+            return !covers;
+        });
+    }
+
+    private readonly ignoredBindMounts = new Set<string>();
+
+    /** A new private folder (0700) for the compose files of one check or `up`: `<dataDir>/tmp/<random>`, never the system temporary folder. */
+    private makePrivateDir(): string {
+        const root = join(this.options.dataDir ?? join(tmpdir(), 'qcli-docker'), 'tmp');
+        mkdirSync(root, { recursive: true, mode: 0o700 });
+        chmodSync(root, 0o700);
+        return mkdtempSync(join(root, 'c-'));
     }
 
     private async composeStatus(hostName?: string): Promise<{ available: boolean; version?: string; roots: string[]; error?: string }> {
@@ -1600,7 +1648,7 @@ export class DockerService {
             const seconds = limitMs / 1000;
             // `up` runs exactly the configuration that was checked: from a private temporary file outside the stack folder, with the
             // stack folder as project directory and no .env (a container could rewrite the compose file, .env or included files meanwhile)
-            const privateDir = mkdtempSync(join(tmpdir(), 'qcli-compose-'));
+            const privateDir = this.makePrivateDir();
             const cleanPrivate = (): void => rmSync(privateDir, { recursive: true, force: true });
             const runFile = real;
             let invocation: { argv: string[]; env: NodeJS.ProcessEnv };
@@ -1653,8 +1701,8 @@ export class DockerService {
     }
 
     /** Runs `config --format json` (and the `extra` flags) for a compose file and parses it; the refusals are the CLI's first line (400) or a missing CLI (409). */
-    private async composeConfig(h: HostContext, name: string, file: string, folder: string, extra: string[] = []): Promise<{ text: string; config: any }> {
-        const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file}`, 'config', '--format', 'json', ...extra]);
+    private async composeConfig(h: HostContext, name: string, file: string, folder: string, options: { globals?: string[]; flags?: string[] } = {}): Promise<{ text: string; config: any }> {
+        const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file}`, ...(options.globals ?? []), 'config', '--format', 'json', ...(options.flags ?? [])]);
         const res = await this.withComposeSlot(() => runCompose({ argv, cwd: folder, env, timeoutMs: COMPOSE_CONFIG_SECONDS * 1000, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
         if (res.spawnError) throw new DockerError(409, COMPOSE_NOT_FOUND);
         if (res.timedOut) throw new DockerError(504, `compose config did not finish in ${COMPOSE_CONFIG_SECONDS} s`);
@@ -1667,20 +1715,33 @@ export class DockerService {
     }
 
     /**
-     * Checks a compose file before it is written or deployed: runs `config --format json` and checks every key against the
-     * allow-lists (`compose-rules.ts`), `allowPrivileged`, `container:` modes, bind sources (`bindMounts` or the stack's own folder,
-     * real paths, no nesting), volumes of hidden and protected containers, `container_name` and labels against hide / protect,
-     * `volumes_from`, `build`; then a second `config --no-env-resolution` for the files compose reads from the server (`env_file`,
-     * `label_file`, `build.dockerfile`). Returns the JSON that passed: `up` runs exactly that. Throws the refusal.
+     * Checks a compose file before it is written or deployed, and returns the configuration `up` runs. One resolution, checked and
+     * run: `config --no-env-resolution` once, the paths in it checked (`env_file`, `label_file`, `build.dockerfile`), what `up`
+     * would read again inlined (each `label_file` merged into `labels`, the Dockerfile into `build.dockerfile_inline`), that written
+     * to a private file and resolved again (`--project-directory`, `--env-file=/dev/null`: it reads only the env files that were
+     * checked), and every key check run on that output (allow-lists, `allowPrivileged`, `container:` modes, bind sources, volumes,
+     * names, `volumes_from`, `build`, logging, annotations, external networks). Throws the refusal.
      */
     private async checkComposeRules(h: HostContext, name: string, file: string, folder: string): Promise<string> {
         const status = await this.composeStatus(h.name);
         if (composeTooOld(status.version)) throw new DockerError(409, `compose ${String(status.version).replace(/^v/i, '')} is too old (2.24 or newer)`);
-        const { text, config } = await this.composeConfig(h, name, file, folder);
+        const ownFolder = this.stackOwnFolder(name, folder);
+        const raw = (await this.composeConfig(h, name, file, folder, { flags: ['--no-env-resolution'] })).config;
+        this.checkRawPaths(raw, ownFolder, folder);
+        const privateDir = this.makePrivateDir();
+        let text: string;
+        let config: any;
+        try {
+            const inlined = this.inlineFiles(raw, ownFolder, folder);
+            const resolvable = join(privateDir, 'stack.json');
+            writeFileSync(resolvable, JSON.stringify(inlined), { flag: 'wx', mode: 0o600 });
+            ({ text, config } = await this.composeConfig(h, name, resolvable, folder, { globals: [`--project-directory=${folder}`, '--env-file=/dev/null'] }));
+        } finally {
+            rmSync(privateDir, { recursive: true, force: true });
+        }
         const allowPrivileged = this.settings.allowPrivileged === true;
         const bindMounts = this.bindMounts();
         // the stack's own folder is a bind source only when the file's real folder is exactly <root>/<name> and the host is local
-        const ownFolder = this.stackOwnFolder(name, folder);
         const bindFolder = h.name === LOCAL_HOST ? ownFolder : undefined;
         const localDisk = h.name === LOCAL_HOST;
         const all = await this.allRawContainers(h);
@@ -1753,6 +1814,38 @@ export class DockerService {
             const outer = binds.find((o) => !o.readOnly && real(o.source) !== real(inner.source) && isUnder(real(inner.source), real(o.source)));
             if (outer) throw new DockerError(400, `service ${inner.service}: bind mount ${inner.source} lies inside the read-write bind ${outer.source}`);
         }
+        // files read at up time (build contexts, secret and config files) must not lie inside a read-write bind of the stack either
+        const insideBind = (path: string): string | undefined => {
+            const here = localDisk ? realOrText(path) : path;
+            return binds.find((o) => !o.readOnly && (localDisk ? realOrText(o.source) : o.source) !== here && isUnder(here, localDisk ? realOrText(o.source) : o.source))?.source;
+        };
+        for (const [service, def] of Object.entries((config?.services ?? {}) as Record<string, any>)) {
+            const build = def?.build;
+            if (!build || typeof build !== 'object') continue;
+            const extra = build.additional_contexts;
+            const extras = Array.isArray(extra) ? extra.map((x: unknown) => String(x).split('=').slice(1).join('=')) : extra && typeof extra === 'object' ? Object.values(extra) : [];
+            for (const path of [build.context, ...extras]) {
+                if (typeof path !== 'string' || !path.startsWith('/')) continue;
+                const outer = insideBind(path);
+                if (outer) throw new DockerError(400, `service ${service}: build context ${path} lies inside the read-write bind ${outer}`);
+            }
+        }
+        for (const [kind, entries] of [['secret', config?.secrets], ['config', config?.configs]] as const) {
+            for (const [entry, def] of Object.entries((entries && typeof entries === 'object' ? entries : {}) as Record<string, any>)) {
+                const path = typeof def?.file === 'string' ? def.file : undefined;
+                const outer = path ? insideBind(path) : undefined;
+                if (path && outer) throw new DockerError(400, `${kind} ${entry}: file ${path} lies inside the read-write bind ${outer}`);
+            }
+        }
+        // an external network of another driver than bridge or overlay (macvlan, ipvlan, plugins) reaches the physical network
+        if (!allowPrivileged) {
+            for (const [key, def] of Object.entries(networkNames)) {
+                if (def?.external !== true) continue;
+                const external = String(def.name ?? key);
+                const driver = await this.networkDriver(h, external);
+                if (driver !== undefined) this.refuseNetworkDriver(external, driver);
+            }
+        }
         checkVolumeEntries(config?.volumes, allowPrivileged);
         checkNetworkEntries(config?.networks, allowPrivileged);
         // secrets and configs with a file are bind mounts of the server's disk
@@ -1763,9 +1856,12 @@ export class DockerService {
                 if (!ok) throw new DockerError(400, `${kind} ${entry}: file ${secretFile} is outside the allowed folders`);
             }
         }
-        // the files compose reads from the server: env_file, label_file and build.dockerfile (the first call has already inlined the env files)
-        const paths = (await this.composeConfig(h, name, file, folder, ['--no-env-resolution'])).config;
-        for (const [service, def] of Object.entries((paths?.services ?? {}) as Record<string, any>)) {
+        return text;
+    }
+
+    /** The files `up` would read on the server (`env_file`, `label_file`, `build.dockerfile`): each must resolve under the stack's own folder. */
+    private checkRawPaths(raw: any, ownFolder: string | undefined, folder: string): void {
+        for (const [service, def] of Object.entries((raw?.services ?? {}) as Record<string, any>)) {
             const check = (key: string, path: unknown, optional = false): void => {
                 if (typeof path !== 'string' || !path) return;
                 let real: string | undefined;
@@ -1783,13 +1879,46 @@ export class DockerService {
                     else if (entry && typeof entry === 'object') check(key, entry.path, entry.required === false);
                 }
             }
+            // the context first (a Dockerfile outside the stack is then reported as the context)
+            this.checkComposeBuild(`service ${service}: `, def?.build, ownFolder);
+            const dockerfile = dockerfilePathOf(def?.build, folder);
+            if (dockerfile !== undefined) check('build.dockerfile', dockerfile);
+        }
+    }
+
+    /**
+     * What `up` would read again, put into the configuration that is resolved and run: each `label_file` merged into `labels` (the
+     * explicit labels win) and removed, the Dockerfile (real path, 1 MB at most) into `build.dockerfile_inline` with `dockerfile` removed.
+     */
+    private inlineFiles(raw: any, ownFolder: string | undefined, folder: string): any {
+        const config = JSON.parse(JSON.stringify(raw ?? {}));
+        for (const [service, def] of Object.entries((config.services ?? {}) as Record<string, any>)) {
+            const list = def?.label_file;
+            if (list !== undefined) {
+                const labels: Record<string, string> = {};
+                for (const entry of Array.isArray(list) ? list : [list]) {
+                    const path = typeof entry === 'string' ? entry : entry?.path;
+                    if (typeof path !== 'string') continue;
+                    const content = readCapped(path, 'label_file', service, entry?.required === false);
+                    for (const line of content === undefined ? [] : content.split(/\r?\n/)) {
+                        const m = /^\s*([^#=\s][^=]*?)\s*=\s*(.*)$/.exec(line);
+                        if (m) labels[m[1]] = m[2];
+                    }
+                }
+                const explicit = def.labels && typeof def.labels === 'object' && !Array.isArray(def.labels) ? def.labels : {};
+                def.labels = { ...labels, ...explicit };
+                delete def.label_file;
+            }
             const build = def?.build;
-            if (build && typeof build === 'object' && typeof build.dockerfile === 'string' && build.dockerfile) {
-                const dockerfile = build.dockerfile.startsWith('/') ? build.dockerfile : join(typeof build.context === 'string' ? build.context : folder, build.dockerfile);
-                check('build.dockerfile', dockerfile);
+            if (build && typeof build === 'object') {
+                if (build.dockerfile_inline === undefined) {
+                    const path = dockerfilePathOf(build, folder);
+                    if (path !== undefined) build.dockerfile_inline = readCapped(path, 'build.dockerfile', service, false) ?? '';
+                }
+                delete build.dockerfile;
             }
         }
-        return text;
+        return config;
     }
 
     /** The real folder of the stack when it is exactly `<root>/<name>` (a root's real path), else undefined. */
@@ -2180,7 +2309,7 @@ export class DockerService {
     ): Promise<void> {
         const settings = this.settings;
         await refuse(() => {
-            checkBindMounts(spec, Array.isArray(settings.bindMounts) ? settings.bindMounts.filter((p) => typeof p === 'string') : [], current);
+            checkBindMounts(spec, this.bindMounts(), current);
             checkPrivileged(spec, settings.allowPrivileged === true, current);
         });
         const labels = spec.labels ?? {};
@@ -2209,7 +2338,28 @@ export class DockerService {
                     throw new DockerError(400, 'networkMode needs the allowPrivileged setting');
                 });
             }
+            // a network of another driver than bridge or overlay (macvlan, ipvlan, plugins) reaches the physical network
+            if (settings.allowPrivileged !== true) {
+                for (const n of wanted) {
+                    if (had(n)) continue;
+                    const found = networks.find((x) => String(x.Name) === n || String(x.Id) === n);
+                    if (found) await refuse(() => this.refuseNetworkDriver(n, String(found.Driver ?? '')));
+                }
+            }
         }
+    }
+
+    /** The driver of an engine network by name or id (undefined when there is none). */
+    private async networkDriver(h: HostContext, ref: string): Promise<string | undefined> {
+        const networks = (await h.client.json<any[]>('GET', '/networks')) ?? [];
+        const found = networks.find((n) => String(n.Name) === ref || String(n.Id) === ref) ?? networks.find((n) => String(n.Id).startsWith(ref) && ref.length >= 12);
+        return found === undefined ? undefined : String(found.Driver ?? '');
+    }
+
+    /** 400 `network <name>: driver <driver> needs the allowPrivileged setting` unless the driver is `bridge` or `overlay` (the built-in `none` network is free). */
+    private refuseNetworkDriver(name: string, driver: string): void {
+        if (name === 'none' || driver === 'bridge' || driver === 'overlay') return;
+        throw new DockerError(400, `network ${name}: driver ${driver || 'unknown'} needs the allowPrivileged setting`);
     }
 
     /** `container:<x>`: resolved like a container reference (404 hidden or unknown, 409 protected); a target that (directly or down its `container:` chain) is privileged or on a host namespace needs `allowPrivileged`. */

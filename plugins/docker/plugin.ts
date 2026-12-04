@@ -22,5 +22,6 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setSettings(() => readDockerSettings((key) => provider.value('settings', key)))
         .setAudit((entry) => context.audit(entry))
         .setLogger(context.logger)
+        .setDataDirs(context.dataDir, context.serverDataDir)
         .build();
 }
