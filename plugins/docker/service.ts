@@ -177,6 +177,11 @@ const COMPOSE_BASE_ENV = ['PATH', 'HOME', 'USER', 'LANG', 'TMPDIR'];
 const sortBy = <T>(items: T[], key: (item: T) => string): T[] => items.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** A name or id of `.` or `..` would be normalised away from the engine path (`/volumes/..` is `/`): never sent. */
+function assertPathName(kind: string, name: string | undefined): void {
+    if (name === '.' || name === '..') throw new DockerError(404, `no such ${kind}: ${name}`);
+}
+
 /** The Docker plugin's service. */
 export class DockerService {
     private readonly clients = new Map<string, { key: string; client: EngineClient }>();
@@ -964,6 +969,7 @@ export class DockerService {
         await this.refusing(caller, hostName, 'docker.image.remove', { kind: 'image', name: id }, `remove image ${id}`, { image: id }, () => this.assertWritable());
         const h = this.host(hostName);
         if (!id || !id.trim()) throw new DockerError(400, 'an image is required');
+        assertPathName('image', id);
         return this.audited(
             caller,
             h.name,
@@ -1799,6 +1805,7 @@ export class DockerService {
 
     async volume(hostName: string | undefined, name: string): Promise<{ host: string; volume: DockerVolume }> {
         const h = this.host(hostName);
+        assertPathName('volume', name);
         const [raw, used] = await Promise.all([h.client.json<any>('GET', `/volumes/${encodeURIComponent(name)}`), this.volumesInUse(h)]);
         return { host: h.name, volume: this.mapVolume(raw, used) };
     }
@@ -1823,6 +1830,7 @@ export class DockerService {
     async removeVolume(hostName: string | undefined, name: string, options: { force?: boolean }, caller: DockerCaller = {}): Promise<{ ok: true }> {
         await this.refusing(caller, hostName, 'docker.volume.remove', { kind: 'volume', name: name }, `remove volume ${name}`, { volume: name }, () => this.assertWritable());
         const h = this.host(hostName);
+        assertPathName('volume', name);
         await this.audited(caller, h.name, 'docker.volume.remove', { kind: 'volume', name }, `remove volume ${name}`, { volume: name, force: options.force === true }, () =>
             h.client.request('DELETE', `/volumes/${encodeURIComponent(name)}`, { query: { force: options.force ? 1 : 0 } }),
         );
@@ -1884,6 +1892,7 @@ export class DockerService {
 
     async network(hostName: string | undefined, id: string) {
         const h = this.host(hostName);
+        assertPathName('network', id);
         const [raw, containers] = await Promise.all([h.client.json<any>('GET', `/networks/${encodeURIComponent(id)}`), this.rawContainers(h)]);
         const byId = new Map(containers.map((c) => [c.Id, c]));
         const attached = Object.entries((raw.Containers ?? {}) as Record<string, any>)
@@ -1918,6 +1927,7 @@ export class DockerService {
     async removeNetwork(hostName: string | undefined, id: string, caller: DockerCaller = {}): Promise<{ ok: true }> {
         await this.refusing(caller, hostName, 'docker.network.remove', { kind: 'network', name: id }, `remove network ${id}`, { network: id }, () => this.assertWritable());
         const h = this.host(hostName);
+        assertPathName('network', id);
         const raw = await h.client.json<any>('GET', `/networks/${encodeURIComponent(id)}`);
         const name = String(raw.Name);
         if (BUILTIN_NETWORKS.has(name)) throw new DockerError(409, `${name} is a built-in network`);
