@@ -5,6 +5,10 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
+import { createHash } from 'crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import {
     bindAllowed, canonicalSpec, changedFields, mapSpec, maskSpec, normalizeHostPath, parseDuration, parseMount, parseOptions, parsePublish, parseRestart, parseSize, parseVolume, resolveMasked, specFromInspect,
     validateSpec, wordsAfterVerb,
@@ -29,6 +33,7 @@ async function start(options: DockerHarnessOptions = {}) {
         get: (path: string) => request(h.cli.app).get(api(path)),
         post: (path: string, body?: unknown) => request(h.cli.app).post(api(path)).send(body as object),
         put: (path: string, body?: unknown) => request(h.cli.app).put(api(path)).send(body as object),
+        del: (path: string) => request(h.cli.app).delete(api(path)),
         /** Creates a container and waits for the operation. */
         async create(spec: object, extra: object = {}) {
             const res = await request(h.cli.app).post(api('/admin/containers')).send({ spec, ...extra });
@@ -187,7 +192,8 @@ describe('ContainerSpec validation', () => {
         bad({ image: 'a', healthcheck: { test: ['NONE'], bogus: 1 } }, 'unknown field healthcheck.bogus');
         expect(validateSpec({ image: 'a', healthcheck: { test: ['CMD-SHELL', 'curl -f x'], intervalSeconds: 0.5, timeoutSeconds: 3, startPeriodSeconds: 10, retries: 2 } }).healthcheck!.retries).toBe(2);
         bad({ image: 'a', stopSignal: 'term' }, 'stopSignal must be a signal name');
-        bad({ image: 'a', stopTimeoutSeconds: 3601 }, 'stopTimeoutSeconds must be a whole number from 0 to 3600');
+        bad({ image: 'a', stopTimeoutSeconds: 2147483648 }, 'stopTimeoutSeconds must be a whole number from 0 to 2147483647');
+        expect(validateSpec({ image: 'a', stopTimeoutSeconds: 2147483647 }).stopTimeoutSeconds).toBe(2147483647);
         expect(validateSpec({ image: 'a', stopSignal: 'SIGQUIT', stopTimeoutSeconds: 0 })).toMatchObject({ stopSignal: 'SIGQUIT', stopTimeoutSeconds: 0 });
     });
 
@@ -915,7 +921,7 @@ describe('read-only mode, sign-in and permissions', () => {
     });
 
     it('all three routes need docker:admin; the commands too', async () => {
-        const h = await startDocker();
+        const h = await startDocker({ settings: { allowPrivileged: true } });
         harnesses.push(h);
         const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'docker:read'], manager: ['commands:execute', 'docker:read', 'docker:manage'], exec: ['commands:execute', 'docker:exec'], admin: ['commands:execute', 'docker:admin'] });
         disposables.push(() => plugin.dispose());
@@ -1133,7 +1139,7 @@ describe('canonical specs', () => {
 // ---------------------------------------------------------------------------------------------------------------
 describe('contract amendments: the spec of an edit is the whole state, bind mounts are kept, /compose always answers the settings, fractional health durations', () => {
     it('1. a field left out of an edit means the image\'s or engine\'s default (the same as an explicit 0, "", false or [])', async () => {
-        const { h, edit } = await start();
+        const { h, edit } = await start({ settings: { allowPrivileged: true } });
         await edit('toolbox', (s) => {
             const { command: _c, user: _u, workdir: _w, memoryBytes: _m, cpus: _cpu, restartPolicy: _r, maxRetries: _mr, labels: _l, ports: _p, tty: _t, dns: _d, ...rest } = s;
             return rest;
@@ -1225,3 +1231,356 @@ describe('contract amendments: the spec of an edit is the whole state, bind moun
     });
 });
 
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('rules found in review', () => {
+    it('1. autoRemove: a recreate is 409 (the engine would remove the old one when it stops); an in-place update still works; the refusal is audited', async () => {
+        const { h, create, put, get, edit } = await start();
+        await create({ name: 'tmp', image: 'alpine:3.20', command: ['sleep', '60'], autoRemove: true });
+        const spec = (await get('/admin/containers/tmp/spec')).body.spec;
+        expect(spec.autoRemove).toBe(true);
+        const from = h.engine.requests.length;
+        const res = await put('/admin/containers/tmp', { spec: { ...spec, workdir: '/srv' } });
+        expect([res.status, res.body.error]).toEqual([409, 'container tmp removes itself when stopped (autoRemove); it cannot be recreated']);
+        // dropping autoRemove is a recreate too
+        expect((await put('/admin/containers/tmp', { spec: { ...spec, autoRemove: false } })).status).toBe(409);
+        expect(changes(h, from)).toEqual([]);
+        expect(h.audit.at(-1)).toMatchObject({ event: 'docker.container.update', target: 'docker:local/container/tmp', properties: { error: expect.stringContaining('autoRemove') } });
+        const op = await edit('tmp', (s) => ({ ...s, memoryBytes: 67108864, restartPolicy: 'no' }));
+        expect(op).toMatchObject({ state: 'done', message: 'updated in place' });
+    });
+
+    it('2. container:<x> modes are resolved through the visible list: hidden and unknown are 404, protected 409', async () => {
+        const { post } = await start({ settings: { hide: ['internal-*'], protect: ['postgres*'] } });
+        for (const field of ['networkMode', 'pidMode', 'ipcMode']) {
+            const spec = (target: string) => ({ spec: { image: 'nginx:1.27', [field]: `container:${target}` } });
+            let res = await post('/admin/containers', spec('internal-agent'));
+            expect([field, res.status, res.body.error]).toEqual([field, 404, 'no such container: internal-agent']);
+            res = await post('/admin/containers', spec('nope'));
+            expect([field, res.status]).toEqual([field, 404]);
+            res = await post('/admin/containers', spec('postgres-prod'));
+            expect([field, res.status, res.body.error]).toEqual([field, 409, 'container postgres-prod is protected']);
+            res = await post('/admin/containers', spec('web'));
+            expect([field, res.status]).toEqual([field, 202]);
+        }
+    });
+
+    it('2. a target that is privileged or uses a host namespace needs allowPrivileged; the target\'s id and prefixes resolve too', async () => {
+        const { h, create, post } = await start({ settings: { allowPrivileged: true } });
+        await create({ name: 'priv', image: 'nginx:1.27', privileged: true });
+        for (const mode of ['networkMode', 'pidMode', 'ipcMode', 'usernsMode', 'cgroupnsMode']) await create({ name: `host-${mode}`, image: 'nginx:1.27', [mode]: 'host' });
+        h.settings.allowPrivileged = false;
+        for (const target of ['priv', 'host-networkMode', 'host-pidMode', 'host-ipcMode', 'host-usernsMode', 'host-cgroupnsMode']) {
+            for (const field of ['networkMode', 'pidMode', 'ipcMode']) {
+                const res = await post('/admin/containers', { spec: { image: 'nginx:1.27', [field]: `container:${target}` } });
+                expect([target, field, res.status, res.body.error]).toEqual([target, field, 400, `${field} needs the allowPrivileged setting`]);
+            }
+        }
+        const id = (await h.plugin.service.listContainers(undefined, {})).containers.find((c) => c.name === 'priv')!.id;
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', pidMode: `container:${id.slice(0, 8)}` } })).status).toBe(400);
+        h.settings.allowPrivileged = true;
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', pidMode: 'container:priv' } })).status).toBe(202);
+    });
+
+    it('2. on an edit a container:<x> mode the container already has is kept (the target may have become protected since)', async () => {
+        const { h, create, edit, put, get } = await start();
+        await create({ name: 'sidecar', image: 'nginx:1.27', networkMode: 'container:web' });
+        h.settings.protect = ['web'];
+        expect((await edit('sidecar', (s) => ({ ...s, workdir: '/srv' }))).state).toBe('done');
+        const spec = (await get('/admin/containers/sidecar/spec')).body.spec;
+        expect((await put('/admin/containers/sidecar', { spec: { ...spec, ipcMode: 'container:web' } })).status).toBe(409);
+    });
+
+    it('3. a volume used by a hidden container is 404; one used by a protected container only read-only (409 otherwise); a volume nobody uses is free', async () => {
+        const { post, create, h } = await start({ settings: { hide: ['internal-*'], protect: ['postgres*'] } });
+        const mount = (source: string, readOnly?: boolean) => ({ spec: { image: 'nginx:1.27', mounts: [{ type: 'volume', source, destination: '/d', ...(readOnly === undefined ? {} : { readOnly }) }] } });
+        let res = await post('/admin/containers', mount('agent_data'));
+        expect([res.status, res.body.error]).toEqual([404, 'no such volume: agent_data']);
+        res = await post('/admin/containers', mount('agent_data', true));
+        expect(res.status).toBe(404);
+        res = await post('/admin/containers', mount('prod_pgdata'));
+        expect([res.status, res.body.error]).toEqual([409, 'volume prod_pgdata belongs to protected container postgres-prod']);
+        expect((await post('/admin/containers', mount('prod_pgdata', true))).status).toBe(202);
+        expect((await post('/admin/containers', mount('fresh_volume'))).status).toBe(202);
+        // tmpfs, binds and anonymous volumes are not volume names
+        expect((await create({ name: 'anon', image: 'nginx:1.27', mounts: [{ type: 'volume', destination: '/a' }] })).state).toBe('done');
+    });
+
+    it('3. an edit keeps the mounts the container has (not widened to read-write) and checks new ones', async () => {
+        const { h, create, edit, put, get } = await start({ settings: { protect: ['postgres*'] } });
+        await create({ name: 'reader', image: 'nginx:1.27', mounts: [{ type: 'volume', source: 'prod_pgdata', destination: '/d', readOnly: true }] });
+        expect((await edit('reader', (s) => ({ ...s, workdir: '/srv' }))).state).toBe('done');
+        const spec = (await get('/admin/containers/reader/spec')).body.spec;
+        let res = await put('/admin/containers/reader', { spec: { ...spec, mounts: [{ ...spec.mounts[0], readOnly: false }] } });
+        expect([res.status, res.body.error]).toEqual([409, 'volume prod_pgdata belongs to protected container postgres-prod']);
+        res = await put('/admin/containers/reader', { spec: { ...spec, mounts: [...spec.mounts, { type: 'volume', source: 'prod_pgdata', destination: '/e' }] } });
+        expect(res.status).toBe(409);
+        expect(h.audit.some((a) => a.properties.error === 'volume prod_pgdata belongs to protected container postgres-prod')).toBe(true);
+    });
+
+    it('4. a container that already has allowPrivileged fields: changing image, command, entrypoint or user needs the setting, other changes do not', async () => {
+        const { get, put, edit, h } = await start();
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        const tries: Array<[string, object]> = [['image', { image: 'alpine:3.19' }], ['command', { command: ['sh'] }], ['entrypoint', { entrypoint: ['cat'] }], ['user', { user: 'root' }]];
+        for (const [field, change] of tries) {
+            const res = await put('/admin/containers/toolbox', { spec: { ...spec, ...change } });
+            expect([field, res.status, res.body.error]).toEqual([field, 400, `${field} needs the allowPrivileged setting`]);
+        }
+        expect(h.audit.filter((a) => String(a.properties.error).includes('needs the allowPrivileged')).length).toBe(4);
+        expect((await edit('toolbox', (s) => ({ ...s, workdir: '/srv', env: [...s.env, 'X=1'] }))).state).toBe('done');
+        h.settings.allowPrivileged = true;
+        expect((await edit('toolbox', (s) => ({ ...s, user: 'root', command: ['sh'] }))).state).toBe('done');
+    });
+
+    it('4. a container without such fields is not affected', async () => {
+        const { create, edit } = await start();
+        await create({ name: 'plain', image: 'nginx:1.27' });
+        expect((await edit('plain', (s) => ({ ...s, command: ['nginx'], user: 'nobody' }))).state).toBe('done');
+    });
+
+    it('5. a create refuses NAME=•••••• (there is nothing to keep); an edit still keeps the value', async () => {
+        const { post, edit, h } = await start();
+        const res = await post('/admin/containers', { spec: { image: 'nginx:1.27', env: ['A=1', 'DB_PASSWORD=••••••'] } });
+        expect([res.status, res.body.error]).toEqual([400, 'env DB_PASSWORD has no value to keep']);
+        expect(h.engine.calls('POST', '/containers/create')).toHaveLength(0);
+        // a value that merely contains the mask is a value
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27', env: ['A=x••••••'] } })).status).toBe(202);
+        expect((await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }))).state).toBe('done');
+    });
+
+    it('6. the spec read leaves out hostname and domainname with the host network or another container\'s', () => {
+        const inspect = (mode: string) => ({ Id: 'a'.repeat(64), Name: '/x', Config: { Image: 'nginx', Hostname: 'myhost', Domainname: 'd.io' }, HostConfig: { NetworkMode: mode }, NetworkSettings: { Networks: {} } });
+        for (const mode of ['host', 'container:web']) expect(specFromInspect(inspect(mode), {}), mode).not.toHaveProperty('hostname');
+        for (const mode of ['host', 'container:web']) expect(specFromInspect(inspect(mode), {})).not.toHaveProperty('domainname');
+        for (const mode of ['bridge', 'default', 'shop_default', 'none']) expect(specFromInspect(inspect(mode), {}), mode).toMatchObject({ hostname: 'myhost', domainname: 'd.io' });
+    });
+
+    it('7. while an update runs, the containers it works on are 409 `container <name> is being updated`: actions, rm, exec, prune', async () => {
+        // the stop of the old container never answers: the new -next- container exists and the old one is still named toolbox
+        const { h, post, put, get, del } = await start({ engine: { hang: /\/containers\/[0-9a-f]+\/stop$/ } });
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        const res = await put('/admin/containers/toolbox', { spec: { ...spec, workdir: '/srv' } });
+        expect(res.status).toBe(202);
+        await until(() => h.engine.calls('POST', '/containers/').some((r) => r.path.endsWith('/stop')));
+        const busy = (name: string) => ({ error: `container ${name} is being updated` });
+        for (const name of ['toolbox', 'bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9', 'toolbox-next-000001']) {
+            expect([name, (await post(`/containers/${name}/restart`)).body]).toEqual([name, busy(name.length > 40 ? 'toolbox' : name)]);
+            expect((await post(`/containers/${name}/stop`)).status).toBe(409);
+            expect((await post(`/exec/${name}`, { command: ['id'] })).status).toBe(409);
+            expect((await del(`/admin/containers/${name}?force=true`)).status).toBe(409);
+        }
+        // the engine's list shows the new container created: prune must not take it
+        const before = h.engine.calls('DELETE', '/containers/').length;
+        const pruned = await post('/admin/containers/prune');
+        expect(pruned.body.removed).not.toContain('toolbox-next-000001');
+        expect(h.engine.calls('DELETE', '/containers/').length).toBe(before + pruned.body.removed.length);
+        // an edit or create onto the same names is 409 as before
+        expect((await post('/admin/containers', { spec: { name: 'toolbox', image: 'nginx:1.27' } })).status).toBe(409);
+        // other containers are not affected
+        expect((await post('/containers/postgres-prod/restart')).status).toBe(200);
+        expect(h.audit.some((a) => a.event === 'docker.container.restart' && a.properties.error === 'container toolbox is being updated')).toBe(true);
+    });
+
+    it('7. the interactive exec checks the lock too, and the name is free again when the operation ends', async () => {
+        const { h, put, get, post } = await start({ engine: { hang: /\/containers\/[0-9a-f]+\/stop$/ } });
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        await put('/admin/containers/toolbox', { spec: { ...spec, workdir: '/srv' } }).expect(202);
+        await until(() => h.engine.calls('POST', '/containers/').some((r) => r.path.endsWith('/stop')));
+        await expect(h.plugin.service.checkExec(undefined, 'toolbox')).rejects.toMatchObject({ status: 409, message: 'container toolbox is being updated' });
+        await expect(h.plugin.service.prepareExecSession(undefined, 'toolbox', {})).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('7. a locked name is released when the operation fails, too', async () => {
+        const { h, edit, post } = await start({ engine: { failCreatedStart: true } });
+        const op = await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        expect(op.state).toBe('failed');
+        expect((await post('/containers/toolbox/restart')).status).toBe(200);
+        expect(h.engine.calls('POST', '/containers/').filter((r) => r.path.endsWith('/restart'))).toHaveLength(1);
+    });
+
+    it('7. a failure while reading the new container back (after the swap) puts the old one back', async () => {
+        const newId = createHash('sha256').update('created:1').digest('hex');
+        const { h, edit } = await start({ engine: { failRequests: [{ method: 'GET', path: /^\/containers\/json$/, query: { filters: new RegExp(newId.slice(0, 8)) }, message: 'engine hiccup' }] } });
+        const op = await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        expect(op).toMatchObject({ state: 'failed', error: 'engine hiccup; the old container was restored' });
+        expect(op.result!.container).toMatchObject({ id: 'bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9', name: 'toolbox' });
+        const sequence = changes(h).filter((c) => !c.includes('/create'));
+        expect(sequence.at(-3)).toMatch(/^DELETE \/containers\/4a426a2e/);
+        expect(sequence.at(-2)).toBe('POST /containers/bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9/rename?name=toolbox');
+        expect(sequence.at(-1)).toBe('POST /containers/bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9/start');
+    });
+
+    it('7. a paused container is paused again after the recreate and after the restore', async () => {
+        const a = await start();
+        await a.create({ name: 'pz', image: 'nginx:1.27' });
+        await a.post('/containers/pz/pause').expect(200);
+        const op = await a.edit('pz', (s) => ({ ...s, workdir: '/srv' }));
+        expect(op.state, op.error).toBe('done');
+        expect(op.result!.container).toMatchObject({ name: 'pz', state: 'paused' });
+        const sequence = changes(a.h).filter((c) => /unpause|stop|start|pause/.test(c)).map((c) => c.replace(/[0-9a-f]{64}/g, '<id>'));
+        expect(sequence.slice(-4)).toEqual(['POST /containers/<id>/unpause', 'POST /containers/<id>/stop', 'POST /containers/<id>/start', 'POST /containers/<id>/pause']);
+    });
+
+    it('7. the restore of a paused container pauses it again', async () => {
+        // the second container the fake creates is the -next- one: its start fails
+        const nextId = createHash('sha256').update('created:2').digest('hex');
+        const { h, create, post, edit } = await start({ engine: { failRequests: [{ method: 'POST', path: new RegExp(`^/containers/${nextId}/start$`), message: 'cannot start' }] } });
+        await create({ name: 'pz', image: 'nginx:1.27' });
+        await post('/containers/pz/pause').expect(200);
+        const op = await edit('pz', (s) => ({ ...s, workdir: '/srv' }));
+        expect(op.state).toBe('failed');
+        expect(op.error).toBe('cannot start; the old container was restored');
+        const sequence = changes(h).map((c) => c.replace(/[0-9a-f]{64}/g, '<id>'));
+        expect(sequence.slice(-3)).toEqual(['POST /containers/<id>/rename?name=pz', 'POST /containers/<id>/start', 'POST /containers/<id>/pause']);
+        expect((await h.plugin.service.listContainers(undefined, {})).containers.find((c) => c.name === 'pz')).toMatchObject({ state: 'paused' });
+    });
+
+    it('8. durations accept Go\'s compound form', () => {
+        expect(['1m30s', '1h2m', '2m500ms', '1.5s', '1h1m1s', '30s', '1m'].map(parseDuration)).toEqual([90, 3720, 120.5, 1.5, 3661, 30, 60]);
+        for (const bad of ['', '1m30', 'm', '1 m', '1x', '1m 30s', '-1s']) expect(() => parseDuration(bad), bad).toThrow('invalid duration');
+        expect(() => parseOptions(['--health-interval', '1m30s', '--health-cmd', 'x', 'img'], 'run')).not.toThrow();
+        expect(parseOptions(['--health-cmd', 'x', '--health-interval', '1m30s', '--health-start-period', '2h', 'img'], 'run').spec.healthcheck).toMatchObject({ intervalSeconds: 90, startPeriodSeconds: 7200 });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('compose follows the same rules', () => {
+    const cfg = (services: object, extra: object = {}) => `services: {}\n# fake-config: ${JSON.stringify({ name: 'newapp', services, ...extra })}\n`;
+
+    it('privileged fields are refused with the service and the field; the write changes nothing', async () => {
+        const { h, put, get } = await start();
+        const cases: Array<[string, object]> = [
+            ['privileged', { privileged: true }], ['cap_add', { cap_add: ['NET_ADMIN'] }], ['devices', { devices: ['/dev/fuse:/dev/fuse:rwm'] }], ['security_opt', { security_opt: ['seccomp=unconfined'] }],
+            ['network_mode', { network_mode: 'host' }], ['pid', { pid: 'host' }], ['ipc', { ipc: 'host' }], ['userns_mode', { userns_mode: 'host' }], ['cgroup', { cgroup: 'host' }],
+        ];
+        for (const [field, def] of cases) {
+            const res = await put('/admin/stacks/newapp/compose', { content: cfg({ ok: {}, web: def }) });
+            expect([field, res.status, res.body.error]).toEqual([field, 400, `service web: ${field} needs the allowPrivileged setting`]);
+        }
+        expect(existsSync(join(h.composeRoot, 'newapp'))).toBe(false);
+        expect((await get('/stacks/newapp')).status).toBe(404);
+        h.settings.allowPrivileged = true;
+        for (const [, def] of cases) expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) })).status).toBe(200);
+    });
+
+    it('the config check runs after config --quiet, on the temp file, with the same flags', async () => {
+        const { h, put } = await start();
+        await put('/admin/stacks/newapp/compose', { content: 'services:\n  web:\n    image: nginx\n' }).expect(200);
+        const calls = h.composeCalls().filter((c) => c.args.includes('config'));
+        expect(calls.map((c) => c.args.slice(-2))).toEqual([['config', '--quiet'], ['--format', 'json']]);
+        expect(calls[1].args.find((a) => a.startsWith('--file='))).toBe(calls[0].args.find((a) => a.startsWith('--file=')));
+        expect(calls[1].cwd).toBe(join(h.composeRoot, 'newapp'));
+        expect(readdirSync(join(h.composeRoot, 'newapp'))).toEqual(['compose.yaml']);
+    });
+
+    it('a refused write leaves an existing file as it was and no temp file', async () => {
+        const { h, put } = await start();
+        const file = join(h.composeRoot, 'analytics', 'compose.yaml');
+        const before = readFileSync(file, 'utf8');
+        const res = await put('/admin/stacks/analytics/compose', { content: cfg({ web: { privileged: true } }) });
+        expect(res.status).toBe(400);
+        expect(readFileSync(file, 'utf8')).toBe(before);
+        expect(readdirSync(join(h.composeRoot, 'analytics'))).toEqual(['compose.yaml']);
+        expect(h.audit.at(-1)).toMatchObject({ event: 'docker.stack.compose.write', properties: { error: 'service web: privileged needs the allowPrivileged setting' } });
+    });
+
+    it('bind sources must be under bindMounts or the stack\'s own folder', async () => {
+        const { h, put } = await start({ settings: { bindMounts: ['/data/shared'] } });
+        const bind = (source: string) => cfg({ web: { volumes: [{ type: 'bind', source, target: '/d' }] } });
+        const own = join(h.composeRoot, 'newapp');
+        for (const ok of [`${own}/data`, own, '/data/shared', '/data/shared/x/../y']) expect([ok, (await put('/admin/stacks/newapp/compose', { content: bind(ok) })).status]).toEqual([ok, 200]);
+        for (const no of ['/etc', `${h.composeRoot}/other/data`, `${own}/../other`, '/data/sharedx', '/']) {
+            const res = await put('/admin/stacks/newapp/compose', { content: bind(no) });
+            expect([no, res.status, res.body.error]).toEqual([no, 400, `service web: bind mount ${no} is outside the allowed folders`]);
+        }
+        // a relative source is resolved by compose against the folder: the fake answers it absolute
+        expect((await put('/admin/stacks/newapp/compose', { content: bind('@CWD@/rel') })).status).toBe(200);
+    });
+
+    it('volumes: hidden is 404, protected only read-only; named volumes resolve through the top-level name', async () => {
+        const { put } = await start({ settings: { hide: ['internal-*'], protect: ['postgres*'] } });
+        const vol = (name: string, read_only?: boolean) => cfg({ web: { volumes: [{ type: 'volume', source: 'data', target: '/d', ...(read_only ? { read_only } : {}) }] } }, { volumes: { data: { name } } });
+        let res = await put('/admin/stacks/newapp/compose', { content: vol('agent_data') });
+        expect([res.status, res.body.error]).toEqual([404, 'no such volume: agent_data']);
+        res = await put('/admin/stacks/newapp/compose', { content: vol('prod_pgdata') });
+        expect([res.status, res.body.error]).toEqual([409, 'volume prod_pgdata belongs to protected container postgres-prod']);
+        expect((await put('/admin/stacks/newapp/compose', { content: vol('prod_pgdata', true) })).status).toBe(200);
+        expect((await put('/admin/stacks/newapp/compose', { content: vol('newapp_data') })).status).toBe(200);
+        // without a top-level name the volume is <project>_<name>
+        const plain = cfg({ web: { volumes: [{ type: 'volume', source: 'prod_pgdata', target: '/d' }] } });
+        expect((await put('/admin/stacks/newapp/compose', { content: plain })).status).toBe(200);
+    });
+
+    it('container_name and labels follow hide and protect (a default name too); the refusal is 409', async () => {
+        const { put } = await start({ settings: { hide: ['label:qodalis.hidden'], protect: ['postgres*', 'newapp-locked-*'] } });
+        let res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { container_name: 'postgres-2' } }) });
+        expect([res.status, res.body.error]).toEqual([409, 'service web: container postgres-2 would be hidden or protected']);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { labels: { 'qodalis.hidden': 'true' } } }) });
+        expect([res.status, res.body.error]).toEqual([409, 'service web: container newapp-web-1 would be hidden or protected']);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ locked: {} }) });
+        expect([res.status, res.body.error]).toEqual([409, 'service locked: container newapp-locked-1 would be hidden or protected']);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { container_name: 'fine', labels: { a: 'b' } } }) })).status).toBe(200);
+    });
+
+    it('container: modes and volumes_from are resolved like references; service: modes are fine', async () => {
+        const { h, put } = await start({ settings: { hide: ['internal-*'], protect: ['postgres*'] } });
+        for (const field of ['network_mode', 'pid', 'ipc']) {
+            let res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { [field]: 'container:internal-agent' } }) });
+            expect([field, res.status]).toEqual([field, 404]);
+            res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { [field]: 'container:postgres-prod' } }) });
+            expect([field, res.status, res.body.error]).toEqual([field, 409, 'container postgres-prod is protected']);
+            expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: {}, side: { [field]: 'service:web' } }) })).status).toBe(200);
+            expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { [field]: 'container:web' } }) })).status).toBe(200);
+        }
+        let res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes_from: ['container:postgres-prod:ro'] } }) });
+        expect([res.status, res.body.error]).toEqual([409, 'container postgres-prod is protected']);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes_from: ['container:internal-agent'] } }) })).status).toBe(404);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { volumes_from: ['db', 'container:web:rw'] } }) })).status).toBe(200);
+    });
+
+    it('up checks the file before it starts: a refusal is the answer (no operation, no compose up), audited', async () => {
+        const { h, post, put } = await start();
+        mkdirSync(join(h.composeRoot, 'priv'), { recursive: true });
+        writeFileSync(join(h.composeRoot, 'priv', 'compose.yaml'), cfg({ web: { privileged: true } }));
+        const res = await post('/admin/stacks/priv/up', {});
+        expect([res.status, res.body]).toEqual([400, { error: 'service web: privileged needs the allowPrivileged setting' }]);
+        expect(h.plugin.service.operations().operations).toEqual([]);
+        expect(h.composeCalls().filter((c) => c.args.includes('up'))).toEqual([]);
+        expect(h.audit.at(-1)).toMatchObject({ event: 'docker.stack.up', properties: { error: 'service web: privileged needs the allowPrivileged setting' } });
+        // with the setting it deploys; the check ran with the real path of the file
+        h.settings.allowPrivileged = true;
+        const ok = await post('/admin/stacks/priv/up', {});
+        expect(ok.status).toBe(202);
+        await h.plugin.service.waitOperation(ok.body.operation.id);
+    });
+
+    it('an existing stack whose file breaks a rule can still be stopped, started and taken down; it cannot be deployed', async () => {
+        const { h, post } = await start();
+        const file = join(h.composeRoot, 'shop', 'docker-compose.yml');
+        writeFileSync(file, `${readFileSync(file, 'utf8')}# fake-config: ${JSON.stringify({ name: 'shop', services: { web: { privileged: true } } })}\n`);
+        expect((await post('/stacks/shop/stop')).status).toBe(200);
+        expect((await post('/stacks/shop/start')).status).toBe(200);
+        expect((await post('/stacks/shop/restart')).status).toBe(200);
+        const up = await post('/admin/stacks/shop/up', {});
+        expect([up.status, up.body.error]).toEqual([400, 'service web: privileged needs the allowPrivileged setting']);
+        const down = await post('/admin/stacks/shop/down', {});
+        expect([down.status, down.body.ok]).toEqual([200, true]);
+    });
+
+    it('a CLI that answers something that is not JSON, or fails, is 400 and nothing is written', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cli-'));
+        const script = join(dir, 'cli');
+        writeFileSync(script, '#!/bin/sh\ncase "$*" in *version*) echo v5.7.1;; *json*) echo "not json";; esac\nexit 0\n');
+        chmodSync(script, 0o755);
+        const { h, put } = await start({ settings: { composeCommand: script } });
+        const res = await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' });
+        expect([res.status, res.body.error]).toEqual([400, 'compose config did not answer JSON']);
+        expect(existsSync(join(h.composeRoot, 'newapp'))).toBe(false);
+        const failing = join(dir, 'cli2');
+        writeFileSync(failing, '#!/bin/sh\ncase "$*" in *version*) echo v5.7.1;; *json*) echo "boom" >&2; exit 3;; esac\nexit 0\n');
+        chmodSync(failing, 0o755);
+        h.settings.composeCommand = failing;
+        expect((await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' })).body).toEqual({ error: 'boom' });
+        rmSync(dir, { recursive: true, force: true });
+    });
+});

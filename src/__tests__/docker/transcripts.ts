@@ -23,7 +23,7 @@ export interface CommandScenario {
     /** The terminal can run interactive sessions: `sessions: true` in the request. */
     sessions?: boolean;
     /** Prepares the harness before the command runs (compose folders). */
-    setup?: (h: DockerHarness) => void;
+    setup?: (h: DockerHarness) => void | Promise<void>;
     /** Options of the fake engine (a created container that fails to start). */
     engine?: FakeEngineOptions;
 }
@@ -36,7 +36,9 @@ export interface RestScenario {
     settings?: Settings;
     /** Wait for operation `op-1` to end before answering (pulls), and also report it. */
     waitOperation?: boolean;
-    setup?: (h: DockerHarness) => void;
+    /** Operations the `setup` ran (it creates containers): the operation of the request is `op-<priorOps + 1>`. */
+    priorOps?: number;
+    setup?: (h: DockerHarness) => void | Promise<void>;
     engine?: FakeEngineOptions;
     /** The body is `{ spec: change(<the spec of this container>), ...extra }`, the spec read from `GET /admin/containers/<container>/spec` first. */
     edit?: { container: string; change: (spec: any) => unknown; extra?: Record<string, unknown> };
@@ -49,6 +51,16 @@ const withStack = (name: string, content = 'services:\n  web:\n    image: busybo
 };
 const NEW_STACK = 'services:\n  web:\n    image: nginx:1.27\n';
 
+/** Creates a container through the plugin before the scenario (one operation: `priorOps: 1`); `privileged` lets it have powers. */
+const made = (spec: object, privileged = false) => async (h: DockerHarness) => {
+    const before = h.settings.allowPrivileged;
+    if (privileged) h.settings.allowPrivileged = true;
+    const op = await h.plugin.service.createContainer(undefined, { spec });
+    await h.plugin.service.waitOperation(op.id);
+    h.settings.allowPrivileged = before;
+};
+/** A compose file whose `config --format json` the fake CLI answers with this object (`@CWD@` is the stack's folder). */
+const composeWith = (config: object) => `services: {}\n# fake-config: ${JSON.stringify(config)}\n`;
 const HIDE = { hide: ['internal-*'] };
 const PROTECT = { protect: ['postgres*'] };
 
@@ -235,6 +247,13 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker update --memory 512m toolbox', settings: { readOnly: true } },
     { line: 'docker update --memory 512m' },
     { line: 'docker update --memory 512m toolbox web' },
+    { line: 'docker run -e "API_KEY=••••••" nginx:1.27' },
+    { line: 'docker run --network container:internal-agent nginx:1.27', settings: HIDE },
+    { line: 'docker run -v prod_pgdata:/d nginx:1.27', settings: PROTECT },
+    { line: 'docker run --name reader -v prod_pgdata:/d:ro nginx:1.27', settings: PROTECT },
+    { line: 'docker update --memory 64m tmp', setup: made({ name: 'tmp', image: 'alpine:3.20', command: ['sleep', '60'], autoRemove: true }) },
+    { line: 'docker stacks up priv-demo', setup: withStack('priv-demo', composeWith({ name: 'priv-demo', services: { web: { privileged: true } } })) },
+    { line: 'docker stacks up ok-demo', setup: withStack('ok-demo', composeWith({ name: 'ok-demo', services: { web: {} } })) },
 ];
 
 /** The REST answers, one file each (`rest/<name>.json`). */
@@ -367,9 +386,43 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'container-update-unknown', method: 'PUT', path: '/admin/containers/nope', body: { spec: { image: 'nginx:1.27' } } },
     { name: 'container-update-invalid', method: 'PUT', path: '/admin/containers/toolbox', body: { spec: { image: 'alpine:3.20', cpus: 5000 } } },
     { name: 'container-update-read-only', method: 'PUT', path: '/admin/containers/toolbox', body: { spec: { image: 'alpine:3.20' } }, settings: { readOnly: true } },
+    // ---- rules found in review ----
+    { name: 'container-create-masked', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', env: ['API_KEY=••••••'] } } },
+    { name: 'container-create-container-mode', method: 'POST', path: '/admin/containers', body: { spec: { name: 'sidecar', image: 'nginx:1.27', networkMode: 'container:web', pidMode: 'container:web' } }, waitOperation: true },
+    { name: 'container-create-container-mode-hidden', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networkMode: 'container:internal-agent' } }, settings: HIDE },
+    { name: 'container-create-container-mode-unknown', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', ipcMode: 'container:nope' } } },
+    { name: 'container-create-container-mode-protected', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networkMode: 'container:postgres-prod' } }, settings: PROTECT },
+    { name: 'container-create-container-mode-privileged', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', pidMode: 'container:priv' } }, setup: made({ name: 'priv', image: 'nginx:1.27', privileged: true }, true) },
+    { name: 'container-create-container-mode-host-network', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networkMode: 'container:hostnet' } }, setup: made({ name: 'hostnet', image: 'nginx:1.27', networkMode: 'host' }, true) },
+    { name: 'container-create-volume-hidden', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', mounts: [{ type: 'volume', source: 'agent_data', destination: '/d' }] } }, settings: HIDE },
+    { name: 'container-create-volume-protected', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', mounts: [{ type: 'volume', source: 'prod_pgdata', destination: '/d' }] } }, settings: PROTECT },
+    { name: 'container-create-volume-protected-read-only', method: 'POST', path: '/admin/containers', body: { spec: { name: 'reader', image: 'nginx:1.27', mounts: [{ type: 'volume', source: 'prod_pgdata', destination: '/d', readOnly: true }] } }, settings: PROTECT, waitOperation: true },
+    { name: 'container-update-auto-remove', method: 'PUT', path: '/admin/containers/tmp', edit: { container: 'tmp', change: (s) => ({ ...s, workdir: '/srv' }) }, setup: made({ name: 'tmp', image: 'alpine:3.20', command: ['sleep', '60'], autoRemove: true }) },
+    { name: 'container-update-auto-remove-in-place', method: 'PUT', path: '/admin/containers/tmp', edit: { container: 'tmp', change: (s) => ({ ...s, memoryBytes: 67108864 }) }, setup: made({ name: 'tmp', image: 'alpine:3.20', command: ['sleep', '60'], autoRemove: true }), waitOperation: true, priorOps: 1 },
+    { name: 'container-update-privileged-image', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, image: 'alpine:3.19' }) } },
+    { name: 'container-update-privileged-user', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, user: 'root' }) } },
+    { name: 'container-update-privileged-image-allowed', method: 'PUT', path: '/admin/containers/toolbox', edit: { container: 'toolbox', change: (s) => ({ ...s, image: 'alpine:3.20', command: ['infinity', '1'] }) }, settings: { allowPrivileged: true }, waitOperation: true },
+    { name: 'stack-compose-write-privileged', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { privileged: true } } }) } },
+    { name: 'stack-compose-write-cap-add', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {}, db: { cap_add: ['NET_ADMIN'] } } }) } },
+    { name: 'stack-compose-write-host-network', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { network_mode: 'host' } } }) } },
+    { name: 'stack-compose-write-privileged-allowed', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { privileged: true, network_mode: 'host' } } }) }, settings: { allowPrivileged: true } },
+    { name: 'stack-compose-write-bind-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '/etc', target: '/host' }] } } }) } },
+    { name: 'stack-compose-write-bind-own-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/data', target: '/d' }] } } }) } },
+    { name: 'stack-compose-write-bind-allowed-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '/data/shared/x', target: '/d' }] } } }) }, settings: { bindMounts: ['/data/shared'] } },
+    { name: 'stack-compose-write-volume-protected', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'volume', source: 'data', target: '/d' }] } }, volumes: { data: { name: 'prod_pgdata', external: true } } }) }, settings: PROTECT },
+    { name: 'stack-compose-write-volume-hidden', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'volume', source: 'data', target: '/d', read_only: true }] } }, volumes: { data: { name: 'agent_data', external: true } } }) }, settings: HIDE },
+    { name: 'stack-compose-write-volume-protected-read-only', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'volume', source: 'data', target: '/d', read_only: true }] } }, volumes: { data: { name: 'prod_pgdata', external: true } } }) }, settings: PROTECT },
+    { name: 'stack-compose-write-name-protected', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { container_name: 'postgres-new' } } }) }, settings: PROTECT },
+    { name: 'stack-compose-write-label-hidden', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { labels: { 'qodalis.hidden': 'true' } } } }) }, settings: { hide: ['label:qodalis.hidden'] } },
+    { name: 'stack-compose-write-mode-hidden', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { network_mode: 'container:internal-agent' } } }) }, settings: HIDE },
+    { name: 'stack-compose-write-mode-service', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {}, side: { network_mode: 'service:web' } } }) } },
+    { name: 'stack-compose-write-volumes-from-protected', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes_from: ['container:postgres-prod:ro'] } } }) }, settings: PROTECT },
+    { name: 'stack-up-privileged', method: 'POST', path: '/admin/stacks/priv-demo/up', body: {}, setup: withStack('priv-demo', composeWith({ name: 'priv-demo', services: { web: { privileged: true } } })) },
+    { name: 'stack-up-bind-outside', method: 'POST', path: '/admin/stacks/bind-demo/up', body: {}, setup: withStack('bind-demo', composeWith({ name: 'bind-demo', services: { web: { volumes: [{ type: 'bind', source: '/etc', target: '/host' }] } } })) },
+    { name: 'stack-up-rules-ok', method: 'POST', path: '/admin/stacks/ok-demo/up', body: {}, setup: withStack('ok-demo', composeWith({ name: 'ok-demo', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/html', target: '/h' }] } } })), waitOperation: true },
 ];
 
-async function withHarness<T>(label: string, settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness, app: http.Server) => Promise<T>, setup?: (h: DockerHarness) => void, engine?: FakeEngineOptions): Promise<T> {
+async function withHarness<T>(label: string, settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness, app: http.Server) => Promise<T>, setup?: (h: DockerHarness) => void | Promise<void>, engine?: FakeEngineOptions): Promise<T> {
     const h = await startDocker({ unix: true, settings, ...(engine ? { engine } : {}) });
     // The server is bound to 127.0.0.1 explicitly and handed to supertest listening. `request(app)` would let supertest
     // bind the wildcard address on a random port for every request, and on macOS another process that holds the same port
@@ -377,7 +430,7 @@ async function withHarness<T>(label: string, settings: Settings | undefined, dea
     const app = http.createServer(h.cli.app);
     await new Promise<void>((resolve, reject) => app.once('error', reject).listen(0, '127.0.0.1', resolve));
     try {
-        setup?.(h);
+        await setup?.(h);
         if (deadHost) h.settings.hosts = { remote: { endpoint: 'tcp://127.0.0.1:1' } };
         return await run(h, app);
     } catch (err) {
@@ -455,8 +508,9 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
                 const res = await req;
                 const entry: Record<string, unknown> = { request: `${s.method} ${s.path}${body !== undefined ? ` ${JSON.stringify(body)}` : ''}`, status: res.status, body: res.body };
                 if (s.waitOperation) {
-                    await until(async () => (await request(app).get(`${DOCKER}/operations/op-1`)).body.operation.state !== 'running');
-                    entry.operation = (await request(app).get(`${DOCKER}/operations/op-1`)).body.operation;
+                    const opId = `op-${(s.priorOps ?? 0) + 1}`;
+                    await until(async () => (await request(app).get(`${DOCKER}/operations/${opId}`)).body.operation.state !== 'running');
+                    entry.operation = (await request(app).get(`${DOCKER}/operations/${opId}`)).body.operation;
                 }
                 return normalizeEndpoint(JSON.stringify(entry, null, 2), h.engine.endpoint, h.composeRoot) + '\n';
             }, s.setup, s.engine));
