@@ -326,7 +326,7 @@ const FIELDS: Record<keyof ContainerSpec, Check> = {
         return out;
     },
     stopSignal: (v) => (typeof v === 'string' && /^([0-9]{1,3}|(SIG)?[A-Z0-9+-]{1,32})$/.test(v) ? v : bad('stopSignal must be a signal name such as SIGTERM or a number')),
-    stopTimeoutSeconds: (v) => whole(v, 'stopTimeoutSeconds', 0, 3600),
+    stopTimeoutSeconds: (v) => whole(v, 'stopTimeoutSeconds', 0, 2147483647),
     init: (v) => flag(v, 'init'),
     readOnlyRootfs: (v) => flag(v, 'readOnlyRootfs'),
     autoRemove: (v) => flag(v, 'autoRemove'),
@@ -428,6 +428,26 @@ export function checkBindMounts(spec: ContainerSpec, allowed: string[], current?
         if (!bindAllowed(m.source!, allowed)) bad(`bind mount ${m.source} is outside the allowed folders`);
     }
 }
+
+/** The fields of a spec that `allowPrivileged` gates, as set (an empty list when it sets none). */
+export function privilegedFields(spec: ContainerSpec): string[] {
+    const fields: string[] = [];
+    if (spec.privileged === true) fields.push('privileged');
+    if (spec.capAdd?.length) fields.push('capAdd');
+    if (spec.devices?.length) fields.push('devices');
+    if (spec.securityOpt?.length) fields.push('securityOpt');
+    for (const f of ['networkMode', 'pidMode', 'ipcMode', 'usernsMode', 'cgroupnsMode'] as const) if (spec[f] === 'host') fields.push(f);
+    return fields;
+}
+
+/** Whether a container (its inspect answer) is privileged or uses a host network, pid, ipc, userns or cgroupns mode. */
+export function usesHostPower(inspect: any): boolean {
+    const h = inspect?.HostConfig ?? {};
+    return h.Privileged === true || ['NetworkMode', 'PidMode', 'IpcMode', 'UsernsMode', 'CgroupnsMode'].some((k) => h[k] === 'host');
+}
+
+/** `container:<x>` -> `<x>`. */
+export const containerModeRef = (mode: string | undefined): string | undefined => (mode?.startsWith('container:') ? mode.slice('container:'.length) : undefined);
 
 const devKey = (d: DeviceSpec): string => `${d.host}\u0000${d.container ?? d.host}\u0000${d.permissions ?? 'rwm'}`;
 
@@ -636,8 +656,10 @@ export function specFromInspect(inspect: any, imageConfig?: any): ContainerSpec 
     if (c.WorkingDir && c.WorkingDir !== (img.WorkingDir ?? '')) spec.workdir = c.WorkingDir;
     if (c.User && c.User !== (img.User ?? '')) spec.user = c.User;
     const id = String(inspect?.Id ?? '');
-    if (c.Hostname && c.Hostname !== id.slice(0, 12)) spec.hostname = c.Hostname;
-    if (c.Domainname) spec.domainname = c.Domainname;
+    // the engine refuses a host name together with the host's or another container's network
+    const sharedNet = isSpecialMode(String(h.NetworkMode ?? '')) && String(h.NetworkMode) !== 'none';
+    if (c.Hostname && c.Hostname !== id.slice(0, 12) && !sharedNet) spec.hostname = c.Hostname;
+    if (c.Domainname && !sharedNet) spec.domainname = c.Domainname;
     const imageEnv = new Set(arr(img.Env));
     const env = arr(c.Env).filter((e) => !imageEnv.has(e));
     if (env.length) spec.env = env;
