@@ -180,7 +180,7 @@ text of `GET /compose`).
   containers, hidden ones too, is never `down`, and a project whose containers are all hidden does not exist (`GET /stacks/<name>` is 404).
   Relative `composeRoots` are ignored.
 - `PUT .../compose` checks the content with `<composeCommand> --project-name=<name> --file=<temp file in the same folder> config --quiet`
-  (a failure is 400 with compose's message, nothing changes), then renames the temp file over the target: the existing
+  (a failure is 400 with compose's message, the temp file's path replaced by `compose.yaml`; nothing changes), then renames the temp file over the target: the existing
   file (it keeps the file's mode; a new file is 0644), or `<first existing root>/<name>/compose.yaml` (the folder is created, and removed again when the write fails). The target and its folder are never links.
 - `POST .../up` is an operation of kind `stack-up` (`--project-name=<name> --file=<real path> up -d --remove-orphans`, `--pull always` with
   `pull`, in the file's folder, killed at `composeTimeoutSeconds`). `file` only serves a stack with no file by the rule.

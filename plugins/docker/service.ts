@@ -1503,7 +1503,9 @@ export class DockerService {
                 if (res.timedOut) throw new DockerError(504, `compose config did not finish in ${COMPOSE_CONFIG_SECONDS} s`);
                 if (res.exitCode !== 0) {
                     // the caller sees compose's message; the audit log only the exit code (the message can quote values)
-                    throw Object.assign(new DockerError(400, (res.text.trim() || `compose exited with code ${res.exitCode}`).slice(0, 2000)), { auditText: `compose exited with code ${res.exitCode}` });
+                    const tempPaths = Array.from(new Set([temp, join(folder, basename(temp)), join(realFolder, basename(temp))]));
+                    const shownText = tempPaths.reduce((t, x) => t.split(x).join('compose.yaml'), res.text.trim());
+                    throw Object.assign(new DockerError(400, (shownText || `compose exited with code ${res.exitCode}`).slice(0, 2000)), { auditText: `compose exited with code ${res.exitCode}` });
                 }
                 renameSync(temp, join(realFolder, basename(target)));
                 temp = undefined;
