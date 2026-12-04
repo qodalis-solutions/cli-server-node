@@ -129,10 +129,14 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         dispose: async () => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
+            // close the engine first (it releases held pulls and drops sockets, so the operations end), then stop the compose
+            // children and wait for the running operations: nothing may write into the folders that are removed next
             await engine.close();
-            if (dir) rmSync(dir, { recursive: true, force: true });
-            rmSync(composeRoot, { recursive: true, force: true });
-            rmSync(serverDataDir, { recursive: true, force: true });
+            await plugin.dispose();
+            const remove = (path: string) => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+            if (dir) remove(dir);
+            remove(composeRoot);
+            remove(serverDataDir);
             if (previousEnv.log === undefined) delete process.env.FAKE_COMPOSE_LOG;
             else process.env.FAKE_COMPOSE_LOG = previousEnv.log;
             if (previousEnv.marker === undefined) delete process.env.FAKE_COMPOSE_DOWN_MARKER;
