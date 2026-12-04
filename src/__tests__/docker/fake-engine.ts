@@ -39,6 +39,26 @@ export interface FakeEngineOptions {
     hang?: RegExp;
     /** An engine before API 1.42: `POST /volumes/prune` rejects the `all` filter with 400. */
     oldVolumePrune?: boolean;
+    /** Serve the `/srv/` paths of the compose files named by the labels as `<composeRoot>/`: a real folder the tests set up. */
+    composeRoot?: string;
+    /** Serve this as the compose files label of every container (a label is written by whoever made the container). */
+    configFilesLabel?: string;
+    /** Fields to set on containers by name (`{ scheduler: { State: 'exited' } }`), in the container list. */
+    containerOverrides?: Record<string, Record<string, unknown>>;
+    /** The first n `GET /exec/<id>/json` answers say `Running: true`. */
+    execRunningPolls?: number;
+    /** The answer to `POST /exec/<id>/start` comes after this many ms. */
+    execStartDelayMs?: number;
+    /** A pull whose connection drops after its first lines (no end of stream). */
+    pullDrops?: boolean;
+    /** A pull that sends its first lines and then nothing, ever. */
+    pullSilent?: boolean;
+    /** Extra log lines of `web`: one line of this many characters. */
+    longLogLine?: number;
+    /** n more running containers (`clone-1` ... copies of `toolbox`, with its stats). */
+    cloneRunning?: number;
+    /** Each stats answer waits this many ms (`statsPeak` counts how many wait at once). */
+    statsDelayMs?: number;
 }
 
 interface ExecRecord {
@@ -52,6 +72,12 @@ interface ExecRecord {
 export class FakeEngine {
     readonly requests: RecordedRequest[] = [];
     readonly resizes: Array<{ exec: string; h: string; w: string }> = [];
+    /** How many exec connections the plugin has closed (a session that was left must not stay attached). */
+    execSocketsClosed = 0;
+    /** The most stats answers that waited at once (see `statsDelayMs`). */
+    statsPeak = 0;
+    private statsWaiting = 0;
+    private readonly execPolls = new Map<string, number>();
     readonly stdin: string[] = [];
     private server!: http.Server;
     private readonly sockets = new Set<Socket>();
@@ -127,7 +153,11 @@ export class FakeEngine {
     // ---------------------------------------------------------------------------------------------------------
 
     private containers(): any[] {
-        return json('containers.json');
+        const overrides = this.options.containerOverrides ?? {};
+        const base = json('containers.json') as any[];
+        const toolbox = base.find((c) => c.Names[0] === '/toolbox');
+        const clones = Array.from({ length: this.options.cloneRunning ?? 0 }, (_, i) => ({ ...toolbox, Id: sha(`clone:${i + 1}`), Names: [`/clone-${i + 1}`] }));
+        return [...base, ...clones].map((c) => ({ ...c, ...(overrides[c.Names[0].slice(1)] ?? {}) }));
     }
 
     private findContainer(ref: string): any | undefined {
@@ -150,7 +180,10 @@ export class FakeEngine {
             return;
         }
         res.writeHead(status, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(body));
+        const text = JSON.stringify(body);
+        const root = this.options.composeRoot;
+        // only the compose files named by the labels move; every other /srv path stays as the fixtures have it
+        res.end(root ? text.replace(/("com\.docker\.compose\.project\.config_files":")([^"]*)(")/g, (_m, a: string, v: string, c: string) => a + (this.options.configFilesLabel ?? v.split('/srv/').join(`${root}/`)) + c) : text);
     }
 
     private fail(res: http.ServerResponse, status: number, message: string): void {
@@ -215,8 +248,13 @@ export class FakeEngine {
             const c = this.findContainer(decodeURIComponent(m[1]));
             if (!c) return this.fail(res, 404, `No such container: ${m[1]}`);
             const name = c.Names[0].slice(1);
-            const file = `stats-${name}.json`;
+            const file = `stats-${name.startsWith('clone-') ? 'toolbox' : name}.json`;
             if (!existsSync(join(ENGINE_FIXTURES, file))) return this.fail(res, 409, `container ${c.Id} is not running`);
+            if (this.options.statsDelayMs) {
+                this.statsPeak = Math.max(this.statsPeak, ++this.statsWaiting);
+                await new Promise((r) => setTimeout(r, this.options.statsDelayMs));
+                this.statsWaiting--;
+            }
             const samples = json(file) as any[];
             const n = this.statsCalls.get(name) ?? 0;
             this.statsCalls.set(name, n + 1);
@@ -235,7 +273,10 @@ export class FakeEngine {
         if ((m = /^\/exec\/([^/]+)\/json$/.exec(path)) && method === 'GET') {
             const e = this.execs.get(m[1]);
             if (!e) return this.fail(res, 404, `No such exec instance: ${m[1]}`);
-            return this.send(res, 200, { ID: m[1], Running: false, ExitCode: this.execFixture(e).exitCode ?? 0, ContainerID: e.container });
+            const polls = (this.execPolls.get(m[1]) ?? 0) + 1;
+            this.execPolls.set(m[1], polls);
+            const running = polls <= (this.options.execRunningPolls ?? 0);
+            return this.send(res, 200, { ID: m[1], Running: running, ExitCode: running ? null : this.execFixture(e).exitCode ?? 0, ContainerID: e.container });
         }
         if ((m = /^\/exec\/([^/]+)\/resize$/.exec(path)) && method === 'POST') {
             this.resizes.push({ exec: m[1], h: query.h, w: query.w });
@@ -293,7 +334,8 @@ export class FakeEngine {
             }
             return this.send(res, 200, list);
         }
-        if (method === 'POST' && path === '/networks/prune') return this.send(res, 200, json('networks-prune.json'));
+        // the plugin removes the unused networks itself: the engine's prune would take those of hidden and protected containers
+        if (method === 'POST' && path === '/networks/prune') return this.fail(res, 500, 'fake engine: the plugin must not call the engine\'s network prune');
         if (method === 'POST' && path === '/networks/create') {
             if (this.networks().some((n) => n.Name === body?.Name)) return this.fail(res, 409, `network with name ${body?.Name} already exists`);
             const id = sha(`network:${body?.Name}`);
@@ -311,7 +353,9 @@ export class FakeEngine {
             if (method === 'GET') return this.send(res, 200, network);
             if (method === 'DELETE') {
                 if (['bridge', 'host', 'none'].includes(network.Name)) return this.fail(res, 403, `${network.Name} is a pre-defined network and cannot be removed`);
-                if (Object.keys(network.Containers ?? {}).some((id) => !this.removedContainers.has(id))) return this.fail(res, 403, `error while removing network: network ${network.Name} id ${network.Id} has active endpoints`);
+                // only running containers have an endpoint on a network
+                const live = (id: string) => ['running', 'paused', 'restarting'].includes(this.containers().find((c) => c.Id === id)?.State ?? 'running');
+                if (Object.keys(network.Containers ?? {}).some((id) => !this.removedContainers.has(id) && live(id))) return this.fail(res, 403, `error while removing network: network ${network.Name} id ${network.Id} has active endpoints`);
                 this.removedNetworks.add(network.Name);
                 return this.send(res, 204);
             }
@@ -338,6 +382,7 @@ export class FakeEngine {
         const name = c.Names[0].slice(1);
         const tty = json(`container-${name}.json`).Config.Tty === true;
         let entries = json(`logs-${name}.json`) as Array<{ stream: 'stdout' | 'stderr'; time: string; text: string }>;
+        if (name === 'web' && this.options.longLogLine) entries = [...entries, { stream: 'stdout', time: '2026-12-04T10:14:59.000000000Z', text: 'x'.repeat(this.options.longLogLine) }];
         if (query.since) entries = entries.filter((e) => Date.parse(e.time.replace(/\.\d+Z$/, 'Z')) / 1000 >= Number(query.since));
         if (query.tail && query.tail !== 'all') entries = entries.slice(-Number(query.tail));
         const timestamps = query.timestamps === '1' || query.timestamps === 'true';
@@ -379,6 +424,12 @@ export class FakeEngine {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         const lines = json(file) as any[];
         res.write(lines.slice(0, 4).map((l) => JSON.stringify(l)).join('\r\n') + '\r\n');
+        if (this.options.pullDrops) {
+            await new Promise((r) => setTimeout(r, 30)); // the first lines are out
+            res.destroy();
+            return;
+        }
+        if (this.options.pullSilent) return;
         await this.pullGate;
         res.end(lines.slice(4).map((l) => JSON.stringify(l)).join('\r\n') + '\r\n');
     }
@@ -399,6 +450,11 @@ export class FakeEngine {
             return;
         }
         if (this.options.hang?.test(path)) return;
+        socket.on('close', () => void this.execSocketsClosed++);
+        // an engine closes its side when the client hangs up
+        socket.on('end', () => socket.end());
+        if (this.options.execStartDelayMs) await new Promise((r) => setTimeout(r, this.options.execStartDelayMs));
+        if (socket.destroyed) return;
         socket.write('HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
         const fixture = this.execFixture(exec);
         if (!exec.tty) {

@@ -8,6 +8,7 @@ import {
     CliCommandProcessor,
     CliModule,
     CliPromptUnavailableError,
+    CliSessionUnavailableError,
     col,
     getPositionals,
     splitShellWords,
@@ -53,8 +54,9 @@ const flag = (command: CliProcessCommand, name: string, alias?: string): boolean
     return false;
 };
 const callerOf = (): DockerCaller => {
-    const name = getCliCaller()?.userName;
-    return name ? { name } : {};
+    const caller = getCliCaller();
+    const name = caller?.userName;
+    return { ...(name ? { name } : {}), signedIn: !!caller };
 };
 
 /** `Error: <message>` (error style); exit code 1. */
@@ -69,8 +71,8 @@ async function guarded(out: ICliOutput, body: () => Promise<number | void>): Pro
     try {
         return (await body()) ?? 0;
     } catch (err) {
-        // the framework writes the one error of a prompt nobody can answer
-        if (err instanceof CliPromptUnavailableError) throw err;
+        // the framework writes the one error of a prompt or a session nobody can answer
+        if (err instanceof CliPromptUnavailableError || err instanceof CliSessionUnavailableError) throw err;
         return fail(out, err);
     }
 }
@@ -181,6 +183,14 @@ abstract class DockerProcessor extends CliCommandProcessor {
         super();
     }
     parameters = [hostParam];
+
+    /** {@link guarded}, after the sign-in rule (the Docker plugin needs a protected server unless `allowUnprotected` is on). */
+    protected guarded(out: ICliOutput, body: () => Promise<number | void>): Promise<number> {
+        return guarded(out, async () => {
+            this.service.assertCaller(callerOf());
+            return body();
+        });
+    }
 }
 
 /** `docker <group>` run alone: a heading and the sub-commands. */
@@ -211,7 +221,7 @@ class HostsProcessor extends DockerProcessor {
     parameters = [jsonParam];
     /** Output v2: a table Name, Endpoint, State (status), Version, Containers (number); a warning line per unreachable host. `--json`: the route's answer. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const result = await this.service.hosts();
             if (flag(command, 'json')) return printJson(out, result);
             writeHosts(out, result.hosts);
@@ -227,7 +237,7 @@ class PsProcessor extends DockerProcessor {
     examples = [{ command: 'docker ps --all --stack shop', description: 'Every container of the stack shop' }];
     /** Output v2: a table Name, Image, State (status), Status, Health (status), Ports, Stack; a row opens `docker inspect <name>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const stack = typeof command.args?.stack === 'string' ? command.args.stack : undefined;
             const result = await this.service.listContainers(hostOf(command), { all: flag(command, 'all', 'a'), stack });
             if (flag(command, 'json')) return printJson(out, result);
@@ -248,7 +258,7 @@ class InspectProcessor extends DockerProcessor {
     parameters = [hostParam, jsonParam];
     /** Output v2: panels Container (key-value), Ports (table), Mounts (table), Networks (table), Environment (key-value). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [ref] = getPositionals(command);
             if (!ref) return fail(out, 'name a container: docker inspect <container>');
             const result = await this.service.getContainer(hostOf(command), ref);
@@ -316,7 +326,7 @@ class LogsProcessor extends DockerProcessor {
      * (streaming terminals only).
      */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [ref] = getPositionals(command);
             if (!ref) return fail(out, 'name a container: docker logs <container>');
             const tail = wholeArg(command, 'tail', 1, 2000) ?? wholeArg(command, 'n', 1, 2000);
@@ -365,7 +375,7 @@ class StatsProcessor extends DockerProcessor {
     parameters = [hostParam, new CliCommandParameterDescriptor('watch', 'Refresh every 2 seconds until stopped', false, 'boolean', ['w']), jsonParam];
     /** Output v2: a table Name, CPU (%) (number), Memory (bytes), Limit (bytes), Memory (%) (number), Net in, Net out, Block read, Block write (bytes), PIDs (number); `--watch` replaces the table (id `docker-stats`) every 2 s. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const refs = getPositionals(command);
             const columns = [col.text('Name'), col.number('CPU (%)', 'cpu'), col.bytes('Memory'), col.bytes('Limit'), col.number('Memory (%)', 'memoryPercent'), col.bytes('Net in'), col.bytes('Net out'), col.bytes('Block read'), col.bytes('Block write'), col.number('PIDs')];
             const rows = (stats: Awaited<ReturnType<DockerService['stats']>>['stats']) =>
@@ -416,19 +426,21 @@ class ActionProcessor extends DockerProcessor {
     }
     /** Output v2: one line per container: a success `<name>: <started|stopped|...>` or an error `Error: <name>: <message>`; exit 1 when any failed. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        const refs = getPositionals(command);
-        if (refs.length === 0) return fail(out, `name a container: docker ${this.action} <container...>`);
-        let code = 0;
-        for (const ref of refs) {
-            try {
-                const result = await this.service.containerAction(hostOf(command), ref, this.action, callerOf());
-                out.success(`${result.container.name}: ${PAST[this.action]}`);
-            } catch (err) {
-                code = 1;
-                out.error(`Error: ${ref}: ${err instanceof Error ? err.message : err}`);
+        return this.guarded(out, async () => {
+            const refs = getPositionals(command);
+            if (refs.length === 0) return fail(out, `name a container: docker ${this.action} <container...>`);
+            let code = 0;
+            for (const ref of refs) {
+                try {
+                    const result = await this.service.containerAction(hostOf(command), ref, this.action, callerOf());
+                    out.success(`${result.container.name}: ${PAST[this.action]}`);
+                } catch (err) {
+                    code = 1;
+                    out.error(`Error: ${ref}: ${err instanceof Error ? err.message : err}`);
+                }
             }
-        }
-        return code;
+            return code;
+        });
     }
 }
 
@@ -441,7 +453,7 @@ class RmProcessor extends DockerProcessor {
     parameters = [hostParam, forceParam('Remove a running container (kill it first)'), new CliCommandParameterDescriptor('volumes', 'Remove the anonymous volumes of the containers too', false, 'boolean', ['v']), yesParam];
     /** Output v2: a confirm `Remove container(s) <names>?`; declined: info `Not removed.`; then a line per container as for the actions (`removed`). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const refs = getPositionals(command);
             if (refs.length === 0) return fail(out, 'name a container: docker rm <container...>');
             this.service.assertWritable();
@@ -528,7 +540,7 @@ class ExecProcessor extends DockerProcessor {
      * `This command opens an interactive session (<container>). Run it in a web CLI terminal, version 2.12 or newer`.
      */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const { interactive, words: all } = execArguments(command);
             const [ref, ...rest] = all;
             // one quoted word is a command line, as in the non-interactive form
@@ -536,7 +548,7 @@ class ExecProcessor extends DockerProcessor {
             if (!ref) return fail(out, 'usage: docker exec <container> [command...]');
             const user = typeof command.args?.user === 'string' ? command.args.user : typeof command.args?.u === 'string' ? command.args.u : undefined;
             if (interactive || words.length === 0) {
-                const checked = await this.service.checkExec(hostOf(command), ref);
+                const checked = await this.service.checkExec(hostOf(command), ref, callerOf());
                 out.session(
                     EXEC_SOCKET_PATH,
                     { host: checked.host, container: checked.container.name, ...(words.length ? { cmd: words.map(quoteShellWord).join(' ') } : {}), ...(user ? { user } : {}) },
@@ -572,7 +584,7 @@ class ImagesPruneProcessor extends DockerProcessor {
     parameters = [hostParam, new CliCommandParameterDescriptor('all', 'Every unused image, not only dangling ones', false, 'boolean', ['a']), yesParam];
     /** Output v2: a confirm `Remove dangling images?` / `Remove every unused image?`; declined: info `Nothing removed.`; a success `Removed <n> item(s), reclaimed <size>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const all = flag(command, 'all', 'a');
             this.service.assertWritable();
             if (!(await confirmed(command, out, all ? 'Remove every unused image?' : 'Remove dangling images?'))) {
@@ -596,7 +608,7 @@ class ImagesProcessor extends DockerProcessor {
     }
     /** Output v2: a table Image (tags, `<none>` for a dangling image), ID (code), Size (bytes), Created (datetime), Used by (number). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const result = await this.service.images(hostOf(command));
             if (flag(command, 'json')) return printJson(out, result);
             if (result.images.length === 0) {
@@ -620,10 +632,10 @@ class PullProcessor extends DockerProcessor {
     examples = [{ command: 'docker pull busybox:musl' }];
     /** Output v2: a progress `Pulling <image>` (label with the bytes while running), final label `Pulled <image>`; a failed pull: the progress fails and an error `Error: <message>`, exit 1. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [image] = getPositionals(command);
             if (!image) return fail(out, 'name an image: docker pull <image>');
-            const op = this.service.pull(hostOf(command), image, callerOf());
+            const op = await this.service.pull(hostOf(command), image, callerOf());
             const ref = op.title.replace(/^Pull /, '');
             return followOperation(this.service, op, out, `Pulling ${ref}`, `Pulled ${ref}`, `Could not pull ${ref}`);
         });
@@ -639,7 +651,7 @@ class RmiProcessor extends DockerProcessor {
     parameters = [hostParam, forceParam('Remove an image that containers use'), yesParam];
     /** Output v2: a confirm `Remove image(s) <refs>?`; declined: info `Not removed.`; a line per image: success `<ref>: removed`, or error `Error: <ref>: <message>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const refs = getPositionals(command);
             if (refs.length === 0) return fail(out, 'name an image: docker rmi <image...>');
             this.service.assertWritable();
@@ -674,7 +686,7 @@ class StacksShowProcessor extends DockerProcessor {
     parameters = [hostParam, jsonParam];
     /** Output v2: a heading `Stack <name> (<state>)`, the container table (as `docker ps`, without Stack), then the compose file as a code block (yaml, title its path) when it can be read. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a stack: docker stacks show <name>');
             const result = await this.service.stack(hostOf(command), name);
@@ -704,7 +716,7 @@ class StackActionProcessor extends DockerProcessor {
     }
     /** Output v2: a line per container (success `<name>: <started|stopped|restarted>`, error `Error: <name>: <message>`); exit 1 when any failed. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, `name a stack: docker stacks ${this.action} <name>`);
             const result = await this.service.stackAction(hostOf(command), name, this.action, callerOf());
@@ -725,7 +737,7 @@ class StackPullProcessor extends DockerProcessor {
     requiredPermissions = [DockerPermissions.Manage];
     /** Output v2: a progress `Pulling the images of <stack>` (label: the image and i/n), final label `Pulled the images of <stack>`; a failure as `docker pull`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a stack: docker stacks pull <name>');
             const op = await this.service.stackPull(hostOf(command), name, callerOf());
@@ -743,7 +755,7 @@ class StackDownProcessor extends DockerProcessor {
     parameters = [hostParam, yesParam];
     /** Output v2: a confirm `Remove the containers and networks of stack <name>?`; declined: info `Not removed.`; success lines `Removed containers: <a, b>` and `Removed networks: <a>`; an error line per failure, exit 1. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a stack: docker stacks down <name>');
             this.service.assertWritable();
@@ -780,7 +792,7 @@ class StacksProcessor extends DockerProcessor {
     }
     /** Output v2: a table Name, State (status), Containers (number), Services; a row opens `docker stacks show <name>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const result = await this.service.stacks(hostOf(command));
             if (flag(command, 'json')) return printJson(out, result);
             if (result.stacks.length === 0) {
@@ -808,7 +820,7 @@ class VolumesInspectProcessor extends DockerProcessor {
     parameters = [hostParam, jsonParam];
     /** Output v2: a key-value Name, Driver, Mountpoint, Created (datetime), Stack, In use (bool), Labels (tags). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a volume: docker volumes inspect <name>');
             const result = await this.service.volume(hostOf(command), name);
@@ -836,7 +848,7 @@ class VolumesCreateProcessor extends DockerProcessor {
     parameters = [hostParam, new CliCommandParameterDescriptor('driver', 'The volume driver (default local)', false, 'string', ['d'])];
     /** Output v2: a success `Created volume <name>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a volume: docker volumes create <name>');
             const driver = typeof command.args?.driver === 'string' ? command.args.driver : typeof command.args?.d === 'string' ? command.args.d : undefined;
@@ -855,7 +867,7 @@ class VolumesRmProcessor extends DockerProcessor {
     parameters = [hostParam, forceParam('Force the removal'), yesParam];
     /** Output v2: a confirm `Remove volume(s) <names>?`; declined: info `Not removed.`; a line per volume (`<name>: removed` / `Error: <name>: <message>`). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const refs = getPositionals(command);
             if (refs.length === 0) return fail(out, 'name a volume: docker volumes rm <name...>');
             this.service.assertWritable();
@@ -885,7 +897,7 @@ class VolumesPruneProcessor extends DockerProcessor {
     parameters = [hostParam, yesParam];
     /** Output v2: a confirm `Remove every unused volume?`; declined: info `Nothing removed.`; a success `Removed <n> volume(s), reclaimed <size>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             this.service.assertWritable();
             if (!(await confirmed(command, out, 'Remove every unused volume?'))) {
                 out.info('Nothing removed.');
@@ -909,7 +921,7 @@ class VolumesProcessor extends DockerProcessor {
     }
     /** Output v2: a table Name, Driver, Stack, In use (bool), Created (datetime); a row opens `docker volumes inspect <name>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const result = await this.service.volumes(hostOf(command));
             if (flag(command, 'json')) return printJson(out, result);
             if (result.volumes.length === 0) {
@@ -933,7 +945,7 @@ class NetworksInspectProcessor extends DockerProcessor {
     parameters = [hostParam, jsonParam];
     /** Output v2: a key-value Name, ID, Driver, Scope, Internal (bool), Created (datetime), Subnets (tags), Stack, Built-in (bool); then a table Container, IP when containers are attached. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a network: docker networks inspect <name>');
             const result = await this.service.network(hostOf(command), name);
@@ -969,7 +981,7 @@ class NetworksCreateProcessor extends DockerProcessor {
     ];
     /** Output v2: a success `Created network <name>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const [name] = getPositionals(command);
             if (!name) return fail(out, 'name a network: docker networks create <name>');
             const driver = typeof command.args?.driver === 'string' ? command.args.driver : typeof command.args?.d === 'string' ? command.args.d : undefined;
@@ -989,7 +1001,7 @@ class NetworksRmProcessor extends DockerProcessor {
     parameters = [hostParam, yesParam];
     /** Output v2: a confirm `Remove network(s) <names>?`; declined: info `Not removed.`; a line per network (`<name>: removed` / `Error: <name>: <message>`). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const refs = getPositionals(command);
             if (refs.length === 0) return fail(out, 'name a network: docker networks rm <name...>');
             this.service.assertWritable();
@@ -1019,7 +1031,7 @@ class NetworksPruneProcessor extends DockerProcessor {
     parameters = [hostParam, yesParam];
     /** Output v2: a confirm `Remove every unused network?`; declined: info `Nothing removed.`; a success `Removed <n> network(s)`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             this.service.assertWritable();
             if (!(await confirmed(command, out, 'Remove every unused network?'))) {
                 out.info('Nothing removed.');
@@ -1043,7 +1055,7 @@ class NetworksProcessor extends DockerProcessor {
     }
     /** Output v2: a table Name, Driver, Scope, Subnets (tags), Containers (number), Stack; a row opens `docker networks inspect <name>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const result = await this.service.networks(hostOf(command));
             if (flag(command, 'json')) return printJson(out, result);
             out.table(
@@ -1065,7 +1077,7 @@ class SystemInfoProcessor extends DockerProcessor {
     parameters = [hostParam, jsonParam];
     /** Output v2: a key-value Host, Engine, API version, OS, Kernel, Architecture, CPUs (number), Memory (bytes), Name, Storage driver, Root directory, Containers (`<running> running, <paused> paused, <stopped> stopped`), Images (number). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const i = await this.service.info(hostOf(command));
             if (flag(command, 'json')) return printJson(out, i);
             out.keyValue([
@@ -1093,7 +1105,7 @@ class SystemDfProcessor extends DockerProcessor {
     parameters = [hostParam, jsonParam];
     /** Output v2: a table Type (Images, Containers, Volumes, Build cache), Count (number), Size (bytes), Reclaimable (bytes). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const d = await this.service.df(hostOf(command));
             if (flag(command, 'json')) return printJson(out, d);
             out.table(
@@ -1115,7 +1127,7 @@ class SystemEventsProcessor extends DockerProcessor {
     ];
     /** Output v2: a table Time (datetime), Type, Action, Name (the name, else the short id), newest first; `--follow` then streams a table per batch (oldest first) until aborted. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             const parsed = command.args?.since === undefined ? { seconds: 3600 } : sinceOf(command, this.service.clock);
             if (typeof parsed === 'string') return fail(out, parsed);
             const seconds = parsed.seconds ?? 3600;
@@ -1194,7 +1206,7 @@ class DockerRootProcessor extends DockerProcessor {
      * Description; a row opens the sub-command that needs no value).
      */
     async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        return guarded(out, async () => {
+        return this.guarded(out, async () => {
             out.heading('Docker', { icon: 'server' });
             const { hosts, readOnly } = await this.service.hosts();
             if (hosts.length === 0) {

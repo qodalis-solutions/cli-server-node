@@ -38,6 +38,20 @@ export const dockerSettings: CliConfigSettingDefinition[] = [
         type: 'string[]',
         default: [],
     },
+    {
+        key: 'composeRoots',
+        label: 'Compose folders',
+        description: 'Folders whose compose files may be shown on a stack (absolute paths); empty: no compose file is ever read',
+        type: 'string[]',
+        default: [],
+    },
+    {
+        key: 'allowUnprotected',
+        label: 'Allow unprotected callers',
+        description: 'Serve callers that are not signed in (a server without the users plugin). The Docker socket is root-equivalent: leave it off unless the server is not reachable by anyone else',
+        type: 'boolean',
+        default: false,
+    },
     { key: 'timeoutSeconds', label: 'Timeout (seconds)', description: 'Timeout of one Engine API call (not of streams, pulls or exec)', type: 'number', default: 15, validation: { min: 1, max: 120 } },
 ];
 
@@ -66,6 +80,8 @@ export function readDockerSettings(value: (key: string) => CliConfigValue | unde
         readOnly: value('readOnly') === true,
         hide: list(value('hide')),
         protect: list(value('protect')),
+        composeRoots: list(value('composeRoots')),
+        allowUnprotected: value('allowUnprotected') === true,
         timeoutSeconds: Number.isFinite(timeout) && timeout >= 1 ? Math.min(120, timeout) : 15,
     };
 }

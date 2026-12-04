@@ -29,13 +29,14 @@ or without the plugin loader:
 import { CliDockerBuilder } from '@qodalis/cli-server-plugin-docker';
 
 const docker = new CliDockerBuilder()
-    .setSettings(() => ({ endpoint: 'unix:///var/run/docker.sock', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15 }))
+    .setSettings(() => ({ endpoint: 'unix:///var/run/docker.sock', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, composeRoots: [], allowUnprotected: false }))
     .setAudit((entry) => audit.log({ timestamp: Date.now(), ...entry })) // optional
     .build();
 mountPlugin(docker); // routes, commands, permissions, the Console page, the MCP tools and the exec socket
 ```
 
-The demo server enables the plugin only when `QCLI_DOCKER_ENDPOINT` is set (its value is the endpoint).
+The demo server enables the plugin only when `QCLI_DOCKER_ENDPOINT` is set (its value is the endpoint); it is protected
+(users plugin), so the plugin serves signed-in callers; `QCLI_DOCKER_ALLOW_UNPROTECTED=true` turns `allowUnprotected` on.
 
 ## Settings
 
@@ -52,6 +53,8 @@ read on every call, so a change applies without a restart, except hosts and TLS 
 | `hide` | string[] | `[]` | Containers nobody sees (404, left out of lists, counts, stacks, events) |
 | `protect` | string[] | `[]` | Containers that can be read but not changed (409 `container <name> is protected`) |
 | `timeoutSeconds` | number 1-120 | 15 | Timeout of one Engine API call (not of streams, pulls or exec) |
+| `composeRoots` | string[] | `[]` | Folders whose compose files `GET /stacks/:name` may show (absolute paths); empty: no compose file is ever read |
+| `allowUnprotected` | boolean | false | Serve callers that are not signed in (a server without the users plugin's protection); off: see the first rule below |
 
 A pattern of `hide` / `protect` is a container name with `*` wildcards (`postgres*`, case-sensitive, matched against the
 name without the leading `/`), or `label:<key>` / `label:<key>=<value>`. Every route takes `?host=<name>`, every command
@@ -73,7 +76,7 @@ On a protected server the route gate maps GET to the first permission and other 
 ## REST API (`/api/v1/qcli/docker`)
 
 Errors are `{ "error": "<text>" }`: 400 invalid input or an ambiguous container reference, 403 `the Docker plugin is
-read-only`, 404 unknown host, container, image, volume, network, stack or operation, 409 `container <name> is protected`
+read-only` or `the Docker plugin needs a protected server (sign-in); see its allowUnprotected setting`, 404 unknown host, container, image, volume, network, stack or operation, 409 `container <name> is protected`
 or the engine's own conflict, 502 `cannot reach Docker at <host>: <message>`, 504 an exec that did not finish. A container
 reference is a full id, an id prefix of at least 3 characters or a name.
 
@@ -157,12 +160,32 @@ The structured provider has no remove or prune tool.
 
 ## Rules that hold for routes, commands, the socket and MCP alike
 
+- Sign-in: the Docker socket is root-equivalent, so unless `allowUnprotected` is on a call without a signed-in caller (a
+  server that is not protected) is refused everywhere: routes 403 `the Docker plugin needs a protected server (sign-in);
+  see its allowUnprotected setting`, commands the same text after `Error: `, MCP tools the same error, the exec socket
+  closes 4401 `login required`. The check is one method of the service, `assertCaller`, called once per call.
 - `readOnly` refuses every change, including exec. Hidden containers do not exist. Protected containers can be read but
   not changed (actions, rm, exec, prune, stack actions on them).
 - Every change is recorded in the server's audit log when it has one: event `docker.<object>.<action>`
   (`docker.container.restart`, `docker.image.pull`, `docker.exec.run`, `docker.exec.session`, `docker.stack.down`,
   `docker.volumes.prune`, ...), `target` `docker:<host>/<kind>/<name>`, `properties` `{ host, ... }`; the command of an exec
-  is recorded, its output is not; failures carry `properties.error`.
+  is recorded, its output is not; failures carry `properties.error`, and so do changes refused by read-only mode or
+  protection (hidden containers do not exist, so they leave no entry).
+- A protected container, running or not, refuses `stacks down` of its stack whole; with hidden containers in the stack,
+  `stacks down` leaves them and the stack's networks alone. `networks prune` is done by the plugin (not the engine's
+  prune): it removes the unused custom networks and leaves those a hidden or protected container is attached to.
+- Hidden containers also stay out of events: an event of another type that names one in its attributes is dropped.
+- An open exec session ends (close 4401 `permission removed`) when its user loses `docker:exec`; its `exit` message
+  carries the exec's real exit code.
+- A stack's compose file (`GET /stacks/:name`) is shown only when the host is a unix socket and the first file of the
+  `com.docker.compose.project.config_files` label is an absolute `.yml`/`.yaml` path whose real path lies under the real
+  path of a `composeRoots` folder, is a regular file and has at most 256 KB; anything else is `composeFile: null`. The label is
+  written by whoever created the container, so it is never trusted.
+- A timed-out one-off exec (`504`) may keep running in the container: the Engine API cannot kill an exec.
+- Pulls: at most 5 run at once (`409 too many operations are running (5 at most)`); a pull whose connection drops or that
+  receives nothing for 120 s fails. `GET /stats` takes at most 100 ids (`400 too many ids (100 at most)`) and samples at
+  most 10 containers at a time. A log line longer than 16 KB is cut and ends with `…`.
+- Error texts never contain file-system paths of TLS files: an unreadable one is `cannot read the TLS files of <host>`.
 - Nothing the plugin answers contains TLS key paths, registry credentials or unmasked secret-like environment values
   (names containing password, passwd, secret, token, key, credential or auth show `••••••`).
 

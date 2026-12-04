@@ -4,7 +4,8 @@
  * the rules hold for each of them.
  */
 import { randomUUID } from 'crypto';
-import { existsSync, readFileSync, statSync } from 'fs';
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from 'fs';
+import { isAbsolute, sep } from 'path';
 import type { Duplex } from 'stream';
 import { DockerError, EngineClient, type DockerHostConfig } from './engine';
 import {
@@ -16,6 +17,7 @@ import {
     isoSeconds,
     mapContainer,
     mapDetail,
+    MAX_LOG_LINE,
     mapStats,
     matchesPattern,
     normalizeImageRef,
@@ -53,12 +55,20 @@ export interface DockerSettings {
     hide: string[];
     protect: string[];
     timeoutSeconds: number;
+    /** Folders whose compose files may be shown (empty: no compose file is ever read). */
+    composeRoots?: string[];
+    /** Serve callers that are not signed in. */
+    allowUnprotected?: boolean;
 }
 
 /** Who asks (the audit log and the operations say who did it). */
 export interface DockerCaller {
     name?: string;
+    /** Whether the call comes from a signed-in user (a protected server); see {@link DockerService.assertCaller}. */
+    signedIn?: boolean;
 }
+
+export const UNPROTECTED_TEXT = 'the Docker plugin needs a protected server (sign-in); see its allowUnprotected setting';
 
 export interface DockerAuditEntry {
     event: string;
@@ -79,8 +89,8 @@ export interface DockerServiceOptions {
     newId?: () => string;
     /** Pause between the two stats samples (default 1000 ms). */
     statsGapMs?: number;
-    /** Reads the compose file of a stack from the server's disk (tests; default: the file system, at most 256 KB). */
-    readTextFile?: (path: string, maxBytes: number) => string | null;
+    /** A pull that receives nothing for this long fails (default 120 000 ms). */
+    pullSilenceMs?: number;
 }
 
 export interface DockerHostInfo {
@@ -120,9 +130,50 @@ interface OperationRecord {
     lastProgressEvent: number;
 }
 
-function readTextFileFromDisk(path: string, maxBytes: number): string | null {
-    if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size > maxBytes) return null;
-    return readFileSync(path, 'utf8');
+const MAX_RUNNING_OPERATIONS = 5;
+const MAX_STATS_IDS = 100;
+const STATS_AT_A_TIME = 10;
+
+/**
+ * A compose file that may be shown: an absolute path ending in .yml/.yaml whose real path lies under the real path of
+ * one of `roots`, a regular file of at most `maxBytes` bytes (checked on the open file, which is read for at most that
+ * many bytes). Anything else is null, without an error: the label that names the file is written by whoever created
+ * the container.
+ */
+export function readComposeFile(path: string, roots: string[], maxBytes: number): string | null {
+    if (!isAbsolute(path) || !/\.ya?ml$/i.test(path)) return null;
+    try {
+        const real = realpathSync(path);
+        if (!/\.ya?ml$/i.test(real)) return null;
+        const inside = roots
+            .filter((r) => typeof r === 'string' && isAbsolute(r))
+            .map((r) => {
+                try {
+                    return realpathSync(r);
+                } catch {
+                    return undefined;
+                }
+            })
+            .some((r) => r !== undefined && (real === r || real.startsWith(r.endsWith(sep) ? r : r + sep)));
+        if (!inside) return null;
+        const fd = openSync(real, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+        try {
+            const stat = fstatSync(fd);
+            if (!stat.isFile() || stat.size > maxBytes) return null;
+            const buffer = Buffer.alloc(maxBytes);
+            let length = 0;
+            while (length < maxBytes) {
+                const n = readSync(fd, buffer, length, maxBytes - length, null);
+                if (n === 0) break;
+                length += n;
+            }
+            return buffer.subarray(0, length).toString('utf8');
+        } finally {
+            closeSync(fd);
+        }
+    } catch {
+        return null;
+    }
 }
 
 const sortBy = <T>(items: T[], key: (item: T) => string): T[] => items.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
@@ -277,6 +328,16 @@ export class DockerService {
         return mapContainer(raw, this.isProtected(containerName(raw), raw.Labels ?? {}));
     }
 
+    /**
+     * The sign-in rule: the socket is root-equivalent, so unless `allowUnprotected` is on a call without a signed-in
+     * caller (a server that is not protected) is refused: 403 with {@link UNPROTECTED_TEXT}. Every entry (routes,
+     * commands, the socket, MCP tools) calls it once per call.
+     */
+    assertCaller(caller: DockerCaller | undefined): void {
+        if (this.settings.allowUnprotected === true || caller?.signedIn === true) return;
+        throw new DockerError(403, UNPROTECTED_TEXT);
+    }
+
     /** 403 while read-only. */
     assertWritable(): void {
         if (this.readOnly) throw new DockerError(403, 'the Docker plugin is read-only');
@@ -320,13 +381,40 @@ export class DockerService {
         }
     }
 
+    /** Runs a rule check of a change (read-only, protected); a refusal is recorded like any failed change (`properties.error`). */
+    private async refusing(caller: DockerCaller, host: string | undefined, event: string, target: { kind: string; name: string }, details: string, properties: Record<string, unknown>, check: () => void): Promise<void> {
+        try {
+            check();
+        } catch (err) {
+            await this.audited(caller, host?.trim() || LOCAL_HOST, event, target, details, properties, () => Promise.reject(err)).catch(() => undefined);
+            throw err;
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------------------
     // Containers
     // ---------------------------------------------------------------------------------------------------------
 
+    private async allRawContainers(h: HostContext, all = true, size = false): Promise<any[]> {
+        return (await h.client.json<any[]>('GET', '/containers/json', { query: { all: all ? 1 : 0, size: size ? 1 : undefined } })) ?? [];
+    }
+
+    /** The engine's raw container items without the hidden ones. */
     private async rawContainers(h: HostContext, all = true, size = false): Promise<any[]> {
-        const list = await h.client.json<any[]>('GET', '/containers/json', { query: { all: all ? 1 : 0, size: size ? 1 : undefined } });
-        return this.visible(list ?? []);
+        return this.visible(await this.allRawContainers(h, all, size));
+    }
+
+    /** The ids of the hidden containers (their events name them in their attributes). */
+    private async hiddenIds(h: HostContext): Promise<Set<string>> {
+        const list = await this.allRawContainers(h);
+        return new Set(list.filter((c) => this.isHidden(containerName(c), c.Labels ?? {})).map((c) => String(c.Id)));
+    }
+
+    /** Whether an event concerns a hidden container: a container event by its name and labels, any other by `attributes.container`. */
+    private isHiddenEvent(e: DockerEvent, hidden: Set<string>): boolean {
+        if (e.type === 'container') return this.isHidden(e.name, e.attributes) || hidden.has(e.id);
+        const container = e.attributes.container;
+        return container !== undefined && hidden.has(container);
     }
 
     async listContainers(hostName?: string, options: { all?: boolean; stack?: string } = {}): Promise<{ host: string; containers: DockerContainer[] }> {
@@ -338,9 +426,13 @@ export class DockerService {
 
     /** The visible container a reference (full id, id prefix of 3+ characters, or name) names; 404 / 400. */
     private async resolve(h: HostContext, ref: string): Promise<any> {
+        return this.resolveIn(await this.rawContainers(h), ref);
+    }
+
+    /** {@link resolve} against a container list already fetched. */
+    private resolveIn(list: any[], ref: string): any {
         const wanted = String(ref ?? '').trim();
         if (!wanted) throw new DockerError(400, 'a container is required');
-        const list = await this.rawContainers(h);
         const exact = list.filter((c) => c.Id === wanted || containerName(c) === wanted);
         if (exact.length === 1) return exact[0];
         if (exact.length > 1) throw new DockerError(400, `more than one container matches ${wanted}`);
@@ -411,6 +503,8 @@ export class DockerService {
                 let end = buffer.length;
                 if (tty) {
                     end = buffer.lastIndexOf(0x0a) + 1;
+                    // a line that never ends is flushed at the cut length
+                    if (end === 0 && buffer.length >= MAX_LOG_LINE) end = buffer.length;
                 } else {
                     let offset = 0;
                     while (offset + 8 <= buffer.length && offset + 8 + buffer.readUInt32BE(offset + 4) <= buffer.length) offset += 8 + buffer.readUInt32BE(offset + 4);
@@ -429,23 +523,29 @@ export class DockerService {
     }
 
     async stats(hostName: string | undefined, ids?: string[]): Promise<{ host: string; at: string; stats: DockerStats[] }> {
+        if (ids && ids.length > MAX_STATS_IDS) throw new DockerError(400, `too many ids (${MAX_STATS_IDS} at most)`);
         const h = this.host(hostName);
-        const all = await this.rawContainers(h, false);
-        let targets = all.filter((c) => c.State === 'running');
+        // one container list for every reference; the same container named twice is sampled once
+        const list = await this.rawContainers(h, ids && ids.length ? true : false);
+        let targets = list.filter((c) => c.State === 'running');
         if (ids && ids.length) {
             targets = [];
-            for (const ref of ids) targets.push(await this.resolve(h, ref));
+            for (const ref of ids) {
+                const c = this.resolveIn(list, ref);
+                if (!targets.some((t) => t.Id === c.Id)) targets.push(c);
+            }
         }
         const gap = this.options.statsGapMs ?? 1000;
         const sample = (id: string) => h.client.json<any>('GET', `/containers/${id}/stats`, { query: { stream: 0, 'one-shot': 1 }, timeoutMs: 30_000 });
-        const stats = await Promise.all(
-            targets.map(async (c) => {
-                const first = await sample(c.Id);
-                if (gap > 0) await new Promise((r) => setTimeout(r, gap));
-                const second = await sample(c.Id);
-                return mapStats(c.Id, containerName(c), first, second);
-            }),
-        );
+        const one = async (c: any) => {
+            const first = await sample(c.Id);
+            if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+            const second = await sample(c.Id);
+            return mapStats(c.Id, containerName(c), first, second);
+        };
+        // at most STATS_AT_A_TIME containers are sampled at once
+        const stats: DockerStats[] = [];
+        for (let i = 0; i < targets.length; i += STATS_AT_A_TIME) stats.push(...(await Promise.all(targets.slice(i, i + STATS_AT_A_TIME).map(one))));
         return { host: h.name, at: this.now().toISOString().replace(/\.\d{3}Z$/, 'Z'), stats: sortBy(stats, (s) => s.name) };
     }
 
@@ -538,8 +638,8 @@ export class DockerService {
         if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new DockerError(400, 'limit must be a whole number from 1 to 1000');
         const now = Math.floor(this.now().getTime() / 1000);
         const res = await h.client.request('GET', '/events', { query: { since: now - since, until: now }, timeoutMs: 30_000 });
-        const events = this.parseEvents(res.body.toString('utf8'));
-        const kept = events.filter((e) => !(e.type === 'container' && this.isHidden(e.name, e.attributes)));
+        const hidden = await this.hiddenIds(h);
+        const kept = this.parseEvents(res.body.toString('utf8')).filter((e) => !this.isHiddenEvent(e, hidden));
         // newest first; the engine's order is oldest first
         return { host: h.name, events: kept.slice().reverse().slice(0, limit) };
     }
@@ -562,13 +662,14 @@ export class DockerService {
         const h = this.host(hostName);
         const now = Math.floor(this.now().getTime() / 1000);
         const res = await h.client.stream('GET', '/events', { query: { since: now - since }, signal, timeoutMs: 30_000 });
+        const hidden = await this.hiddenIds(h);
         let buffer = '';
         await new Promise<void>((resolve) => {
             res.on('data', (chunk: Buffer) => {
                 buffer += chunk.toString('utf8');
                 const parts = buffer.split('\n');
                 buffer = parts.pop() ?? '';
-                const events = this.parseEvents(parts.join('\n')).filter((e) => !(e.type === 'container' && this.isHidden(e.name, e.attributes)));
+                const events = this.parseEvents(parts.join('\n')).filter((e) => !this.isHiddenEvent(e, hidden));
                 if (events.length) onEvents(events);
             });
             res.on('end', resolve);
@@ -595,11 +696,11 @@ export class DockerService {
 
     async containerAction(hostName: string | undefined, ref: string, action: ContainerAction, caller: DockerCaller = {}): Promise<{ ok: true; container: DockerContainer }> {
         if (!CONTAINER_ACTIONS.includes(action)) throw new DockerError(400, `unknown action: ${action}`);
-        this.assertWritable();
+        await this.refusing(caller, hostName, `docker.container.${action}`, { kind: 'container', name: ref }, `${action} container ${ref}`, { container: ref }, () => this.assertWritable());
         const h = this.host(hostName);
         const raw = await this.resolve(h, ref);
         const container = this.map(raw);
-        this.assertNotProtected(container);
+        await this.refusing(caller, h.name, `docker.container.${action}`, { kind: 'container', name: container.name }, `${action} container ${container.name}`, { container: container.name, id: container.shortId }, () => this.assertNotProtected(container));
         await this.audited(caller, h.name, `docker.container.${action}`, { kind: 'container', name: container.name }, `${action} container ${container.name}`, { container: container.name, id: container.shortId }, () =>
             this.runAction(h, container.id, action),
         );
@@ -607,10 +708,10 @@ export class DockerService {
     }
 
     async removeContainer(hostName: string | undefined, ref: string, options: { force?: boolean; volumes?: boolean }, caller: DockerCaller = {}): Promise<{ ok: true }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.container.remove', { kind: 'container', name: ref }, `remove container ${ref}`, { container: ref }, () => this.assertWritable());
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        this.assertNotProtected(container);
+        await this.refusing(caller, h.name, 'docker.container.remove', { kind: 'container', name: container.name }, `remove container ${container.name}`, { container: container.name, id: container.shortId }, () => this.assertNotProtected(container));
         await this.audited(
             caller,
             h.name,
@@ -624,7 +725,7 @@ export class DockerService {
     }
 
     async pruneContainers(hostName: string | undefined, caller: DockerCaller = {}): Promise<PruneResult> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.containers.prune', { kind: 'containers', name: 'stopped' }, 'prune stopped containers', {}, () => this.assertWritable());
         const h = this.host(hostName);
         const stopped = (await this.rawContainers(h, true, true)).filter((c) => ['exited', 'dead', 'created'].includes(c.State) && !this.map(c).protected);
         return this.audited(
@@ -677,11 +778,12 @@ export class DockerService {
         caller: DockerCaller = {},
     ): Promise<ExecResult> {
         const input = this.validateExec(options);
-        this.assertWritable();
+        const text = input.command.join(' ');
+        const brief = text.length > 200 ? `${text.slice(0, 200)}…` : text;
+        await this.refusing(caller, hostName, 'docker.exec.run', { kind: 'container', name: ref }, `run in ${ref}: ${brief}`, { container: ref, command: input.command }, () => this.assertWritable());
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        this.assertNotProtected(container);
-        const text = input.command.join(' ');
+        await this.refusing(caller, h.name, 'docker.exec.run', { kind: 'container', name: container.name }, `run in ${container.name}: ${brief}`, { container: container.name, command: input.command }, () => this.assertNotProtected(container));
         return this.audited(
             caller,
             h.name,
@@ -695,11 +797,26 @@ export class DockerService {
                 });
                 const { socket, head } = await h.client.upgrade(`/exec/${created.Id}/start`, { Detach: false, Tty: false });
                 const out = await this.collectExec(socket, head, input.timeout);
-                const inspect = await h.client.json<any>('GET', `/exec/${created.Id}/json`);
-                return { exitCode: Number(inspect?.ExitCode ?? 0), ...out };
+                return { exitCode: await this.execExitCode(h, created.Id), ...out };
             },
             (r) => ({ exitCode: r.exitCode }),
         );
+    }
+
+    /** The exit code of an exec, read once the engine says it is no longer running (polled for up to 2 s; 1 when it never stops). */
+    private async execExitCode(h: HostContext, execId: string): Promise<number> {
+        const deadline = Date.now() + 2000;
+        for (;;) {
+            let inspect: any;
+            try {
+                inspect = await h.client.json<any>('GET', `/exec/${execId}/json`);
+            } catch {
+                return 1;
+            }
+            if (inspect?.Running !== true) return Number(inspect?.ExitCode ?? 0);
+            if (Date.now() >= deadline) return 1;
+            await new Promise((r) => setTimeout(r, 50));
+        }
     }
 
     private collectExec(socket: Duplex, head: Buffer, timeoutSeconds: number): Promise<{ stdout: string; stderr: string; truncated: boolean }> {
@@ -745,11 +862,12 @@ export class DockerService {
     }
 
     /** The rules an exec must pass (not read-only, a known host and container, not protected): the container, else the error. */
-    async checkExec(hostName: string | undefined, ref: string): Promise<{ host: string; container: DockerContainer }> {
-        this.assertWritable();
+    async checkExec(hostName: string | undefined, ref: string, caller: DockerCaller = {}): Promise<{ host: string; container: DockerContainer }> {
+        const brief = `interactive session in ${ref}`;
+        await this.refusing(caller, hostName, 'docker.exec.session', { kind: 'container', name: ref }, brief, { container: ref }, () => this.assertWritable());
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        this.assertNotProtected(container);
+        await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => this.assertNotProtected(container));
         if (container.state === 'paused') throw new DockerError(409, `container ${container.name} is paused, unpause it before exec`);
         if (container.state !== 'running') throw new DockerError(409, `container ${container.name} is not running`);
         return { host: h.name, container };
@@ -763,11 +881,12 @@ export class DockerService {
         hostName: string | undefined,
         ref: string,
         options: { command?: string[]; user?: string },
+        caller: DockerCaller = {},
     ): Promise<{ host: string; container: DockerContainer; execId: string; command: string[]; user?: string }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.exec.session', { kind: 'container', name: ref }, `interactive session in ${ref}`, { container: ref }, () => this.assertWritable());
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        this.assertNotProtected(container);
+        await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => this.assertNotProtected(container));
         const command = options.command && options.command.length ? options.command : DEFAULT_SHELL;
         const created = await h.client.json<{ Id: string }>('POST', `/containers/${container.id}/exec`, {
             body: {
@@ -788,7 +907,7 @@ export class DockerService {
         prepared: { host: string; container: DockerContainer; execId: string; command: string[]; user?: string },
         size: { cols?: number; rows?: number },
         caller: DockerCaller = {},
-    ): Promise<{ socket: Duplex; head: Buffer; resize(cols: number, rows: number): Promise<void> }> {
+    ): Promise<{ socket: Duplex; head: Buffer; resize(cols: number, rows: number): Promise<void>; exitCode(): Promise<number> }> {
         const h = this.host(prepared.host);
         const resize = async (cols: number, rows: number) => {
             try {
@@ -807,7 +926,7 @@ export class DockerService {
             () => h.client.upgrade(`/exec/${prepared.execId}/start`, { Detach: false, Tty: true }),
         );
         if (size.cols && size.rows) await resize(size.cols, size.rows);
-        return { socket, head, resize };
+        return { socket, head, resize, exitCode: () => this.execExitCode(h, prepared.execId) };
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -834,7 +953,7 @@ export class DockerService {
     }
 
     async removeImage(hostName: string | undefined, id: string, options: { force?: boolean }, caller: DockerCaller = {}): Promise<{ ok: true; untagged: string[]; deleted: string[] }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.image.remove', { kind: 'image', name: id }, `remove image ${id}`, { image: id }, () => this.assertWritable());
         const h = this.host(hostName);
         if (!id || !id.trim()) throw new DockerError(400, 'an image is required');
         return this.audited(
@@ -856,7 +975,7 @@ export class DockerService {
     }
 
     async pruneImages(hostName: string | undefined, options: { all?: boolean }, caller: DockerCaller = {}): Promise<PruneResult> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.images.prune', { kind: 'images', name: options.all ? 'unused' : 'dangling' }, options.all ? 'prune every unused image' : 'prune dangling images', { all: options.all === true }, () => this.assertWritable());
         const h = this.host(hostName);
         return this.audited(
             caller,
@@ -902,6 +1021,7 @@ export class DockerService {
     }
 
     private startOperation(kind: DockerOperation['kind'], title: string, host: string, caller: DockerCaller, run: (update: (patch: Partial<DockerOperation>) => void) => Promise<string | undefined>): DockerOperation {
+        if (this.operationRecords.filter((r) => r.op.state === 'running').length >= MAX_RUNNING_OPERATIONS) throw new DockerError(409, `too many operations are running (${MAX_RUNNING_OPERATIONS} at most)`);
         const op: DockerOperation = { id: this.newId(), kind, title, state: 'running', startedAt: this.iso(), progress: null, ...(caller.name ? { user: caller.name } : {}), host };
         const record: OperationRecord = { op, done: Promise.resolve(), lastProgressEvent: 0 };
         const emit = (force: boolean) => {
@@ -966,29 +1086,53 @@ export class DockerService {
                 update({ message: last });
             }
         };
+        const silenceMs = this.options.pullSilenceMs ?? 120_000;
         await new Promise<void>((resolve, reject) => {
+            let ended = false;
+            let timer: NodeJS.Timeout | undefined;
+            const finish = (err?: Error) => {
+                clearTimeout(timer);
+                if (err) {
+                    res.destroy();
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            };
+            // An engine that goes silent fails the pull
+            const arm = () => {
+                clearTimeout(timer);
+                timer = setTimeout(() => finish(new Error(`the engine sent nothing for ${Math.round(silenceMs / 1000)} s`)), silenceMs);
+            };
+            arm();
             res.on('data', (chunk: Buffer) => {
+                arm();
                 buffer += chunk.toString('utf8');
                 const parts = buffer.split('\n');
                 buffer = parts.pop() ?? '';
                 parts.forEach(line);
             });
             res.on('end', () => {
+                ended = true;
                 line(buffer);
-                resolve();
+                finish();
             });
-            res.on('error', reject);
+            // A connection that closes without the end of the stream ends without a result
+            res.on('close', () => {
+                if (!ended) finish(new Error('the engine closed the connection before the pull ended'));
+            });
+            res.on('error', () => finish(new Error('the engine closed the connection before the pull ended')));
         });
         if (error) throw new Error(error);
         return last;
     }
 
     /** Starts a pull in the background; 202 with the operation. */
-    pull(hostName: string | undefined, image: unknown, caller: DockerCaller = {}): DockerOperation {
+    async pull(hostName: string | undefined, image: unknown, caller: DockerCaller = {}): Promise<DockerOperation> {
         if (typeof image !== 'string' || !image.trim() || image.length > 512 || /\s/.test(image.trim())) throw new DockerError(400, 'image must be an image name, for example nginx:1.27');
-        this.assertWritable();
-        const h = this.host(hostName);
         const ref = normalizeImageRef(image).ref;
+        await this.refusing(caller, hostName, 'docker.image.pull', { kind: 'image', name: ref }, `pull image ${ref}`, { image: ref }, () => this.assertWritable());
+        const h = this.host(hostName);
         return this.startOperation('pull', `Pull ${ref}`, h.name, caller, (update) =>
             this.audited(caller, h.name, 'docker.image.pull', { kind: 'image', name: ref }, `pull image ${ref}`, { image: ref }, () => this.pullInto(h, ref, update)),
         );
@@ -1032,13 +1176,10 @@ export class DockerService {
         const stack = this.stackOf(name, containers);
         let composeFile: { path: string; content: string } | null = null;
         const path = stack.configFiles[0];
-        if (path && h.client.isUnixSocket) {
-            try {
-                const content = (this.options.readTextFile ?? readTextFileFromDisk)(path, COMPOSE_FILE_CAP);
-                if (content !== null) composeFile = { path, content };
-            } catch {
-                composeFile = null;
-            }
+        const roots = Array.isArray(this.settings.composeRoots) ? this.settings.composeRoots : [];
+        if (path && h.client.isUnixSocket && roots.length) {
+            const content = readComposeFile(path, roots, COMPOSE_FILE_CAP);
+            if (content !== null) composeFile = { path, content };
         }
         return { host: h.name, stack, containers, composeFile };
     }
@@ -1049,7 +1190,7 @@ export class DockerService {
         action: 'start' | 'stop' | 'restart',
         caller: DockerCaller = {},
     ): Promise<{ ok: boolean; results: Array<{ container: string; ok: boolean; error?: string }> }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, `docker.stack.${action}`, { kind: 'stack', name: name }, `${action} stack ${name}`, { stack: name }, () => this.assertWritable());
         const h = this.host(hostName);
         const containers = await this.stackContainers(h, name);
         return this.audited(
@@ -1077,8 +1218,8 @@ export class DockerService {
         );
     }
 
-    stackPull(hostName: string | undefined, name: string, caller: DockerCaller = {}): Promise<DockerOperation> {
-        this.assertWritable();
+    async stackPull(hostName: string | undefined, name: string, caller: DockerCaller = {}): Promise<DockerOperation> {
+        await this.refusing(caller, hostName, 'docker.stack.pull', { kind: 'stack', name }, `pull the images of stack ${name}`, { stack: name }, () => this.assertWritable());
         const h = this.host(hostName);
         return this.stackContainers(h, name).then((containers) => {
             const images = Array.from(new Set(containers.map((c) => c.image))).filter((i) => i && !/^(sha256:)?[0-9a-f]{12,64}$/.test(i)).sort();
@@ -1105,11 +1246,15 @@ export class DockerService {
     }
 
     async stackDown(hostName: string | undefined, name: string, caller: DockerCaller = {}): Promise<{ ok: boolean; removedContainers: string[]; removedNetworks: string[]; errors: string[] }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.stack.down', { kind: 'stack', name: name }, `take down stack ${name}`, { stack: name }, () => this.assertWritable());
         const h = this.host(hostName);
         const containers = await this.stackContainers(h, name);
         const blocked = containers.find((c) => c.protected);
-        if (blocked) throw new DockerError(409, `container ${blocked.name} is protected`);
+        await this.refusing(caller, h.name, 'docker.stack.down', { kind: 'stack', name }, `take down stack ${name}`, { stack: name }, () => {
+            if (blocked) throw new DockerError(409, `container ${blocked.name} is protected`);
+        });
+        // Hidden containers are not removed and cannot be told about: with some, the stack's networks stay too
+        const hasHidden = (await this.allRawContainers(h)).some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name && this.isHidden(containerName(c), c.Labels ?? {}));
         return this.audited(
             caller,
             h.name,
@@ -1133,7 +1278,7 @@ export class DockerService {
                         errors.push(`container ${c.name}: ${message(err)}`);
                     }
                 }
-                const networks = (await h.client.json<any[]>('GET', '/networks', { query: { filters: JSON.stringify({ label: [`${COMPOSE_PROJECT}=${name}`] }) } })) ?? [];
+                const networks = hasHidden ? [] : ((await h.client.json<any[]>('GET', '/networks', { query: { filters: JSON.stringify({ label: [`${COMPOSE_PROJECT}=${name}`] }) } })) ?? []);
                 for (const n of sortBy(networks.filter((x) => !BUILTIN_NETWORKS.has(x.Name)), (x) => String(x.Name))) {
                     try {
                         await h.client.request('DELETE', `/networks/${n.Id}`);
@@ -1195,7 +1340,7 @@ export class DockerService {
             if (typeof body.labels !== 'object' || Array.isArray(body.labels) || Object.values(body.labels as object).some((v) => typeof v !== 'string')) throw new DockerError(400, 'labels must be an object of strings');
             labels = body.labels as Record<string, string>;
         }
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.volume.create', { kind: 'volume', name: name }, `create volume ${name}`, { volume: name }, () => this.assertWritable());
         const h = this.host(hostName);
         const raw = await this.audited(caller, h.name, 'docker.volume.create', { kind: 'volume', name }, `create volume ${name}`, { volume: name, ...(body.driver ? { driver: body.driver } : {}) }, () =>
             h.client.json<any>('POST', '/volumes/create', { body: { Name: name, ...(body.driver ? { Driver: body.driver } : {}), ...(labels ? { Labels: labels } : {}) } }),
@@ -1204,7 +1349,7 @@ export class DockerService {
     }
 
     async removeVolume(hostName: string | undefined, name: string, options: { force?: boolean }, caller: DockerCaller = {}): Promise<{ ok: true }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.volume.remove', { kind: 'volume', name: name }, `remove volume ${name}`, { volume: name }, () => this.assertWritable());
         const h = this.host(hostName);
         await this.audited(caller, h.name, 'docker.volume.remove', { kind: 'volume', name }, `remove volume ${name}`, { volume: name, force: options.force === true }, () =>
             h.client.request('DELETE', `/volumes/${encodeURIComponent(name)}`, { query: { force: options.force ? 1 : 0 } }),
@@ -1213,7 +1358,7 @@ export class DockerService {
     }
 
     async pruneVolumes(hostName: string | undefined, caller: DockerCaller = {}): Promise<PruneResult> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.volumes.prune', { kind: 'volumes', name: 'unused' }, 'prune unused volumes', {}, () => this.assertWritable());
         const h = this.host(hostName);
         return this.audited(
             caller,
@@ -1281,7 +1426,7 @@ export class DockerService {
         if (body.driver !== undefined && (typeof body.driver !== 'string' || !body.driver.trim() || body.driver.length > 64)) throw new DockerError(400, 'driver must be a driver name');
         if (body.internal !== undefined && typeof body.internal !== 'boolean') throw new DockerError(400, 'internal must be true or false');
         if (body.subnet !== undefined && (typeof body.subnet !== 'string' || !/^[0-9a-fA-F:.]+\/\d{1,3}$/.test(body.subnet))) throw new DockerError(400, 'subnet must be a CIDR, for example 10.20.0.0/24');
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.network.create', { kind: 'network', name: name }, `create network ${name}`, { network: name }, () => this.assertWritable());
         const h = this.host(hostName);
         const created = await this.audited(
             caller,
@@ -1299,7 +1444,7 @@ export class DockerService {
     }
 
     async removeNetwork(hostName: string | undefined, id: string, caller: DockerCaller = {}): Promise<{ ok: true }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.network.remove', { kind: 'network', name: id }, `remove network ${id}`, { network: id }, () => this.assertWritable());
         const h = this.host(hostName);
         const raw = await h.client.json<any>('GET', `/networks/${encodeURIComponent(id)}`);
         const name = String(raw.Name);
@@ -1309,7 +1454,7 @@ export class DockerService {
     }
 
     async pruneNetworks(hostName: string | undefined, caller: DockerCaller = {}): Promise<{ removed: string[] }> {
-        this.assertWritable();
+        await this.refusing(caller, hostName, 'docker.networks.prune', { kind: 'networks', name: 'unused' }, 'prune unused networks', {}, () => this.assertWritable());
         const h = this.host(hostName);
         return this.audited(
             caller,
@@ -1319,8 +1464,31 @@ export class DockerService {
             'prune unused networks',
             {},
             async () => {
-                const res = await h.client.json<any>('POST', '/networks/prune');
-                return { removed: ((res?.NetworksDeleted ?? []) as string[]).map(String) };
+                // Not the engine's prune: it would remove the networks of hidden and protected containers too
+                const [networks, containers] = await Promise.all([h.client.json<any[]>('GET', '/networks'), this.allRawContainers(h)]);
+                const attached = (c: any): string[] => [...Object.keys(c.NetworkSettings?.Networks ?? {}), ...(c.HostConfig?.NetworkMode ? [String(c.HostConfig.NetworkMode)] : [])];
+                const inUse = new Set<string>();
+                const kept = new Set<string>();
+                for (const c of containers) {
+                    const names = attached(c);
+                    const ids = Object.values((c.NetworkSettings?.Networks ?? {}) as Record<string, any>).map((n) => String(n.NetworkID ?? ''));
+                    const guarded = this.isHidden(containerName(c), c.Labels ?? {}) || this.isProtected(containerName(c), c.Labels ?? {});
+                    for (const k of [...names, ...ids]) {
+                        if (guarded) kept.add(k);
+                        if (['running', 'paused', 'restarting'].includes(c.State)) inUse.add(k);
+                    }
+                }
+                const removed: string[] = [];
+                for (const n of sortBy((networks ?? []).filter((x) => !BUILTIN_NETWORKS.has(String(x.Name))), (x) => String(x.Name))) {
+                    if ([String(n.Name), String(n.Id)].some((k) => inUse.has(k) || kept.has(k))) continue;
+                    try {
+                        await h.client.request('DELETE', `/networks/${n.Id}`);
+                        removed.push(String(n.Name));
+                    } catch (err) {
+                        if (!(err instanceof DockerError) || err.status !== 404) this.options.logger?.warn(`docker: prune skipped network ${n.Name}: ${message(err)}`);
+                    }
+                }
+                return { removed };
             },
             (r) => ({ removed: r.removed.length }),
         );

@@ -4,6 +4,10 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { basename, join } from 'path';
+import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 
 const harnesses: DockerHarness[] = [];
@@ -182,11 +186,12 @@ describe('docker API: reads', () => {
     });
 
     it('GET /stacks and /stacks/:name', async () => {
-        const { get } = await start();
+        const { h, get } = await start();
         const stacks = (await get('/stacks').expect(200)).body.stacks;
+        const root = h.composeRoot; // the fixtures' /srv, a real folder
         expect(stacks).toEqual([
-            { name: 'jobs', state: 'partial', containers: 2, running: 1, services: ['scheduler', 'worker'], workingDir: '/srv/jobs', configFiles: ['/srv/jobs/compose.yaml', '/srv/jobs/compose.override.yaml'] },
-            { name: 'shop', state: 'partial', containers: 3, running: 2, services: ['cache', 'db', 'web'], workingDir: '/srv/shop', configFiles: ['/srv/shop/docker-compose.yml'] },
+            { name: 'jobs', state: 'partial', containers: 2, running: 1, services: ['scheduler', 'worker'], workingDir: '/srv/jobs', configFiles: [`${root}/jobs/compose.yaml`, `${root}/jobs/compose.override.yaml`] },
+            { name: 'shop', state: 'partial', containers: 3, running: 2, services: ['cache', 'db', 'web'], workingDir: '/srv/shop', configFiles: [`${root}/shop/docker-compose.yml`] },
         ]);
         const shop = (await get('/stacks/shop').expect(200)).body;
         expect(shop.stack.name).toBe('shop');
@@ -196,12 +201,67 @@ describe('docker API: reads', () => {
         expect((await get('/stacks/none')).status).toBe(404);
     });
 
-    it('GET /stacks/:name on a unix socket reads the compose file (the first of the labels); an unreadable one is null', async () => {
-        const { get } = await start({ unix: true });
+    it('GET /stacks/:name on a unix socket reads the compose file (the first of the labels) when it is under a composeRoot; an unreadable one is null', async () => {
+        const { h, get } = await start({ unix: true });
         const shop = (await get('/stacks/shop').expect(200)).body;
-        expect(shop.composeFile.path).toBe('/srv/shop/docker-compose.yml');
+        expect(shop.composeFile.path).toBe(`${h.composeRoot}/shop/docker-compose.yml`);
         expect(shop.composeFile.content).toContain('image: nginx:1.27');
         expect((await get('/stacks/jobs').expect(200)).body.composeFile).toBeNull();
+        // no composeRoots, no file; a root that does not exist is no root
+        h.settings.composeRoots = [];
+        expect((await get('/stacks/shop').expect(200)).body.composeFile).toBeNull();
+        h.settings.composeRoots = [join(h.composeRoot, 'nope')];
+        expect((await get('/stacks/shop').expect(200)).body.composeFile).toBeNull();
+    });
+
+    describe('the compose label is never trusted (it names the file to read)', () => {
+        const outside: string[] = [];
+        afterEach(() => {
+            for (const d of outside.splice(0)) rmSync(d, { recursive: true, force: true });
+        });
+        const folder = () => {
+            const dir = realpathSync(mkdtempSync(join(tmpdir(), 'qd-out-')));
+            outside.push(dir);
+            return dir;
+        };
+        const composeOf = async (label: string, settings: Partial<DockerSettings> = {}) => {
+            const { h, get } = await start({ unix: true, engine: { configFilesLabel: label }, settings });
+            return { h, file: (await get('/stacks/shop').expect(200)).body.composeFile };
+        };
+
+        it('/proc files, relative paths, other extensions and a missing file are null', async () => {
+            const root = folder();
+            for (const label of ['/proc/self/environ', '../.env', 'docker-compose.yml', `${root}/.env`, `${root}/missing.yml`, '/etc/passwd']) {
+                expect((await composeOf(label, { composeRoots: [root, '/proc', '/etc'] })).file, label).toBeNull();
+            }
+        });
+
+        it('a path that leaves the root through .. or a symlink is null, whatever its name', async () => {
+            const root = folder();
+            const other = folder();
+            writeFileSync(join(other, 'secret.yml'), 'password: hunter2\n');
+            symlinkSync(join(other, 'secret.yml'), join(root, 'link.yml'));
+            symlinkSync(other, join(root, 'dir'));
+            for (const label of [join(other, 'secret.yml'), `${root}/../${basename(other)}/secret.yml`, join(root, 'link.yml'), join(root, 'dir', 'secret.yml')]) {
+                expect((await composeOf(label, { composeRoots: [root] })).file, label).toBeNull();
+            }
+        });
+
+        it('a regular file under a root is read; a file over 256 KB or a folder is not', async () => {
+            const root = folder();
+            writeFileSync(join(root, 'ok.yml'), 'services: {}\n');
+            writeFileSync(join(root, 'big.yaml'), 'x'.repeat(256 * 1024 + 1));
+            mkdirSync(join(root, 'dir.yml'));
+            expect((await composeOf(join(root, 'ok.yml'), { composeRoots: [root] })).file).toEqual({ path: join(root, 'ok.yml'), content: 'services: {}\n' });
+            expect((await composeOf(join(root, 'big.yaml'), { composeRoots: [root] })).file).toBeNull();
+            expect((await composeOf(join(root, 'dir.yml'), { composeRoots: [root] })).file).toBeNull();
+            // a root given through a symlink is compared by its real path; the sibling folder with the same prefix is not inside
+            const sibling = `${root}-x`;
+            mkdirSync(sibling);
+            outside.push(sibling);
+            writeFileSync(join(sibling, 'a.yml'), 'a: 1\n');
+            expect((await composeOf(join(sibling, 'a.yml'), { composeRoots: [root] })).file).toBeNull();
+        });
     });
 
     it('GET /volumes and /volumes/:name: in use, stack, 404', async () => {

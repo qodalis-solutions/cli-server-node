@@ -113,6 +113,30 @@ describe('plugin sockets', () => {
         expect(await open(port, `/ws/v1/qcli/demo/echo?ticket=${used}`)).toEqual({ code: 4401, reason: 'login required' });
     });
 
+    it('a session ends with 4401 permission removed when its user loses the socket\'s permission (re-checked, like the shell)', async () => {
+        const cli = createCliServer();
+        cli.mountPlugin(plugin([{ path: '/ws/v1/qcli/demo/hold', permission: 'demo:use', handle: () => undefined }]));
+        const { plugin: users, tokens } = await protect(cli, { allowed: ['commands:execute', 'demo:use', 'groups:update'] });
+        disposables.push(() => users.dispose());
+        const port = await listen(cli);
+        const ticket = (await request(cli.app).post(`${V1}/sessions/ws-ticket`).set('Authorization', `Bearer ${tokens.allowed}`).expect(201)).body.ticket;
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/demo/hold?ticket=${ticket}`);
+        const closed = new Promise<{ code: number; reason: string }>((r) => ws.on('close', (code, reason) => r({ code, reason: reason.toString() })));
+        await new Promise((r) => ws.on('open', r));
+        await new Promise((r) => setTimeout(r, 100));
+        expect(ws.readyState).toBe(WebSocket.OPEN);
+        // the group loses demo:use
+        await request(cli.app).put(`${V1}/groups/alloweds`).set('Authorization', `Bearer ${tokens.root}`).send({ permissions: ['commands:execute'] }).expect(200);
+        expect(await Promise.race([closed, new Promise<never>((_r, rej) => setTimeout(() => rej(new Error('still open')), 3000))])).toEqual({ code: 4401, reason: 'permission removed' });
+    });
+
+    it('a plugin cannot take the server\'s own socket paths (events, shell, logs; its unversioned path is theirs too)', () => {
+        const cli = createCliServer();
+        for (const name of ['events', 'shell', 'logs']) {
+            expect(() => cli.mountPlugin(plugin([{ path: `/ws/v1/qcli/${name}`, handle: () => undefined }]))).toThrow(/belongs to the server/);
+        }
+    });
+
     it('the plugin refuses what is its own to refuse with a message and a normal close (a browser cannot read an upgrade status)', async () => {
         const cli = createCliServer();
         cli.mountPlugin(

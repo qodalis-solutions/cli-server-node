@@ -14,8 +14,9 @@ export const DOCKER_PREFIX = '/api/v1/qcli/docker';
 
 /** The signed-in caller of a request (protected servers), for the audit log and the operations. */
 export function callerOf(req: Request): DockerCaller {
-    const name = (req as Request & { qcliServerAuth?: { userName?: string } }).qcliServerAuth?.userName;
-    return name ? { name } : {};
+    const auth = (req as Request & { qcliServerAuth?: { userName?: string } }).qcliServerAuth;
+    const name = auth?.userName;
+    return { ...(name ? { name } : {}), signedIn: !!auth };
 }
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
@@ -42,6 +43,15 @@ function whole(value: unknown, name: string): number | undefined {
  */
 export function createDockerController(service: DockerService): Router {
     const router = Router();
+    // The sign-in rule, for every route: the socket is root-equivalent (see DockerService.assertCaller)
+    router.use((req, _res, next) => {
+        try {
+            service.assertCaller(callerOf(req));
+            next();
+        } catch (err) {
+            next(err);
+        }
+    });
     router.use(json({ limit: '256kb' }));
     const wrap = (fn: (req: Request, res: Response) => Promise<void> | void) => (req: Request, res: Response, next: NextFunction) => {
         Promise.resolve()
@@ -92,7 +102,7 @@ export function createDockerController(service: DockerService): Router {
             res.json(await service.containerAction(host(req), req.params.id, req.params.action as ContainerAction, callerOf(req)));
         }),
     );
-    router.post('/images/pull', wrap((req, res) => void res.status(202).json({ operation: service.pull(host(req), body(req).image, callerOf(req)) })));
+    router.post('/images/pull', wrap(async (req, res) => void res.status(202).json({ operation: await service.pull(host(req), body(req).image, callerOf(req)) })));
     router.post(
         '/stacks/:name/:action',
         wrap(async (req, res) => {

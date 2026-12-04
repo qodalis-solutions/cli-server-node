@@ -83,18 +83,22 @@ describe('docker audit', () => {
         expect(h.audit[0].details).toContain('(failed: ');
     });
 
-    it('reads, refusals (read-only, protected, hidden) and validation errors write nothing; the output of an exec is never recorded', async () => {
+    it('reads, hidden containers and validation errors write nothing; refusals by protection and read-only mode are recorded with the error; the output of an exec is never recorded', async () => {
         const { h, get, post } = await start({ settings: { protect: ['postgres*'], hide: ['internal-*'] } });
         await get('/containers');
         await get('/containers/web/logs');
-        await post('/containers/postgres-prod/stop');
         await post('/containers/internal-agent/stop');
         await post('/exec/web', { command: [] });
         await post('/admin/volumes', { name: '' });
         expect(h.audit).toHaveLength(0);
+        expect((await post('/containers/postgres-prod/stop')).status).toBe(409);
+        expect(h.audit).toHaveLength(1);
+        expect(h.audit[0]).toMatchObject({ event: 'docker.container.stop', target: 'docker:local/container/postgres-prod', details: 'stop container postgres-prod (failed: container postgres-prod is protected)', properties: { host: 'local', container: 'postgres-prod', error: 'container postgres-prod is protected' } });
         h.settings.readOnly = true;
-        await post('/containers/web/stop');
-        expect(h.audit).toHaveLength(0);
+        expect((await post('/containers/web/stop')).status).toBe(403);
+        expect(h.audit).toHaveLength(2);
+        expect(h.audit[1]).toMatchObject({ event: 'docker.container.stop', target: 'docker:local/container/web', properties: { container: 'web', error: 'the Docker plugin is read-only' } });
+        h.audit.length = 0;
         h.settings.readOnly = false;
         await post('/exec/web', { command: ['echo', 'hi'] });
         expect(JSON.stringify(h.audit)).not.toContain('hello from the container');
@@ -111,10 +115,10 @@ describe('docker audit', () => {
 });
 
 describe('docker settings', () => {
-    it('declares the ten settings of the contract with their types and defaults', () => {
+    it('declares the twelve settings of the contract with their types and defaults', () => {
         expect(dockerSettings.map((s) => [s.key, s.type, s.default ?? null, s.required === true])).toEqual([
             ['endpoint', 'string', null, true], ['tlsCa', 'string', null, false], ['tlsCert', 'string', null, false], ['tlsKey', 'string', null, false], ['tlsVerify', 'boolean', true, false],
-            ['hosts', 'json', {}, false], ['readOnly', 'boolean', false, false], ['hide', 'string[]', [], false], ['protect', 'string[]', [], false], ['timeoutSeconds', 'number', 15, false],
+            ['hosts', 'json', {}, false], ['readOnly', 'boolean', false, false], ['hide', 'string[]', [], false], ['protect', 'string[]', [], false], ['composeRoots', 'string[]', [], false], ['allowUnprotected', 'boolean', false, false], ['timeoutSeconds', 'number', 15, false],
         ]);
         expect(dockerSettings.find((s) => s.key === 'timeoutSeconds')!.validation).toEqual({ min: 1, max: 120 });
     });
@@ -122,7 +126,7 @@ describe('docker settings', () => {
     it('reads the values: trimmed strings, a hosts object (or its JSON text), lists, a clamped timeout', () => {
         const values: Record<string, any> = { endpoint: ' unix:///var/run/docker.sock ', tlsVerify: false, hosts: '{"a":{"endpoint":"tcp://a:2375"}}', readOnly: true, hide: [' x* ', ''], protect: ['label:a'], timeoutSeconds: 500 };
         expect(readDockerSettings((k) => values[k])).toEqual({
-            endpoint: 'unix:///var/run/docker.sock', tlsCa: undefined, tlsCert: undefined, tlsKey: undefined, tlsVerify: false, hosts: { a: { endpoint: 'tcp://a:2375' } }, readOnly: true, hide: ['x*'], protect: ['label:a'], timeoutSeconds: 120,
+            endpoint: 'unix:///var/run/docker.sock', tlsCa: undefined, tlsCert: undefined, tlsKey: undefined, tlsVerify: false, hosts: { a: { endpoint: 'tcp://a:2375' } }, readOnly: true, hide: ['x*'], protect: ['label:a'], composeRoots: [], allowUnprotected: false, timeoutSeconds: 120,
         });
         expect(readDockerSettings(() => undefined)).toMatchObject({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15 });
         expect(readDockerSettings((k) => (k === 'hosts' ? '{nope' : undefined)).hosts).toEqual({});
@@ -192,7 +196,7 @@ describe('docker plugin entry', () => {
     it('with an endpoint (a code option) it serves routes, commands, the permissions and the page; settings changes apply live', async () => {
         const engine = await new FakeEngine().listen();
         disposables.push(() => engine.close());
-        const cli = createCliServer({ dataDir: dataDir(), configure: (b) => void b.addPlugin(dockerPluginEntry, { endpoint: engine.endpoint }) });
+        const cli = createCliServer({ dataDir: dataDir(), configure: (b) => void b.addPlugin(dockerPluginEntry, { endpoint: engine.endpoint, allowUnprotected: true }) });
         servers.push(cli);
         await cli.serverPlugins.ready();
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'docker', status: 'loaded', source: 'code', order: 50, settings: 'docker' });
@@ -214,7 +218,7 @@ describe('docker plugin entry', () => {
             dataDir: dataDir(),
             configure: (b) => {
                 b.setConfigAuditStore({ log: async (e) => void entries.push(e), getEntries: async () => entries, clear: async () => undefined });
-                b.addPlugin(dockerPluginEntry, { endpoint: engine.endpoint });
+                b.addPlugin(dockerPluginEntry, { endpoint: engine.endpoint, allowUnprotected: true });
             },
         });
         servers.push(cli);

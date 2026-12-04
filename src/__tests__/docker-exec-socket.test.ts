@@ -125,7 +125,11 @@ describe('docker exec socket', () => {
         expect(await text('container=web&host=dead')).toBe('cannot reach Docker at dead: connection refused');
         h.settings.readOnly = true;
         expect(await text('container=web')).toBe('the Docker plugin is read-only');
-        expect(h.audit).toHaveLength(0);
+        // refusals by protection and read-only mode are recorded, the others (not found, not running, unreachable) are not
+        expect(h.audit.map((a) => [a.event, a.properties.error])).toEqual([
+            ['docker.exec.session', 'container postgres-prod is protected'],
+            ['docker.exec.session', 'the Docker plugin is read-only'],
+        ]);
     });
 
     it('a foreign origin is refused with HTTP 403 before the upgrade, like the shell socket', async () => {
@@ -170,6 +174,46 @@ describe('docker exec socket', () => {
         expect(h.audit[0]).toMatchObject({
             event: 'docker.exec.session', username: 'exec', actor: 'exec', target: 'docker:local/container/web', properties: { host: 'local', container: 'web', command: ['/bin/sh', '-c', 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'] },
         });
+    });
+
+    it('the exit message carries the exec\'s real exit code (read once the engine says it stopped, polled)', async () => {
+        const { port } = await start({ engine: { execRunningPolls: 2 } });
+        const s = await open(port, 'container=web&cmd=' + encodeURIComponent("sh -c 'exit 3'"));
+        await until(() => s.messages.some((m) => m.type === 'stdout'));
+        s.send({ type: 'stdin', data: 'exit\r' });
+        expect(await s.closed).toEqual({ code: 1000, reason: 'exit' });
+        expect(s.messages.at(-1)).toEqual({ type: 'exit', code: 3 });
+    });
+
+    it('a client that leaves while the session starts does not leave the exec attached', async () => {
+        const { h, port } = await start({ engine: { execStartDelayMs: 300 } });
+        const s = await open(port, 'container=web');
+        await until(() => h.engine.calls('POST', '/exec/').some((r) => r.path.endsWith('/start'))); // the exec is being started (slowly)
+        s.ws.close();
+        await s.closed;
+        await until(() => h.engine.execSocketsClosed === 1);
+        expect(s.messages.some((m) => m.type === 'ready')).toBe(false);
+    });
+
+    it('the sign-in rule: an unprotected server without allowUnprotected closes with 4401 login required', async () => {
+        const { port } = await start({ settings: { allowUnprotected: false } });
+        expect(await refused(port, 'container=web')).toEqual({ messages: [], close: { code: 4401, reason: 'login required' } });
+    });
+
+    it('a protected server: a ticket without docker:exec is refused on the unversioned path too (4403)', async () => {
+        const { h, port } = await start({ settings: { allowUnprotected: false } });
+        const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'docker:read'], exec: ['commands:execute', 'docker:exec'] });
+        disposables.push(() => plugin.dispose());
+        const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qcli/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
+        const path = '/ws/qcli/docker/exec';
+        const denied = await open(port, `container=web&ticket=${await ticket(tokens.reader)}`, path);
+        expect(await denied.closed).toEqual({ code: 4403, reason: 'forbidden' });
+        expect(denied.messages).toEqual([]);
+        const noTicket = await open(port, 'container=web', path);
+        expect(await noTicket.closed).toEqual({ code: 4401, reason: 'login required' });
+        const ok = await open(port, `container=web&ticket=${await ticket(tokens.exec)}`, path);
+        await until(() => ok.messages.some((m) => m.type === 'ready'));
+        ok.ws.close();
     });
 
     it('the socket works for a plugin added through the plugin loader too (late mount)', async () => {

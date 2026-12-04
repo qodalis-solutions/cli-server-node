@@ -39,25 +39,46 @@ export function createExecSocket(service: DockerService): CliPluginSocket {
                 send({ type: 'error', message: text });
                 ws.close(1000, 'error');
             };
+            // The close handler comes first: a client that leaves while the session starts must not leave the exec attached
+            let closed = false;
+            let exec: Awaited<ReturnType<DockerService['startExecSession']>> | undefined;
+            ws.on('close', () => {
+                closed = true;
+                exec?.socket.destroy();
+            });
+            ws.on('error', () => exec?.socket.destroy());
+            const caller = { name: (auth as { userName?: string } | undefined)?.userName, signedIn: !!auth };
+            try {
+                service.assertCaller(caller);
+            } catch {
+                ws.close(4401, 'login required');
+                return;
+            }
             const container = url.searchParams.get('container');
             if (!container) return refuse('container is required');
             let session: Prepared;
             try {
                 const cmd = url.searchParams.get('cmd');
-                session = await service.prepareExecSession(url.searchParams.get('host') ?? undefined, container, {
-                    command: cmd ? splitShellWords(cmd) : undefined,
-                    user: url.searchParams.get('user') ?? undefined,
-                });
+                session = await service.prepareExecSession(
+                    url.searchParams.get('host') ?? undefined,
+                    container,
+                    { command: cmd ? splitShellWords(cmd) : undefined, user: url.searchParams.get('user') ?? undefined },
+                    caller,
+                );
             } catch (err) {
                 return refuse(err instanceof Error ? err.message : String(err));
             }
-            if (ws.readyState !== ws.OPEN) return;
-            const caller = { name: (auth as { userName?: string } | undefined)?.userName };
-            let exec: Awaited<ReturnType<DockerService['startExecSession']>>;
+            if (closed) return;
+            let started: Awaited<ReturnType<DockerService['startExecSession']>>;
             try {
-                exec = await service.startExecSession(session, { cols: dimension(url.searchParams.get('cols'), 80), rows: dimension(url.searchParams.get('rows'), 24) }, caller);
+                started = await service.startExecSession(session, { cols: dimension(url.searchParams.get('cols'), 80), rows: dimension(url.searchParams.get('rows'), 24) }, caller);
             } catch (err) {
                 return refuse(err instanceof Error ? err.message : String(err));
+            }
+            exec = started;
+            if (closed) {
+                started.socket.destroy();
+                return;
             }
             const decoder = new StringDecoder('utf8');
             const out = (data: Buffer) => {
@@ -65,18 +86,21 @@ export function createExecSocket(service: DockerService): CliPluginSocket {
                 if (text) send({ type: 'stdout', data: text });
             };
             send({ type: 'ready', shell: session.command.join(' '), os: 'linux' });
-            if (exec.head?.length) out(exec.head);
+            if (started.head?.length) out(started.head);
             let ended = false;
-            const finish = (code: number) => {
+            const finish = (code: number | Promise<number>) => {
                 if (ended) return;
                 ended = true;
-                send({ type: 'exit', code });
-                ws.close(1000, 'exit');
+                void Promise.resolve(code).then((value) => {
+                    send({ type: 'exit', code: value });
+                    ws.close(1000, 'exit');
+                });
             };
-            exec.socket.on('data', out);
-            exec.socket.on('end', () => finish(0));
-            exec.socket.on('close', () => finish(0));
-            exec.socket.on('error', () => finish(1));
+            started.socket.on('data', out);
+            // The exit message carries the exec's real exit code (read once the engine reports it finished)
+            started.socket.on('end', () => finish(closed ? 0 : started.exitCode()));
+            started.socket.on('close', () => finish(closed ? 0 : started.exitCode()));
+            started.socket.on('error', () => finish(1));
             ws.on('message', (raw) => {
                 let msg: { type?: string; data?: unknown; cols?: unknown; rows?: unknown };
                 try {
@@ -85,16 +109,11 @@ export function createExecSocket(service: DockerService): CliPluginSocket {
                     return;
                 }
                 if (msg.type === 'stdin' && typeof msg.data === 'string') {
-                    exec.socket.write(msg.data);
+                    started.socket.write(msg.data);
                 } else if (msg.type === 'resize') {
-                    void exec.resize(dimension(String(msg.cols), 80), dimension(String(msg.rows), 24));
+                    void started.resize(dimension(String(msg.cols), 80), dimension(String(msg.rows), 24));
                 }
             });
-            ws.on('close', () => {
-                ended = true;
-                exec.socket.destroy();
-            });
-            ws.on('error', () => exec.socket.destroy());
         },
     };
 }

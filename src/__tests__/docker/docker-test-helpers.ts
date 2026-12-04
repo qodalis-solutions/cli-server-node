@@ -1,5 +1,5 @@
 /** A server with the Docker plugin on a fake engine, for the Docker tests. */
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
@@ -16,6 +16,8 @@ export interface DockerHarness {
     settings: DockerSettings;
     audit: AuditEntry[];
     events: CliEvent[];
+    /** The folder that stands for the fixtures' `/srv` (the compose file of `shop` is under it; it is the default `composeRoots`). */
+    composeRoot: string;
     dispose(): Promise<void>;
 }
 
@@ -28,24 +30,40 @@ export interface DockerHarnessOptions {
     noMount?: boolean;
     /** Turn the server's MCP endpoint on. */
     mcp?: boolean;
+    /** The service's test hooks (`pullSilenceMs`). */
+    testing?: { pullSilenceMs?: number };
     /** Add the plugin's audit to this array (default true). */
     withAudit?: boolean;
 }
 
-/** The compose file of the fixtures for the stack `shop`, whatever the path in the labels. */
-export const readFixtureCompose = (path: string): string | null => (path === '/srv/shop/docker-compose.yml' ? readFileSync(join(FIXTURES_DIR, 'compose', 'shop.yml'), 'utf8') : null);
 
 export async function startDocker(options: DockerHarnessOptions = {}): Promise<DockerHarness> {
     const dir = options.unix ? mkdtempSync(join(tmpdir(), 'qd-')) : undefined;
-    const engine = await new FakeEngine({ ...options.engine, ...(dir ? { socketPath: join(dir, 'e.sock') } : {}) }).listen();
-    const settings: DockerSettings = { endpoint: engine.endpoint, tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, ...options.settings };
+    // The fixtures' /srv is a real folder here, so the compose file can be read (it must be under a composeRoot)
+    const composeRoot = mkdtempSync(join(tmpdir(), 'qd-srv-'));
+    mkdirSync(join(composeRoot, 'shop'));
+    copyFileSync(join(FIXTURES_DIR, 'compose', 'shop.yml'), join(composeRoot, 'shop', 'docker-compose.yml'));
+    const engine = await new FakeEngine({ composeRoot, ...options.engine, ...(dir ? { socketPath: join(dir, 'e.sock') } : {}) }).listen();
+    // The tests run as an anonymous caller unless they say otherwise (allowUnprotected: false)
+    const settings: DockerSettings = {
+        endpoint: engine.endpoint,
+        tlsVerify: true,
+        hosts: {},
+        readOnly: false,
+        hide: [],
+        protect: [],
+        timeoutSeconds: 15,
+        composeRoots: [composeRoot],
+        allowUnprotected: true,
+        ...options.settings,
+    };
     const audit: AuditEntry[] = [];
     const events: CliEvent[] = [];
     let counter = 0;
     const builder = new CliDockerBuilder()
         .setSettings(() => settings)
         .setConsoleDir(false)
-        .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, readTextFile: readFixtureCompose });
+        .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, ...options.testing });
     if (options.withAudit !== false) builder.setAudit(async (entry) => void audit.push({ timestamp: FIXTURE_NOW.getTime(), ...entry }));
     const plugin = builder.build();
     const cli = createCliServer({ serverPlugins: false, ...(options.mcp ? { mcp: {} } : {}) });
@@ -56,6 +74,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         engine,
         plugin,
         settings,
+        composeRoot,
         audit,
         events,
         dispose: async () => {
@@ -63,6 +82,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
             cli.logSocketManager.dispose();
             await engine.close();
             if (dir) rmSync(dir, { recursive: true, force: true });
+            rmSync(composeRoot, { recursive: true, force: true });
         },
     };
 }
@@ -77,4 +97,7 @@ export async function until(cond: () => boolean | Promise<boolean>, ms = 3000): 
 }
 
 /** The address of a unix-socket fake, as the expected files show it. */
-export const normalizeEndpoint = (text: string, endpoint: string): string => text.split(endpoint.replace(/^unix:\/\//, '')).join('/var/run/docker.sock');
+export const normalizeEndpoint = (text: string, endpoint: string, composeRoot?: string): string => {
+    const normalized = text.split(endpoint.replace(/^unix:\/\//, '')).join('/var/run/docker.sock');
+    return composeRoot ? normalized.split(`${composeRoot}/`).join('/srv/') : normalized;
+};
