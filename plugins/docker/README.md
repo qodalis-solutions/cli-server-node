@@ -55,7 +55,7 @@ read on every call, so a change applies without a restart, except hosts and TLS 
 | `timeoutSeconds` | number 1-120 | 15 | Timeout of one Engine API call (not of streams, pulls or exec) |
 | `composeRoots` | string[] | `[]` | The only folders compose files are read from, written to and run from (absolute paths); empty: no compose file is read and no compose feature works |
 | `composeCommand` | string | `docker compose` | The compose CLI: words split like a shell line, run without a shell (`docker-compose` works too) |
-| `composeHosts` | string[] | `["local"]` | The hosts compose may change; write, `up`, compose `down` and delete on another host are 409 `compose is not enabled for host <name>` (the Engine API way of `down` for a stack without a file works on any host) |
+| `composeHosts` | string[] | `["local"]` | The hosts compose may change; write, `up`, compose `down` and delete on another host are 409 `compose is not enabled for host <name>` (the Engine API way of `down` for a stack without a file works on any host). The folders of `composeRoots` belong to these hosts: for any other host no root file is used, no `down` stack is listed and its stacks work the Engine API way (`GET /stacks/<name>?host=` shows no compose file) |
 | `composeEnv` | string[] | `[]` | Names of the server's environment variables the compose CLI may see (for `${VAR}` in compose files); names starting with `DOCKER_` or `COMPOSE_` are ignored |
 | `composeTimeoutSeconds` | number 10-3600 | 900 | Time limit of one compose `up` (`down` has 120 s) |
 | `allowUnprotected` | boolean | false | Serve callers that are not signed in (a server without the users plugin's protection); off: see the first rule below |
@@ -213,6 +213,11 @@ The structured provider has no remove or prune tool.
   server that is not protected) is refused everywhere: routes 403 `the Docker plugin needs a protected server (sign-in);
   see its allowUnprotected setting`, commands the same text after `Error: `, MCP tools the same error, the exec socket
   closes 4401 `login required`. The check is one method of the service, `assertCaller`, called once per call.
+- A signed-in caller always needs the permission, also on a server the users plugin does not protect (`protectServer` off): a plugin socket
+  with a `permission` refuses a principal without it (4403) and closes a session that loses it (4401 `permission removed`), whatever the server's protection.
+- With `allowUnprotected`, a call without a signed-in caller that changes something (any non-GET route and the exec socket) is refused when it
+  carries an `Origin` whose host:port differs from the request's `Host`: 403 / close 4403 `cross-site requests are refused` (no Origin passes).
+- The `log` and `message` of a `stack-up` go to a caller without a principal (socket or call) only when `allowUnprotected` is on; a principal needs `docker:admin`.
 - `readOnly` refuses every change, including exec. Hidden containers do not exist. Protected containers can be read but
   not changed (actions, rm, exec, prune, stack actions on them).
 - Every change is recorded in the server's audit log when it has one: event `docker.<object>.<action>`

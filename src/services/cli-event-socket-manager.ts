@@ -327,14 +327,15 @@ export class CliEventSocketManager {
                 const refusal = await hostTokenRefusal(auth, request).catch(() => undefined);
                 if (refusal) return refuse(ShellCloseCodes.Forbidden, refusal);
                 if (auth.protectServer) return refuse(ShellCloseCodes.LoginRequired, 'login required');
-            } else if (auth.protectServer && endpoint.permission && !authHasPermission(auth, ctx, endpoint.permission)) {
+            } else if (endpoint.permission && !authHasPermission(auth, ctx, endpoint.permission)) {
+                // A principal always needs the socket's permission, on a server that is not protected too (a users plugin without protectServer)
                 return refuse(ShellCloseCodes.Forbidden, 'forbidden');
             }
         }
         if (ws.readyState !== WebSocket.OPEN) return;
         this._sessionBound.bind(ws, ctx, request);
         ws.on('close', () => this._sessionBound.unbind(ws));
-        if (auth && ctx && auth.protectServer && endpoint.permission) this._watchPermission(endpoint.permission, auth, ctx, ws, request);
+        if (auth && ctx && endpoint.permission) this._watchPermission(endpoint.permission, auth, ctx, ws, request);
         await endpoint.handle(ws, request, ctx);
     }
 
@@ -460,7 +461,7 @@ export class CliEventSocketManager {
             if (personalize) {
                 let own: Record<string, unknown> | undefined;
                 try {
-                    own = personalize(message, this._auth?.protectServer ? auth : undefined);
+                    own = personalize(message, this._auth ? auth : undefined);
                 } catch {
                     // Fails closed: a personalizer that throws never lets the raw message reach this socket
                     continue;

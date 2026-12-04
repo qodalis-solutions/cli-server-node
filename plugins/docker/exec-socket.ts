@@ -1,8 +1,8 @@
 import type { IncomingMessage } from 'http';
 import { StringDecoder } from 'string_decoder';
 import type { WebSocket } from 'ws';
-import { splitShellWords, type CliPluginSocket } from '@qodalis/cli-server-abstractions';
-import { DockerPermissions } from './controller';
+import { hasCliPermission, splitShellWords, type CliPluginSocket } from '@qodalis/cli-server-abstractions';
+import { CROSS_SITE_TEXT, DockerPermissions, isCrossSite } from './controller';
 import type { DockerService } from './service';
 
 export const EXEC_SOCKET_PATH = '/ws/v1/qcli/docker/exec';
@@ -48,6 +48,16 @@ export function createExecSocket(service: DockerService): CliPluginSocket {
             });
             ws.on('error', () => exec?.socket.destroy());
             const caller = { name: (auth as { userName?: string } | undefined)?.userName, signedIn: !!auth };
+            // A principal needs docker:exec whatever the server's protection (the socket hook checks it too)
+            if (auth && !hasCliPermission((auth as { permissions?: string[] }).permissions, DockerPermissions.Exec)) {
+                ws.close(4403, 'forbidden');
+                return;
+            }
+            // Without a signed-in caller (allowUnprotected) a page of another site must not drive the socket
+            if (!auth && isCrossSite((request as IncomingMessage).headers.origin, (request as IncomingMessage).headers.host)) {
+                ws.close(4403, CROSS_SITE_TEXT);
+                return;
+            }
             try {
                 service.assertCaller(caller);
             } catch {

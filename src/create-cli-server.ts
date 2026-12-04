@@ -160,7 +160,7 @@ export interface MountablePlugin {
      * that lacks a permission gets a reduced message. `can(permission)` is the receiving socket's check (always true on a
      * server that is not protected). Return undefined to send nothing to that socket.
      */
-    eventPersonalizers?: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean): Record<string, unknown> | undefined }>;
+    eventPersonalizers?: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean, principal: boolean): Record<string, unknown> | undefined }>;
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
     /** Releases the plugin's resources (timers, pools); called by a restart's graceful shutdown. */
@@ -897,7 +897,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);
             for (const p of plugin.eventPersonalizers ?? []) {
-                eventSocketManager.setPersonalizer(p.type, (message, ctx) => p.personalize(message, (permission) => !ctx || hasCliPermission(ctx.permissions, permission)), plugin.prefix);
+                eventSocketManager.setPersonalizer(p.type, (message, ctx) => p.personalize(message, (permission) => !ctx || hasCliPermission(ctx.permissions, permission), !!ctx), plugin.prefix);
             }
         }
         if (!cliRoutes && !hostRoutes) {

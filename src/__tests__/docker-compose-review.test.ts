@@ -15,7 +15,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { runCompose } from '../../plugins/docker/compose';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
-import { protect, runCommand } from './command-test-helpers';
+import { protect, runCommand, ROOT_PASS, V1 } from './command-test-helpers';
+import { CliUsersBuilder } from '../../plugins/users/index';
 
 const harnesses: DockerHarness[] = [];
 const disposables: Array<() => void | Promise<void>> = [];
@@ -121,7 +122,6 @@ describe('H2: a minimal environment, composeHosts', () => {
         for (const res of [
             await put('/admin/stacks/newone/compose?host=other', { content: 'services: {}\n' }),
             await post('/admin/stacks/analytics/up?host=other', {}),
-            await post('/admin/stacks/shop/down?host=other', {}), // shop has a compose file: the CLI way
             await del('/admin/stacks/analytics/compose?host=other'),
         ]) {
             expect([res.status, res.body]).toEqual([409, error]);
@@ -136,6 +136,27 @@ describe('H2: a minimal environment, composeHosts', () => {
         h.settings.composeHosts = ['local', 'other'];
         expect((await get('/compose?host=other')).body.available).toBe(true);
         expect((await post('/admin/stacks/analytics/up?host=other', {})).status).toBe(202);
+    });
+});
+
+describe('roots belong to the hosts of composeHosts (the Engine API way for the others)', () => {
+    it('for a host not listed no root file is used and no down stack is listed; down works the Engine API way and never runs the CLI', async () => {
+        const { h, get, post } = await start();
+        h.settings.hosts = { other: { endpoint: h.engine.endpoint } };
+        const local = (await get('/stacks').expect(200)).body.stacks;
+        expect(local.find((s: any) => s.name === 'analytics')).toMatchObject({ state: 'down', composeFile: expect.any(String) });
+        expect(local.find((s: any) => s.name === 'shop').composeFile).toBeTruthy();
+        const other = (await get('/stacks?host=other').expect(200)).body.stacks;
+        expect(other.find((s: any) => s.name === 'analytics')).toBeUndefined();
+        expect(other.find((s: any) => s.name === 'shop').composeFile).toBeNull();
+        const detail = (await get('/stacks/shop?host=other').expect(200)).body;
+        expect([detail.stack.composeFile, detail.composeFile]).toEqual([null, null]);
+        expect((await get('/stacks/analytics?host=other')).status).toBe(404);
+        const down = await post('/admin/stacks/shop/down?host=other', {});
+        expect(down.status).toBe(200);
+        expect(down.body.removedContainers.length).toBeGreaterThan(0);
+        expect(h.composeCalls().filter((c) => !c.args.includes('version'))).toEqual([]);
+        expect((await post('/admin/stacks/shop/down?host=other', { volumes: true })).body).toEqual({ error: 'volumes needs a compose file' });
     });
 });
 
@@ -680,5 +701,212 @@ describe('composeEnv and the exec socket user', () => {
         expect(long.messages[0]).toEqual({ type: 'error', message: 'user must be a string' });
         const fits = await attempt('u'.repeat(256));
         expect(fits.messages[0].type).toBe('ready');
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review of the ports: a principal on a server that is not protected, the deploy log, cross-site calls, hidden events
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A users plugin that does NOT protect the server: sockets and routes still carry a principal when a ticket or token is given. */
+async function usersWithoutProtection(h: DockerHarness, groups: Record<string, string[]>) {
+    const plugin = new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).setMinPasswordLength(4).setProtectServer(false).build();
+    await plugin.ready;
+    disposables.push(() => plugin.dispose());
+    h.cli.mountPlugin(plugin);
+    const login = async (username: string, password: string) => (await request(h.cli.app).post(`${V1}/sessions`).send({ username, password })).body.token as string;
+    const tokens: Record<string, string> = { root: await login('root', ROOT_PASS) };
+    for (const [name, permissions] of Object.entries(groups)) {
+        await request(h.cli.app).post(`${V1}/groups`).set('Authorization', `Bearer ${tokens.root}`).send({ name: `${name}s`, permissions }).expect(201);
+        await request(h.cli.app).post(`${V1}/users`).set('Authorization', `Bearer ${tokens.root}`).send({ name, email: `${name}@x.io`, password: `${name}pass`, groups: [`${name}s`] }).expect(201);
+        tokens[name] = await login(name, `${name}pass`);
+    }
+    const ticket = async (token: string) => (await request(h.cli.app).post(`${V1}/sessions/ws-ticket`).set('Authorization', `Bearer ${token}`).expect(201)).body.ticket as string;
+    return { tokens, ticket };
+}
+
+async function listen(h: DockerHarness) {
+    const server = http.createServer(h.cli.app);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    h.cli.eventSocketManager.attach(server);
+    disposables.push(async () => {
+        server.closeAllConnections?.();
+        await new Promise<void>((r) => server.close(() => r()));
+    });
+    return (server.address() as AddressInfo).port;
+}
+
+/** Opens a socket; resolves with its messages once it closed or `until` held. */
+const socket = (url: string, headers: Record<string, string> = {}) =>
+    new Promise<{ ws: WebSocket; messages: any[]; closed: Promise<{ code: number; reason: string }> }>((resolve) => {
+        const ws = new WebSocket(url, { headers });
+        const messages: any[] = [];
+        const closed = new Promise<{ code: number; reason: string }>((r) => ws.on('close', (code, reason) => r({ code, reason: reason.toString() })));
+        ws.on('message', (raw) => messages.push(JSON.parse(raw.toString())));
+        ws.on('error', () => undefined);
+        ws.on('unexpected-response', (_q, res) => {
+            messages.push({ type: 'http', status: res.statusCode });
+        });
+        disposables.push(() => ws.terminate());
+        resolve({ ws, messages, closed });
+    });
+
+describe('a principal needs the permission of a plugin socket on a server that is not protected', () => {
+    const groups = { nobody: ['commands:execute'], shell: ['commands:execute', 'docker:read', 'docker:exec'], admin: ['commands:execute', 'docker:read', 'docker:admin'] };
+
+    it('the exec socket refuses a ticketed account without docker:exec with 4403, serves one with it; no ticket is the anonymous caller', async () => {
+        const { h } = await start({ settings: { allowUnprotected: true } });
+        const { tokens, ticket } = await usersWithoutProtection(h, groups);
+        const port = await listen(h);
+        const url = async (token?: string) => `ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web${token ? `&ticket=${await ticket(token)}` : ''}`;
+        const nobody = await socket(await url(tokens.nobody));
+        expect((await nobody.closed).code).toBe(4403);
+        expect(nobody.messages.filter((m) => m.type === 'stdout')).toEqual([]);
+        const shell = await socket(await url(tokens.shell));
+        await until(() => shell.messages.some((m) => m.type === 'ready'));
+        shell.ws.terminate();
+        const anonymous = await socket(await url());
+        await until(() => anonymous.messages.some((m) => m.type === 'ready'));
+        anonymous.ws.terminate();
+    });
+
+    it('the framework hook refuses any plugin socket that declares a permission (not only the exec socket): 4403 for a principal without it', async () => {
+        const { h } = await start();
+        const { tokens, ticket } = await usersWithoutProtection(h, groups);
+        h.cli.eventSocketManager.addSocket({ path: '/ws/v1/qcli/test-perm', permission: 'thing:use', handle: (ws: any) => ws.send(JSON.stringify({ type: 'hello' })) } as any);
+        const port = await listen(h);
+        const nobody = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/test-perm?ticket=${await ticket(tokens.nobody)}`);
+        expect((await nobody.closed).code).toBe(4403);
+        expect(nobody.messages).toEqual([]);
+        const root = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/test-perm?ticket=${await ticket(tokens.root)}`);
+        await until(() => root.messages.length === 1);
+        root.ws.terminate();
+    });
+
+    it('the permission is checked again: a session whose user loses docker:exec is closed with 4401 permission removed', async () => {
+        const { h } = await start({ settings: { allowUnprotected: true } });
+        const { tokens, ticket } = await usersWithoutProtection(h, groups);
+        const port = await listen(h);
+        const s = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web&ticket=${await ticket(tokens.shell)}`);
+        await until(() => s.messages.some((m) => m.type === 'ready'));
+        await request(h.cli.app).put(`${V1}/groups/shells`).set('Authorization', `Bearer ${tokens.root}`).send({ permissions: ['commands:execute', 'docker:read'] }).expect(200);
+        expect(await s.closed).toEqual({ code: 4401, reason: 'permission removed' });
+    });
+});
+
+describe('the deploy log goes to a caller without a principal only with allowUnprotected', () => {
+    const groups = { admin: ['commands:execute', 'docker:read', 'docker:admin'] };
+    const run = async (allowUnprotected: boolean) => {
+        const { h } = await start({ settings: { allowUnprotected } });
+        const { tokens, ticket } = await usersWithoutProtection(h, groups);
+        const port = await listen(h);
+        const collect = async (token?: string) => {
+            const messages: any[] = [];
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/events${token ? `?ticket=${await ticket(token)}` : ''}`);
+            ws.on('message', (raw) => {
+                const m = JSON.parse(raw.toString());
+                if (m.type === 'docker:operation') messages.push(m);
+            });
+            await new Promise<void>((resolve, reject) => {
+                ws.on('open', () => resolve());
+                ws.on('error', reject);
+            });
+            disposables.push(() => ws.close());
+            return messages;
+        };
+        const anonymous = await collect();
+        const admin = await collect(tokens.admin);
+        // routes do not resolve a principal on a server that is not protected: the admin starts the deploy through the service
+        const up = await (h.plugin.service as any).upStack(undefined, 'analytics', {}, { name: 'admin', signedIn: true, admin: true });
+        await until(() => admin.some((m) => m.state === 'done') && anonymous.some((m) => m.state === 'done'));
+        const op = allowUnprotected ? (await request(h.cli.app).get(`${DOCKER}/operations/${up.id}`)).body.operation : undefined; // no principal
+        return { anonymous: anonymous.filter((m) => m.state === 'done')[0], admin: admin.filter((m) => m.state === 'done')[0], op };
+    };
+
+    it('allowUnprotected off: the event is blanked for a socket without a principal; the admin principal sees it', async () => {
+        const r = await run(false);
+        expect(r.admin.log.length).toBeGreaterThan(0);
+        expect([r.anonymous.log, r.anonymous.message]).toEqual([[], undefined]);
+    });
+
+    it('allowUnprotected on: a call without a principal sees them', async () => {
+        const r = await run(true);
+        expect(r.anonymous.log.length).toBeGreaterThan(0);
+        expect(r.op!.log.length).toBeGreaterThan(0);
+        expect(r.op!.message).toBeTruthy();
+    });
+});
+
+describe('cross-site calls without a signed-in caller are refused (allowUnprotected)', () => {
+    it('a change with a foreign Origin is 403 cross-site requests are refused; the same Origin as Host, no Origin and any GET pass', async () => {
+        const { h, post, put, del, get } = await start();
+        const refused = { error: 'cross-site requests are refused' };
+        for (const res of [
+            await post('/admin/stacks/analytics/up', {}).set('Origin', 'https://evil.example'),
+            await put('/admin/stacks/x/compose', { content: 'services: {}\n' }).set('Origin', 'http://evil.example:8046'),
+            await del('/admin/stacks/analytics/compose').set('Origin', 'null'),
+            await post('/containers/web/restart', {}).set('Origin', 'https://evil.example'),
+        ]) {
+            expect([res.status, res.body]).toEqual([403, refused]);
+        }
+        expect(h.engine.calls('POST', '/containers/').length).toBe(0);
+        expect((await get('/stacks').set('Origin', 'https://evil.example')).status).toBe(200);
+        expect((await post('/images/pull', { image: 'nginx' }).set('Host', 'docker.test:8046').set('Origin', 'http://docker.test:8046')).status).toBe(202);
+        expect((await post('/images/pull', { image: 'nginx' })).status).toBe(202);
+        expect((await post('/images/pull', { image: 'nginx' }).set('Host', 'docker.test:8046').set('Origin', 'http://docker.test:9999')).status).toBe(403);
+    });
+
+    it('a signed-in caller is not subject to it', async () => {
+        const { h } = await start({ settings: { allowUnprotected: false } });
+        const { plugin, tokens } = await protect(h.cli, { admin: ['commands:execute', 'docker:read', 'docker:manage', 'docker:admin'] });
+        disposables.push(() => plugin.dispose());
+        const res = await request(h.cli.app).post(`${DOCKER}/images/pull`).set('Authorization', `Bearer ${tokens.admin}`).set('Origin', 'https://console.example').send({ image: 'nginx' });
+        expect(res.status).toBe(202);
+    });
+
+    it('the exec socket closes 4403 cross-site requests are refused for a foreign Origin; the same host and no Origin are served', async () => {
+        const { h } = await start();
+        const port = await listen(h);
+        const url = `ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web`;
+        const foreign = await socket(url, { Origin: 'https://evil.example' });
+        expect(await foreign.closed).toEqual({ code: 4403, reason: 'cross-site requests are refused' });
+        expect(foreign.messages).toEqual([]);
+        const same = await socket(url, { Origin: `http://127.0.0.1:${port}` });
+        await until(() => same.messages.some((m) => m.type === 'ready'));
+        same.ws.terminate();
+        const none = await socket(url);
+        await until(() => none.messages.some((m) => m.type === 'ready'));
+        none.ws.terminate();
+    });
+});
+
+describe('events and the exec socket of hidden and stopped containers', () => {
+    it('--follow drops the events of a hidden container created after the follow started (its later events name its id only)', async () => {
+        const { h } = await start({ settings: { hide: ['secret-*'] } });
+        const seen: any[] = [];
+        const controller = new AbortController();
+        const done = (h.plugin.service as any).followEvents(undefined, 1, controller.signal, (events: any[]) => seen.push(...events));
+        await until(() => h.engine.requests.some((r) => r.path.startsWith('/events')));
+        await new Promise((r) => setTimeout(r, 50));
+        const id = 'cc'.repeat(32);
+        h.engine.pushEvent({ Type: 'container', Action: 'create', Actor: { ID: id, Attributes: { name: 'secret-new', image: 'x' } }, scope: 'local', time: 1796380000 });
+        h.engine.pushEvent({ Type: 'network', Action: 'connect', Actor: { ID: 'net1', Attributes: { container: id, name: 'bridge' } }, scope: 'local', time: 1796380001 });
+        h.engine.pushEvent({ Type: 'container', Action: 'start', Actor: { ID: id, Attributes: { image: 'x' } }, scope: 'local', time: 1796380002 });
+        h.engine.pushEvent({ Type: 'container', Action: 'create', Actor: { ID: 'dd'.repeat(32), Attributes: { name: 'visible-new', image: 'x' } }, scope: 'local', time: 1796380003 });
+        await until(() => seen.some((e) => e.name === 'visible-new'));
+        controller.abort();
+        await done;
+        expect(seen.map((e) => `${e.type}:${e.action}:${e.name}`)).toEqual(['container:create:visible-new']);
+    });
+
+    it('the exec socket on a stopped container says container <name> is not running (not the engine\'s text)', async () => {
+        const { h } = await start();
+        const port = await listen(h);
+        const stopped = (await h.cli.app && (await request(h.cli.app).get(`${DOCKER}/containers?all=true`)).body.containers.find((c: any) => c.state === 'exited'))?.name;
+        expect(stopped).toBeTruthy();
+        const s = await socket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=${stopped}`);
+        expect(await s.closed).toMatchObject({ code: 1000 });
+        expect(s.messages).toEqual([{ type: 'error', message: `container ${stopped} is not running` }]);
+        expect(h.engine.calls('POST', '/containers/').filter((c) => c.path.endsWith('/exec'))).toEqual([]);
     });
 });
