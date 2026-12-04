@@ -40,7 +40,7 @@ export interface CliDockerPluginResult {
     /** The exec WebSocket (`/ws/v1/qcli/docker/exec`). */
     sockets: CliPluginSocket[];
     /** Only `docker:admin` sees the log and message of a compose operation in the `docker:operation` event. */
-    eventPersonalizers: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean): Record<string, unknown> | undefined }>;
+    eventPersonalizers: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean, principal: boolean): Record<string, unknown> | undefined }>;
     /** Kills the compose processes that are running (the server is stopping). */
     dispose(): void;
     /** The service the routes, commands, socket and MCP tools share. */
@@ -133,7 +133,7 @@ export class CliDockerBuilder {
             mcpProviders: [new DockerMcpToolProvider(service)],
             sockets: [createExecSocket(service)],
             // only docker:admin sees the log and message of a compose operation: the other sockets get them blanked
-            eventPersonalizers: [{ type: OPERATION_EVENT, personalize: (message, can) => (can(DockerPermissions.Admin) ? message : (service.operationForReaders(message as any) as unknown as Record<string, unknown>)) }],
+            eventPersonalizers: [{ type: OPERATION_EVENT, personalize: (message, can, principal) => (service.mayReadDeployLog(can(DockerPermissions.Admin), principal) ? message : (service.operationForReaders(message as any) as unknown as Record<string, unknown>)) }],
             dispose: () => service.dispose(),
             service,
             setEventBus: (bus) => {

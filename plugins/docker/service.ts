@@ -670,7 +670,10 @@ export class DockerService {
                 buffer += chunk.toString('utf8');
                 const parts = buffer.split('\n');
                 buffer = parts.pop() ?? '';
-                const events = this.parseEvents(parts.join('\n')).filter((e) => !this.isHiddenEvent(e, hidden));
+                const parsed = this.parseEvents(parts.join('\n'));
+                // a hidden container created after the follow started: its later events name its id only
+                for (const e of parsed) if (e.type === 'container' && e.action === 'create' && this.isHidden(e.name, e.attributes)) hidden.add(e.id);
+                const events = parsed.filter((e) => !this.isHiddenEvent(e, hidden));
                 if (events.length) onEvents(events);
             });
             res.on('end', resolve);
@@ -890,6 +893,8 @@ export class DockerService {
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
         await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => this.assertNotProtected(container));
+        if (container.state === 'paused') throw new DockerError(409, `container ${container.name} is paused, unpause it before exec`);
+        if (container.state !== 'running') throw new DockerError(409, `container ${container.name} is not running`);
         const command = options.command && options.command.length ? options.command : DEFAULT_SHELL;
         const created = await h.client.json<{ Id: string }>('POST', `/containers/${container.id}/exec`, {
             body: {
@@ -1003,12 +1008,17 @@ export class DockerService {
 
     /** Compose output can quote values (`.env`, interpolation): only `docker:admin` sees the log and message of a `stack-up`. */
     private shownTo(op: DockerOperation, caller?: DockerCaller): DockerOperation {
-        if (op.kind !== 'stack-up' || caller?.admin === true) return { ...op };
+        if (op.kind !== 'stack-up' || this.mayReadDeployLog(caller?.admin === true, caller?.signedIn === true)) return { ...op };
         const { message: _message, ...rest } = op;
         return { ...rest, log: [] };
     }
 
-    /** The operation as callers without `docker:admin` may see it (the event personalizer of the plugin uses it). */
+    /** Whether the `log` and `message` of a `stack-up` are shown: to `docker:admin`, and a caller without a principal only when `allowUnprotected` is on. */
+    mayReadDeployLog(admin: boolean, principal: boolean): boolean {
+        return admin && (principal || this.settings.allowUnprotected === true);
+    }
+
+    /** The operation as callers without the right to its log may see it (the event personalizer of the plugin uses it). */
     operationForReaders(op: DockerOperation): DockerOperation {
         return this.shownTo(op, {});
     }
@@ -1167,6 +1177,12 @@ export class DockerService {
     // Stacks
     // ---------------------------------------------------------------------------------------------------------
 
+    /** The roots that apply to a host: the folders belong to the hosts of `composeHosts`, no root file or `down` stack is used for another host. */
+    private composeRootsFor(h: HostContext): string[] {
+        const hosts = Array.isArray(this.settings.composeHosts) ? this.settings.composeHosts : [LOCAL_HOST];
+        return hosts.includes(h.name) ? this.composeRoots() : [];
+    }
+
     /** The roots that are absolute paths (the others are ignored). */
     private composeRoots(): string[] {
         return Array.isArray(this.settings.composeRoots) ? this.settings.composeRoots.filter((r) => typeof r === 'string' && isAbsolute(r.trim())).map((r) => r.trim()) : [];
@@ -1178,7 +1194,7 @@ export class DockerService {
      * (the stack folder a real folder directly under the root). `real` is the checked path the CLI is given.
      */
     private composeFileOf(h: HostContext, name: string, configFiles: string[]): FoundComposeFile | null {
-        const roots = this.composeRoots();
+        const roots = this.composeRootsFor(h);
         if (!roots.length) return null;
         const label = configFiles[0];
         if (label && h.client.isUnixSocket) {
@@ -1221,7 +1237,7 @@ export class DockerService {
         const stacks = Array.from(groups.entries()).map(([name, list]) => this.stackOf(name, list, this.composeFileOf(h, name, this.stackOf(name, list, null).configFiles)?.path ?? null));
         // a folder of a root with a compose file is a stack even without containers; a project whose containers are all hidden is not
         const projects = new Set(all.map((c) => (c.Labels ?? {})[COMPOSE_PROJECT]).filter((p): p is string => !!p));
-        for (const found of discoverComposeStacks(this.composeRoots())) if (!projects.has(found.name)) stacks.push(this.downStack(found.name, found.file.path));
+        for (const found of discoverComposeStacks(this.composeRootsFor(h))) if (!projects.has(found.name)) stacks.push(this.downStack(found.name, found.file.path));
         return { host: h.name, stacks: sortBy(stacks, (s) => s.name) };
     }
 
@@ -1235,7 +1251,7 @@ export class DockerService {
         const h = this.host(hostName);
         const all = await this.allRawContainers(h);
         const containers = this.visible(all).map((c) => this.map(c)).filter((c) => c.stack === name);
-        const roots = this.composeRoots();
+        const roots = this.composeRootsFor(h);
         let stack: DockerStack;
         let real: string | null = null;
         if (containers.length) {
@@ -1643,7 +1659,7 @@ export class DockerService {
         if (options.volumes !== undefined && typeof options.volumes !== 'boolean') throw new DockerError(400, 'volumes must be true or false');
         const h = this.host(hostName);
         // a stack with a compose file goes down through the compose CLI (and `volumes` removes its volumes)
-        if (this.composeRoots().length) {
+        if (this.composeRootsFor(h).length) {
             const visible = (await this.rawContainers(h)).map((c) => this.map(c)).filter((c) => c.stack === name);
             const labelFiles = (visible.find((c) => c.labels[COMPOSE_CONFIG_FILES])?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
             const file = this.composeFileOf(h, name, labelFiles);

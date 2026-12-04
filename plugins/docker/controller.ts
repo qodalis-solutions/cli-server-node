@@ -21,6 +21,19 @@ export function callerOf(req: Request): DockerCaller {
     return { ...(name ? { name } : {}), signedIn: !!auth, admin: auth ? hasCliPermission(auth.permissions, DockerPermissions.Admin) : true };
 }
 
+export const CROSS_SITE_TEXT = 'cross-site requests are refused';
+
+/** Whether an `Origin` header names another site than the request's own `Host` (an absent Origin is not cross-site). */
+export function isCrossSite(origin: string | string[] | undefined, host: string | undefined): boolean {
+    if (origin === undefined) return false;
+    const value = Array.isArray(origin) ? origin[0] : origin;
+    try {
+        return new URL(value).host.toLowerCase() !== String(host ?? '').toLowerCase();
+    } catch {
+        return true;
+    }
+}
+
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
 
 /** `true`/`1` and `false`/`0`; undefined when absent; 400 for anything else. */
@@ -53,6 +66,12 @@ export function createDockerController(service: DockerService): Router {
         } catch (err) {
             next(err);
         }
+    });
+    // Without a signed-in caller (allowUnprotected) a page of another site could drive the socket: a change that carries a foreign Origin is refused
+    router.use((req, _res, next) => {
+        const safe = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
+        if (!safe && !callerOf(req).signedIn && isCrossSite(req.headers.origin, req.headers.host)) return next(new DockerError(403, CROSS_SITE_TEXT));
+        next();
     });
     router.use(json({ limit: '512kb' }));
     const wrap = (fn: (req: Request, res: Response) => Promise<void> | void) => (req: Request, res: Response, next: NextFunction) => {
