@@ -1,0 +1,1131 @@
+/**
+ * Creating and editing containers (section 13 of the contract): the ContainerSpec rules, the settings (`bindMounts`,
+ * `allowPrivileged`), the engine mapping, the spec read, create and edit (in place and by recreate, with the restore),
+ * the refusals, the audit entries, permissions and the `docker run` / `create` / `update` commands.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import request from 'supertest';
+import {
+    bindAllowed, canonicalSpec, changedFields, mapSpec, maskSpec, normalizeHostPath, parseDuration, parseMount, parseOptions, parsePublish, parseRestart, parseSize, parseVolume, resolveMasked, specFromInspect,
+    validateSpec, wordsAfterVerb,
+} from '@qodalis/cli-server-plugin-docker';
+import { splitShellWords } from '@qodalis/cli-server-abstractions';
+import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
+import { protect, runCommand, subPermissions } from './command-test-helpers';
+
+const harnesses: DockerHarness[] = [];
+const disposables: Array<() => void> = [];
+afterEach(async () => {
+    while (disposables.length) disposables.pop()!();
+    while (harnesses.length) await harnesses.pop()!.dispose();
+});
+
+async function start(options: DockerHarnessOptions = {}) {
+    const h = await startDocker(options);
+    harnesses.push(h);
+    const api = (path: string) => `${DOCKER}${path}`;
+    return {
+        h,
+        get: (path: string) => request(h.cli.app).get(api(path)),
+        post: (path: string, body?: unknown) => request(h.cli.app).post(api(path)).send(body as object),
+        put: (path: string, body?: unknown) => request(h.cli.app).put(api(path)).send(body as object),
+        /** Creates a container and waits for the operation. */
+        async create(spec: object, extra: object = {}) {
+            const res = await request(h.cli.app).post(api('/admin/containers')).send({ spec, ...extra });
+            expect(res.status, JSON.stringify(res.body)).toBe(202);
+            return h.plugin.service.waitOperation(res.body.operation.id);
+        },
+        /** The spec of a container as the Console would load it. */
+        async specOf(ref: string) {
+            return (await request(h.cli.app).get(api(`/admin/containers/${ref}/spec`)).expect(200)).body.spec;
+        },
+        async edit(ref: string, change: (spec: any) => object, extra: object = {}) {
+            const spec = (await request(h.cli.app).get(api(`/admin/containers/${ref}/spec`)).expect(200)).body.spec;
+            const res = await request(h.cli.app).put(api(`/admin/containers/${ref}`)).send({ spec: change(spec), ...extra });
+            expect(res.status, JSON.stringify(res.body)).toBe(202);
+            return h.plugin.service.waitOperation(res.body.operation.id);
+        },
+    };
+}
+
+/** The engine requests that change something (everything but reads), as `METHOD path`. */
+const changes = (h: DockerHarness, from = 0) => h.engine.requests.slice(from).filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.path}${r.query.name ? `?name=${r.query.name}` : ''}`);
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('ContainerSpec validation', () => {
+    const bad = (spec: unknown, text: string) => expect(() => validateSpec(spec), JSON.stringify(spec)).toThrow(text);
+
+    it('needs an object with an image; unknown fields are 400 `unknown field <name>`', () => {
+        bad(undefined, 'spec must be an object');
+        bad([], 'spec must be an object');
+        bad({}, 'image is required');
+        bad({ image: 'a', colour: 'red' }, 'unknown field colour');
+        bad({ image: 'a', ports: [{ private: 80, extra: 1 }] }, 'unknown field ports[0].extra');
+        expect(validateSpec({ image: 'nginx' })).toEqual({ image: 'nginx' });
+    });
+
+    it('null counts as missing', () => {
+        expect(validateSpec({ image: 'nginx', name: null, command: null, memoryBytes: null })).toEqual({ image: 'nginx' });
+    });
+
+    it('image: 1-255 characters, no whitespace', () => {
+        bad({ image: '' }, 'image must be an image name');
+        bad({ image: 'a b' }, 'image must be an image name');
+        bad({ image: 'a'.repeat(256) }, 'image must be an image name');
+        bad({ image: 5 }, 'image must be an image name');
+        expect(validateSpec({ image: 'a'.repeat(255) }).image).toHaveLength(255);
+    });
+
+    it('name matches ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$', () => {
+        for (const name of ['-x', '_x', 'a b', 'a/b', '', 'a'.repeat(129)]) bad({ image: 'a', name }, 'name must start with a letter or digit');
+        for (const name of ['a', 'A_b.c-1', 'a'.repeat(128)]) expect(validateSpec({ image: 'a', name }).name).toBe(name);
+    });
+
+    it('command and entrypoint are string arrays ([""] clears the entrypoint); workdir is absolute', () => {
+        bad({ image: 'a', command: 'ls' }, 'command must be an array of strings');
+        bad({ image: 'a', command: [1] }, 'command[0] must be a string');
+        bad({ image: 'a', workdir: 'work' }, 'workdir must be an absolute path');
+        expect(validateSpec({ image: 'a', entrypoint: [''] }).entrypoint).toEqual(['']);
+    });
+
+    it('user, hostname, domainname', () => {
+        for (const user of ['a b', ':x', 'a:b:c']) bad({ image: 'a', user }, 'user must be user or user:group');
+        for (const user of ['root', '1000:1000', 'app:staff']) expect(validateSpec({ image: 'a', user }).user).toBe(user);
+        bad({ image: 'a', hostname: '-bad' }, 'hostname must be a host name');
+        bad({ image: 'a', domainname: 'a b' }, 'domainname must be a domain name');
+    });
+
+    it('env: NAME=value, 200 at most', () => {
+        bad({ image: 'a', env: ['NOVALUE'] }, 'env[0] must be NAME=value');
+        bad({ image: 'a', env: ['=x'] }, 'env[0] must be NAME=value');
+        bad({ image: 'a', env: ['1BAD=x'] }, 'env name 1BAD is invalid');
+        bad({ image: 'a', env: Array.from({ length: 201 }, (_, i) => `A${i}=1`) }, 'env has too many entries (200 at most)');
+        expect(validateSpec({ image: 'a', env: ['A=', 'B=x=y'] }).env).toEqual(['A=', 'B=x=y']);
+        expect(validateSpec({ image: 'a', env: Array.from({ length: 200 }, (_, i) => `A${i}=1`) }).env).toHaveLength(200);
+    });
+
+    it('labels: strings, 100 at most, com.docker.compose.* is reserved', () => {
+        bad({ image: 'a', labels: { a: 1 } }, 'labels must be an object of strings');
+        bad({ image: 'a', labels: { 'com.docker.compose.project': 'x' } }, 'labels com.docker.compose.* are reserved');
+        bad({ image: 'a', labels: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`k${i}`, 'v'])) }, 'labels has too many entries (100 at most)');
+        expect(validateSpec({ image: 'a', labels: { 'com.docker.composer': 'ok', team: 'x' } }).labels).toEqual({ 'com.docker.composer': 'ok', team: 'x' });
+    });
+
+    it('ports: private 1-65535, public 0-65535, an IP literal, tcp/udp/sctp, 100 at most', () => {
+        bad({ image: 'a', ports: [{}] }, 'ports[0].private is required');
+        bad({ image: 'a', ports: [{ private: 0 }] }, 'ports[0].private must be a whole number from 1 to 65535');
+        bad({ image: 'a', ports: [{ private: 65536 }] }, 'ports[0].private must be a whole number from 1 to 65535');
+        bad({ image: 'a', ports: [{ private: 80, public: 65536 }] }, 'ports[0].public must be a whole number from 0 to 65535');
+        bad({ image: 'a', ports: [{ private: 80, ip: 'localhost' }] }, 'ports[0].ip must be an IP address');
+        bad({ image: 'a', ports: [{ private: 80, type: 'icmp' }] }, 'ports[0].type must be tcp, udp or sctp');
+        bad({ image: 'a', ports: Array.from({ length: 101 }, (_, i) => ({ private: i + 1 })) }, 'ports has too many entries (100 at most)');
+        expect(validateSpec({ image: 'a', ports: [{ private: 53, public: 0, ip: '::1', type: 'udp' }] }).ports).toEqual([{ private: 53, public: 0, ip: '::1', type: 'udp' }]);
+    });
+
+    it('mounts: volume, bind and tmpfs rules, 50 at most, one mount per destination', () => {
+        bad({ image: 'a', mounts: [{ type: 'nfs', destination: '/x' }] }, 'mounts[0].type must be volume, bind or tmpfs');
+        bad({ image: 'a', mounts: [{ type: 'volume', destination: 'x' }] }, 'mounts[0].destination must be an absolute path');
+        bad({ image: 'a', mounts: [{ type: 'bind', destination: '/x' }] }, 'mounts[0].source is required for a bind mount');
+        bad({ image: 'a', mounts: [{ type: 'bind', source: 'rel', destination: '/x' }] }, 'mounts[0].source must be an absolute path');
+        bad({ image: 'a', mounts: [{ type: 'tmpfs', source: 'x', destination: '/x' }] }, 'mounts[0]: tmpfs mounts take no source');
+        bad({ image: 'a', mounts: [{ type: 'volume', source: 'bad name', destination: '/x' }] }, 'mounts[0].source must be a volume name');
+        bad({ image: 'a', mounts: [{ type: 'volume', destination: '/x', tmpfsSizeBytes: 1 }] }, 'mounts[0].tmpfsSizeBytes only applies to tmpfs mounts');
+        bad({ image: 'a', mounts: [{ type: 'volume', destination: '/x' }, { type: 'tmpfs', destination: '/x' }] }, 'more than one mount has destination /x');
+        bad({ image: 'a', mounts: Array.from({ length: 51 }, (_, i) => ({ type: 'volume', destination: `/d${i}` })) }, 'mounts has too many entries (50 at most)');
+        expect(validateSpec({ image: 'a', mounts: [{ type: 'volume', destination: '/anon' }, { type: 'tmpfs', destination: '/t', tmpfsSizeBytes: 5, readOnly: true }] }).mounts).toHaveLength(2);
+    });
+
+    it('networkMode and networks: networks cannot be set with host, none or container:*', () => {
+        bad({ image: 'a', networkMode: 'a b' }, 'networkMode must be bridge');
+        for (const networkMode of ['host', 'none', 'container:web']) bad({ image: 'a', networkMode, networks: [{ name: 'n' }] }, `networks cannot be set with network mode ${networkMode}`);
+        bad({ image: 'a', networkMode: 'other', networks: [{ name: 'n' }] }, 'networkMode other must be one of the networks');
+        bad({ image: 'a', networks: [{ name: 'n' }, { name: 'n' }] }, 'network n is listed twice');
+        bad({ image: 'a', networks: [{ name: 'n', ipv4Address: '::1' }] }, 'networks[0].ipv4Address must be an IPv4 address');
+        bad({ image: 'a', networks: [{ name: 'n', ipv6Address: '1.2.3.4' }] }, 'networks[0].ipv6Address must be an IPv6 address');
+        expect(validateSpec({ image: 'a', networkMode: 'container:web' }).networkMode).toBe('container:web');
+        expect(validateSpec({ image: 'a', networkMode: 'n', networks: [{ name: 'm' }, { name: 'n', aliases: ['x'] }] }).networks).toHaveLength(2);
+    });
+
+    it('dns, extraHosts', () => {
+        bad({ image: 'a', dns: ['dns.local'] }, 'dns[0] must be an IP address');
+        bad({ image: 'a', extraHosts: ['nocolon'] }, 'extraHosts[0] must be host:ip');
+        expect(validateSpec({ image: 'a', dns: ['1.1.1.1'], dnsSearch: ['a.b'], dnsOptions: ['ndots:1'], extraHosts: ['h:1.2.3.4', 'g:host-gateway'] }).extraHosts).toHaveLength(2);
+    });
+
+    it('restartPolicy and maxRetries (on-failure only, 0-100)', () => {
+        bad({ image: 'a', restartPolicy: 'sometimes' }, 'restartPolicy must be no, always, unless-stopped or on-failure');
+        bad({ image: 'a', maxRetries: 3 }, 'maxRetries only applies to restartPolicy on-failure');
+        bad({ image: 'a', restartPolicy: 'always', maxRetries: 3 }, 'maxRetries only applies to restartPolicy on-failure');
+        bad({ image: 'a', restartPolicy: 'on-failure', maxRetries: 101 }, 'maxRetries must be a whole number from 0 to 100');
+        expect(validateSpec({ image: 'a', restartPolicy: 'on-failure', maxRetries: 100 }).maxRetries).toBe(100);
+    });
+
+    it('resources: memory 0 or at least 6 MB, cpus 0 or 0.01-1024, swap -1, pids 0/-1', () => {
+        bad({ image: 'a', memoryBytes: 6291455 }, 'memory must be at least 6 MB');
+        bad({ image: 'a', memoryBytes: 1.5 }, 'memoryBytes must be a whole number');
+        bad({ image: 'a', memoryBytes: -1 }, 'memoryBytes must be a whole number');
+        expect(validateSpec({ image: 'a', memoryBytes: 0 }).memoryBytes).toBe(0);
+        expect(validateSpec({ image: 'a', memoryBytes: 6291456 }).memoryBytes).toBe(6291456);
+        bad({ image: 'a', cpus: 0.001 }, 'cpus must be 0 (no limit) or a number from 0.01 to 1024');
+        bad({ image: 'a', cpus: 1025 }, 'cpus must be 0 (no limit) or a number from 0.01 to 1024');
+        for (const cpus of [0, 0.01, 1024]) expect(validateSpec({ image: 'a', cpus }).cpus).toBe(cpus);
+        bad({ image: 'a', memorySwapBytes: -2 }, 'memorySwapBytes must be a whole number');
+        expect(validateSpec({ image: 'a', memorySwapBytes: -1, pidsLimit: -1, memoryReservationBytes: 0, cpuShares: 2, shmSizeBytes: 1 })).toMatchObject({ memorySwapBytes: -1, pidsLimit: -1 });
+        bad({ image: 'a', cpusetCpus: 'a' }, 'cpusetCpus must be a list of CPUs');
+        bad({ image: 'a', cpuShares: -1 }, 'cpuShares must be a whole number');
+        expect(validateSpec({ image: 'a', cpusetCpus: '0-2,5' }).cpusetCpus).toBe('0-2,5');
+    });
+
+    it('ulimits, healthcheck, stop signal and timeout', () => {
+        bad({ image: 'a', ulimits: [{ name: 'NOFILE', soft: 1, hard: 2 }] }, 'ulimits[0].name must be a ulimit name');
+        bad({ image: 'a', ulimits: [{ name: 'nofile', soft: 1 }] }, 'ulimits[0].hard must be a whole number');
+        bad({ image: 'a', healthcheck: { test: ['curl'] } }, 'healthcheck.test must start with NONE, CMD or CMD-SHELL');
+        bad({ image: 'a', healthcheck: { test: ['CMD'] } }, 'healthcheck.test CMD needs a command');
+        bad({ image: 'a', healthcheck: { test: ['CMD-SHELL', 'a', 'b'] } }, 'healthcheck.test CMD-SHELL takes one command line');
+        bad({ image: 'a', healthcheck: { test: ['NONE', 'x'] } }, 'healthcheck.test NONE takes no arguments');
+        bad({ image: 'a', healthcheck: { test: ['NONE'], intervalSeconds: -1 } }, 'healthcheck.intervalSeconds must be a number of seconds');
+        bad({ image: 'a', healthcheck: { test: ['NONE'], bogus: 1 } }, 'unknown field healthcheck.bogus');
+        expect(validateSpec({ image: 'a', healthcheck: { test: ['CMD-SHELL', 'curl -f x'], intervalSeconds: 0.5, timeoutSeconds: 3, startPeriodSeconds: 10, retries: 2 } }).healthcheck!.retries).toBe(2);
+        bad({ image: 'a', stopSignal: 'term' }, 'stopSignal must be a signal name');
+        bad({ image: 'a', stopTimeoutSeconds: 3601 }, 'stopTimeoutSeconds must be a whole number from 0 to 3600');
+        expect(validateSpec({ image: 'a', stopSignal: 'SIGQUIT', stopTimeoutSeconds: 0 })).toMatchObject({ stopSignal: 'SIGQUIT', stopTimeoutSeconds: 0 });
+    });
+
+    it('flags, log, sysctls, capabilities, devices, modes and platform', () => {
+        bad({ image: 'a', tty: 'yes' }, 'tty must be true or false');
+        bad({ image: 'a', logOptions: { a: 1 } }, 'logOptions must be an object of strings');
+        bad({ image: 'a', capAdd: ['net admin'] }, 'capAdd[0] must be a capability name');
+        bad({ image: 'a', devices: [{ host: 'dev/x' }] }, 'devices[0].host must be an absolute path');
+        bad({ image: 'a', devices: [{ host: '/dev/x', permissions: 'rx' }] }, 'devices[0].permissions must be some of r, w and m');
+        bad({ image: 'a', platform: 'arm64' }, 'platform must be like linux/arm64');
+        expect(validateSpec({ image: 'a', platform: 'linux/arm64/v8', init: true, readOnlyRootfs: true, autoRemove: true, privileged: false, sysctls: { 'net.x': '1' }, securityOpt: ['seccomp=unconfined'], pidMode: 'host' })).toMatchObject({ init: true, pidMode: 'host' });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('bind mount and privileged rules', () => {
+    it('paths are normalized as text: . .. repeated and trailing slashes; a path that climbs above / is refused', () => {
+        expect(normalizeHostPath('/srv//data/./x/../y/')).toBe('/srv/data/y');
+        expect(normalizeHostPath('/')).toBe('/');
+        expect(normalizeHostPath('/..')).toBeNull();
+        expect(normalizeHostPath('/a/../..')).toBeNull();
+        expect(normalizeHostPath('rel')).toBeNull();
+    });
+
+    it('a source is allowed when it is an allowed folder or under one (whole path segments)', () => {
+        const allowed = ['/srv', '/data/'];
+        for (const ok of ['/srv', '/srv/', '/srv/a/b', '/srv/a/../b', '/data/x']) expect(bindAllowed(ok, allowed), ok).toBe(true);
+        for (const no of ['/srvx', '/srv/../etc', '/', '/dat', '/etc', '/..', 'srv']) expect(bindAllowed(no, allowed), no).toBe(false);
+        expect(bindAllowed('/anything', ['/'])).toBe(true);
+        expect(bindAllowed('/srv', [])).toBe(false);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('the options of docker run / create / update', () => {
+    const parse = (line: string, mode: 'run' | 'update' = 'run') => {
+        const verb = mode === 'run' ? 'run' : 'update';
+        return parseOptions(wordsAfterVerb(splitShellWords(`docker ${verb} ${line}`), verb).words, mode);
+    };
+
+    it('sizes take b k m g (1024-based), durations ms s m h', () => {
+        expect(['512', '1k', '1kb', '2m', '1.5g', '10b'].map((s) => parseSize(s))).toEqual([512, 1024, 1024, 2097152, 1610612736, 10]);
+        expect(parseSize('-1', true)).toBe(-1);
+        expect(() => parseSize('-1')).toThrow('invalid size -1');
+        expect(() => parseSize('x')).toThrow('invalid size x');
+        expect(['500ms', '30s', '2m', '1h', '0'].map(parseDuration)).toEqual([0.5, 30, 120, 3600, 0]);
+        expect(() => parseDuration('5')).toThrow('invalid duration 5');
+    });
+
+    it('-p [ip:][public:]private[/proto], the IPv6 ip in brackets', () => {
+        expect(parsePublish('80')).toEqual({ private: 80 });
+        expect(parsePublish('8080:80')).toEqual({ private: 80, public: 8080 });
+        expect(parsePublish('127.0.0.1:8080:80/udp')).toEqual({ private: 80, public: 8080, ip: '127.0.0.1', type: 'udp' });
+        expect(parsePublish('127.0.0.1::80')).toEqual({ private: 80, ip: '127.0.0.1' });
+        expect(parsePublish('[::1]:8080:80')).toEqual({ private: 80, public: 8080, ip: '::1' });
+        for (const bad of ['a:b', '1:2:3:4', '[::1', '8080-8090:80']) expect(() => parsePublish(bad), bad).toThrow('invalid publish');
+    });
+
+    it('-v: a source starting with / is a bind, else a volume; destination alone is anonymous', () => {
+        expect(parseVolume('/data')).toEqual({ type: 'volume', destination: '/data' });
+        expect(parseVolume('vol:/data')).toEqual({ type: 'volume', source: 'vol', destination: '/data' });
+        expect(parseVolume('/srv/a:/data:ro')).toEqual({ type: 'bind', source: '/srv/a', destination: '/data', readOnly: true });
+        expect(parseVolume('vol:/data:rw')).toEqual({ type: 'volume', source: 'vol', destination: '/data' });
+        expect(() => parseVolume('a:b:c:d')).toThrow('invalid volume');
+        expect(() => parseVolume('a:/b:z')).toThrow('unknown volume option z');
+    });
+
+    it('--mount type=,source=,target=,readonly', () => {
+        expect(parseMount('type=bind,source=/a,target=/b,readonly')).toEqual({ type: 'bind', source: '/a', destination: '/b', readOnly: true });
+        expect(parseMount('src=v,dst=/b')).toEqual({ type: 'volume', source: 'v', destination: '/b' });
+        expect(parseMount('type=tmpfs,target=/t,tmpfs-size=1m')).toEqual({ type: 'tmpfs', destination: '/t', tmpfsSizeBytes: 1048576 });
+        expect(() => parseMount('type=bind,nope=1')).toThrow('unknown mount option nope');
+    });
+
+    it('--restart name[:n]', () => {
+        expect(parseRestart('always')).toEqual({ restartPolicy: 'always' });
+        expect(parseRestart('on-failure:3')).toEqual({ restartPolicy: 'on-failure', maxRetries: 3 });
+        expect(() => parseRestart('always:3')).toThrow('a retry count only applies');
+        expect(() => parseRestart('x')).toThrow('invalid restart policy x');
+    });
+
+    it('options go before the image and everything after it is the command (flags included)', () => {
+        const r = parse('--name web -p 8080:80 nginx:1.27 nginx -g "daemon off;" --not-an-option -x');
+        expect(r.spec).toMatchObject({ name: 'web', ports: [{ private: 80, public: 8080 }] });
+        expect(r.positionals).toEqual(['nginx:1.27', 'nginx', '-g', 'daemon off;', '--not-an-option', '-x']);
+        expect(parse('-- nginx --name x').positionals).toEqual(['nginx', '--name', 'x']);
+    });
+
+    it('--name=value, short clusters (-dit), -pvalue, quoted values', () => {
+        const r = parse('--name=web -dit -p8080:80 -e "A=b c" -l team=web alpine');
+        expect(r.spec).toMatchObject({ name: 'web', tty: true, openStdin: true, ports: [{ private: 80, public: 8080 }], env: ['A=b c'], labels: { team: 'web' } });
+        expect(r.positionals).toEqual(['alpine']);
+    });
+
+    it('every option of the contract maps to its spec field', () => {
+        const r = parse(
+            '--name n -p 1:2 -P -e A=1 -l a=b -v /h:/c:ro -v vol:/v --mount type=volume,source=m,target=/m --tmpfs /t:size=1m --network n1 --network-alias al --ip 10.0.0.2 --ip6 fd00::2 --dns 1.1.1.1 --dns-search s --dns-option o ' +
+                '--add-host h:1.2.3.4 --restart on-failure:2 -m 64m --memory-reservation 32m --memory-swap -1 --cpus 1.5 --cpu-shares 10 --cpuset-cpus 0-1 --pids-limit 5 --shm-size 1g --ulimit nofile=1:2 --ulimit core=3 ' +
+                '--health-cmd "true" --health-interval 5s --health-timeout 1s --health-start-period 2s --health-retries 4 --stop-signal SIGINT --stop-timeout 7 --init --read-only --rm --log-driver syslog --log-opt a=b --sysctl net.x=1 ' +
+                '--cap-add NET_ADMIN --cap-drop ALL --privileged --device /dev/a:/dev/b:r --security-opt x --pid host --ipc host --userns host --cgroupns host --platform linux/arm64 -w /w -u me -h host --domainname d.io --entrypoint sh -t -i -d --pull always img',
+        );
+        expect(r.pull).toBe('always');
+        expect(r.positionals).toEqual(['img']);
+        expect(r.spec).toEqual({
+            name: 'n', ports: [{ private: 2, public: 1 }], publishAll: true, env: ['A=1'], labels: { a: 'b' },
+            mounts: [{ type: 'bind', source: '/h', destination: '/c', readOnly: true }, { type: 'volume', source: 'vol', destination: '/v' }, { type: 'volume', source: 'm', destination: '/m' }, { type: 'tmpfs', destination: '/t', tmpfsSizeBytes: 1048576 }],
+            networks: [{ name: 'n1', aliases: ['al'], ipv4Address: '10.0.0.2', ipv6Address: 'fd00::2' }], dns: ['1.1.1.1'], dnsSearch: ['s'], dnsOptions: ['o'], extraHosts: ['h:1.2.3.4'],
+            restartPolicy: 'on-failure', maxRetries: 2, memoryBytes: 67108864, memoryReservationBytes: 33554432, memorySwapBytes: -1, cpus: 1.5, cpuShares: 10, cpusetCpus: '0-1', pidsLimit: 5, shmSizeBytes: 1073741824,
+            ulimits: [{ name: 'nofile', soft: 1, hard: 2 }, { name: 'core', soft: 3, hard: 3 }],
+            healthcheck: { test: ['CMD-SHELL', 'true'], intervalSeconds: 5, timeoutSeconds: 1, startPeriodSeconds: 2, retries: 4 }, stopSignal: 'SIGINT', stopTimeoutSeconds: 7, init: true, readOnlyRootfs: true, autoRemove: true,
+            logDriver: 'syslog', logOptions: { a: 'b' }, sysctls: { 'net.x': '1' }, capAdd: ['NET_ADMIN'], capDrop: ['ALL'], privileged: true, devices: [{ host: '/dev/a', container: '/dev/b', permissions: 'r' }], securityOpt: ['x'],
+            pidMode: 'host', ipcMode: 'host', usernsMode: 'host', cgroupnsMode: 'host', platform: 'linux/arm64', workdir: '/w', user: 'me', hostname: 'host', domainname: 'd.io', entrypoint: ['sh'], tty: true, openStdin: true,
+        });
+    });
+
+    it('--network: the first is the mode or the first network; --no-healthcheck', () => {
+        expect(parse('--network host i').spec).toEqual({ networkMode: 'host' });
+        expect(parse('--network bridge i').spec).toEqual({ networkMode: 'bridge' });
+        expect(parse('--network a --network b i').spec).toEqual({ networks: [{ name: 'a' }, { name: 'b' }] });
+        expect(parse('--no-healthcheck i').spec).toEqual({ healthcheck: { test: ['NONE'] } });
+        expect(() => parse('--no-healthcheck --health-cmd x i')).toThrow('--no-healthcheck cannot be combined');
+        expect(() => parse('--health-retries 3 i')).toThrow('the --health options need --health-cmd');
+        expect(() => parse('--ip 10.0.0.1 i')).toThrow('need a network');
+    });
+
+    it('--env-file, unknown options, missing values and bad numbers are 400', () => {
+        expect(() => parse('--env-file f i')).toThrow('--env-file is not supported');
+        expect(() => parse('--bogus i')).toThrow('unknown option --bogus');
+        expect(() => parse('-z i')).toThrow('unknown option -z');
+        expect(() => parse('--name')).toThrow('option --name needs a value');
+        expect(() => parse('--privileged=maybe i')).toThrow('option --privileged takes no value');
+        expect(() => parse('--pull sometimes i')).toThrow('--pull must be missing, always or never');
+        expect(() => parse('--cpus fast i')).toThrow('--cpus must be a number');
+        expect(() => parse('--pids-limit 1.5 i')).toThrow('--pids-limit must be a whole number');
+    });
+
+    it('docker update has only the in-place options', () => {
+        const r = parse('--memory 512m toolbox --restart always --cpus 2', 'update');
+        expect(r.spec).toEqual({ memoryBytes: 536870912, restartPolicy: 'always', cpus: 2 });
+        expect(r.positionals).toEqual(['toolbox']);
+        expect(r.options).toBe(3);
+        expect(() => parse('--name x toolbox', 'update')).toThrow('unknown option --name');
+        expect(() => parse('-p 1:2 toolbox', 'update')).toThrow('unknown option -p');
+    });
+
+    it('the host before the verb is read from the raw line', () => {
+        expect(wordsAfterVerb(splitShellWords('docker --host prod run --name x img'), 'run')).toEqual({ host: 'prod', words: ['--name', 'x', 'img'] });
+        expect(wordsAfterVerb(splitShellWords('docker --host=prod create img'), 'create')).toEqual({ host: 'prod', words: ['img'] });
+        // a word equal to the verb inside the command is not the verb
+        expect(wordsAfterVerb(splitShellWords('docker run --name run img run'), 'run').words).toEqual(['--name', 'run', 'img', 'run']);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('the engine mapping', () => {
+    it('maps every field of the spec to the create call and sends nothing else', () => {
+        const spec = validateSpec({
+            name: 'full', image: 'nginx', command: ['a', 'b'], entrypoint: [''], workdir: '/w', user: 'u:g', hostname: 'h', domainname: 'd.io', env: ['A=1'], labels: { k: 'v' }, tty: true, openStdin: true,
+            ports: [{ private: 80, public: 8080, ip: '127.0.0.1' }, { private: 80, type: 'udp' }, { private: 443, public: 0 }], publishAll: true,
+            mounts: [{ type: 'bind', source: '/srv//x/', destination: '/b', readOnly: true }, { type: 'volume', source: 'v', destination: '/v' }, { type: 'volume', destination: '/anon' }, { type: 'tmpfs', destination: '/t', tmpfsSizeBytes: 1024 }],
+            networks: [{ name: 'n1', aliases: ['a1'], ipv4Address: '10.0.0.5' }, { name: 'n2' }], dns: ['1.1.1.1'], dnsSearch: ['s'], dnsOptions: ['o'], extraHosts: ['h:1.2.3.4'],
+            restartPolicy: 'on-failure', maxRetries: 3, memoryBytes: 10485760, memoryReservationBytes: 5242880, memorySwapBytes: -1, cpus: 1.5, cpuShares: 100, cpusetCpus: '0', pidsLimit: 10, shmSizeBytes: 2048,
+            ulimits: [{ name: 'nofile', soft: 1, hard: 2 }], healthcheck: { test: ['CMD-SHELL', 'x'], intervalSeconds: 1.5, timeoutSeconds: 2, startPeriodSeconds: 3, retries: 4 }, stopSignal: 'SIGINT', stopTimeoutSeconds: 9,
+            init: true, readOnlyRootfs: true, autoRemove: true, logDriver: 'syslog', logOptions: { a: 'b' }, sysctls: { s: '1' }, capAdd: ['NET_ADMIN'], capDrop: ['ALL'], privileged: true,
+            devices: [{ host: '/dev/a' }, { host: '/dev/b', container: '/dev/c', permissions: 'r' }], securityOpt: ['x'], pidMode: 'host', ipcMode: 'host', usernsMode: 'host', cgroupnsMode: 'host', platform: 'linux/arm64',
+        });
+        const m = mapSpec(spec);
+        expect(m.name).toBe('full');
+        expect(m.platform).toBe('linux/arm64');
+        expect(m.config).toEqual({
+            Image: 'nginx:latest', Cmd: ['a', 'b'], Entrypoint: [''], WorkingDir: '/w', User: 'u:g', Hostname: 'h', Domainname: 'd.io', Env: ['A=1'], Labels: { k: 'v' }, Tty: true, OpenStdin: true, AttachStdin: false,
+            ExposedPorts: { '80/tcp': {}, '80/udp': {}, '443/tcp': {} }, Healthcheck: { Test: ['CMD-SHELL', 'x'], Interval: 1_500_000_000, Timeout: 2_000_000_000, StartPeriod: 3_000_000_000, Retries: 4 }, StopSignal: 'SIGINT', StopTimeout: 9,
+        });
+        expect(m.hostConfig).toEqual({
+            PortBindings: { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '8080' }], '80/udp': [{ HostIp: '', HostPort: '' }], '443/tcp': [{ HostIp: '', HostPort: '' }] }, PublishAllPorts: true,
+            Mounts: [
+                { Type: 'bind', Source: '/srv/x', Target: '/b', ReadOnly: true }, { Type: 'volume', Source: 'v', Target: '/v' }, { Type: 'volume', Target: '/anon' }, { Type: 'tmpfs', Target: '/t', TmpfsOptions: { SizeBytes: 1024 } },
+            ],
+            NetworkMode: 'n1', Dns: ['1.1.1.1'], DnsSearch: ['s'], DnsOptions: ['o'], ExtraHosts: ['h:1.2.3.4'], RestartPolicy: { Name: 'on-failure', MaximumRetryCount: 3 }, Memory: 10485760, MemoryReservation: 5242880, MemorySwap: -1,
+            NanoCpus: 1_500_000_000, CpuShares: 100, CpusetCpus: '0', PidsLimit: 10, ShmSize: 2048, Ulimits: [{ Name: 'nofile', Soft: 1, Hard: 2 }], Init: true, ReadonlyRootfs: true, AutoRemove: true,
+            LogConfig: { Type: 'syslog', Config: { a: 'b' } }, Sysctls: { s: '1' }, CapAdd: ['NET_ADMIN'], CapDrop: ['ALL'], Privileged: true,
+            Devices: [{ PathOnHost: '/dev/a', PathInContainer: '/dev/a', CgroupPermissions: 'rwm' }, { PathOnHost: '/dev/b', PathInContainer: '/dev/c', CgroupPermissions: 'r' }], SecurityOpt: ['x'],
+            PidMode: 'host', IpcMode: 'host', UsernsMode: 'host', CgroupnsMode: 'host',
+        });
+        expect(m.networking).toEqual({ EndpointsConfig: { n1: { Aliases: ['a1'], IPAMConfig: { IPv4Address: '10.0.0.5' } } } });
+        expect(m.extraNetworks).toEqual([{ name: 'n2' }]);
+    });
+
+    it('a minimal spec sends the image and AttachStdin false, an empty HostConfig', () => {
+        expect(mapSpec(validateSpec({ image: 'busybox' }))).toEqual({ config: { Image: 'busybox:latest', AttachStdin: false }, hostConfig: {}, extraNetworks: [] });
+        // a digest is kept, a registry port is not a tag
+        expect(mapSpec(validateSpec({ image: 'reg:5000/app' })).config.Image).toBe('reg:5000/app:latest');
+        expect(mapSpec(validateSpec({ image: 'app@sha256:abc' })).config.Image).toBe('app@sha256:abc');
+    });
+
+    it('the first network is the mode (or the network the mode names), the others are connected after the create', () => {
+        expect(mapSpec(validateSpec({ image: 'a', networks: [{ name: 'x' }, { name: 'y' }] })).hostConfig.NetworkMode).toBe('x');
+        const named = mapSpec(validateSpec({ image: 'a', networkMode: 'y', networks: [{ name: 'x' }, { name: 'y', aliases: ['q'] }] }));
+        expect(named.hostConfig.NetworkMode).toBe('y');
+        expect(named.networking).toEqual({ EndpointsConfig: { y: { Aliases: ['q'] } } });
+        expect(named.extraNetworks).toEqual([{ name: 'x' }]);
+        expect(mapSpec(validateSpec({ image: 'a', networkMode: 'host' })).hostConfig.NetworkMode).toBe('host');
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('the spec of a container', () => {
+    it('GET /admin/containers/:id/spec leaves out what the image or the engine sets and masks secrets; the anonymous volume keeps its name', async () => {
+        const { get } = await start();
+        const { spec, stack, editable, host } = (await get('/admin/containers/toolbox/spec').expect(200)).body;
+        expect([host, stack, editable]).toEqual(['local', null, true]);
+        // PATH comes from the image, Cmd [/bin/sh] of the image is replaced by `infinity`, the hostname is the id
+        expect(spec.env).toEqual(['API_KEY=••••••', 'LOG_LEVEL=debug']);
+        expect(spec).not.toHaveProperty('hostname');
+        expect(spec).not.toHaveProperty('networkMode');
+        expect(spec).not.toHaveProperty('memorySwapBytes'); // twice the memory: the engine's
+        expect(spec.entrypoint).toEqual(['sleep']);
+        expect(spec.mounts.map((m: any) => [m.type, m.source, m.destination, m.readOnly ?? false])).toEqual([
+            ['volume', '09dc7ce4181304e69bba51165964198bba43fdb169e4373652b888357db7eba7', '/cache', false], ['volume', 'tools_data', '/data', false], ['tmpfs', undefined, '/scratch', false], ['bind', '/srv/tools', '/srv/tools', true],
+        ]);
+        expect(spec.cpus).toBe(0.5);
+        expect(JSON.stringify(spec)).not.toContain('very-secret');
+    });
+
+    it('a container that is protected or belongs to a stack is not editable, with the reason; a hidden one is 404', async () => {
+        const { get } = await start({ settings: { protect: ['postgres*'], hide: ['internal-*'] } });
+        expect((await get('/admin/containers/postgres-prod/spec')).body).toMatchObject({ editable: false, reason: 'container postgres-prod is protected', stack: null });
+        expect((await get('/admin/containers/web/spec')).body).toMatchObject({ editable: false, reason: "container web belongs to stack shop; change the stack's compose file", stack: 'shop' });
+        expect((await get('/admin/containers/internal-agent/spec')).status).toBe(404);
+        expect((await get('/admin/containers/nope/spec')).status).toBe(404);
+        // the compose labels are not part of the spec: they cannot be set
+        expect((await get('/admin/containers/web/spec')).body.spec.labels ?? {}).toEqual({});
+    });
+
+    it('a container created from a spec reads back as that spec, and applying a spec read changes nothing', async () => {
+        const { create, specOf, edit, h } = await start({ settings: { bindMounts: ['/srv'], allowPrivileged: true } });
+        const wanted = {
+            name: 'roundtrip', image: 'nginx:1.27', command: ['nginx', '-g', 'daemon off;', '-q'], workdir: '/work', user: 'nobody', env: ['MODE=test', 'DB_PASSWORD=s3cret'], labels: { team: 'web' }, tty: true,
+            ports: [{ private: 80, public: 8081, ip: '127.0.0.1' }, { private: 53, type: 'udp' }], mounts: [{ type: 'volume', source: 'rt_data', destination: '/data' }, { type: 'bind', source: '/srv/x', destination: '/x', readOnly: true }, { type: 'tmpfs', destination: '/t', tmpfsSizeBytes: 2097152 }],
+            networks: [{ name: 'shop_default', aliases: ['rt'] }, { name: 'backnet' }], dns: ['1.1.1.1'], restartPolicy: 'on-failure', maxRetries: 2, memoryBytes: 67108864, cpus: 2, pidsLimit: 20, ulimits: [{ name: 'nofile', soft: 1, hard: 2 }],
+            healthcheck: { test: ['CMD-SHELL', 'true'], intervalSeconds: 10, retries: 2 }, stopSignal: 'SIGINT', stopTimeoutSeconds: 5, init: true, logDriver: 'local', logOptions: { 'max-size': '1m' }, capAdd: ['NET_ADMIN'], privileged: true,
+        };
+        const op = await create(wanted);
+        expect(op.state, op.error).toBe('done');
+        const spec = await specOf('roundtrip');
+        expect(changedFields(validateSpec({ ...wanted, env: ['MODE=test', 'DB_PASSWORD=s3cret'] }), validateSpec({ ...spec, env: ['MODE=test', 'DB_PASSWORD=s3cret'] }))).toEqual([]);
+        expect(spec.env).toEqual(['MODE=test', 'DB_PASSWORD=••••••']);
+        // sending the spec read back unchanged (the secret still masked) changes nothing: an in-place no-op, no engine change
+        const from = h.engine.requests.length;
+        const same = await edit('roundtrip', (s) => s);
+        expect(same).toMatchObject({ state: 'done', message: 'updated in place' });
+        expect(changes(h, from)).toEqual([]);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('create', () => {
+    it('creates and starts: the image is looked up, the container created with its name and body, then started', async () => {
+        const { h, create } = await start();
+        const from = h.engine.requests.length;
+        const op = await create({ name: 'demo', image: 'nginx:1.27', ports: [{ private: 80, public: 8081 }], env: ['MODE=test'] });
+        expect(op).toMatchObject({ kind: 'container-create', title: 'Create demo', state: 'done', message: 'created demo', host: 'local' });
+        expect(op.result!.container).toMatchObject({ name: 'demo', state: 'running', image: 'nginx:1.27', ports: [{ ip: '0.0.0.0', private: 80, public: 8081, type: 'tcp' }] });
+        const seen = h.engine.requests.slice(from);
+        expect(seen.map((r) => decodeURIComponent(r.path))).toContain('/images/nginx:1.27/json');
+        const created = seen.find((r) => r.path === '/containers/create')!;
+        expect(created.query).toEqual({ name: 'demo' });
+        expect(created.body).toEqual({
+            Image: 'nginx:1.27', Env: ['MODE=test'], AttachStdin: false, ExposedPorts: { '80/tcp': {} }, HostConfig: { PortBindings: { '80/tcp': [{ HostIp: '', HostPort: '8081' }] } },
+        });
+        expect(changes(h, from)).toEqual(['POST /containers/create?name=demo', `POST /containers/${op.result!.container.id}/start`]);
+    });
+
+    it('start false leaves it created; an unnamed container gets the engine name; the message names each step', async () => {
+        const { h, create } = await start();
+        const op = await create({ image: 'alpine:3.20', command: ['sleep', '30'] }, { start: false });
+        expect(op.result!.container).toMatchObject({ name: 'fake_1', state: 'created' });
+        expect(h.engine.calls('POST', '/containers/create')[0].query).toEqual({});
+        expect(h.engine.calls('POST', '/containers/create')[0].body.Cmd).toEqual(['sleep', '30']);
+        expect(h.engine.calls('POST', '/containers/').filter((r) => r.path.endsWith('/start'))).toHaveLength(0);
+    });
+
+    it('pull: missing pulls only when the host lacks the image, always pulls, never fails without it', async () => {
+        const a = await start();
+        let op = await a.create({ name: 'p1', image: 'nginx:1.27' });
+        expect(op.state).toBe('done');
+        expect(a.h.engine.calls('POST', '/images/create')).toHaveLength(0);
+        op = await a.create({ name: 'p2', image: 'nginx:1.26' });
+        expect(op.state, op.error).toBe('done');
+        expect(a.h.engine.calls('POST', '/images/create').map((r) => r.query)).toEqual([{ fromImage: 'nginx', tag: '1.26' }]);
+        // the pulled image is there now
+        const b = await start();
+        op = await b.create({ name: 'p3', image: 'nginx:1.27' }, { pull: 'always' });
+        expect(op.state).toBe('done');
+        expect(b.h.engine.calls('POST', '/images/create')).toHaveLength(1);
+        op = await b.create({ name: 'p4', image: 'nginx:1.25' }, { pull: 'never' });
+        expect(op).toMatchObject({ state: 'failed', error: 'image nginx:1.25 is not on host local' });
+        expect(b.h.engine.calls('POST', '/containers/create')).toHaveLength(1);
+    });
+
+    it('a pull reports its progress and the step on the operation (and the events)', async () => {
+        const { h, post } = await start();
+        h.engine.holdPulls();
+        const res = await post('/admin/containers', { spec: { name: 'slow', image: 'nginx:1.26' } }).expect(202);
+        await until(() => h.plugin.service.operation(res.body.operation.id).operation.progress !== null);
+        const running = h.plugin.service.operation(res.body.operation.id).operation;
+        expect(running).toMatchObject({ state: 'running', message: expect.stringMatching(/^pulling nginx:1.26|Downloading|Pulling/) });
+        expect(running.progress!.total).toBeGreaterThan(0);
+        h.engine.releasePulls();
+        const done = await h.plugin.service.waitOperation(res.body.operation.id);
+        expect(done).toMatchObject({ state: 'done', message: 'created slow', progress: null });
+        expect(h.events.filter((e) => e.type === 'docker:operation').length).toBeGreaterThan(1);
+    });
+
+    it('a failed pull fails the operation with the engine message, nothing is created', async () => {
+        const { h, create } = await start();
+        const op = await create({ image: 'nothing/here:1' });
+        expect(op.state).toBe('failed');
+        expect(op.error).toContain('pull access denied');
+        expect(h.engine.calls('POST', '/containers/create')).toHaveLength(0);
+    });
+
+    it('a failed start leaves the created container (as docker run does): the operation fails with the engine message and carries the result', async () => {
+        const { h, create } = await start({ engine: { failCreatedStart: true } });
+        const op = await create({ name: 'boom', image: 'nginx:1.27' });
+        expect(op.state).toBe('failed');
+        expect(op.error).toContain('port is already allocated');
+        expect(op.result!.container).toMatchObject({ name: 'boom', state: 'created' });
+        expect(h.engine.calls('DELETE', '/containers/')).toHaveLength(0);
+    });
+
+    it('the other networks are connected before the start, the first one is used at create', async () => {
+        const { h, create } = await start();
+        const from = h.engine.requests.length;
+        const op = await create({ name: 'nets', image: 'nginx:1.27', networks: [{ name: 'shop_default', aliases: ['app'] }, { name: 'backnet', ipv4Address: '10.9.0.4' }] });
+        expect(op.state, op.error).toBe('done');
+        const id = op.result!.container.id;
+        const created = h.engine.calls('POST', '/containers/create')[0];
+        expect(created.body.HostConfig.NetworkMode).toBe('shop_default');
+        expect(created.body.NetworkingConfig).toEqual({ EndpointsConfig: { shop_default: { Aliases: ['app'] } } });
+        expect(changes(h, from)).toEqual(['POST /containers/create?name=nets', 'POST /networks/backnet/connect', `POST /containers/${id}/start`]);
+        expect(h.engine.calls('POST', '/networks/backnet/connect')[0].body).toEqual({ Container: id, EndpointConfig: { IPAMConfig: { IPv4Address: '10.9.0.4' } } });
+    });
+
+    it('a network that cannot be connected removes the container again and fails', async () => {
+        const { h, create } = await start({ engine: { failRequests: [{ method: 'POST', path: /\/networks\/backnet\/connect/, message: 'endpoint is not available' }] } });
+        const op = await create({ name: 'nets', image: 'nginx:1.27', networks: [{ name: 'shop_default' }, { name: 'backnet' }] });
+        expect(op).toMatchObject({ state: 'failed', error: 'endpoint is not available' });
+        expect(op.result).toBeUndefined();
+        expect(h.engine.calls('DELETE', '/containers/').map((r) => r.query)).toEqual([{ force: '1', v: '0' }]);
+    });
+
+    it('is 202 with the operation, listed by /operations; the body must be an object with a spec', async () => {
+        const { post, get } = await start();
+        const res = await post('/admin/containers', { spec: { image: 'nginx:1.27', name: 'listed' } });
+        expect(res.status).toBe(202);
+        expect(res.body.operation).toMatchObject({ kind: 'container-create', state: 'running' });
+        await until(async () => (await get(`/operations/${res.body.operation.id}`)).body.operation.state !== 'running');
+        expect((await get('/operations')).body.operations.map((o: any) => o.id)).toEqual([res.body.operation.id]);
+        expect((await post('/admin/containers', { start: true })).body).toEqual({ error: 'spec must be an object' });
+        expect((await post('/admin/containers', { spec: { image: 'a' }, start: 'yes' })).body).toEqual({ error: 'start must be true or false' });
+        expect((await post('/admin/containers', { spec: { image: 'a' }, pull: 'sometimes' })).body).toEqual({ error: 'pull must be missing, always or never' });
+        expect((await post('/admin/containers', [])).body.error).toBeTruthy();
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('the rules of the settings and the names', () => {
+    it('bindMounts: empty refuses bind mounts, outside the list is refused, under it (normalized) is allowed', async () => {
+        const a = await start();
+        const bind = (source: string) => ({ image: 'nginx:1.27', mounts: [{ type: 'bind', source, destination: '/x' }] });
+        expect((await a.post('/admin/containers', { spec: bind('/srv/data') }).expect(400)).body).toEqual({ error: 'bind mounts are not allowed (see the bindMounts setting)' });
+        const b = await start({ settings: { bindMounts: ['/srv', '/data/shared/'] } });
+        expect((await b.post('/admin/containers', { spec: bind('/etc') }).expect(400)).body).toEqual({ error: 'bind mount /etc is outside the allowed folders' });
+        expect((await b.post('/admin/containers', { spec: bind('/srv/../etc') }).expect(400)).body.error).toContain('outside the allowed folders');
+        expect((await b.post('/admin/containers', { spec: bind('/srvx') }).expect(400)).body.error).toContain('outside');
+        expect((await b.post('/admin/containers', { spec: bind('/..') }).expect(400)).body.error).toContain('outside');
+        for (const source of ['/srv', '/srv/a/../b', '/data/shared/x//y/']) {
+            const op = await b.create(bind(source), { start: false });
+            expect(op.state, source).toBe('done');
+        }
+        // what the engine received is the normalized source
+        expect(b.h.engine.calls('POST', '/containers/create').map((r) => r.body.HostConfig.Mounts[0].Source)).toEqual(['/srv', '/srv/b', '/data/shared/x/y']);
+        // tmpfs and volumes never need the setting
+        const c = await start();
+        expect((await c.create({ image: 'nginx:1.27', mounts: [{ type: 'tmpfs', destination: '/t' }, { type: 'volume', source: 'v', destination: '/v' }] }, { start: false })).state).toBe('done');
+    });
+
+    it('allowPrivileged: every field of the list is refused with its own name; allowed with the setting', async () => {
+        const a = await start();
+        const refused: Array<[string, object]> = [
+            ['privileged', { privileged: true }], ['capAdd', { capAdd: ['NET_ADMIN'] }], ['devices', { devices: [{ host: '/dev/fuse' }] }], ['securityOpt', { securityOpt: ['seccomp=unconfined'] }], ['networkMode', { networkMode: 'host' }],
+            ['pidMode', { pidMode: 'host' }], ['ipcMode', { ipcMode: 'host' }], ['usernsMode', { usernsMode: 'host' }], ['cgroupnsMode', { cgroupnsMode: 'host' }],
+        ];
+        for (const [field, extra] of refused) expect([field, (await a.post('/admin/containers', { spec: { image: 'nginx:1.27', ...extra } })).body], field).toEqual([field, { error: `${field} needs the allowPrivileged setting` }]);
+        // values that do not give power are fine
+        expect((await a.create({ image: 'nginx:1.27', privileged: false, capDrop: ['ALL'], pidMode: 'container:web', ipcMode: 'private', networkMode: 'bridge' }, { start: false })).state).toBe('done');
+        const b = await start({ settings: { allowPrivileged: true } });
+        for (const [field, extra] of refused) {
+            const op = await b.create({ image: 'nginx:1.27', ...extra }, { start: false });
+            expect([field, op.state, op.error]).toEqual([field, 'done', undefined]);
+        }
+    });
+
+    it('a name that a hide or protect pattern would match, or labels a label: pattern would match, is 409 and nothing is created', async () => {
+        const a = await start({ settings: { hide: ['internal-*'], protect: ['postgres*', 'label:keep=yes'] } });
+        for (const spec of [{ name: 'internal-x', image: 'a' }, { name: 'postgres-2', image: 'a' }, { name: 'ok', image: 'a', labels: { keep: 'yes' } }]) {
+            const res = await a.post('/admin/containers', { spec });
+            expect([res.status, res.body.error]).toEqual([409, `container ${spec.name} would be hidden or protected`]);
+        }
+        expect((await a.create({ name: 'fine', image: 'nginx:1.27', labels: { keep: 'no' } }, { start: false })).state).toBe('done');
+        expect(a.h.engine.calls('POST', '/containers/create')).toHaveLength(1);
+        // an unnamed container is checked by its labels only
+        const res = await a.post('/admin/containers', { spec: { image: 'nginx:1.27', labels: { keep: 'yes' } } });
+        expect([res.status, res.body.error]).toEqual([409, 'container nginx:1.27 would be hidden or protected']);
+    });
+
+    it('an existing container with the name (hidden ones too) is 409; an unknown network is 404', async () => {
+        const a = await start({ settings: { hide: ['label:qodalis.hidden'] } });
+        let res = await a.post('/admin/containers', { spec: { name: 'web', image: 'nginx:1.27' } });
+        expect([res.status, res.body.error]).toEqual([409, 'a container named web already exists']);
+        res = await a.post('/admin/containers', { spec: { name: 'internal-agent', image: 'nginx:1.27' } });
+        expect([res.status, res.body.error]).toEqual([409, 'a container named internal-agent already exists']);
+        res = await a.post('/admin/containers', { spec: { image: 'nginx:1.27', networks: [{ name: 'shop_default' }, { name: 'nope' }] } });
+        expect([res.status, res.body.error]).toEqual([404, 'no such network: nope']);
+        res = await a.post('/admin/containers', { spec: { image: 'nginx:1.27', networkMode: 'ghost' } });
+        expect([res.status, res.body.error]).toEqual([404, 'no such network: ghost']);
+        expect((await a.post('/admin/containers', { spec: { image: 'nginx:1.27', networkMode: 'container:web' } })).status).toBe(202);
+    });
+
+    it('one operation per container name: a second create or edit of a name an operation holds is 409 `container <name> is already being updated`', async () => {
+        const { h, post, put, get } = await start();
+        h.engine.holdPulls();
+        const first = await post('/admin/containers', { spec: { name: 'busy', image: 'nginx:1.26' } }).expect(202);
+        expect((await post('/admin/containers', { spec: { name: 'busy', image: 'nginx:1.27' } })).body).toEqual({ error: 'container busy is already being updated' });
+        // another name is fine; an unnamed container never clashes
+        expect((await post('/admin/containers', { spec: { name: 'other', image: 'nginx:1.27' } })).status).toBe(202);
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27' } })).status).toBe(202);
+        // an edit that renames onto a name an operation holds
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        expect((await put('/admin/containers/toolbox', { spec: { ...spec, name: 'busy' } })).body).toEqual({ error: 'container busy is already being updated' });
+        // two edits of one container: the second finds the first running (its pull is held)
+        const edit = await put('/admin/containers/toolbox', { spec, pull: 'always' });
+        expect(edit.status).toBe(202);
+        expect((await put('/admin/containers/toolbox', { spec })).body).toEqual({ error: 'container toolbox is already being updated' });
+        // a create onto the name the edit renames to is refused too
+        const renaming = (await get('/admin/containers/toolbox/spec')).body.spec;
+        expect((await post('/admin/containers', { spec: { name: renaming.name, image: 'nginx:1.27' } })).status).toBe(409);
+        h.engine.releasePulls();
+        await h.plugin.service.waitOperation(first.body.operation.id);
+        await h.plugin.service.waitOperation(edit.body.operation.id);
+        // when they are done the names are free again
+        expect((await post('/admin/containers', { spec: { name: 'busy2', image: 'nginx:1.27' } })).status).toBe(202);
+    });
+
+    it('at most 5 operations run at once: creates count towards the limit', async () => {
+        const { h, post } = await start();
+        h.engine.holdPulls();
+        for (let i = 0; i < 5; i++) await post('/admin/containers', { spec: { name: `n${i}`, image: `nginx:1.2${i}` } }).expect(202);
+        expect((await post('/admin/containers', { spec: { name: 'n5', image: 'nginx:1.29' } })).body).toEqual({ error: 'too many operations are running (5 at most)' });
+        h.engine.releasePulls();
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('edit', () => {
+    it('in place: only the restart policy and the resources differ -> the engine update call with the differing fields, no restart', async () => {
+        const { h, edit } = await start();
+        const from = h.engine.requests.length;
+        const op = await edit('toolbox', (s) => ({ ...s, restartPolicy: 'always', maxRetries: undefined, memoryBytes: 536870912, cpus: 1, pidsLimit: 200 }));
+        expect(op).toMatchObject({ kind: 'container-update', title: 'Update toolbox', state: 'done', message: 'updated in place' });
+        expect(op.result!.container.name).toBe('toolbox');
+        const toolboxId = op.result!.container.id;
+        expect(changes(h, from)).toEqual([`POST /containers/${toolboxId}/update`]);
+        expect(h.engine.calls('POST', `/containers/${toolboxId}/update`)[0].body).toEqual({ RestartPolicy: { Name: 'always', MaximumRetryCount: 0 }, Memory: 536870912, NanoCpus: 1_000_000_000, PidsLimit: 200 });
+    });
+
+    it('in place: each field of the list has its own key; a pids limit is removed with -1', async () => {
+        const { h, edit } = await start();
+        await edit('toolbox', (s) => ({ ...s, restartPolicy: 'on-failure', maxRetries: 7, memoryReservationBytes: 1048576, memorySwapBytes: -1, cpuShares: 1, cpusetCpus: '0', pidsLimit: undefined }));
+        expect(h.engine.calls('POST', '/containers/')[0].body).toEqual({ RestartPolicy: { Name: 'on-failure', MaximumRetryCount: 7 }, MemoryReservation: 1048576, MemorySwap: -1, CpuShares: 1, CpusetCpus: '0', PidsLimit: -1 });
+    });
+
+    it('nothing changed: an in-place no-op without an engine change (a pull: always recreates it, to use the pulled image)', async () => {
+        const { h, edit } = await start();
+        const from = h.engine.requests.length;
+        const op = await edit('toolbox', (s) => s);
+        expect(op).toMatchObject({ state: 'done', message: 'updated in place' });
+        expect(changes(h, from)).toEqual([]);
+        const again = await edit('toolbox', (s) => s, { pull: 'always' });
+        expect(again).toMatchObject({ state: 'done', message: 'recreated toolbox' });
+    });
+
+    it('removing a limit cannot be done in place (the engine reads 0 as unchanged): the container is recreated', async () => {
+        const { h, edit } = await start();
+        const op = await edit('toolbox', (s) => ({ ...s, memoryBytes: undefined, memorySwapBytes: undefined }));
+        expect(op.message).toBe('recreated toolbox');
+        expect(h.engine.calls('POST', '/containers/create')).toHaveLength(1);
+        expect(h.engine.calls('POST', '/containers/create')[0].body.HostConfig.Memory).toBeUndefined();
+    });
+
+    it('recreate: the new container is made as <name>-next-<hex> from the old one\'s whole configuration, the old one stopped, renamed <name>-old-<hex>, the new one renamed and started, the old one removed', async () => {
+        const { h, edit } = await start();
+        const from = h.engine.requests.length;
+        const op = await edit('toolbox', (s) => ({ ...s, workdir: '/srv', env: [...s.env, 'EXTRA=1'], ports: [{ private: 22, public: 2223, ip: '127.0.0.1' }] }));
+        expect(op).toMatchObject({ state: 'done', message: 'recreated toolbox', title: 'Update toolbox' });
+        const old = 'bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9';
+        const fresh = op.result!.container;
+        expect(fresh.id).not.toBe(old);
+        expect(fresh).toMatchObject({ name: 'toolbox', state: 'running' });
+        expect(changes(h, from)).toEqual([
+            'POST /containers/create?name=toolbox-next-000001',
+            `POST /containers/${old}/stop`,
+            `POST /containers/${old}/rename?name=toolbox-old-000001`,
+            `POST /containers/${fresh.id}/rename?name=toolbox`,
+            `POST /containers/${fresh.id}/start`,
+            `DELETE /containers/${old}`,
+        ]);
+        expect(h.engine.calls('DELETE', `/containers/${old}`)[0].query).toEqual({ force: '0', v: '0' });
+        // the masked secret kept its value, the spec's fields were applied
+        const body = h.engine.calls('POST', '/containers/create')[0].body;
+        expect(body.Env).toEqual(['API_KEY=very-secret', 'LOG_LEVEL=debug', 'EXTRA=1']);
+        expect(body.WorkingDir).toBe('/srv');
+        expect(body.HostConfig.PortBindings).toEqual({ '22/tcp': [{ HostIp: '127.0.0.1', HostPort: '2223' }] });
+    });
+
+    it('recreate keeps what the spec does not express (settings of another tool) and drops what it replaces', async () => {
+        const { h, edit } = await start();
+        await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        const body = h.engine.calls('POST', '/containers/create')[0].body;
+        // not expressed by a spec: kept from the old container's configuration
+        expect(body.HostConfig.OomKillDisable).toBe(true);
+        expect(body.HostConfig.GroupAdd).toEqual(['audio']);
+        expect(body.HostConfig.Binds).toBeUndefined();
+        // expressed: replaced by what the spec says (the image's PATH is not sent, the engine merges it)
+        expect(body.Env).toEqual(['API_KEY=very-secret', 'LOG_LEVEL=debug']);
+        expect(body.Hostname).toBeUndefined();
+        expect(body.HostConfig.Mounts.map((m: any) => [m.Type, m.Source, m.Target])).toEqual([
+            ['volume', '09dc7ce4181304e69bba51165964198bba43fdb169e4373652b888357db7eba7', '/cache'], ['volume', 'tools_data', '/data'], ['tmpfs', undefined, '/scratch'], ['bind', '/srv/tools', '/srv/tools'],
+        ]);
+        expect(body.Image).toBe('alpine:3.20');
+        expect(body.Cmd).toEqual(['infinity']);
+        expect(body.Entrypoint).toEqual(['sleep']);
+    });
+
+    it('a rename is an edit like any other', async () => {
+        const { h, edit } = await start();
+        const op = await edit('toolbox', (s) => ({ ...s, name: 'toolbox2' }));
+        expect(op.result!.container.name).toBe('toolbox2');
+        expect(h.engine.calls('POST', '/containers/create')[0].query).toEqual({ name: 'toolbox2-next-000001' });
+        // the old one is renamed after its own name, the new one gets the new name
+        expect(h.engine.calls('POST', '/containers/').filter((r) => r.path.endsWith('/rename')).map((r) => r.query.name)).toEqual(['toolbox-old-000001', 'toolbox2']);
+    });
+
+    it('a container that is not running is recreated without stopping the old one or starting the new one', async () => {
+        const { h, create, edit } = await start();
+        await create({ name: 'idle', image: 'nginx:1.27' }, { start: false });
+        const from = h.engine.requests.length;
+        const op = await edit('idle', (s) => ({ ...s, workdir: '/srv' }));
+        expect(op).toMatchObject({ state: 'done', message: 'recreated idle' });
+        expect(op.result!.container).toMatchObject({ name: 'idle', state: 'created' });
+        expect(changes(h, from).map((c) => c.replace(/[0-9a-f]{64}/g, '<id>'))).toEqual(['POST /containers/create?name=idle-next-000001', 'POST /containers/<id>/rename?name=idle-old-000001', 'POST /containers/<id>/rename?name=idle', 'DELETE /containers/<id>']);
+    });
+
+    it('the masking round trip: NAME=•••••• keeps the container\'s value, a name it does not have is 400', async () => {
+        const { h, edit, put, get } = await start();
+        await edit('toolbox', (s) => ({ ...s, workdir: '/tmp' }));
+        expect(h.engine.calls('POST', '/containers/create')[0].body.Env).toContain('API_KEY=very-secret');
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        const res = await put('/admin/containers/toolbox', { spec: { ...spec, env: [...spec.env, 'NOPE_TOKEN=••••••'] } });
+        expect([res.status, res.body]).toEqual([400, { error: 'env NOPE_TOKEN has no value to keep' }]);
+        // a new value replaces it
+        const op = await edit('toolbox', (s) => ({ ...s, env: ['API_KEY=new-value', 'LOG_LEVEL=debug'] }));
+        expect(op.state).toBe('done');
+        expect(h.engine.calls('POST', '/containers/create').at(-1)!.body.Env).toEqual(['API_KEY=new-value', 'LOG_LEVEL=debug']);
+    });
+
+    it('restore: a failed start puts the old container back (new one removed, old one renamed back and started) and says so; the result is the old container', async () => {
+        const { h, edit } = await start({ engine: { failCreatedStart: true } });
+        const from = h.engine.requests.length;
+        const op = await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        const old = 'bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9';
+        const fresh = h.engine.calls('POST', '/containers/create')[0];
+        expect(fresh).toBeTruthy();
+        expect(op.state).toBe('failed');
+        expect(op.error).toBe('driver failed programming external connectivity on endpoint toolbox: Bind for 0.0.0.0:8080 failed: port is already allocated; the old container was restored');
+        expect(op.result!.container).toMatchObject({ id: old, name: 'toolbox' });
+        const sequence = changes(h, from);
+        expect(sequence.slice(0, 5)).toEqual(['POST /containers/create?name=toolbox-next-000001', `POST /containers/${old}/stop`, `POST /containers/${old}/rename?name=toolbox-old-000001`, expect.stringMatching(/\/rename\?name=toolbox$/), expect.stringMatching(/\/start$/)]);
+        expect(sequence.slice(5)).toEqual([expect.stringMatching(/^DELETE \/containers\/[0-9a-f]{64}$/), `POST /containers/${old}/rename?name=toolbox`, `POST /containers/${old}/start`]);
+        expect(h.engine.calls('DELETE', '/containers/')[0].query).toEqual({ force: '1', v: '0' });
+        // the old one is the one and only toolbox again
+        const list = (await h.plugin.service.listContainers(undefined, { all: true })).containers.filter((c) => c.name.startsWith('toolbox'));
+        expect(list.map((c) => c.name)).toEqual(['toolbox']);
+    });
+
+    it('restore: a failure before the old container was touched (a network that cannot be connected) removes the new one and does not claim a restore', async () => {
+        const { h, edit } = await start({ engine: { failRequests: [{ method: 'POST', path: /\/networks\/backnet\/connect/, message: 'endpoint is not available' }] } });
+        const from = h.engine.requests.length;
+        const op = await edit('toolbox', (s) => ({ ...s, networks: [{ name: 'bridge' }, { name: 'backnet' }] }));
+        expect(op).toMatchObject({ state: 'failed', error: 'endpoint is not available' });
+        expect(changes(h, from).filter((c) => /stop|rename/.test(c))).toEqual([]);
+        expect(h.engine.calls('DELETE', '/containers/')).toHaveLength(1);
+    });
+
+    it('restore: a failed rename of the old container (after it was stopped) starts it again', async () => {
+        const { h, edit } = await start({ engine: { failRequests: [{ method: 'POST', path: /\/containers\/[0-9a-f]+\/rename/, message: 'rename is not possible' }] } });
+        const from = h.engine.requests.length;
+        const op = await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        const old = 'bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9';
+        expect(op.error).toBe('rename is not possible; the old container was restored');
+        expect(op.result!.container.id).toBe(old);
+        const sequence = changes(h, from).filter((c) => !c.includes('/rename'));
+        expect(sequence).toEqual(['POST /containers/create?name=toolbox-next-000001', `POST /containers/${old}/stop`, expect.stringMatching(/^DELETE \/containers\/[0-9a-f]{64}$/), `POST /containers/${old}/start`]);
+    });
+
+    it('restore: when putting the old container back fails too, the error says so and still lists what was tried', async () => {
+        const { h, edit } = await start({ engine: { failCreatedStart: true, failRequests: [{ method: 'POST', path: /\/containers\/bed3af[0-9a-f]+\/rename/, query: { name: /^toolbox$/ }, message: 'cannot rename back' }] } });
+        const op = await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        expect(op.state).toBe('failed');
+        expect(op.error).toBe('driver failed programming external connectivity on endpoint toolbox: Bind for 0.0.0.0:8080 failed: port is already allocated; restoring the old container failed: cannot rename back');
+        // it still started the old one (its name is the temporary one)
+        expect(h.engine.calls('POST', '/containers/bed3af').filter((r) => r.path.endsWith('/start'))).toHaveLength(1);
+    });
+
+    it('a failure to remove the old container after the new one runs fails the operation and names the leftover; the new container is the result', async () => {
+        const { h, edit } = await start({ engine: { failRequests: [{ method: 'DELETE', path: /\/containers\/bed3af/, message: 'device or resource busy' }] } });
+        const op = await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        expect(op).toMatchObject({ state: 'failed', error: 'device or resource busy; the old container remains as toolbox-old-000001' });
+        expect(op.result!.container).toMatchObject({ name: 'toolbox', state: 'running' });
+        expect(h.engine.calls('POST', '/containers/').filter((r) => r.path.endsWith('/start'))).toHaveLength(1);
+    });
+
+    it('an edit that adds a bind mount or a privileged value is checked, one that keeps the container\'s own is not', async () => {
+        const { put, get, edit } = await start();
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        // toolbox already has a bind mount, cap NET_ADMIN and no-new-privileges: sending them back is fine without the settings
+        expect((await edit('toolbox', (s) => ({ ...s, env: [...s.env, 'X=1'] }))).state).toBe('done');
+        // widening the existing read-only bind to read-write is a new bind mount
+        let res = await put('/admin/containers/toolbox', { spec: { ...spec, mounts: spec.mounts.map((m: any) => (m.type === 'bind' ? { ...m, readOnly: false } : m)) } });
+        expect([res.status, res.body.error]).toEqual([400, 'bind mounts are not allowed (see the bindMounts setting)']);
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, mounts: [...spec.mounts, { type: 'bind', source: '/etc', destination: '/host' }] } });
+        expect(res.status).toBe(400);
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, capAdd: ['NET_ADMIN', 'SYS_ADMIN'] } });
+        expect([res.status, res.body.error]).toEqual([400, 'capAdd needs the allowPrivileged setting']);
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, privileged: true } });
+        expect([res.status, res.body.error]).toEqual([400, 'privileged needs the allowPrivileged setting']);
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, securityOpt: ['no-new-privileges', 'seccomp=unconfined'] } });
+        expect(res.body.error).toBe('securityOpt needs the allowPrivileged setting');
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, devices: [{ host: '/dev/x' }] } });
+        expect(res.body.error).toBe('devices needs the allowPrivileged setting');
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, networkMode: 'host', networks: undefined } });
+        expect(res.body.error).toBe('networkMode needs the allowPrivileged setting');
+    });
+
+    it('a privileged container stays privileged when its spec is sent back unchanged, with allowPrivileged turned off afterwards', async () => {
+        const { h, create, edit, put, specOf } = await start({ settings: { allowPrivileged: true } });
+        expect((await create({ name: 'priv', image: 'nginx:1.27', privileged: true, networkMode: 'host', pidMode: 'host' })).state).toBe('done');
+        h.settings.allowPrivileged = false;
+        const spec = await specOf('priv');
+        expect(spec).toMatchObject({ privileged: true, networkMode: 'host', pidMode: 'host' });
+        const op = await edit('priv', (s) => ({ ...s, env: ['A=1'] }));
+        expect(op.state, op.error).toBe('done');
+        expect(h.engine.calls('POST', '/containers/create').at(-1)!.body.HostConfig).toMatchObject({ Privileged: true, NetworkMode: 'host', PidMode: 'host' });
+        // adding another one is refused
+        const res = await put('/admin/containers/priv', { spec: { ...spec, ipcMode: 'host' } });
+        expect(res.body.error).toBe('ipcMode needs the allowPrivileged setting');
+    });
+
+    it('hidden is 404, protected and stack containers are 409 with the reason, an unknown one is 404', async () => {
+        const { put } = await start({ settings: { hide: ['internal-*'], protect: ['postgres*'] } });
+        const body = (image: string) => ({ spec: { image } });
+        let res = await put('/admin/containers/internal-agent', body('qodalis/agent:1'));
+        expect([res.status, res.body.error]).toEqual([404, 'no such container: internal-agent']);
+        res = await put('/admin/containers/postgres-prod', body('postgres:17'));
+        expect([res.status, res.body.error]).toEqual([409, 'container postgres-prod is protected']);
+        res = await put('/admin/containers/web', body('nginx:1.27'));
+        expect([res.status, res.body.error]).toEqual([409, "container web belongs to stack shop; change the stack's compose file"]);
+        res = await put('/admin/containers/aa11bb', body('nginx:1.27'));
+        expect([res.status, res.body.error]).toEqual([400, 'more than one container matches aa11bb']);
+        res = await put('/admin/containers/nope', body('nginx:1.27'));
+        expect(res.status).toBe(404);
+        res = await put('/admin/containers/toolbox', { spec: { image: 'alpine:3.20', cpus: 5000 } });
+        expect([res.status, res.body.error]).toEqual([400, 'cpus must be 0 (no limit) or a number from 0.01 to 1024']);
+    });
+
+    it('a new name that a pattern would hide or protect, or that exists, is 409', async () => {
+        const { put, get } = await start({ settings: { hide: ['internal-*'] } });
+        const spec = (await get('/admin/containers/toolbox/spec')).body.spec;
+        let res = await put('/admin/containers/toolbox', { spec: { ...spec, name: 'internal-box' } });
+        expect([res.status, res.body.error]).toEqual([409, 'container internal-box would be hidden or protected']);
+        res = await put('/admin/containers/toolbox', { spec: { ...spec, name: 'web' } });
+        expect([res.status, res.body.error]).toEqual([409, 'a container named web already exists']);
+        // its own name is not a conflict
+        expect((await put('/admin/containers/toolbox', { spec })).status).toBe(202);
+    });
+
+    it('a spec without a name keeps the container\'s name', async () => {
+        const { edit, h } = await start();
+        const op = await edit('toolbox', (s) => {
+            const { name: _name, ...rest } = s;
+            return { ...rest, workdir: '/srv' };
+        });
+        expect(op.result!.container.name).toBe('toolbox');
+        expect(h.engine.calls('POST', '/containers/create')[0].query).toEqual({ name: 'toolbox-next-000001' });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('read-only mode, sign-in and permissions', () => {
+    it('read-only: create, edit are 403; the spec read still works', async () => {
+        const { post, put, get, h } = await start({ settings: { readOnly: true } });
+        expect((await post('/admin/containers', { spec: { image: 'nginx:1.27' } })).body).toEqual({ error: 'the Docker plugin is read-only' });
+        expect((await put('/admin/containers/toolbox', { spec: { image: 'alpine:3.20' } })).status).toBe(403);
+        expect((await get('/admin/containers/toolbox/spec')).status).toBe(200);
+        expect(h.engine.requests.filter((r) => r.method !== 'GET')).toEqual([]);
+    });
+
+    it('without sign-in (allowUnprotected off) every route of this section is 403', async () => {
+        const { post, put, get } = await start({ settings: { allowUnprotected: false } });
+        const text = 'the Docker plugin needs a protected server (sign-in); see its allowUnprotected setting';
+        expect((await get('/admin/containers/toolbox/spec')).body).toEqual({ error: text });
+        expect((await post('/admin/containers', { spec: { image: 'a' } })).body).toEqual({ error: text });
+        expect((await put('/admin/containers/toolbox', { spec: { image: 'a' } })).body).toEqual({ error: text });
+    });
+
+    it('all three routes need docker:admin; the commands too', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'docker:read'], manager: ['commands:execute', 'docker:read', 'docker:manage'], exec: ['commands:execute', 'docker:exec'], admin: ['commands:execute', 'docker:admin'] });
+        disposables.push(() => plugin.dispose());
+        const call = (method: 'get' | 'post' | 'put', path: string, token?: string, body?: object) => {
+            const req = request(h.cli.app)[method](`${DOCKER}${path}`);
+            if (token) req.set('Authorization', `Bearer ${token}`);
+            return body ? req.send(body) : req;
+        };
+        const routes: Array<['get' | 'post' | 'put', string, object | undefined]> = [
+            ['get', '/admin/containers/toolbox/spec', undefined], ['post', '/admin/containers', { spec: { image: 'nginx:1.27', name: 'perm' } }], ['put', '/admin/containers/toolbox', { spec: { image: 'alpine:3.20' } }],
+        ];
+        for (const [method, path, body] of routes) {
+            expect((await call(method, path, undefined, body)).status).toBe(401);
+            for (const role of ['reader', 'manager', 'exec']) expect([method, path, role, (await call(method, path, tokens[role], body)).status]).toEqual([method, path, role, 403]);
+            expect([method, path, (await call(method, path, tokens.admin, body)).status].join()).toMatch(/,(200|202)$/);
+        }
+        const perms = subPermissions(h.cli, 'docker');
+        expect([perms.run, perms.create, perms.update]).toEqual([['docker:admin'], ['docker:admin'], ['docker:admin']]);
+        const denied = await runCommand(h.cli, 'docker run nginx:1.27', tokens.manager);
+        expect(denied.status).toBe(403);
+    });
+
+    it('GET /compose tells the form what is allowed: bindMounts (normalized) and allowPrivileged', async () => {
+        const { get, h } = await start({ settings: { bindMounts: ['/srv//a/', '/data', 'relative', ''], allowPrivileged: true } });
+        const body = (await get('/compose')).body;
+        expect(body).toMatchObject({ bindMounts: ['/srv/a', '/data'], allowPrivileged: true, available: true });
+        h.settings.composeRoots = [];
+        expect((await get('/compose')).body).toEqual({ available: false, roots: [], error: 'no composeRoots are set', bindMounts: ['/srv/a', '/data'], allowPrivileged: true });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('audit', () => {
+    const events = (h: DockerHarness) => h.audit.map((a) => [a.event, a.target, a.properties.error ?? null, a.properties.recreated ?? null]);
+
+    it('a create is recorded as docker.container.create (target the new container, properties host, image, recreated false; the spec and its env are not)', async () => {
+        const { h, create } = await start();
+        await create({ name: 'demo', image: 'nginx:1.27', env: ['DB_PASSWORD=hunter2'] });
+        expect(h.audit).toHaveLength(1);
+        expect(h.audit[0]).toMatchObject({ event: 'docker.container.create', target: 'docker:local/container/demo', username: 'anonymous', details: 'create container demo', properties: { host: 'local', image: 'nginx:1.27', recreated: false } });
+        expect(JSON.stringify(h.audit)).not.toContain('hunter2');
+        expect(Object.keys(h.audit[0].properties).sort()).toEqual(['host', 'image', 'recreated']);
+    });
+
+    it('an unnamed container is recorded under the name the engine gave it; a failed create carries the error', async () => {
+        const { h, create } = await start({ engine: { failCreatedStart: true } });
+        await create({ image: 'nginx:1.27' });
+        expect(events(h)).toEqual([['docker.container.create', 'docker:local/container/fake_1', expect.stringContaining('port is already allocated'), false]]);
+        expect(h.audit[0].details).toMatch(/^create container nginx:1.27 \(failed: /);
+    });
+
+    it('edits: docker.container.update with recreated true or false; a failed one with the error', async () => {
+        const { h, edit } = await start();
+        await edit('toolbox', (s) => ({ ...s, restartPolicy: 'always', maxRetries: undefined }));
+        await edit('toolbox', (s) => ({ ...s, workdir: '/srv' }));
+        expect(events(h)).toEqual([['docker.container.update', 'docker:local/container/toolbox', null, false], ['docker.container.update', 'docker:local/container/toolbox', null, true]]);
+        expect(h.audit[1].properties).toEqual({ host: 'local', image: 'alpine:3.20', recreated: true });
+        expect(JSON.stringify(h.audit)).not.toContain('very-secret');
+    });
+
+    it('refusals are recorded with the error: read-only, protected, stack, the settings rules, hidden or protected names', async () => {
+        const a = await start({ settings: { readOnly: true } });
+        await a.post('/admin/containers', { spec: { name: 'x', image: 'a' } });
+        await a.put('/admin/containers/toolbox', { spec: { image: 'a' } });
+        expect(events(a.h)).toEqual([
+            ['docker.container.create', 'docker:local/container/x', 'the Docker plugin is read-only', null],
+            ['docker.container.update', 'docker:local/container/toolbox', 'the Docker plugin is read-only', null],
+        ]);
+        const b = await start({ settings: { protect: ['postgres*'] } });
+        await b.put('/admin/containers/postgres-prod', { spec: { image: 'postgres:17' } });
+        await b.put('/admin/containers/web', { spec: { image: 'nginx:1.27' } });
+        await b.post('/admin/containers', { spec: { name: 'a', image: 'nginx:1.27', privileged: true } });
+        await b.post('/admin/containers', { spec: { name: 'postgres-x', image: 'postgres:17' } });
+        expect(events(b.h).map((e) => [e[0], e[1], e[2]])).toEqual([
+            ['docker.container.update', 'docker:local/container/postgres-prod', 'container postgres-prod is protected'],
+            ['docker.container.update', 'docker:local/container/web', "container web belongs to stack shop; change the stack's compose file"],
+            ['docker.container.create', 'docker:local/container/a', 'privileged needs the allowPrivileged setting'],
+            ['docker.container.create', 'docker:local/container/postgres-x', 'container postgres-x would be hidden or protected'],
+        ]);
+    });
+
+    it('invalid input and unknown containers are not recorded (they changed nothing and name nothing)', async () => {
+        const { h, post, put } = await start();
+        await post('/admin/containers', { spec: { image: 'a', colour: 1 } });
+        await put('/admin/containers/nope', { spec: { image: 'a' } });
+        expect(h.audit).toEqual([]);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('docker run / create / update', () => {
+    const run = (h: DockerHarness, line: string) => runCommand(h.cli, line, undefined, { outputVersion: 2 });
+
+    it('run: a progress block, then Created <name> (<shortId>), <state>; the options end up in the create call', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const res = await run(h, 'docker run --name demo -p 8081:80 -e MODE=test -v data:/data --restart unless-stopped -m 64m nginx:1.27 nginx -g "daemon off;"');
+        expect(res.exitCode).toBe(0);
+        expect(res.body.outputs.map((o: any) => o.type)).toEqual(['progress', 'text']);
+        expect(res.body.outputs[1]).toMatchObject({ style: 'success', value: expect.stringMatching(/^Created demo \([0-9a-f]{12}\), running$/) });
+        const body = h.engine.calls('POST', '/containers/create')[0].body;
+        expect(body).toMatchObject({ Image: 'nginx:1.27', Env: ['MODE=test'], Cmd: ['nginx', '-g', 'daemon off;'], HostConfig: { Memory: 67108864, RestartPolicy: { Name: 'unless-stopped' }, Mounts: [{ Type: 'volume', Source: 'data', Target: '/data' }] } });
+        expect(h.audit.map((a) => a.event)).toEqual(['docker.container.create']);
+    });
+
+    it('create does not start; run --pull never fails when the image is missing, with exit code 1', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const created = await run(h, 'docker create --name later nginx:1.27');
+        expect(created.body.outputs[1].value).toMatch(/^Created later \([0-9a-f]{12}\), created$/);
+        expect(h.engine.calls('POST', '/containers/').filter((r) => r.path.endsWith('/start'))).toHaveLength(0);
+        const failed = await run(h, 'docker run --pull never nginx:1.26');
+        expect(failed.exitCode).toBe(1);
+        expect(failed.body.outputs.at(-1)).toMatchObject({ style: 'error', value: 'Error: image nginx:1.26 is not on host local' });
+    });
+
+    it('a failed start ends with Error: and says the container exists', async () => {
+        const h = await startDocker({ engine: { failCreatedStart: true } });
+        harnesses.push(h);
+        const res = await run(h, 'docker run --name boom nginx:1.27');
+        expect(res.exitCode).toBe(1);
+        const lines = res.body.outputs.map((o: any) => o.value ?? o.label);
+        expect(lines.at(-2)).toContain('Error: driver failed programming');
+        expect(lines.at(-1)).toMatch(/^The container boom \([0-9a-f]{12}\) exists, created\.$/);
+    });
+
+    it('errors: no image, unknown option, --env-file, bad sizes and ports, the settings rules, read-only, unknown host', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const error = async (line: string, settings: object = {}) => {
+            Object.assign(h.settings, { bindMounts: [], allowPrivileged: false, readOnly: false, ...settings });
+            const res = await run(h, line);
+            return [res.exitCode, res.body.outputs.at(-1)?.value];
+        };
+        expect(await error('docker run')).toEqual([1, 'Error: name an image: docker run [options] <image> [command...]']);
+        expect(await error('docker create --bogus nginx')).toEqual([1, 'Error: unknown option --bogus']);
+        expect(await error('docker run --env-file x nginx')).toEqual([1, 'Error: --env-file is not supported']);
+        expect(await error('docker run -m 1000 nginx')).toEqual([1, 'Error: memory must be at least 6 MB']);
+        expect(await error('docker run -m big nginx')).toEqual([1, 'Error: invalid size big (use b, k, m or g, for example 512m)']);
+        expect(await error('docker run -p x nginx')).toEqual([1, 'Error: invalid publish x']);
+        expect(await error('docker run -v /etc:/h nginx:1.27')).toEqual([1, 'Error: bind mounts are not allowed (see the bindMounts setting)']);
+        expect(await error('docker run -v /etc:/h nginx:1.27', { bindMounts: ['/srv'] })).toEqual([1, 'Error: bind mount /etc is outside the allowed folders']);
+        expect(await error('docker run --privileged nginx:1.27')).toEqual([1, 'Error: privileged needs the allowPrivileged setting']);
+        expect(await error('docker run --name web nginx:1.27')).toEqual([1, 'Error: a container named web already exists']);
+        expect(await error('docker run nginx:1.27', { readOnly: true })).toEqual([1, 'Error: the Docker plugin is read-only']);
+        expect(await error('docker --host nope run nginx:1.27')).toEqual([1, 'Error: unknown Docker host: nope']);
+        expect(await error('docker run --network host --network backnet nginx:1.27', { allowPrivileged: true })).toEqual([1, 'Error: networks cannot be set with network mode host']);
+        expect(h.engine.calls('POST', '/containers/create')).toHaveLength(0);
+    });
+
+    it('update: an in-place edit of the listed options; anything else is an unknown option, removing a limit is refused', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const res = await run(h, 'docker update --memory 512m --restart on-failure:5 --cpus 2 --pids-limit 50 toolbox');
+        expect(res.exitCode).toBe(0);
+        expect(res.body.outputs.at(-1).value).toMatch(/^Updated toolbox \(bed3af926db9\), running$/);
+        expect(h.engine.calls('POST', '/containers/bed3af926db9996933a56c0724f164c7e7328e1c6a3c43c4fd2b4008085a92b9/update')[0].body).toEqual({ RestartPolicy: { Name: 'on-failure', MaximumRetryCount: 5 }, Memory: 536870912, NanoCpus: 2_000_000_000, PidsLimit: 50 });
+        const err = async (line: string) => (await run(h, line)).body.outputs.at(-1).value;
+        expect(await err('docker update --name x toolbox')).toBe('Error: unknown option --name');
+        expect(await err('docker update toolbox')).toBe('Error: nothing to update: give at least one option (--restart, --memory, --cpus, ...)');
+        expect(await err('docker update --memory 512m')).toBe('Error: name a container: docker update [options] <container>');
+        expect(await err('docker update --memory 512m toolbox web')).toBe('Error: docker update takes one container');
+        expect(await err('docker update --memory 0 toolbox')).toContain('cannot be applied in place');
+        expect(await err('docker update --memory 512m web')).toBe("Error: container web belongs to stack shop; change the stack's compose file");
+        expect(await err('docker update --memory 512m nope')).toBe('Error: no such container: nope');
+        expect(await err('docker update --memory 1000 toolbox')).toBe('Error: memory must be at least 6 MB');
+        expect(h.engine.calls('POST', '/containers/create')).toHaveLength(0);
+    });
+
+    it('v1 clients see the same lines as text', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const res = await runCommand(h.cli, 'docker run --name v1 nginx:1.27');
+        expect(res.exitCode).toBe(0);
+        expect(res.plain).toMatch(/Created v1 \([0-9a-f]{12}\), running/);
+    });
+
+    it('a container the command created can be removed again (docker rm) and its operation shows in the list', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        await run(h, 'docker create --name gone nginx:1.27');
+        expect((await run(h, 'docker rm gone --yes')).exitCode).toBe(0);
+        expect(h.engine.calls('DELETE', '/containers/')).toHaveLength(1);
+        expect(h.plugin.service.operations().operations.map((o) => o.kind)).toEqual(['container-create']);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('canonical specs', () => {
+    it('two ways to write the same configuration compare equal; a real difference is named', () => {
+        const a = validateSpec({ image: 'nginx', name: 'x', env: ['B=2', 'A=1'], ports: [{ private: 80, public: 0, type: 'tcp', ip: '0.0.0.0' }], restartPolicy: 'no', capAdd: ['net_admin'] });
+        const b = validateSpec({ image: 'nginx:latest', name: 'x', env: ['A=1', 'B=2'], ports: [{ private: 80 }], capAdd: ['NET_ADMIN'], networkMode: 'bridge' });
+        expect(canonicalSpec(a)).toEqual(canonicalSpec(b));
+        expect(changedFields(a, b)).toEqual([]);
+        expect(changedFields({ ...a, memoryBytes: 10485760, workdir: '/x' }, b)).toEqual(['memoryBytes', 'workdir']);
+    });
+
+    it('masking and resolving are inverse for the secret-like names', () => {
+        const spec = validateSpec({ image: 'a', env: ['A=1', 'DB_PASSWORD=x', 'API_TOKEN=y'] });
+        const shown = maskSpec(spec);
+        expect(shown.env).toEqual(['A=1', 'DB_PASSWORD=••••••', 'API_TOKEN=••••••']);
+        expect(resolveMasked(shown, ['DB_PASSWORD=x', 'API_TOKEN=y'])).toEqual(spec);
+        expect(() => resolveMasked(shown, ['DB_PASSWORD=x'])).toThrow('env API_TOKEN has no value to keep');
+    });
+
+    it('specFromInspect is the inverse of the mapping for a container the engine made', () => {
+        const inspect = {
+            Id: 'a'.repeat(64), Name: '/x', Config: { Image: 'nginx', Hostname: 'aaaaaaaaaaaa', Env: ['PATH=/bin', 'A=1'], Cmd: ['nginx'], Labels: { 'com.docker.compose.project': 'p', team: 't' } },
+            HostConfig: { NetworkMode: 'default', RestartPolicy: { Name: 'no' }, MemorySwap: 0, PidsLimit: null, ShmSize: 67108864, LogConfig: { Type: 'json-file', Config: {} }, IpcMode: 'private', CgroupnsMode: 'private' }, Mounts: [], NetworkSettings: { Networks: { bridge: {} } },
+        };
+        expect(specFromInspect(inspect, { Cmd: ['nginx'], Env: ['PATH=/bin'] })).toEqual({ name: 'x', image: 'nginx', env: ['A=1'], labels: { team: 't' } });
+    });
+});
