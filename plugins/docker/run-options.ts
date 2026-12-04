@@ -18,11 +18,22 @@ export function parseSize(text: string, allowUnlimited = false): number {
     return Math.round(Number(m[1]) * ({ '': 1, b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as Record<string, number>)[m[2].toLowerCase()]);
 }
 
-/** `500ms`, `30s`, `5m`, `1h` -> seconds. */
+/** `500ms`, `30s`, `5m`, `1h` and Go's compound form (`1m30s`, `1h2m`) -> seconds. */
 export function parseDuration(text: string): number {
-    const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(text.trim());
-    if (!m) return text.trim() === '0' ? 0 : bad(`invalid duration ${text} (use ms, s, m or h, for example 30s)`);
-    return Number(m[1]) * ({ ms: 0.001, s: 1, m: 60, h: 3600 } as Record<string, number>)[m[2]];
+    const value = text.trim();
+    if (value === '0') return 0;
+    const units = { ms: 0.001, s: 1, m: 60, h: 3600 } as Record<string, number>;
+    const part = /(\d+(?:\.\d+)?)(ms|s|m|h)/y;
+    let total = 0;
+    let at = 0;
+    while (at < value.length) {
+        part.lastIndex = at;
+        const m = part.exec(value);
+        if (!m) return bad(`invalid duration ${text} (use ms, s, m or h, for example 30s or 1m30s)`);
+        total += Number(m[1]) * units[m[2]];
+        at = part.lastIndex;
+    }
+    return value ? total : bad(`invalid duration ${text} (use ms, s, m or h, for example 30s or 1m30s)`);
 }
 
 function count(text: string, name: string): number {

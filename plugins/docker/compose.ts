@@ -183,6 +183,8 @@ export interface ComposeRunOptions {
     redact?: string[];
 }
 
+const MAX_STDOUT = 2 * 1024 * 1024;
+
 export interface ComposeRunResult {
     exitCode: number | null;
     timedOut: boolean;
@@ -192,6 +194,8 @@ export interface ComposeRunResult {
     lines: string[];
     /** The same output as text, at most 64 KB. */
     text: string;
+    /** What the CLI wrote to its standard output, as it is (at most 2 MB; `config --format json`). */
+    stdout: string;
 }
 
 /** Runs the compose CLI without a shell; killed (SIGKILL) at the time limit. Never rejects. */
@@ -200,6 +204,7 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
         const [program, ...args] = options.argv;
         const lines: string[] = [];
         let text = '';
+        let stdout = '';
         const partial = { out: '', err: '' };
         let timedOut = false;
         let settled = false;
@@ -209,7 +214,7 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
             settled = true;
             clearTimeout(timer);
             flush();
-            resolve({ exitCode: null, timedOut, lines: lines.slice(-MAX_LOG_LINES), text, ...result });
+            resolve({ exitCode: null, timedOut, lines: lines.slice(-MAX_LOG_LINES), text, stdout, ...result });
         };
         const redact = Array.from(new Set((options.redact ?? []).filter((x) => typeof x === 'string' && x))).sort((a, b) => b.length - a.length);
         const push = (line: string) => {
@@ -268,6 +273,9 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
             return;
         }
         options.registry?.add(handle);
+        child.stdout?.on('data', (chunk: Buffer) => {
+            if (stdout.length < MAX_STDOUT) stdout += chunk.toString('utf8');
+        });
         child.stdout?.on('data', feed('out'));
         child.stderr?.on('data', feed('err'));
         child.on('error', (err) => finish({ spawnError: err as NodeJS.ErrnoException }));

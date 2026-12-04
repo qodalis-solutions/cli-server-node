@@ -24,6 +24,7 @@ import {
 import type { Duplex } from 'stream';
 import {
     changedFields,
+    bindAllowed,
     checkBindMounts,
     checkPrivileged,
     connectBody,
@@ -36,8 +37,11 @@ import {
     recreateBody,
     removesLimit,
     resolveMasked,
+    privilegedFields,
     specFromInspect,
     updateBody,
+    usesHostPower,
+    containerModeRef,
     validateSpec,
     type ContainerSpec,
 } from './containers';
@@ -217,6 +221,8 @@ export class DockerService {
     private readonly operationRecords: OperationRecord[] = [];
     /** `<host>/<stack>` of the changes (up, down, write, delete) in progress. */
     private readonly stackReservations = new Set<string>();
+    /** `<host>/<name>` and `<host>/#<id>` of the containers a running create or update works on: no change touches them. */
+    private readonly locks = new Map<string, number>();
     private readonly warned = new Set<string>();
     private readonly now: () => Date;
     private readonly newId: () => string;
@@ -375,6 +381,38 @@ export class DockerService {
     /** 403 while read-only. */
     assertWritable(): void {
         if (this.readOnly) throw new DockerError(403, 'the Docker plugin is read-only');
+    }
+
+    /** Holds the names (`<name>`) and ids (`#<id>`) a create or update works on, until `release`. */
+    private lock(host: string, keys: string[]): { add(...more: string[]): void; release(): void } {
+        const held: string[] = [];
+        const add = (...more: string[]) => {
+            for (const k of more) {
+                const key = `${host}/${k}`;
+                this.locks.set(key, (this.locks.get(key) ?? 0) + 1);
+                held.push(key);
+            }
+        };
+        add(...keys);
+        return {
+            add,
+            release: () => {
+                for (const key of held.splice(0)) {
+                    const n = (this.locks.get(key) ?? 1) - 1;
+                    if (n <= 0) this.locks.delete(key);
+                    else this.locks.set(key, n);
+                }
+            },
+        };
+    }
+
+    private isLocked(host: string, c: { id: string; name: string }): boolean {
+        return this.locks.has(`${host}/${c.name}`) || this.locks.has(`${host}/#${c.id}`);
+    }
+
+    /** 409 while a create or update works on the container (its old, new and temporary names). */
+    private assertNotLocked(host: string, c: { id: string; name: string }): void {
+        if (this.isLocked(host, c)) throw new DockerError(409, `container ${c.name} is being updated`);
     }
 
     private assertNotProtected(c: DockerContainer): void {
@@ -738,7 +776,10 @@ export class DockerService {
         const h = this.host(hostName);
         const raw = await this.resolve(h, ref);
         const container = this.map(raw);
-        await this.refusing(caller, h.name, `docker.container.${action}`, { kind: 'container', name: container.name }, `${action} container ${container.name}`, { container: container.name, id: container.shortId }, () => this.assertNotProtected(container));
+        await this.refusing(caller, h.name, `docker.container.${action}`, { kind: 'container', name: container.name }, `${action} container ${container.name}`, { container: container.name, id: container.shortId }, () => {
+            this.assertNotProtected(container);
+            this.assertNotLocked(h.name, container);
+        });
         await this.audited(caller, h.name, `docker.container.${action}`, { kind: 'container', name: container.name }, `${action} container ${container.name}`, { container: container.name, id: container.shortId }, () =>
             this.runAction(h, container.id, action),
         );
@@ -749,7 +790,10 @@ export class DockerService {
         await this.refusing(caller, hostName, 'docker.container.remove', { kind: 'container', name: ref }, `remove container ${ref}`, { container: ref }, () => this.assertWritable());
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        await this.refusing(caller, h.name, 'docker.container.remove', { kind: 'container', name: container.name }, `remove container ${container.name}`, { container: container.name, id: container.shortId }, () => this.assertNotProtected(container));
+        await this.refusing(caller, h.name, 'docker.container.remove', { kind: 'container', name: container.name }, `remove container ${container.name}`, { container: container.name, id: container.shortId }, () => {
+            this.assertNotProtected(container);
+            this.assertNotLocked(h.name, container);
+        });
         await this.audited(
             caller,
             h.name,
@@ -765,7 +809,7 @@ export class DockerService {
     async pruneContainers(hostName: string | undefined, caller: DockerCaller = {}): Promise<PruneResult> {
         await this.refusing(caller, hostName, 'docker.containers.prune', { kind: 'containers', name: 'stopped' }, 'prune stopped containers', {}, () => this.assertWritable());
         const h = this.host(hostName);
-        const stopped = (await this.rawContainers(h, true, true)).filter((c) => ['exited', 'dead', 'created'].includes(c.State) && !this.map(c).protected);
+        const stopped = (await this.rawContainers(h, true, true)).filter((c) => ['exited', 'dead', 'created'].includes(c.State) && !this.map(c).protected && !this.isLocked(h.name, { id: c.Id, name: containerName(c) }));
         return this.audited(
             caller,
             h.name,
@@ -821,7 +865,10 @@ export class DockerService {
         await this.refusing(caller, hostName, 'docker.exec.run', { kind: 'container', name: ref }, `run in ${ref}: ${brief}`, { container: ref, command: input.command }, () => this.assertWritable());
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        await this.refusing(caller, h.name, 'docker.exec.run', { kind: 'container', name: container.name }, `run in ${container.name}: ${brief}`, { container: container.name, command: input.command }, () => this.assertNotProtected(container));
+        await this.refusing(caller, h.name, 'docker.exec.run', { kind: 'container', name: container.name }, `run in ${container.name}: ${brief}`, { container: container.name, command: input.command }, () => {
+            this.assertNotProtected(container);
+            this.assertNotLocked(h.name, container);
+        });
         return this.audited(
             caller,
             h.name,
@@ -905,7 +952,10 @@ export class DockerService {
         await this.refusing(caller, hostName, 'docker.exec.session', { kind: 'container', name: ref }, brief, { container: ref }, () => this.assertWritable());
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => this.assertNotProtected(container));
+        await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => {
+            this.assertNotProtected(container);
+            this.assertNotLocked(h.name, container);
+        });
         if (container.state === 'paused') throw new DockerError(409, `container ${container.name} is paused, unpause it before exec`);
         if (container.state !== 'running') throw new DockerError(409, `container ${container.name} is not running`);
         return { host: h.name, container };
@@ -926,7 +976,10 @@ export class DockerService {
         if (options.user !== undefined && options.user !== null && (typeof options.user !== 'string' || options.user.length > 256)) throw new DockerError(400, 'user must be a string');
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
-        await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => this.assertNotProtected(container));
+        await this.refusing(caller, h.name, 'docker.exec.session', { kind: 'container', name: container.name }, `interactive session in ${container.name}`, { container: container.name }, () => {
+            this.assertNotProtected(container);
+            this.assertNotLocked(h.name, container);
+        });
         if (container.state === 'paused') throw new DockerError(409, `container ${container.name} is paused, unpause it before exec`);
         if (container.state !== 'running') throw new DockerError(409, `container ${container.name} is not running`);
         const command = options.command && options.command.length ? options.command : DEFAULT_SHELL;
@@ -1473,10 +1526,12 @@ export class DockerService {
     }
 
     /** 409 when a container of the stack is protected or hidden: compose would change it. */
-    private assertStackChangeable(name: string, raw: any[]): void {
+    private assertStackChangeable(name: string, raw: any[], host?: string): void {
         const protectedOne = raw.map((c) => this.map(c)).find((c) => c.protected);
         if (protectedOne) throw new DockerError(409, `container ${protectedOne.name} is protected`);
         if (raw.some((c) => this.isHidden(containerName(c), c.Labels ?? {}))) throw new DockerError(409, `stack ${name} has containers this plugin may not change`);
+        const busy = host === undefined ? undefined : raw.find((c) => this.isLocked(host, { id: String(c.Id), name: containerName(c) }));
+        if (busy) throw new DockerError(409, `container ${containerName(busy)} is being updated`);
     }
 
     private labelFilesOf(raw: any[]): string[] {
@@ -1497,7 +1552,7 @@ export class DockerService {
             await this.assertCompose(h.name);
             this.composeInvocation(h, []); // a host the CLI cannot reach (docker-compose on a TLS host) is 400 before anything runs
             const raw = await this.stackContainersUnfiltered(h, name);
-            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw));
+            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw, h.name));
             const found = this.composeFileOf(h, name, this.labelFilesOf(raw));
             let file = found?.path ?? null;
             let real = found?.real ?? null;
@@ -1508,6 +1563,13 @@ export class DockerService {
                 file = bodyFile;
             }
             if (!file || !real) throw new DockerError(400, `stack ${name} has no compose file under composeRoots`);
+            try {
+                await this.checkComposeRules(h, name, real, dirname(real));
+            } catch (err) {
+                await this.refusing(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name }, () => {
+                    throw err;
+                });
+            }
             const key = `${h.name}/${name}`;
             const limitMs = this.options.composeTimeoutMs ?? Math.min(3600, Math.max(10, Number(this.settings.composeTimeoutSeconds) || 900)) * 1000;
             const seconds = limitMs / 1000;
@@ -1537,6 +1599,64 @@ export class DockerService {
                 key,
             );
         });
+    }
+
+    /**
+     * Runs `config --format json` for a compose file and checks each service against the rules of the form: `allowPrivileged`,
+     * `container:<x>` modes, bind sources (under `bindMounts` or the stack's own folder), volumes of hidden and protected
+     * containers, `container_name` and labels against hide / protect, and `volumes_from`. Throws the refusal.
+     */
+    private async checkComposeRules(h: HostContext, name: string, file: string, folder: string): Promise<void> {
+        const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file}`, 'config', '--format', 'json']);
+        const res = await this.withComposeSlot(() => runCompose({ argv, cwd: folder, env, timeoutMs: COMPOSE_CONFIG_SECONDS * 1000, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
+        if (res.spawnError) throw new DockerError(409, COMPOSE_NOT_FOUND);
+        if (res.timedOut) throw new DockerError(504, `compose config did not finish in ${COMPOSE_CONFIG_SECONDS} s`);
+        if (res.exitCode !== 0) throw new DockerError(400, (res.text.trim() || `compose exited with code ${res.exitCode}`).slice(0, 2000));
+        let config: any;
+        try {
+            config = JSON.parse(res.stdout);
+        } catch {
+            throw new DockerError(400, 'compose config did not answer JSON');
+        }
+        const allowPrivileged = this.settings.allowPrivileged === true;
+        const allowedFolders = [...this.bindMounts(), folder];
+        const all = await this.allRawContainers(h);
+        const visible = this.visible(all);
+        const volumeNames: Record<string, any> = config?.volumes && typeof config.volumes === 'object' ? config.volumes : {};
+        for (const [service, def] of Object.entries((config?.services ?? {}) as Record<string, any>)) {
+            const at = `service ${service}: `;
+            const refuse = (field: string): never => {
+                throw new DockerError(400, `${at}${field} needs the allowPrivileged setting`);
+            };
+            if (!allowPrivileged) {
+                if (def.privileged === true) refuse('privileged');
+                if (Array.isArray(def.cap_add) && def.cap_add.length) refuse('cap_add');
+                if (Array.isArray(def.devices) && def.devices.length) refuse('devices');
+                if (Array.isArray(def.security_opt) && def.security_opt.length) refuse('security_opt');
+                for (const field of ['network_mode', 'pid', 'ipc', 'userns_mode', 'cgroup']) if (def[field] === 'host') refuse(field);
+            }
+            for (const field of ['network_mode', 'pid', 'ipc']) {
+                const ref = containerModeRef(typeof def[field] === 'string' ? def[field] : undefined);
+                if (ref !== undefined) await this.checkContainerMode(h, field, ref, at);
+            }
+            for (const m of Array.isArray(def.volumes) ? def.volumes : []) {
+                if (m?.type === 'bind') {
+                    const source = String(m.source ?? '');
+                    if (!bindAllowed(source, allowedFolders)) throw new DockerError(400, `${at}bind mount ${source} is outside the allowed folders`);
+                } else if (m?.type === 'volume' && m.source) {
+                    const actual = String(volumeNames[m.source]?.name ?? `${name}_${m.source}`);
+                    this.checkVolumeUse(all, actual, m.read_only === true);
+                }
+            }
+            const containerNameOf = typeof def.container_name === 'string' && def.container_name ? def.container_name : `${name}-${service}-1`;
+            const labels: Record<string, string> = def.labels && typeof def.labels === 'object' && !Array.isArray(def.labels) ? def.labels : {};
+            if (this.isHidden(containerNameOf, labels) || this.isProtected(containerNameOf, labels)) throw new DockerError(409, `${at}container ${containerNameOf} would be hidden or protected`);
+            for (const entry of Array.isArray(def.volumes_from) ? def.volumes_from : []) {
+                const ref = containerModeRef(typeof entry === 'string' ? entry : undefined);
+                if (ref === undefined) continue;
+                this.assertNotProtected(this.map(this.resolveIn(visible, ref.split(':')[0])));
+            }
+        }
     }
 
     /** Throws when a compose run failed: not started, over its time, or an exit code other than 0. */
@@ -1622,6 +1742,7 @@ export class DockerService {
                         const shownText = tempPaths.reduce((t, x) => t.split(x).join('compose.yaml'), res.text.trim());
                         throw Object.assign(new DockerError(400, (shownText || `compose exited with code ${res.exitCode}`).slice(0, 2000)), { auditText: `compose exited with code ${res.exitCode}` });
                     }
+                    await this.checkComposeRules(h, name, temp, realFolder);
                     renameSync(temp, join(realFolder, basename(target)));
                     temp = undefined;
                 } catch (err) {
@@ -1673,6 +1794,7 @@ export class DockerService {
                 const results = await Promise.all(
                     containers.map(async (c) => {
                         if (c.protected) return { container: c.name, ok: false, error: `container ${c.name} is protected` };
+                        if (this.isLocked(h.name, c)) return { container: c.name, ok: false, error: `container ${c.name} is being updated` };
                         try {
                             await this.runAction(h, c.id, action);
                             return { container: c.name, ok: true };
@@ -1731,6 +1853,8 @@ export class DockerService {
         const blocked = containers.find((c) => c.protected);
         await this.refusing(caller, h.name, 'docker.stack.down', { kind: 'stack', name }, `take down stack ${name}`, { stack: name }, () => {
             if (blocked) throw new DockerError(409, `container ${blocked.name} is protected`);
+            const busy = containers.find((c) => this.isLocked(h.name, c));
+            if (busy) throw new DockerError(409, `container ${busy.name} is being updated`);
         });
         // Hidden containers are not removed and cannot be told about: with some, the stack's networks stay too
         const hasHidden = (await this.allRawContainers(h)).some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name && this.isHidden(containerName(c), c.Labels ?? {}));
@@ -1780,7 +1904,7 @@ export class DockerService {
         await this.assertCompose(h.name);
         return this.reserving(h, name, async () => {
             const raw = await this.stackContainersUnfiltered(h, name);
-            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `take down stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw));
+            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `take down stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw, h.name));
             const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file.real}`, 'down', ...(volumes ? ['--volumes'] : [])]);
             const lists = async () => ({
                 containers: (await this.stackContainersUnfiltered(h, name)).map(containerName),
@@ -1892,12 +2016,64 @@ export class DockerService {
             const clash = (await this.allRawContainers(h)).find((c) => containerName(c) === spec.name && c.Id !== otherThan);
             if (clash) throw new DockerError(409, `a container named ${spec.name} already exists`);
         }
+        await this.checkContainerModes(h, spec, current, refuse);
+        await this.checkVolumes(h, spec, current, otherThan, refuse);
         const plan = networkPlan(spec);
         const wanted = [...(spec.networks ?? []).map((n) => n.name), ...(plan.mode && !spec.networks?.length && !['bridge', 'default', 'host', 'none'].includes(plan.mode) && !plan.mode.startsWith('container:') ? [plan.mode] : [])];
         if (wanted.length) {
             const known = new Set(((await h.client.json<any[]>('GET', '/networks')) ?? []).flatMap((n) => [String(n.Name), String(n.Id)]));
             const missing = wanted.find((n) => !known.has(n) && !['bridge', 'host', 'none'].includes(n));
             if (missing) throw new DockerError(404, `no such network: ${missing}`);
+        }
+    }
+
+    /** `container:<x>`: resolved like a container reference (404 hidden or unknown, 409 protected); a privileged target or one on a host namespace needs `allowPrivileged`. */
+    private async checkContainerMode(h: HostContext, field: string, ref: string, prefix = ''): Promise<void> {
+        const target = this.map(this.resolveIn(await this.rawContainers(h), ref));
+        this.assertNotProtected(target);
+        if (this.settings.allowPrivileged === true) return;
+        if (usesHostPower(await h.client.json<any>('GET', `/containers/${target.id}/json`))) throw new DockerError(400, `${prefix}${field} needs the allowPrivileged setting`);
+    }
+
+    private async checkContainerModes(h: HostContext, spec: ContainerSpec, current: ContainerSpec | undefined, refuse: (check: () => void) => Promise<void>): Promise<void> {
+        for (const field of ['networkMode', 'pidMode', 'ipcMode'] as const) {
+            const ref = containerModeRef(spec[field]);
+            // a mode the container already has is kept
+            if (ref === undefined || current?.[field] === spec[field]) continue;
+            try {
+                await this.checkContainerMode(h, field, ref);
+            } catch (err) {
+                if (err instanceof DockerError && err.status !== 404) await refuse(() => {
+                    throw err;
+                });
+                throw err;
+            }
+        }
+    }
+
+    /** A volume used by a hidden container is 404 `no such volume`; one used by a protected container may only be mounted read-only. */
+    private checkVolumeUse(all: any[], source: string, readOnly: boolean, exceptId?: string): void {
+        const users = all.filter((c) => c.Id !== exceptId && ((c.Mounts ?? []) as any[]).some((m) => m.Type === 'volume' && m.Name === source));
+        if (users.some((c) => this.isHidden(containerName(c), c.Labels ?? {}))) throw new DockerError(404, `no such volume: ${source}`);
+        const guarded = users.find((c) => this.isProtected(containerName(c), c.Labels ?? {}));
+        if (guarded && !readOnly) throw new DockerError(409, `volume ${source} belongs to protected container ${containerName(guarded)}`);
+    }
+
+    private async checkVolumes(h: HostContext, spec: ContainerSpec, current: ContainerSpec | undefined, ownId: string | undefined, refuse: (check: () => void) => Promise<void>): Promise<void> {
+        const wanted = (spec.mounts ?? []).filter((m) => m.type === 'volume' && m.source);
+        if (!wanted.length) return;
+        const all = await this.allRawContainers(h);
+        for (const m of wanted) {
+            // a mount the container already has (not widened to read-write) is kept
+            if ((current?.mounts ?? []).some((x) => x.type === 'volume' && x.source === m.source && x.destination === m.destination && (m.readOnly === true || x.readOnly !== true))) continue;
+            try {
+                this.checkVolumeUse(all, m.source!, m.readOnly === true, ownId);
+            } catch (err) {
+                if (err instanceof DockerError && err.status !== 404) await refuse(() => {
+                    throw err;
+                });
+                throw err;
+            }
         }
     }
 
@@ -1918,7 +2094,7 @@ export class DockerService {
         const shown = this.specName(input.spec);
         await this.refusing(caller, hostName, event, { kind: 'container', name: shown }, `create container ${shown}`, {}, () => this.assertWritable());
         this.bodyOf(body);
-        const spec = validateSpec(input.spec);
+        const spec = resolveMasked(validateSpec(input.spec), []); // nothing to keep on a create: NAME=•••••• is 400
         if (input.start !== undefined && typeof input.start !== 'boolean') throw new DockerError(400, 'start must be true or false');
         const start = input.start !== false;
         const pull = this.pullPolicy(input.pull);
@@ -1933,13 +2109,15 @@ export class DockerService {
             `Create ${label}`,
             h.name,
             caller,
-            (update) =>
-                this.audited(caller, h.name, event, target, `create container ${label}`, { image: spec.image, recreated: false }, async () => {
+            (update) => {
+                const lock = this.lock(h.name, spec.name ? [spec.name] : []);
+                return this.audited(caller, h.name, event, target, `create container ${label}`, { image: spec.image, recreated: false }, async () => {
                     const mapped = mapSpec(spec);
                     await this.ensureImage(h, spec.image, pull, update);
                     update({ message: spec.name ? `creating ${spec.name}` : 'creating the container' });
                     const created = await h.client.json<{ Id: string }>('POST', '/containers/create', { query: { name: mapped.name, platform: mapped.platform }, body: createBody(mapped), timeoutMs: 60_000 });
                     const made = await this.refreshed(h, created.Id);
+                    lock.add(`#${made.id}`, made.name);
                     target.name = made.name;
                     try {
                         await this.connectNetworks(h, made.id, mapped.extraNetworks);
@@ -1954,7 +2132,8 @@ export class DockerService {
                         update({ result: { container: await this.refreshed(h, made.id) } });
                     }
                     return `created ${made.name}`;
-                }),
+                }).finally(lock.release);
+            },
             undefined,
             names,
         );
@@ -1983,6 +2162,20 @@ export class DockerService {
         await this.checkSpecRules(h, spec, current, container.id, refuse);
         const changed = changedFields(spec, current);
         const inPlace = changed.every((k) => IN_PLACE_FIELDS.has(k)) && !removesLimit(spec, current) && !(changed.length === 0 && pull === 'always');
+        if (!inPlace && inspect?.HostConfig?.AutoRemove === true) {
+            await refuse(() => {
+                throw new DockerError(409, `container ${container.name} removes itself when stopped (autoRemove); it cannot be recreated`);
+            });
+        }
+        // a container with powers over the host keeps them: running another program with them needs the setting too
+        if (this.settings.allowPrivileged !== true && privilegedFields(current).length) {
+            const field = ['image', 'command', 'entrypoint', 'user'].find((k) => changed.includes(k));
+            if (field) {
+                await refuse(() => {
+                    throw new DockerError(400, `${field} needs the allowPrivileged setting`);
+                });
+            }
+        }
         if (options.inPlaceOnly && !inPlace) throw new DockerError(400, 'the change cannot be applied in place (the engine cannot remove a limit; edit the container to recreate it)');
         const finalName = spec.name!;
         const target = { kind: 'container', name: container.name };
@@ -1993,8 +2186,9 @@ export class DockerService {
             `Update ${container.name}`,
             h.name,
             caller,
-            (update) =>
-                this.audited(
+            (update) => {
+                const lock = this.lock(h.name, [container.name, finalName, `#${container.id}`]);
+                return this.audited(
                     caller,
                     h.name,
                     event,
@@ -2008,26 +2202,30 @@ export class DockerService {
                             update({ result: { container: await this.refreshed(h, container.id) } });
                             return 'updated in place';
                         }
-                        return this.recreate(h, container, inspect, spec, pull, update);
+                        return this.recreate(h, container, inspect, spec, pull, update, lock);
                     },
-                ),
+                ).finally(lock.release);
+            },
             undefined,
             names,
         );
     }
 
     /** Recreates a container under its name (or a new one) from its own configuration with the spec's fields applied; the old one is put back on a failure. */
-    private async recreate(h: HostContext, old: DockerContainer, inspect: any, spec: ContainerSpec, pull: PullPolicy, update: (patch: Partial<DockerOperation>) => void): Promise<string> {
+    private async recreate(h: HostContext, old: DockerContainer, inspect: any, spec: ContainerSpec, pull: PullPolicy, update: (patch: Partial<DockerOperation>) => void, lock: { add(...more: string[]): void }): Promise<string> {
         const finalName = spec.name!;
         const hex = (this.options.suffix ?? (() => randomBytes(3).toString('hex')))();
         const nextName = `${finalName}-next-${hex}`;
         const oldName = `${old.name}-old-${hex}`;
         const wasRunning = ['running', 'paused', 'restarting'].includes(old.state);
+        const wasPaused = old.state === 'paused';
+        lock.add(nextName, oldName);
         const mapped = mapSpec(spec);
         await this.ensureImage(h, spec.image, pull, update);
         update({ message: `creating ${finalName}` });
         const created = await h.client.json<{ Id: string }>('POST', '/containers/create', { query: { name: nextName }, body: recreateBody(inspect, mapped), timeoutMs: 60_000 });
         const newId = created.Id;
+        lock.add(`#${newId}`);
         let stopped = false;
         let renamedOld = false;
         const rename = (id: string, name: string) => h.client.request('POST', `/containers/${id}/rename`, { query: { name } });
@@ -2045,7 +2243,10 @@ export class DockerService {
             if (wasRunning) {
                 update({ message: `starting ${finalName}` });
                 await this.runAction(h, newId, 'start');
+                if (wasPaused) await h.client.request('POST', `/containers/${newId}/pause`);
             }
+            // reading the new container back is part of the swap: a failure here puts the old one back
+            update({ result: { container: await this.refreshed(h, newId) } });
         } catch (err) {
             const failures: string[] = [];
             const attempt = async (step: () => Promise<unknown>) => {
@@ -2058,11 +2259,11 @@ export class DockerService {
             await attempt(() => h.client.request('DELETE', `/containers/${newId}`, { query: { force: 1, v: 0 } }));
             if (renamedOld) await attempt(() => rename(old.id, old.name));
             if (stopped) await attempt(() => this.runAction(h, old.id, 'start'));
+            if (stopped && wasPaused) await attempt(() => h.client.request('POST', `/containers/${old.id}/pause`));
             await attempt(async () => update({ result: { container: await this.refreshed(h, old.id) } }));
             if (!stopped && !renamedOld) throw err;
             throw new Error(failures.length ? `${message(err)}; restoring the old container failed: ${failures.join('; ')}` : `${message(err)}; the old container was restored`);
         }
-        update({ result: { container: await this.refreshed(h, newId) } });
         update({ message: 'removing the old container' });
         try {
             await h.client.request('DELETE', `/containers/${old.id}`, { query: { force: 0, v: 0 } });
