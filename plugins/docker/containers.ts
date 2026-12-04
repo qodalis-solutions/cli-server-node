@@ -4,6 +4,7 @@
  * existing container (image defaults left out, secrets masked) and the comparison that tells an edit the engine can do in
  * place from one that recreates the container. Pure functions: the service does the engine calls.
  */
+import { realpathSync } from 'fs';
 import { isIP, isIPv4, isIPv6 } from 'net';
 import { DockerError } from './engine';
 import { MASK, maskEnv, normalizeImageRef } from './shapes';
@@ -400,7 +401,7 @@ export function normalizeHostPath(path: string): string | null {
     return `/${parts.join('/')}`;
 }
 
-const isUnder = (path: string, root: string): boolean => root === '/' || path === root || path.startsWith(`${root}/`);
+export const isUnder = (path: string, root: string): boolean => root === '/' || path === root || path.startsWith(`${root}/`);
 
 /** Whether a bind source is one of the allowed folders or lies under one (compared as text after normalizing). */
 export function bindAllowed(source: string, allowed: string[]): boolean {
@@ -410,6 +411,31 @@ export function bindAllowed(source: string, allowed: string[]): boolean {
         const r = normalizeHostPath(root.trim());
         return r !== null && isUnder(path, r);
     });
+}
+
+/** The real path of an existing path, or null. */
+function realOf(path: string): string | null {
+    try {
+        return realpathSync(path);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Compose bind sources and files, on the server's disk: the stack's own folder (when `ownFolder` is given) and `bindMounts` are
+ * the allowed roots. An existing source is resolved with its real path (links followed) and must still lie under one; a source
+ * that does not exist is allowed only under `bindMounts` (as text), never under the stack folder.
+ */
+export function composeSourceAllowed(source: string, bindMounts: string[], ownFolder?: string): boolean {
+    const text = normalizeHostPath(source);
+    if (text === null) return false;
+    const roots = bindMounts.map((r) => normalizeHostPath(r.trim())).filter((r): r is string => r !== null);
+    const real = realOf(source);
+    if (real === null) return roots.some((r) => isUnder(text, r));
+    const realRoots = roots.flatMap((r) => [r, realOf(r)]).filter((r): r is string => r !== null);
+    if (ownFolder !== undefined && isUnder(text, ownFolder) && isUnder(real, ownFolder)) return true;
+    return realRoots.some((r) => isUnder(real, r));
 }
 
 const bindKey = (m: MountSpec): string => `${normalizeHostPath(m.source ?? '') ?? m.source}\u0000${m.destination}`;
@@ -436,14 +462,23 @@ export function privilegedFields(spec: ContainerSpec): string[] {
     if (spec.capAdd?.length) fields.push('capAdd');
     if (spec.devices?.length) fields.push('devices');
     if (spec.securityOpt?.length) fields.push('securityOpt');
-    for (const f of ['networkMode', 'pidMode', 'ipcMode', 'usernsMode', 'cgroupnsMode'] as const) if (spec[f] === 'host') fields.push(f);
+    for (const f of ['networkMode', 'pidMode', 'ipcMode', 'usernsMode', 'cgroupnsMode'] as const) if (spec[f] === 'host' || (f === 'networkMode' && hostNetworkNamed(spec))) fields.push(f);
     return fields;
 }
+
+/** Whether the spec puts the container on the host network: `networkMode` host, or a network named `host` (the engine makes that the mode). */
+export const hostNetworkNamed = (spec: ContainerSpec | undefined): boolean => spec?.networkMode === 'host' || (spec?.networks ?? []).some((n) => n.name === 'host');
 
 /** Whether a container (its inspect answer) is privileged or uses a host network, pid, ipc, userns or cgroupns mode. */
 export function usesHostPower(inspect: any): boolean {
     const h = inspect?.HostConfig ?? {};
     return h.Privileged === true || ['NetworkMode', 'PidMode', 'IpcMode', 'UsernsMode', 'CgroupnsMode'].some((k) => h[k] === 'host');
+}
+
+/** Whether a container (its inspect answer) has any power `allowPrivileged` gates: privileged, added capabilities, devices, security options or a host namespace. */
+export function hasGatedPowers(inspect: any): boolean {
+    const h = inspect?.HostConfig ?? {};
+    return usesHostPower(inspect) || (Array.isArray(h.CapAdd) && h.CapAdd.length > 0) || (Array.isArray(h.Devices) && h.Devices.length > 0) || (Array.isArray(h.SecurityOpt) && h.SecurityOpt.length > 0);
 }
 
 /** `container:<x>` -> `<x>`. */
@@ -463,7 +498,7 @@ export function checkPrivileged(spec: ContainerSpec, allowed: boolean, current?:
     if (spec.devices?.some((d) => !(current?.devices ?? []).some((x) => devKey(x) === devKey(d)))) refuse('devices');
     if (spec.securityOpt?.some((o) => !(current?.securityOpt ?? []).includes(o))) refuse('securityOpt');
     for (const field of ['networkMode', 'pidMode', 'ipcMode', 'usernsMode', 'cgroupnsMode'] as const) {
-        if (spec[field] === 'host' && current?.[field] !== 'host') refuse(field);
+        if (field === 'networkMode' ? hostNetworkNamed(spec) && !hostNetworkNamed(current) : spec[field] === 'host' && current?.[field] !== 'host') refuse(field);
     }
 }
 
