@@ -6,6 +6,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { createServer, request as httpRequest } from 'http';
+import type { AddressInfo } from 'net';
 import { basename, join } from 'path';
 import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
@@ -541,6 +543,41 @@ describe('docker API: admin', () => {
         expect((await prot.post('/admin/containers/prune').expect(200)).body).toEqual({ removed: [], reclaimedBytes: 0 });
         expect(hidden.h.engine.calls('DELETE', '/containers/')).toHaveLength(0);
         expect(prot.h.engine.calls('DELETE', '/containers/')).toHaveLength(0);
+    });
+
+    it('a volume, network or image named `.` or `..` is 404 with the normal not-found text and never reaches the engine', async () => {
+        const { h } = await start();
+        const server = createServer(h.cli.app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        // A raw request: supertest would normalise a literal `..` away from the path before sending it.
+        const call = (method: string, path: string) =>
+            new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+                const req = httpRequest({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, method, path: `${DOCKER}${path}` }, (res) => {
+                    let data = '';
+                    res.on('data', (c) => (data += c));
+                    res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(data) }));
+                });
+                req.on('error', reject);
+                req.end();
+            });
+        try {
+            for (const name of ['.', '..']) {
+                for (const [kind, method, path] of [
+                    ['volume', 'GET', `/volumes/${name}`],
+                    ['volume', 'DELETE', `/admin/volumes/${name}`],
+                    ['network', 'GET', `/networks/${name}`],
+                    ['network', 'DELETE', `/admin/networks/${name}`],
+                    ['image', 'DELETE', `/admin/images/${name}`],
+                ]) {
+                    const res = await call(method, path);
+                    expect([method, path, res.status]).toEqual([method, path, 404]);
+                    expect(res.body).toEqual({ error: `no such ${kind}: ${name}` });
+                }
+            }
+        } finally {
+            server.close();
+        }
+        expect(h.engine.requests).toHaveLength(0);
     });
 
     it('images: remove (untagged and deleted), 404, 409 while in use; prune dangling or all', async () => {
