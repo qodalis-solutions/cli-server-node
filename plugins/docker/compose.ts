@@ -5,7 +5,7 @@
  */
 import { spawn } from 'child_process';
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'fs';
-import { basename, isAbsolute, join, sep } from 'path';
+import { basename, dirname, isAbsolute, join, sep } from 'path';
 
 /** Names of stacks: what a folder under a root must be called to be one. */
 export const STACK_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -48,6 +48,23 @@ export function checkComposeFile(path: string, roots: string[], maxBytes = COMPO
         if (!YAML.test(real) || !isUnderRoot(real, roots)) return null;
         const stat = statSync(real);
         return stat.isFile() && stat.size <= maxBytes ? real : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The rule of a label file and of `up`'s `file`: `checkComposeFile`, and the file's folder is a real directory (not a link)
+ * directly under a root, as `<root>/<name>` is. A file deeper than that, or in a symlinked folder, is not used.
+ */
+export function checkStackComposeFile(path: string, roots: string[], maxBytes = COMPOSE_FILE_CAP): string | null {
+    const real = checkComposeFile(path, roots, maxBytes);
+    if (!real) return null;
+    try {
+        const folder = dirname(path);
+        if (!lstatSync(folder).isDirectory()) return null;
+        const parent = realpathSync(dirname(folder));
+        return realRoots(roots).includes(parent) ? real : null;
     } catch {
         return null;
     }
@@ -162,6 +179,8 @@ export interface ComposeRunOptions {
     onLines?: (lines: string[]) => void;
     /** Running processes are added here (killed when the plugin stops). */
     registry?: Set<{ kill(): void }>;
+    /** Texts (the TLS file paths of the host) replaced by `<tls file>` in every line of the output. */
+    redact?: string[];
 }
 
 export interface ComposeRunResult {
@@ -192,8 +211,10 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
             flush();
             resolve({ exitCode: null, timedOut, lines: lines.slice(-MAX_LOG_LINES), text, ...result });
         };
+        const redact = Array.from(new Set((options.redact ?? []).filter((x) => typeof x === 'string' && x))).sort((a, b) => b.length - a.length);
         const push = (line: string) => {
-            const clean = stripAnsi(line).replace(/\r/g, '');
+            let clean = stripAnsi(line).replace(/\r/g, '');
+            for (const secret of redact) clean = clean.split(secret).join('<tls file>');
             if (!clean.trim()) return;
             const cut = clean.length > MAX_LINE ? `${clean.slice(0, MAX_LINE)}…` : clean;
             lines.push(cut);

@@ -249,14 +249,20 @@ describe('docker API: reads', () => {
             }
         });
 
-        it('a regular file under a root is read; a file over 256 KB or a folder is not', async () => {
+        it('a regular file in a folder directly under a root is read; a file over 256 KB or a folder is not; a file directly in the root or one level deeper is not', async () => {
             const root = folder();
-            writeFileSync(join(root, 'ok.yml'), 'services: {}\n');
-            writeFileSync(join(root, 'big.yaml'), 'x'.repeat(256 * 1024 + 1));
-            mkdirSync(join(root, 'dir.yml'));
-            expect((await composeOf(join(root, 'ok.yml'), { composeRoots: [root] })).file).toEqual({ path: join(root, 'ok.yml'), content: 'services: {}\n' });
-            expect((await composeOf(join(root, 'big.yaml'), { composeRoots: [root] })).file).toBeNull();
-            expect((await composeOf(join(root, 'dir.yml'), { composeRoots: [root] })).file).toBeNull();
+            mkdirSync(join(root, 'app'));
+            writeFileSync(join(root, 'app', 'ok.yml'), 'services: {}\n');
+            writeFileSync(join(root, 'app', 'big.yaml'), 'x'.repeat(256 * 1024 + 1));
+            mkdirSync(join(root, 'app', 'dir.yml'));
+            writeFileSync(join(root, 'top.yml'), 'services: {}\n'); // the folder of the file is the root itself
+            mkdirSync(join(root, 'app', 'deeper'));
+            writeFileSync(join(root, 'app', 'deeper', 'deep.yml'), 'services: {}\n');
+            expect((await composeOf(join(root, 'app', 'ok.yml'), { composeRoots: [root] })).file).toEqual({ path: join(root, 'app', 'ok.yml'), content: 'services: {}\n' });
+            expect((await composeOf(join(root, 'app', 'big.yaml'), { composeRoots: [root] })).file).toBeNull();
+            expect((await composeOf(join(root, 'app', 'dir.yml'), { composeRoots: [root] })).file).toBeNull();
+            expect((await composeOf(join(root, 'top.yml'), { composeRoots: [root] })).file).toBeNull();
+            expect((await composeOf(join(root, 'app', 'deeper', 'deep.yml'), { composeRoots: [root] })).file).toBeNull();
             // a root given through a symlink is compared by its real path; the sibling folder with the same prefix is not inside
             const sibling = `${root}-x`;
             mkdirSync(sibling);
