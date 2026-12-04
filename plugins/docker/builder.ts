@@ -61,6 +61,7 @@ export class CliDockerBuilder {
     private _statsGapMs?: number;
     private _now?: () => Date;
     private _newId?: () => string;
+    private _readTextFile?: (path: string, maxBytes: number) => string | null;
     private _logger?: { warn(message: string, ...args: unknown[]): void };
     private _eventBus?: ICliEventBus;
 
@@ -87,7 +88,8 @@ export class CliDockerBuilder {
     }
 
     /** Tests: the pause between the two stats samples, the clock and the operation ids. */
-    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string }): this {
+    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; readTextFile?: (path: string, maxBytes: number) => string | null }): this {
+        this._readTextFile = options.readTextFile;
         this._statsGapMs = options.statsGapMs;
         this._now = options.now;
         this._newId = options.newId;
@@ -103,6 +105,7 @@ export class CliDockerBuilder {
             statsGapMs: this._statsGapMs,
             now: this._now,
             newId: this._newId,
+            readTextFile: this._readTextFile,
         });
         const page = dockerConsolePage(this._consoleDir);
         return {

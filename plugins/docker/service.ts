@@ -79,6 +79,8 @@ export interface DockerServiceOptions {
     newId?: () => string;
     /** Pause between the two stats samples (default 1000 ms). */
     statsGapMs?: number;
+    /** Reads the compose file of a stack from the server's disk (tests; default: the file system, at most 256 KB). */
+    readTextFile?: (path: string, maxBytes: number) => string | null;
 }
 
 export interface DockerHostInfo {
@@ -116,6 +118,11 @@ interface OperationRecord {
     op: DockerOperation;
     done: Promise<void>;
     lastProgressEvent: number;
+}
+
+function readTextFileFromDisk(path: string, maxBytes: number): string | null {
+    if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size > maxBytes) return null;
+    return readFileSync(path, 'utf8');
 }
 
 const sortBy = <T>(items: T[], key: (item: T) => string): T[] => items.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
@@ -1011,7 +1018,8 @@ export class DockerService {
         const path = stack.configFiles[0];
         if (path && h.client.isUnixSocket) {
             try {
-                if (existsSync(path) && statSync(path).size <= COMPOSE_FILE_CAP) composeFile = { path, content: readFileSync(path, 'utf8') };
+                const content = (this.options.readTextFile ?? readTextFileFromDisk)(path, COMPOSE_FILE_CAP);
+                if (content !== null) composeFile = { path, content };
             } catch {
                 composeFile = null;
             }
