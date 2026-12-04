@@ -5,7 +5,7 @@ export { createDockerController, DockerPermissions, DOCKER_PREFIX } from './cont
 export { DockerService, DEFAULT_SHELL, HOST_NAME_PATTERN, LOCAL_HOST, OPERATION_EVENT, UNPROTECTED_TEXT } from './service';
 export { readComposeFile, checkComposeFile, findRootComposeFile, discoverComposeStacks, STACK_NAME, COMPOSE_FILE_NAMES } from './compose';
 export { containerName } from './shapes';
-export { validateSpec, mapSpec, specFromInspect, maskSpec, resolveMasked, canonicalSpec, changedFields, normalizeHostPath, bindAllowed, checkBindMounts, checkPrivileged, IN_PLACE_FIELDS } from './containers';
+export { validateSpec, mapSpec, specFromInspect, maskSpec, resolveMasked, canonicalSpec, changedFields, normalizeHostPath, bindAllowed, checkBindMounts, checkPrivileged, hasGatedPowers, hasBindOutside, composeSourceVerdict, nestedBind, hostNetworkNamed, IN_PLACE_FIELDS } from './containers';
 export type { ContainerSpec } from './containers';
 export { parseOptions, parsePublish, parseVolume, parseMount, parseRestart, parseSize, parseDuration, wordsAfterVerb } from './run-options';
 export type { DockerSettings, DockerCaller, DockerHostInfo, ContainerAction, ExecResult, PruneResult } from './service';

@@ -425,17 +425,31 @@ function realOf(path: string): string | null {
 /**
  * Compose bind sources and files, on the server's disk: the stack's own folder (when `ownFolder` is given) and `bindMounts` are
  * the allowed roots. An existing source is resolved with its real path (links followed) and must still lie under one; a source
- * that does not exist is allowed only under `bindMounts` (as text), never under the stack folder.
+ * that does not exist is allowed only under `bindMounts` (as text), never under the stack folder. The stack folder itself is
+ * never a source (`folder`) unless a `bindMounts` root covers it.
  */
-export function composeSourceAllowed(source: string, bindMounts: string[], ownFolder?: string): boolean {
+export function composeSourceVerdict(source: string, bindMounts: string[], ownFolder?: string): 'ok' | 'outside' | 'folder' {
     const text = normalizeHostPath(source);
-    if (text === null) return false;
+    if (text === null) return 'outside';
     const roots = bindMounts.map((r) => normalizeHostPath(r.trim())).filter((r): r is string => r !== null);
     const real = realOf(source);
-    if (real === null) return roots.some((r) => isUnder(text, r));
+    if (real === null) return roots.some((r) => isUnder(text, r)) ? 'ok' : 'outside';
     const realRoots = roots.flatMap((r) => [r, realOf(r)]).filter((r): r is string => r !== null);
-    if (ownFolder !== undefined && isUnder(text, ownFolder) && isUnder(real, ownFolder)) return true;
-    return realRoots.some((r) => isUnder(real, r));
+    const byMounts = realRoots.some((r) => isUnder(real, r));
+    if (ownFolder !== undefined && isUnder(text, ownFolder) && isUnder(real, ownFolder)) return real === ownFolder && !byMounts ? 'folder' : 'ok';
+    return byMounts ? 'ok' : 'outside';
+}
+
+export const composeSourceAllowed = (source: string, bindMounts: string[], ownFolder?: string): boolean => composeSourceVerdict(source, bindMounts, ownFolder) === 'ok';
+
+/** The first bind of a list that lies strictly inside a read-write bind of the same list (so a container could swap a folder another bind uses), as `[inner, outer]`. */
+export function nestedBind(binds: Array<{ source: string; readOnly: boolean }>): [string, string] | undefined {
+    const paths = binds.map((b) => ({ ...b, path: normalizeHostPath(b.source) ?? b.source }));
+    for (const inner of paths) {
+        const outer = paths.find((o) => !o.readOnly && o.path !== inner.path && isUnder(inner.path, o.path));
+        if (outer) return [inner.source, outer.source];
+    }
+    return undefined;
 }
 
 const bindKey = (m: MountSpec): string => `${normalizeHostPath(m.source ?? '') ?? m.source}\u0000${m.destination}`;
@@ -453,6 +467,9 @@ export function checkBindMounts(spec: ContainerSpec, allowed: string[], current?
         if (!allowed.some((a) => a.trim())) bad('bind mounts are not allowed (see the bindMounts setting)');
         if (!bindAllowed(m.source!, allowed)) bad(`bind mount ${m.source} is outside the allowed folders`);
     }
+    // no bind lies inside the source of a read-write bind of the same container (it could swap that folder)
+    const nested = nestedBind((spec.mounts ?? []).filter((m) => m.type === 'bind').map((m) => ({ source: m.source!, readOnly: m.readOnly === true })));
+    if (nested) bad(`bind mount ${nested[0]} lies inside the read-write bind ${nested[1]}`);
 }
 
 /** The fields of a spec that `allowPrivileged` gates, as set (an empty list when it sets none). */
@@ -478,8 +495,20 @@ export function usesHostPower(inspect: any): boolean {
 /** Whether a container (its inspect answer) has any power `allowPrivileged` gates: privileged, added capabilities, devices, security options or a host namespace. */
 export function hasGatedPowers(inspect: any): boolean {
     const h = inspect?.HostConfig ?? {};
-    return usesHostPower(inspect) || (Array.isArray(h.CapAdd) && h.CapAdd.length > 0) || (Array.isArray(h.Devices) && h.Devices.length > 0) || (Array.isArray(h.SecurityOpt) && h.SecurityOpt.length > 0);
+    const filled = (v: unknown): boolean => Array.isArray(v) && v.length > 0;
+    return (
+        usesHostPower(inspect) ||
+        filled(h.CapAdd) || filled(h.Devices) || filled(h.SecurityOpt) ||
+        // what a spec cannot express
+        filled(h.DeviceCgroupRules) || filled(h.DeviceRequests) || filled(h.GroupAdd) ||
+        h.UTSMode === 'host' ||
+        (typeof h.Runtime === 'string' && h.Runtime !== '' && h.Runtime !== 'runc') ||
+        (typeof h.CgroupParent === 'string' && h.CgroupParent !== '')
+    );
 }
+
+/** Whether a container has a bind mount (its inspect answer) that `bindMounts` would not allow. */
+export const hasBindOutside = (inspect: any, allowed: string[]): boolean => ((inspect?.Mounts ?? []) as any[]).some((m) => m?.Type === 'bind' && !bindAllowed(String(m.Source ?? ''), allowed));
 
 /** `container:<x>` -> `<x>`. */
 export const containerModeRef = (mode: string | undefined): string | undefined => (mode?.startsWith('container:') ? mode.slice('container:'.length) : undefined);
