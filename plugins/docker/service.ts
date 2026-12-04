@@ -1475,10 +1475,18 @@ export class DockerService {
         }
     }
 
-    /** Kills the compose processes that are running (the server is stopping). */
-    dispose(): void {
-        for (const p of Array.from(this.composeProcesses)) p.kill();
-        this.composeProcesses.clear();
+    /**
+     * Kills the compose processes that are running (the server is stopping) and resolves once every running operation has
+     * finished, so nothing still writes to the private folders or the stack folders afterwards.
+     */
+    async dispose(): Promise<void> {
+        for (let round = 0; round < 5; round++) {
+            for (const p of Array.from(this.composeProcesses)) p.kill();
+            this.composeProcesses.clear();
+            const pending = this.operationRecords.filter((r) => r.op.state === 'running').map((r) => r.done);
+            if (!pending.length) break;
+            await Promise.allSettled(pending);
+        }
     }
 
     /** 409 for a host compose may not change (`composeHosts`, default only `local`). */

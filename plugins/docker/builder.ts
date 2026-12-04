@@ -41,8 +41,8 @@ export interface CliDockerPluginResult {
     sockets: CliPluginSocket[];
     /** Only `docker:admin` sees the log and message of a compose operation in the `docker:operation` event. */
     eventPersonalizers: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean, principal: boolean): Record<string, unknown> | undefined }>;
-    /** Kills the compose processes that are running (the server is stopping). */
-    dispose(): void;
+    /** Kills the compose processes that are running (the server is stopping) and waits for the running operations to end. */
+    dispose(): Promise<void>;
     /** The service the routes, commands, socket and MCP tools share. */
     service: DockerService;
     setEventBus(eventBus: ICliEventBus): void;
