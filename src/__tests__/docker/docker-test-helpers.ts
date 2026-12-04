@@ -26,6 +26,8 @@ export interface DockerHarnessOptions {
     unix?: boolean;
     /** Do not mount the plugin on the server (the caller does). */
     noMount?: boolean;
+    /** Turn the server's MCP endpoint on. */
+    mcp?: boolean;
     /** Add the plugin's audit to this array (default true). */
     withAudit?: boolean;
 }
@@ -46,7 +48,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, readTextFile: readFixtureCompose });
     if (options.withAudit !== false) builder.setAudit(async (entry) => void audit.push({ timestamp: FIXTURE_NOW.getTime(), ...entry }));
     const plugin = builder.build();
-    const cli = createCliServer({ serverPlugins: false });
+    const cli = createCliServer({ serverPlugins: false, ...(options.mcp ? { mcp: {} } : {}) });
     cli.eventBus.subscribe('*', (event) => void events.push(event));
     if (!options.noMount) cli.mountPlugin(plugin);
     return {
