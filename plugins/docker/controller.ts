@@ -142,6 +142,9 @@ export function createDockerController(service: DockerService): Router {
     router.post('/exec/:id', wrap(async (req, res) => void res.json(await service.exec(host(req), req.params.id, body(req) as any, callerOf(req)))));
 
     // ---- admin ----
+    router.post('/admin/containers', wrap(async (req, res) => void res.status(202).json({ operation: await service.createContainer(host(req), body(req), callerOf(req)) })));
+    router.get('/admin/containers/:id/spec', wrap(async (req, res) => void res.json(await service.containerSpec(host(req), req.params.id))));
+    router.put('/admin/containers/:id', wrap(async (req, res) => void res.status(202).json({ operation: await service.updateContainer(host(req), req.params.id, body(req), callerOf(req)) })));
     router.post('/admin/containers/prune', wrap(async (req, res) => void res.json(await service.pruneContainers(host(req), callerOf(req)))));
     router.delete(
         '/admin/containers/:id',

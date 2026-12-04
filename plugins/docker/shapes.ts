@@ -105,7 +105,7 @@ export interface DockerNetwork {
 
 export interface DockerOperation {
     id: string;
-    kind: 'pull' | 'stack-pull' | 'stack-up';
+    kind: 'pull' | 'stack-pull' | 'stack-up' | 'container-create' | 'container-update';
     title: string;
     state: 'running' | 'done' | 'failed';
     startedAt: string;
@@ -117,6 +117,8 @@ export interface DockerOperation {
     log: string[];
     user?: string;
     host: string;
+    /** The container a `container-create` / `container-update` ends with (also after a failed start or a restored edit). */
+    result?: { container: DockerContainer };
 }
 
 export interface DockerEvent {

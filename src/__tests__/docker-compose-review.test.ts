@@ -118,7 +118,7 @@ describe('H2: a minimal environment, composeHosts', () => {
         const { h, get, post, put, del } = await start();
         h.settings.hosts = { other: { endpoint: h.engine.endpoint } };
         const error = { error: 'compose is not enabled for host other' };
-        expect((await get('/compose?host=other')).body).toEqual({ available: false, roots: [h.composeRoot], error: 'compose is not enabled for host other' });
+        expect((await get('/compose?host=other')).body).toEqual({ available: false, roots: [h.composeRoot], error: 'compose is not enabled for host other', bindMounts: [], allowPrivileged: false });
         for (const res of [
             await put('/admin/stacks/newone/compose?host=other', { content: 'services: {}\n' }),
             await post('/admin/stacks/analytics/up?host=other', {}),
@@ -298,7 +298,7 @@ describe('M4: composeRoots that are usable', () => {
 
     it('only relative roots: no composeRoots are set', async () => {
         const { get, put } = await start({ settings: { composeRoots: ['relative/dir'] } });
-        expect((await get('/compose')).body).toEqual({ available: false, roots: [], error: 'no composeRoots are set' });
+        expect((await get('/compose')).body).toEqual({ available: false, roots: [], error: 'no composeRoots are set', bindMounts: [], allowPrivileged: false });
         const res = await put('/admin/stacks/newone/compose', { content: 'services: {}\n' });
         expect([res.status, res.body]).toEqual([409, { error: 'no composeRoots are set' }]);
     });
