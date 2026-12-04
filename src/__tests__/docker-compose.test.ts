@@ -71,7 +71,7 @@ describe('GET /compose', () => {
     it('says whether the CLI answers (version --short), with its version and the roots; cached for 60 s', async () => {
         const { h, get } = await start();
         const res = await get('/compose').expect(200);
-        expect(res.body).toEqual({ available: true, version: 'v5.7.1', roots: [h.composeRoot] });
+        expect(res.body).toEqual({ available: true, version: 'v5.7.1', roots: [h.composeRoot], bindMounts: [], allowPrivileged: false });
         await get('/compose').expect(200);
         const versions = h.composeCalls().filter((c) => c.args.includes('version'));
         expect(versions).toHaveLength(1);
@@ -80,10 +80,10 @@ describe('GET /compose', () => {
 
     it('a CLI that cannot be started, and empty roots, say so', async () => {
         const { h, get } = await start({ settings: { composeCommand: '/nonexistent/docker compose' } });
-        expect((await get('/compose')).body).toEqual({ available: false, roots: [h.composeRoot], error: 'the docker compose CLI was not found on this server' });
+        expect((await get('/compose')).body).toEqual({ available: false, roots: [h.composeRoot], error: 'the docker compose CLI was not found on this server', bindMounts: [], allowPrivileged: false });
         h.settings.composeCommand = '/nonexistent/other';
         h.settings.composeRoots = [];
-        expect((await get('/compose')).body).toEqual({ available: false, roots: [], error: 'no composeRoots are set' });
+        expect((await get('/compose')).body).toEqual({ available: false, roots: [], error: 'no composeRoots are set', bindMounts: [], allowPrivileged: false });
     });
 
     it('needs docker:read only', async () => {

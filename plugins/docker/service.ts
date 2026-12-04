@@ -3,7 +3,7 @@
  * shapes of the contract. The REST routes, the terminal commands, the exec socket and the MCP tools all call it, so
  * the rules hold for each of them.
  */
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { splitShellWords } from '@qodalis/cli-server-abstractions';
@@ -22,6 +22,25 @@ import {
     type FoundComposeFile,
 } from './compose';
 import type { Duplex } from 'stream';
+import {
+    changedFields,
+    checkBindMounts,
+    checkPrivileged,
+    connectBody,
+    createBody,
+    IN_PLACE_FIELDS,
+    mapSpec,
+    maskSpec,
+    networkPlan,
+    normalizeHostPath,
+    recreateBody,
+    removesLimit,
+    resolveMasked,
+    specFromInspect,
+    updateBody,
+    validateSpec,
+    type ContainerSpec,
+} from './containers';
 import { DockerError, EngineClient, type DockerHostConfig } from './engine';
 import {
     BUILTIN_NETWORKS,
@@ -81,6 +100,10 @@ export interface DockerSettings {
     composeHosts?: string[];
     /** Names of the server's environment variables the compose CLI may see. */
     composeEnv?: string[];
+    /** Host folders a created or edited container may bind-mount (absolute paths; empty: no bind mounts). */
+    bindMounts?: string[];
+    /** Allow the settings that give a container power over the host (privileged, capAdd, devices, host namespaces, ...). */
+    allowPrivileged?: boolean;
 }
 
 /** Who asks (the audit log and the operations say who did it). */
@@ -118,6 +141,8 @@ export interface DockerServiceOptions {
     /** Tests: the time limits of compose `up` and `down` in ms (default: the setting, 120 s). */
     composeTimeoutMs?: number;
     composeDownTimeoutMs?: number;
+    /** The six hex digits of the temporary names of a recreate (`<name>-next-<hex>`, `<name>-old-<hex>`); tests fix them. */
+    suffix?: () => string;
 }
 
 export interface DockerHostInfo {
@@ -155,6 +180,8 @@ interface OperationRecord {
     op: DockerOperation;
     /** `<host>/<stack>` of a running `stack-up`: one per stack. */
     key?: string;
+    /** `<host>/<container>` names a running create or update holds: one operation per container name. */
+    names?: string[];
     done: Promise<void>;
     lastProgressEvent: number;
 }
@@ -164,6 +191,8 @@ const MAX_STATS_IDS = 100;
 const STATS_AT_A_TIME = 10;
 
 export { readComposeFile };
+
+export type PullPolicy = 'missing' | 'always' | 'never';
 
 export const COMPOSE_NOT_FOUND = 'the docker compose CLI was not found on this server';
 export const COMPOSE_NO_ROOTS = 'no composeRoots are set';
@@ -1063,10 +1092,12 @@ export class DockerService {
         return this.now().toISOString().replace(/\.\d{3}Z$/, 'Z');
     }
 
-    private startOperation(kind: DockerOperation['kind'], title: string, host: string, caller: DockerCaller, run: (update: (patch: Partial<DockerOperation>) => void) => Promise<string | undefined>, key?: string): DockerOperation {
+    private startOperation(kind: DockerOperation['kind'], title: string, host: string, caller: DockerCaller, run: (update: (patch: Partial<DockerOperation>) => void) => Promise<string | undefined>, key?: string, names?: string[]): DockerOperation {
         if (this.operationRecords.filter((r) => r.op.state === 'running').length >= MAX_RUNNING_OPERATIONS) throw new DockerError(409, `too many operations are running (${MAX_RUNNING_OPERATIONS} at most)`);
+        const busy = names?.find((n) => this.operationRecords.some((r) => r.op.state === 'running' && r.names?.includes(n)));
+        if (busy) throw new DockerError(409, `container ${busy.slice(busy.indexOf('/') + 1)} is already being updated`);
         const op: DockerOperation = { id: this.newId(), kind, title, state: 'running', startedAt: this.iso(), progress: null, log: [], ...(caller.name ? { user: caller.name } : {}), host };
-        const record: OperationRecord = { op, key, done: Promise.resolve(), lastProgressEvent: 0 };
+        const record: OperationRecord = { op, key, names, done: Promise.resolve(), lastProgressEvent: 0 };
         const emit = (force: boolean) => {
             const now = Date.now();
             if (!force && now - record.lastProgressEvent < 1000) return;
@@ -1329,7 +1360,18 @@ export class DockerService {
     }
 
     /** Whether the compose CLI answers (`version --short`, 5 s, cached for 60 s, one check at a time) and the roots it works under. */
-    async compose(hostName?: string): Promise<{ available: boolean; version?: string; roots: string[]; error?: string }> {
+    async compose(hostName?: string): Promise<{ available: boolean; version?: string; roots: string[]; error?: string; bindMounts: string[]; allowPrivileged: boolean }> {
+        const policy = { bindMounts: this.bindMounts(), allowPrivileged: this.settings.allowPrivileged === true };
+        return { ...(await this.composeStatus(hostName)), ...policy };
+    }
+
+    /** The folders created and edited containers may bind-mount (absolute paths, normalized). */
+    bindMounts(): string[] {
+        const roots = Array.isArray(this.settings.bindMounts) ? this.settings.bindMounts : [];
+        return roots.filter((p): p is string => typeof p === 'string').map((p) => normalizeHostPath(p.trim())).filter((p): p is string => p !== null);
+    }
+
+    private async composeStatus(hostName?: string): Promise<{ available: boolean; version?: string; roots: string[]; error?: string }> {
         const roots = this.composeRoots();
         if (!roots.length) return { available: false, roots, error: COMPOSE_NO_ROOTS };
         const h = this.host(hostName);
@@ -1769,6 +1811,265 @@ export class DockerService {
                 (r) => ({ removedContainers: r.removedContainers.length, removedNetworks: r.removedNetworks.length, errors: r.errors.length }),
             );
         });
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Creating and editing containers (section 13)
+    // ---------------------------------------------------------------------------------------------------------
+
+    private imagePath(ref: string): string {
+        return `/images/${ref.split('/').map(encodeURIComponent).join('/')}/json`;
+    }
+
+    /** The image's `Config` (its defaults), or undefined when the host has no such image. */
+    private async imageConfig(h: HostContext, ref: string): Promise<any | undefined> {
+        try {
+            return (await h.client.json<any>('GET', this.imagePath(ref)))?.Config ?? {};
+        } catch (err) {
+            if (err instanceof DockerError && err.status === 404) return undefined;
+            throw err;
+        }
+    }
+
+    /** The spec of a container from its inspect answer (image defaults left out). */
+    private async specOf(h: HostContext, inspect: any): Promise<ContainerSpec> {
+        return specFromInspect(inspect, inspect?.Image ? await this.imageConfig(h, String(inspect.Image)) : undefined);
+    }
+
+    /** `GET /admin/containers/:id/spec`: the container's configuration as a spec, secret-like env values masked. */
+    async containerSpec(hostName: string | undefined, ref: string): Promise<{ host: string; spec: ContainerSpec; stack: string | null; editable: boolean; reason?: string }> {
+        const h = this.host(hostName);
+        const container = this.map(await this.resolve(h, ref));
+        const inspect = await h.client.json<any>('GET', `/containers/${container.id}/json`);
+        const spec = maskSpec(await this.specOf(h, inspect));
+        const reason = container.protected ? `container ${container.name} is protected` : container.stack ? `container ${container.name} belongs to stack ${container.stack}; change the stack's compose file` : undefined;
+        return { host: h.name, spec, stack: container.stack, editable: reason === undefined, ...(reason ? { reason } : {}) };
+    }
+
+    /** Pulls as asked (`missing`: only when the host does not have it; `never` fails without it). */
+    private async ensureImage(h: HostContext, image: string, pull: PullPolicy, update: (patch: Partial<DockerOperation>) => void): Promise<void> {
+        const ref = normalizeImageRef(image).ref;
+        if (pull !== 'always') {
+            const present = (await this.imageConfig(h, ref)) !== undefined;
+            if (present) return;
+            if (pull === 'never') throw new Error(`image ${ref} is not on host ${h.name}`);
+        }
+        update({ message: `pulling ${ref}` });
+        await this.pullInto(h, ref, (patch) => {
+            if (patch.progress) update({ progress: patch.progress });
+        });
+        update({ progress: null });
+    }
+
+    private async connectNetworks(h: HostContext, id: string, networks: ContainerSpec['networks']): Promise<void> {
+        for (const n of networks ?? []) await h.client.request('POST', `/networks/${encodeURIComponent(n.name)}/connect`, { body: connectBody(id, n) });
+    }
+
+    private pullPolicy(value: unknown): PullPolicy {
+        if (value === undefined || value === null) return 'missing';
+        if (value === 'missing' || value === 'always' || value === 'never') return value;
+        throw new DockerError(400, 'pull must be missing, always or never');
+    }
+
+    /** The rules of section 13 that need the host: settings, hidden or protected names, name conflicts, unknown networks. */
+    private async checkSpecRules(
+        h: HostContext,
+        spec: ContainerSpec,
+        current: ContainerSpec | undefined,
+        otherThan: string | undefined,
+        refuse: (check: () => void) => Promise<void>,
+    ): Promise<void> {
+        const settings = this.settings;
+        await refuse(() => {
+            checkBindMounts(spec, Array.isArray(settings.bindMounts) ? settings.bindMounts.filter((p) => typeof p === 'string') : [], current);
+            checkPrivileged(spec, settings.allowPrivileged === true, current);
+        });
+        const labels = spec.labels ?? {};
+        await refuse(() => {
+            if (this.isHidden(spec.name ?? '', labels) || this.isProtected(spec.name ?? '', labels)) throw new DockerError(409, `container ${spec.name ?? spec.image} would be hidden or protected`);
+        });
+        if (spec.name) {
+            const clash = (await this.allRawContainers(h)).find((c) => containerName(c) === spec.name && c.Id !== otherThan);
+            if (clash) throw new DockerError(409, `a container named ${spec.name} already exists`);
+        }
+        const plan = networkPlan(spec);
+        const wanted = [...(spec.networks ?? []).map((n) => n.name), ...(plan.mode && !spec.networks?.length && !['bridge', 'default', 'host', 'none'].includes(plan.mode) && !plan.mode.startsWith('container:') ? [plan.mode] : [])];
+        if (wanted.length) {
+            const known = new Set(((await h.client.json<any[]>('GET', '/networks')) ?? []).flatMap((n) => [String(n.Name), String(n.Id)]));
+            const missing = wanted.find((n) => !known.has(n) && !['bridge', 'host', 'none'].includes(n));
+            if (missing) throw new DockerError(404, `no such network: ${missing}`);
+        }
+    }
+
+    private bodyOf(body: unknown): Record<string, unknown> {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DockerError(400, 'the body must be an object with a spec');
+        return body as Record<string, unknown>;
+    }
+
+    private specName(raw: unknown): string {
+        const spec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+        return typeof spec.name === 'string' && spec.name ? spec.name : typeof spec.image === 'string' ? spec.image : '(unnamed)';
+    }
+
+    /** `POST /admin/containers`: creates (and starts) a container in the background; 202 with the operation. */
+    async createContainer(hostName: string | undefined, body: unknown, caller: DockerCaller = {}): Promise<DockerOperation> {
+        const event = 'docker.container.create';
+        const input = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+        const shown = this.specName(input.spec);
+        await this.refusing(caller, hostName, event, { kind: 'container', name: shown }, `create container ${shown}`, {}, () => this.assertWritable());
+        this.bodyOf(body);
+        const spec = validateSpec(input.spec);
+        if (input.start !== undefined && typeof input.start !== 'boolean') throw new DockerError(400, 'start must be true or false');
+        const start = input.start !== false;
+        const pull = this.pullPolicy(input.pull);
+        const h = this.host(hostName);
+        const label = spec.name ?? spec.image;
+        const refuse = (check: () => void) => this.refusing(caller, h.name, event, { kind: 'container', name: label }, `create container ${label}`, { image: spec.image, recreated: false }, check);
+        await this.checkSpecRules(h, spec, undefined, undefined, refuse);
+        const target = { kind: 'container', name: label };
+        const names = spec.name ? [`${h.name}/${spec.name}`] : undefined;
+        return this.startOperation(
+            'container-create',
+            `Create ${label}`,
+            h.name,
+            caller,
+            (update) =>
+                this.audited(caller, h.name, event, target, `create container ${label}`, { image: spec.image, recreated: false }, async () => {
+                    const mapped = mapSpec(spec);
+                    await this.ensureImage(h, spec.image, pull, update);
+                    update({ message: spec.name ? `creating ${spec.name}` : 'creating the container' });
+                    const created = await h.client.json<{ Id: string }>('POST', '/containers/create', { query: { name: mapped.name, platform: mapped.platform }, body: createBody(mapped), timeoutMs: 60_000 });
+                    const made = await this.refreshed(h, created.Id);
+                    target.name = made.name;
+                    try {
+                        await this.connectNetworks(h, made.id, mapped.extraNetworks);
+                    } catch (err) {
+                        await h.client.request('DELETE', `/containers/${made.id}`, { query: { force: 1, v: 0 } }).catch(() => undefined);
+                        throw err;
+                    }
+                    update({ result: { container: made } });
+                    if (start) {
+                        update({ message: `starting ${made.name}` });
+                        await this.runAction(h, made.id, 'start');
+                        update({ result: { container: await this.refreshed(h, made.id) } });
+                    }
+                    return `created ${made.name}`;
+                }),
+            undefined,
+            names,
+        );
+    }
+
+    /** `PUT /admin/containers/:id`: an in-place update of the few settings the engine can change, else a recreate; 202 with the operation. */
+    async updateContainer(hostName: string | undefined, ref: string, body: unknown, caller: DockerCaller = {}, options: { inPlaceOnly?: boolean } = {}): Promise<DockerOperation> {
+        const event = 'docker.container.update';
+        const input = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+        await this.refusing(caller, hostName, event, { kind: 'container', name: ref }, `update container ${ref}`, {}, () => this.assertWritable());
+        this.bodyOf(body);
+        const submitted = validateSpec(input.spec);
+        const pull = this.pullPolicy(input.pull);
+        const h = this.host(hostName);
+        const raw = await this.resolve(h, ref);
+        const container = this.map(raw);
+        const properties = { image: submitted.image, recreated: false };
+        await this.refusing(caller, h.name, event, { kind: 'container', name: container.name }, `update container ${container.name}`, properties, () => {
+            this.assertNotProtected(container);
+            if (container.stack) throw new DockerError(409, `container ${container.name} belongs to stack ${container.stack}; change the stack's compose file`);
+        });
+        const inspect = await h.client.json<any>('GET', `/containers/${container.id}/json`);
+        const current = await this.specOf(h, inspect);
+        const spec = resolveMasked({ ...submitted, name: submitted.name ?? container.name }, inspect?.Config?.Env ?? []);
+        const refuse = (check: () => void) => this.refusing(caller, h.name, event, { kind: 'container', name: container.name }, `update container ${container.name}`, properties, check);
+        await this.checkSpecRules(h, spec, current, container.id, refuse);
+        const changed = changedFields(spec, current);
+        const inPlace = changed.every((k) => IN_PLACE_FIELDS.has(k)) && !removesLimit(spec, current) && !(changed.length === 0 && pull === 'always');
+        if (options.inPlaceOnly && !inPlace) throw new DockerError(400, 'the change cannot be applied in place (the engine cannot remove a limit; edit the container to recreate it)');
+        const finalName = spec.name!;
+        const target = { kind: 'container', name: container.name };
+        const details = `update container ${container.name}`;
+        const names = Array.from(new Set([`${h.name}/${container.name}`, `${h.name}/${finalName}`]));
+        return this.startOperation(
+            'container-update',
+            `Update ${container.name}`,
+            h.name,
+            caller,
+            (update) =>
+                this.audited(
+                    caller,
+                    h.name,
+                    event,
+                    target,
+                    details,
+                    { image: spec.image, recreated: !inPlace },
+                    async () => {
+                        if (inPlace) {
+                            const patch = updateBody(spec, current);
+                            if (Object.keys(patch).length) await h.client.request('POST', `/containers/${container.id}/update`, { body: patch, timeoutMs: 60_000 });
+                            update({ result: { container: await this.refreshed(h, container.id) } });
+                            return 'updated in place';
+                        }
+                        return this.recreate(h, container, inspect, spec, pull, update);
+                    },
+                ),
+            undefined,
+            names,
+        );
+    }
+
+    /** Recreates a container under its name (or a new one) from its own configuration with the spec's fields applied; the old one is put back on a failure. */
+    private async recreate(h: HostContext, old: DockerContainer, inspect: any, spec: ContainerSpec, pull: PullPolicy, update: (patch: Partial<DockerOperation>) => void): Promise<string> {
+        const finalName = spec.name!;
+        const hex = (this.options.suffix ?? (() => randomBytes(3).toString('hex')))();
+        const nextName = `${finalName}-next-${hex}`;
+        const oldName = `${old.name}-old-${hex}`;
+        const wasRunning = ['running', 'paused', 'restarting'].includes(old.state);
+        const mapped = mapSpec(spec);
+        await this.ensureImage(h, spec.image, pull, update);
+        update({ message: `creating ${finalName}` });
+        const created = await h.client.json<{ Id: string }>('POST', '/containers/create', { query: { name: nextName }, body: recreateBody(inspect, mapped), timeoutMs: 60_000 });
+        const newId = created.Id;
+        let stopped = false;
+        let renamedOld = false;
+        const rename = (id: string, name: string) => h.client.request('POST', `/containers/${id}/rename`, { query: { name } });
+        try {
+            await this.connectNetworks(h, newId, mapped.extraNetworks);
+            if (wasRunning) {
+                update({ message: `stopping ${old.name}` });
+                if (old.state === 'paused') await this.runAction(h, old.id, 'unpause');
+                await this.runAction(h, old.id, 'stop');
+                stopped = true;
+            }
+            await rename(old.id, oldName);
+            renamedOld = true;
+            await rename(newId, finalName);
+            if (wasRunning) {
+                update({ message: `starting ${finalName}` });
+                await this.runAction(h, newId, 'start');
+            }
+        } catch (err) {
+            const failures: string[] = [];
+            const attempt = async (step: () => Promise<unknown>) => {
+                try {
+                    await step();
+                } catch (e) {
+                    failures.push(message(e));
+                }
+            };
+            await attempt(() => h.client.request('DELETE', `/containers/${newId}`, { query: { force: 1, v: 0 } }));
+            if (renamedOld) await attempt(() => rename(old.id, old.name));
+            if (stopped) await attempt(() => this.runAction(h, old.id, 'start'));
+            await attempt(async () => update({ result: { container: await this.refreshed(h, old.id) } }));
+            if (!stopped && !renamedOld) throw err;
+            throw new Error(failures.length ? `${message(err)}; restoring the old container failed: ${failures.join('; ')}` : `${message(err)}; the old container was restored`);
+        }
+        update({ result: { container: await this.refreshed(h, newId) } });
+        update({ message: 'removing the old container' });
+        try {
+            await h.client.request('DELETE', `/containers/${old.id}`, { query: { force: 0, v: 0 } });
+        } catch (err) {
+            throw new Error(`${message(err)}; the old container remains as ${oldName}`);
+        }
+        return `recreated ${finalName}`;
     }
 
     // ---------------------------------------------------------------------------------------------------------

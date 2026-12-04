@@ -53,6 +53,20 @@ export const dockerSettings: CliConfigSettingDefinition[] = [
         default: false,
     },
     {
+        key: 'bindMounts',
+        label: 'Bind-mountable folders',
+        description: 'Host folders a created or edited container may bind-mount (absolute paths); a bind source must be one of them or lie under one. The folders are on the engine\'s machine, so list only folders whose content the admins control. Empty: bind mounts are refused',
+        type: 'string[]',
+        default: [],
+    },
+    {
+        key: 'allowPrivileged',
+        label: 'Allow privileged containers',
+        description: 'Allow a created or edited container to ask for power over the host: privileged, capAdd, devices, securityOpt and the host network, pid, ipc, userns and cgroupns modes. An edit keeps what the container already has',
+        type: 'boolean',
+        default: false,
+    },
+    {
         key: 'composeCommand',
         label: 'Compose command',
         description: 'The compose CLI, words split like a shell line and run without a shell: docker compose (default) or docker-compose. It must be installed on the machine the server runs on',
@@ -116,6 +130,8 @@ export function readDockerSettings(value: (key: string) => CliConfigValue | unde
         composeCommand: text(value('composeCommand')) || 'docker compose',
         composeHosts: value('composeHosts') === undefined ? ['local'] : list(value('composeHosts')),
         composeEnv: list(value('composeEnv')),
+        bindMounts: list(value('bindMounts')),
+        allowPrivileged: value('allowPrivileged') === true,
         composeTimeoutSeconds: Number.isFinite(composeTimeout) && composeTimeout >= 10 ? Math.min(3600, composeTimeout) : 900,
         timeoutSeconds: Number.isFinite(timeout) && timeout >= 1 ? Math.min(120, timeout) : 15,
     };
