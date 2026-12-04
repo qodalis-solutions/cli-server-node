@@ -2,7 +2,6 @@ import type { IncomingMessage } from 'http';
 import { StringDecoder } from 'string_decoder';
 import type { WebSocket } from 'ws';
 import { splitShellWords, type CliPluginSocket } from '@qodalis/cli-server-abstractions';
-import { DockerError } from './engine';
 import { DockerPermissions } from './controller';
 import type { DockerService } from './service';
 
@@ -19,53 +18,46 @@ const dimension = (value: string | null, fallback: number): number => {
  * The exec WebSocket (`/ws/v1/qcli/docker/exec?host=&container=&cmd=&user=&cols=&rows=&ticket=`, also
  * `/ws/qcli/docker/exec`): an interactive session with a TTY. The messages are those of `/ws/v1/qcli/shell`:
  * the client sends `{ type: 'stdin', data }` and `{ type: 'resize', cols, rows }`; the server `{ type: 'ready', shell, os }`,
- * `{ type: 'stdout', data }`, `{ type: 'exit', code }` and `{ type: 'error', message }`. Hidden and protected containers
- * and read-only mode refuse the upgrade with the HTTP status of the matching REST error; closing the socket ends the
- * session. Needs `docker:exec` on a protected server.
+ * `{ type: 'stdout', data }`, `{ type: 'exit', code }` and `{ type: 'error', message }`. A browser cannot read the status of
+ * a refused upgrade, so once the caller is signed in and has `docker:exec` (the server closes the socket with 4401 / 4403
+ * otherwise, as the shell socket does) every refusal (an unknown host or container, a hidden or protected container,
+ * read-only mode, a container that is not running, an unreachable engine) is one `{ type: 'error', message }` with the
+ * REST error's text, then a normal close (1000). Closing the socket ends the session.
  */
 export function createExecSocket(service: DockerService): CliPluginSocket {
-    // The exec created while the upgrade was checked, for the handler (by request)
-    const prepared = new WeakMap<object, Prepared>();
     return {
         path: EXEC_SOCKET_PATH,
         permission: DockerPermissions.Exec,
-        async check(request, url) {
-            const container = url.searchParams.get('container');
-            if (!container) return { status: 400, message: 'container is required' };
-            const cmd = url.searchParams.get('cmd');
-            try {
-                const command = cmd ? splitShellWords(cmd) : undefined;
-                const session = await service.prepareExecSession(url.searchParams.get('host') ?? undefined, container, {
-                    command,
-                    user: url.searchParams.get('user') ?? undefined,
-                });
-                prepared.set(request as IncomingMessage, session);
-                return undefined;
-            } catch (err) {
-                if (err instanceof DockerError) return { status: err.status, message: err.message };
-                return { status: 502, message: err instanceof Error ? err.message : String(err) };
-            }
-        },
         async handle(socket, request, auth) {
             const ws = socket as WebSocket;
-            const session = prepared.get(request as IncomingMessage);
-            prepared.delete(request as IncomingMessage);
-            if (!session) {
-                ws.close(1011, 'no session');
-                return;
-            }
             const url = new URL((request as IncomingMessage).url ?? '', 'http://localhost');
-            const caller = { name: (auth as { userName?: string } | undefined)?.userName };
             const send = (message: Record<string, unknown>) => {
                 if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
             };
+            // A browser cannot read the status of a refused upgrade: a refusal is one error message, then a normal close
+            const refuse = (text: string) => {
+                send({ type: 'error', message: text });
+                ws.close(1000, 'error');
+            };
+            const container = url.searchParams.get('container');
+            if (!container) return refuse('container is required');
+            let session: Prepared;
+            try {
+                const cmd = url.searchParams.get('cmd');
+                session = await service.prepareExecSession(url.searchParams.get('host') ?? undefined, container, {
+                    command: cmd ? splitShellWords(cmd) : undefined,
+                    user: url.searchParams.get('user') ?? undefined,
+                });
+            } catch (err) {
+                return refuse(err instanceof Error ? err.message : String(err));
+            }
+            if (ws.readyState !== ws.OPEN) return;
+            const caller = { name: (auth as { userName?: string } | undefined)?.userName };
             let exec: Awaited<ReturnType<DockerService['startExecSession']>>;
             try {
                 exec = await service.startExecSession(session, { cols: dimension(url.searchParams.get('cols'), 80), rows: dimension(url.searchParams.get('rows'), 24) }, caller);
             } catch (err) {
-                send({ type: 'error', message: err instanceof Error ? err.message : String(err) });
-                ws.close(1011, 'exec failed');
-                return;
+                return refuse(err instanceof Error ? err.message : String(err));
             }
             const decoder = new StringDecoder('utf8');
             const out = (data: Buffer) => {

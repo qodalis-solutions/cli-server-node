@@ -207,6 +207,28 @@ describe('docker commands: audit, identity and permissions', () => {
         expect(JSON.stringify(h.audit[1])).not.toContain('"stdout"');
     });
 
+    it('exec: an interactive session is a session block (sessions: true), an error otherwise; capabilities say sessions', async () => {
+        const h = await start();
+        const caps = await request(h.cli.app).get('/api/v1/qcli/capabilities');
+        expect(caps.body.sessions).toBe(true);
+        const send = (body: object) => request(h.cli.app).post('/api/v1/qcli/execute').send({ command: 'docker', chainCommands: ['exec'], outputVersion: 2, ...body });
+        const without = await send({ rawCommand: 'docker exec web', positionals: ['web'], args: {} });
+        expect(without.body.exitCode).toBe(1);
+        expect(without.body.outputs[0].value).toContain('interactive session');
+        const withSessions = await send({ rawCommand: 'docker exec web', positionals: ['web'], args: {}, sessions: true });
+        expect(withSessions.body.outputs).toEqual([{ type: 'session', path: '/ws/v1/qcli/docker/exec', params: { host: 'local', container: 'web' }, title: 'web' }]);
+        // -it swallowed the container: the words are read again from the raw command line
+        const it = await send({ rawCommand: 'docker exec -it web sh', positionals: ['sh'], args: { it: 'web' }, sessions: true });
+        expect(it.body.outputs[0]).toMatchObject({ type: 'session', params: { container: 'web', cmd: 'sh' } });
+        // a stopped container and read-only mode are refused before any session block
+        const stopped = await send({ rawCommand: 'docker exec worker', positionals: ['worker'], args: {}, sessions: true });
+        expect(stopped.body.exitCode).toBe(1);
+        expect(stopped.body.outputs[0].value).toBe('Error: container worker is not running');
+        // v1 downgrade: text
+        const v1 = await send({ rawCommand: 'docker exec web', positionals: ['web'], args: {}, sessions: true, outputVersion: 1 });
+        expect(JSON.stringify(v1.body.outputs)).toContain('Interactive session');
+    });
+
     it('permissions are enforced through /execute: the root needs docker:read, a sub-command adds its own', async () => {
         const h = await start();
         const { plugin, tokens } = await protect(h.cli, {

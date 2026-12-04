@@ -284,20 +284,21 @@ export interface CliPluginContext {
 
 /**
  * A WebSocket endpoint a plugin serves (`sockets` of its mountable result). The server attaches it next to its own
- * sockets with the same origin and ticket checks, at `path` (`/ws/v1/qcli/<plugin>/<name>`) and without the version
+ * sockets with the same checks as the shell socket (a foreign origin is HTTP 403; a missing ticket closes 4401 `login
+ * required`, a missing permission 4403 `forbidden`), at `path` (`/ws/v1/qcli/<plugin>/<name>`) and without the version
  * (`/ws/qcli/<plugin>/<name>`). `ws`, `request` and `auth` are the `ws` package's `WebSocket`, Node's
  * `IncomingMessage` and the server's `CliServerAuthContext` (undefined on a server without sign-in).
  */
 export interface CliPluginSocket {
     /** The versioned path, `/ws/v1/qcli/...`. */
     path: string;
-    /** Permission the caller needs on a protected server (else 403). */
+    /** Permission the caller needs on a protected server (the socket is closed with 4403 `forbidden` without it). */
     permission?: string;
     /**
-     * Runs after authentication, before the upgrade: a refusal is answered as the HTTP status (400, 403, 404, 409,
-     * 502, ...) with that text as the close reason on the status line.
+     * Called once the socket is accepted and its caller authenticated and allowed. Refusals the plugin decides itself
+     * (an unknown object, a rule) are the plugin's to send: a browser cannot read the status of a refused upgrade, so
+     * send them as a message and close normally.
      */
-    check?(request: unknown, url: URL, auth: unknown): Promise<{ status: number; message?: string } | undefined> | { status: number; message?: string } | undefined;
     handle(ws: unknown, request: unknown, auth: unknown): void | Promise<void>;
 }
 

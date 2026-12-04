@@ -39,7 +39,7 @@ interface Session {
     send(message: unknown): void;
 }
 
-/** Opens a session: resolves once it is open; a refused upgrade rejects with its HTTP status. */
+/** Opens a session: resolves once the socket is open (a refused upgrade, e.g. by origin, rejects with its HTTP status). */
 function open(port: number, query: string, path = '/ws/v1/qcli/docker/exec'): Promise<Session> {
     return new Promise((resolve, reject) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}${path}?${query}`);
@@ -52,11 +52,12 @@ function open(port: number, query: string, path = '/ws/v1/qcli/docker/exec'): Pr
     });
 }
 
-const status = (promise: Promise<unknown>): Promise<number | undefined> =>
-    promise.then(
-        () => undefined,
-        (err) => err.status,
-    );
+/** What a refused session says: its messages and how it closed. */
+async function refused(port: number, query: string): Promise<{ messages: any[]; close: { code: number; reason: string } }> {
+    const s = await open(port, query);
+    const close = await s.closed;
+    return { messages: s.messages, close };
+}
 
 describe('docker exec socket', () => {
     it('speaks the shell protocol: ready, stdout, stdin echoed, exit; the session ends the socket with 1000', async () => {
@@ -103,31 +104,64 @@ describe('docker exec socket', () => {
         expect(h.engine.stdin).toEqual([]);
     });
 
-    it('refuses the upgrade with the status of the REST error: 400 no container, 404 unknown or hidden, 404 host, 409 protected or not running, 403 read-only', async () => {
+    it('a refusal is one error message with the REST error text, then a normal close (a browser cannot read an upgrade status)', async () => {
         const { h, port } = await start({ settings: { hide: ['internal-*'], protect: ['postgres*'] } });
-        expect(await status(open(port, ''))).toBe(400);
-        expect(await status(open(port, 'container=nope'))).toBe(404);
-        expect(await status(open(port, 'container=internal-agent'))).toBe(404);
-        expect(await status(open(port, 'container=web&host=nope'))).toBe(404);
-        expect(await status(open(port, 'container=postgres-prod'))).toBe(409);
-        expect(await status(open(port, 'container=worker'))).toBe(409);
-        expect(await status(open(port, 'container=cache'))).toBe(409);
-        expect(await status(open(port, 'container=aa11bb'))).toBe(400);
+        const text = async (query: string) => {
+            const r = await refused(port, query);
+            expect(r.close).toEqual({ code: 1000, reason: 'error' });
+            expect(r.messages).toHaveLength(1);
+            expect(r.messages[0].type).toBe('error');
+            return r.messages[0].message;
+        };
+        expect(await text('')).toBe('container is required');
+        expect(await text('container=nope')).toBe('no such container: nope');
+        expect(await text('container=internal-agent')).toBe('no such container: internal-agent');
+        expect(await text('container=web&host=nope')).toBe('unknown Docker host: nope');
+        expect(await text('container=postgres-prod')).toBe('container postgres-prod is protected');
+        expect(await text('container=worker')).toContain('is not running');
+        expect(await text('container=cache')).toContain('paused');
+        expect(await text('container=aa11bb')).toBe('more than one container matches aa11bb');
         h.settings.hosts = { dead: { endpoint: 'tcp://127.0.0.1:1' } };
-        expect(await status(open(port, 'container=web&host=dead'))).toBe(502);
+        expect(await text('container=web&host=dead')).toBe('cannot reach Docker at dead: connection refused');
         h.settings.readOnly = true;
-        expect(await status(open(port, 'container=web'))).toBe(403);
+        expect(await text('container=web')).toBe('the Docker plugin is read-only');
         expect(h.audit).toHaveLength(0);
     });
 
-    it('a protected server: 401 without a ticket, 403 without docker:exec, a session with it; the audit entry names the user', async () => {
+    it('a foreign origin is refused with HTTP 403 before the upgrade, like the shell socket', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const cli = h.cli;
+        // the server's own origin list
+        const guarded = (await import('../create-cli-server')).createCliServer({ allowedOrigins: ['https://console.example'] });
+        guarded.mountPlugin(h.plugin);
+        const server = http.createServer(guarded.app);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        guarded.eventSocketManager.attach(server);
+        disposables.push(async () => {
+            guarded.eventSocketManager.dispose();
+            guarded.logSocketManager.dispose();
+            server.closeAllConnections?.();
+            await new Promise<void>((r) => server.close(() => r()));
+        });
+        void cli;
+        const port = (server.address() as AddressInfo).port;
+        const status = await new Promise<number | undefined>((resolve) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web`, { headers: { Origin: 'https://evil.example' } });
+            ws.on('unexpected-response', (_r, res) => resolve(res.statusCode));
+            ws.on('error', () => undefined);
+        });
+        expect(status).toBe(403);
+    });
+
+    it('a protected server: no ticket 4401, no docker:exec 4403 (the shell socket\'s codes); with it a session, and the audit entry names the user', async () => {
         const { h, port } = await start();
         const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'docker:read', 'docker:manage', 'docker:admin'], exec: ['commands:execute', 'docker:exec'] });
         disposables.push(() => plugin.dispose());
         const ticket = async (token: string) => (await request(h.cli.app).post('/api/v1/qcli/sessions/ws-ticket').set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
-        expect(await status(open(port, 'container=web'))).toBe(401);
-        expect(await status(open(port, 'container=web&ticket=bogus'))).toBe(401);
-        expect(await status(open(port, `container=web&ticket=${await ticket(tokens.reader)}`))).toBe(403);
+        expect(await refused(port, 'container=web')).toEqual({ messages: [], close: { code: 4401, reason: 'login required' } });
+        expect(await refused(port, 'container=web&ticket=bogus')).toEqual({ messages: [], close: { code: 4401, reason: 'login required' } });
+        expect(await refused(port, `container=web&ticket=${await ticket(tokens.reader)}`)).toEqual({ messages: [], close: { code: 4403, reason: 'forbidden' } });
         const s = await open(port, `container=web&ticket=${await ticket(tokens.exec)}`);
         await until(() => s.messages.length >= 2);
         s.send({ type: 'stdin', data: 'exit\r' });

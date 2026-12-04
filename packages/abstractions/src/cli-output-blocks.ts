@@ -159,6 +159,12 @@ export type CliOutputChartBlock = WithId & {
 export type CliOutputCalloutBlock = WithId & { type: 'callout'; tone: CliOutputCalloutTone; title?: string; value: string; spans?: CliOutputSpan[] };
 export type CliOutputLinkBlock = WithId & { type: 'link'; text?: string; url: string };
 export type CliOutputActionsBlock = WithId & { type: 'actions'; items: CliOutputAction[] };
+/**
+ * Asks the client to open an interactive session on one of this server's WebSockets (a socket that speaks the shell
+ * protocol: `stdin`, `resize`, `ready`, `stdout`, `exit`, `error`). `path` starts with `/ws/`; `params` are string values
+ * added to the query; `title` is shown when the session starts and ends. A command writes at most one, as its last block.
+ */
+export type CliOutputSessionBlock = WithId & { type: 'session'; path: string; params?: Record<string, string>; title?: string };
 
 /** One block of output v2 (the five v1 blocks are a subset). */
 export type CliOutputBlock =
@@ -177,7 +183,8 @@ export type CliOutputBlock =
     | CliOutputChartBlock
     | CliOutputCalloutBlock
     | CliOutputLinkBlock
-    | CliOutputActionsBlock;
+    | CliOutputActionsBlock
+    | CliOutputSessionBlock;
 
 /** The output version of this server: `GET /capabilities` answers `outputVersion: 2`. */
 export const CLI_OUTPUT_VERSION = 2;
@@ -334,6 +341,8 @@ export function downgradeOutput(block: CliOutputBlock | CliStructuredOutput): Cl
             return [textBlock(b.text ? `${b.text}: ${b.url}` : b.url)];
         case 'actions':
             return [{ type: 'list', items: (b.items ?? []).map((i) => `${i.label}: ${i.command}`) }];
+        case 'session':
+            return [textBlock(b.title ? `Interactive session: ${b.title}` : 'Interactive session')];
         default:
             return [];
     }
@@ -454,4 +463,4 @@ function isV1Block(block: unknown): boolean {
     }
 }
 
-const KNOWN_V2_TYPES = new Set(['heading', 'panel', 'badges', 'tree', 'progress', 'code', 'diff', 'chart', 'callout', 'link', 'actions']);
+const KNOWN_V2_TYPES = new Set(['heading', 'panel', 'badges', 'tree', 'progress', 'code', 'diff', 'chart', 'callout', 'link', 'actions', 'session']);

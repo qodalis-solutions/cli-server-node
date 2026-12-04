@@ -11,6 +11,7 @@ import {
     col,
     getPositionals,
     splitShellWords,
+    quoteShellWord,
     getCliCaller,
     type CliOutputTone,
     type CliProcessCommand,
@@ -20,6 +21,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import { DockerError } from './engine';
 import { DockerPermissions } from './controller';
+import { EXEC_SOCKET_PATH } from './exec-socket';
 import { dockerInstalledPlugin } from './package-info';
 import { CONTAINER_ACTIONS, type ContainerAction, type DockerCaller, type DockerService } from './service';
 import type { DockerContainer, DockerOperation } from './shapes';
@@ -462,6 +464,40 @@ class RmProcessor extends DockerProcessor {
     }
 }
 
+const INTERACTIVE_FLAGS = ['it', 'ti', 'interactive', 'i', 'tty', 't'];
+/** Flags of `docker exec` that take a value. */
+const EXEC_VALUE_FLAGS = new Set(['user', 'u', 'workdir', 'w', 'timeout', 'host']);
+
+/**
+ * `-it`, `-i`, `-t`, `--interactive`, `--tty`: whether one is given, and the words after the container. A parser that
+ * takes the next word as the flag's value (`-it web`) leaves the words out of order: then the command line is read again.
+ */
+function execArguments(command: CliProcessCommand): { interactive: boolean; words: string[] } {
+    let interactive = false;
+    let swallowed = false;
+    for (const key of INTERACTIVE_FLAGS) {
+        const v = command.args?.[key];
+        if (v === undefined || v === null || v === false || v === 'false') continue;
+        interactive = true;
+        if (typeof v === 'string' && v !== 'true') swallowed = true;
+    }
+    if (!swallowed) return { interactive, words: getPositionals(command) };
+    const tokens = splitShellWords(command.rawCommand ?? '');
+    const start = tokens.findIndex((t) => t === 'exec');
+    const words: string[] = [];
+    for (let i = start + 1; i < tokens.length; i++) {
+        const t = tokens[i];
+        const flag = /^--?([A-Za-z][\w-]*)(=.*)?$/.exec(t);
+        if (!flag) {
+            words.push(t);
+            continue;
+        }
+        if (INTERACTIVE_FLAGS.includes(flag[1])) continue;
+        if (EXEC_VALUE_FLAGS.has(flag[1]) && !flag[2]) i++;
+    }
+    return { interactive, words };
+}
+
 class ExecProcessor extends DockerProcessor {
     command = 'exec';
     description = 'Runs a command in a running container and prints its output';
@@ -473,24 +509,48 @@ class ExecProcessor extends DockerProcessor {
         new CliCommandParameterDescriptor('user', 'Run as this user', false, 'string', ['u']),
         new CliCommandParameterDescriptor('workdir', 'Working directory', false, 'string', ['w']),
         new CliCommandParameterDescriptor('timeout', 'Give up after this many seconds (1-300, default 30)', false, 'number', undefined, 30),
+        new CliCommandParameterDescriptor('interactive', 'Open an interactive session in the terminal', false, 'boolean', ['i']),
+        new CliCommandParameterDescriptor('tty', 'Allocate a TTY (an interactive session always has one)', false, 'boolean', ['t']),
+        new CliCommandParameterDescriptor('it', 'Short for --interactive --tty', false, 'boolean'),
     ];
-    examples = [{ command: 'docker exec web nginx -t', description: 'Run a command' }, { command: 'docker exec db "ls -la /var/lib"', description: 'A command with flags goes in quotes' }];
+    examples = [
+        { command: 'docker exec web nginx -t', description: 'Run a command' },
+        { command: 'docker exec db "ls -la /var/lib"', description: 'A command with flags goes in quotes' },
+        { command: 'docker exec -it web', description: 'An interactive shell in the container' },
+    ];
     /**
      * Output v2: the standard output as a text block, then the standard error as a warning-toned text block, a warning
      * when the output was cut at 1 MB. The exit code of the command is the exit code of this one. The command is the words
-     * after the container; one quoted word with spaces is split like a shell line.
+     * after the container; one quoted word with spaces is split like a shell line. Without a command, or with
+     * `-it` / `-i` / `-t` / `--interactive` / `--tty`, it ends with a `session` block (path `/ws/v1/qcli/docker/exec`,
+     * params `host`, `container` (the name), `cmd` (the command words as a shell line, when given), `user` (when given),
+     * title the container's name) after the rules passed; a request that cannot open sessions gets the executor's error
+     * `This command opens an interactive session (<container>). Run it in a web CLI terminal, version 2.12 or newer`.
      */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         return guarded(out, async () => {
-            const [ref, ...words] = getPositionals(command);
-            if (!ref || words.length === 0) return fail(out, 'usage: docker exec <container> <command...>');
+            const { interactive, words: all } = execArguments(command);
+            const [ref, ...rest] = all;
+            // one quoted word is a command line, as in the non-interactive form
+            const words = rest.length === 1 && /\s/.test(rest[0]) ? splitShellWords(rest[0]) : rest;
+            if (!ref) return fail(out, 'usage: docker exec <container> [command...]');
+            const user = typeof command.args?.user === 'string' ? command.args.user : typeof command.args?.u === 'string' ? command.args.u : undefined;
+            if (interactive || words.length === 0) {
+                const checked = await this.service.checkExec(hostOf(command), ref);
+                out.session(
+                    EXEC_SOCKET_PATH,
+                    { host: checked.host, container: checked.container.name, ...(words.length ? { cmd: words.map(quoteShellWord).join(' ') } : {}), ...(user ? { user } : {}) },
+                    { title: checked.container.name },
+                );
+                return 0;
+            }
             const argv = words.length === 1 && /\s/.test(words[0]) ? splitShellWords(words[0]) : words;
             const timeout = wholeArg(command, 'timeout', 1, 300);
             if (typeof timeout === 'string') return fail(out, timeout);
             const result = await this.service.exec(
                 hostOf(command),
                 ref,
-                { command: argv, user: typeof command.args?.user === 'string' ? command.args.user : typeof command.args?.u === 'string' ? command.args.u : undefined, workdir: typeof command.args?.workdir === 'string' ? command.args.workdir : undefined, timeoutSeconds: timeout },
+                { command: argv, user, workdir: typeof command.args?.workdir === 'string' ? command.args.workdir : undefined, timeoutSeconds: timeout },
                 callerOf(),
             );
             if (result.stdout) out.text(result.stdout.replace(/\n$/, ''));

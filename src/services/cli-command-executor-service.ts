@@ -165,6 +165,7 @@ export class CliCommandExecutorService implements ICliCommandExecutorService {
                 const out = new CliCollectingOutput({
                     version: requestOutputVersion(command),
                     command,
+                    sessions: command.sessions === true,
                     transform: (block) => CliOutputLimits.apply(block, this.maxTableRows),
                 });
                 const exitCode = await runCliOutputMethod(() => processor.handleOutputAsync(command, out, signal), out);

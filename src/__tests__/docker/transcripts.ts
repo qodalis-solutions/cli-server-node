@@ -16,6 +16,8 @@ export interface CommandScenario {
     settings?: Settings;
     /** Extra hosts, by name: the endpoint of a closed port. */
     deadHost?: boolean;
+    /** The terminal can run interactive sessions: `sessions: true` in the request. */
+    sessions?: boolean;
 }
 
 export interface RestScenario {
@@ -84,6 +86,12 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker exec web ls', settings: { readOnly: true } },
     { line: 'docker exec web "sleep 60" --timeout 1' },
     { line: 'docker exec web' },
+    { line: 'docker exec web', sessions: true },
+    { line: 'docker exec -it web sh', sessions: true },
+    { line: 'docker exec -it web "bash -l" --user root', sessions: true },
+    { line: 'docker exec -it web sh' },
+    { line: 'docker exec worker', sessions: true },
+    { line: 'docker exec web', sessions: true, settings: { readOnly: true } },
     { line: 'docker images' },
     { line: 'docker images --json' },
     { line: 'docker pull busybox:musl' },
@@ -200,7 +208,7 @@ async function withHarness<T>(settings: Settings | undefined, deadHost: boolean 
 }
 
 /** `/execute` as the web terminal sends it: the sub-commands the registry knows become `chainCommands`. */
-async function execute(h: DockerHarness, line: string, outputVersion: 1 | 2): Promise<{ exitCode: number; outputs: unknown[] }> {
+async function execute(h: DockerHarness, line: string, outputVersion: 1 | 2, sessions = false): Promise<{ exitCode: number; outputs: unknown[] }> {
     const [command, ...words] = splitShellWords(line);
     const chainCommands: string[] = [];
     const positionals: string[] = [];
@@ -227,7 +235,7 @@ async function execute(h: DockerHarness, line: string, outputVersion: 1 | 2): Pr
             positionals.push(w);
         }
     }
-    const res = await request(h.cli.app).post('/api/v1/qcli/execute').send({ command, chainCommands, rawCommand: line, value: positionals.join(' ') || undefined, positionals, args, outputVersion });
+    const res = await request(h.cli.app).post('/api/v1/qcli/execute').send({ command, chainCommands, rawCommand: line, value: positionals.join(' ') || undefined, positionals, args, outputVersion, ...(sessions ? { sessions: true } : {}) });
     return { exitCode: res.body.exitCode ?? 0, outputs: res.body.outputs ?? res.body };
 }
 
@@ -237,8 +245,8 @@ export async function buildCommandTranscripts(): Promise<{ v2: string; v1: strin
     for (const scenario of COMMAND_SCENARIOS) {
         for (const version of [2, 1] as const) {
             const text = await withHarness(scenario.settings, scenario.deadHost, async (h) => {
-                const result = await execute(h, scenario.line, version);
-                return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint);
+                const result = await execute(h, scenario.line, version, scenario.sessions);
+                return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : '') + (scenario.sessions ? ' [sessions]' : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint);
             });
             lines[version === 2 ? 'v2' : 'v1'].push(text);
         }

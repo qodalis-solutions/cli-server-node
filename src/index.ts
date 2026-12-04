@@ -239,6 +239,7 @@ export {
     CliPromptAnswer,
     CliPromptAsker,
     CliPromptUnavailableError,
+    CliSessionUnavailableError,
     runCliOutputMethod,
     hasOutputMethod,
     col,

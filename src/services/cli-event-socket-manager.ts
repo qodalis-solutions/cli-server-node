@@ -6,7 +6,9 @@ import { CliShellSessionManager } from './cli-shell-session-manager';
 import { CliShellAuthMode, CliShellOptions } from './cli-shell-options';
 import { createLogger } from '../utils/logger';
 import { authHasPermission, CliServerAuthContext, ICliServerAuth } from '../auth/cli-server-auth';
-import { authorizeWsUpgrade, rejectUpgrade } from '../auth/ws-upgrade-auth';
+import { authorizeWsUpgrade, hostTokenRefusal, rejectUpgrade } from '../auth/ws-upgrade-auth';
+import { ShellCloseCodes } from './cli-shell-options';
+import { closeReason } from './cli-shell-session-manager';
 import { SessionBoundSockets } from './session-bound-sockets';
 import { CliEvent, CliEventAudience, CliEventPermissions, CliPluginSocket, toCliEventMessage } from '@qodalis/cli-server-abstractions';
 
@@ -265,37 +267,64 @@ export class CliEventSocketManager {
         });
     }
 
+    /**
+     * A plugin socket's upgrade, as the shell socket's: a foreign origin is refused with HTTP 403; every other refusal
+     * accepts the socket and closes it with a code a browser can read (4401 `login required`, 4403 `forbidden`, or the
+     * auth provider's own 403 text). The endpoint's `permission` is checked on a protected server.
+     */
     private _upgradePluginSocket(endpoint: CliPluginSocket, request: IncomingMessage, parsed: URL, socket: Duplex, head: Buffer): void {
-        const run = async () => {
-            const result = await authorizeWsUpgrade(request, parsed, {
-                auth: this._auth,
-                allowedOrigins: this._allowedOrigins,
-                trustProxy: this._trustProxy,
-                permission: endpoint.permission,
-            });
-            if (!result.ok) {
-                rejectUpgrade(socket, result.status);
-                return;
-            }
-            const refusal = await endpoint.check?.(request, parsed, result.ctx);
-            if (refusal) {
-                rejectUpgrade(socket, refusal.status);
-                return;
-            }
-            this._pluginWss!.handleUpgrade(request, socket, head, (ws) => {
-                this._sessionBound.bind(ws, result.ctx, request);
-                ws.on('close', () => this._sessionBound.unbind(ws));
-                Promise.resolve(endpoint.handle(ws, request, result.ctx)).catch((err) => {
-                    logger.error('Plugin socket %s error: %s', endpoint.path, err?.message ?? err);
-                    try {
-                        ws.close(1011, 'socket error');
-                    } catch {
-                        // ignore
-                    }
+        authorizeWsUpgrade(request, parsed, { allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy }).then(
+            (origin) => {
+                if (!origin.ok) {
+                    rejectUpgrade(socket, origin.status);
+                    return;
+                }
+                this._pluginWss!.handleUpgrade(request, socket, head, (ws) => {
+                    this._acceptPluginSocket(endpoint, ws, request, parsed).catch((err) => {
+                        logger.error('Plugin socket %s error: %s', endpoint.path, err?.message ?? err);
+                        try {
+                            ws.close(1011, 'socket error');
+                        } catch {
+                            // ignore
+                        }
+                    });
                 });
-            });
+            },
+            () => rejectUpgrade(socket, 403),
+        );
+    }
+
+    private async _acceptPluginSocket(endpoint: CliPluginSocket, ws: WebSocket, request: IncomingMessage, parsed: URL): Promise<void> {
+        const refuse = (code: number, reason: string) => {
+            try {
+                ws.close(code, closeReason(reason));
+            } catch {
+                // ignore
+            }
         };
-        run().catch(() => rejectUpgrade(socket, 401));
+        let ctx: CliServerAuthContext | undefined;
+        const auth = this._auth;
+        if (auth) {
+            const ticket = parsed.searchParams.get('ticket');
+            try {
+                ctx = ticket ? await auth.consumeTicket(ticket) : undefined;
+            } catch (err) {
+                const e = err as { status?: number; message?: string };
+                if (e?.status === 403) return refuse(ShellCloseCodes.Forbidden, e.message ?? 'forbidden');
+                ctx = undefined;
+            }
+            if (!ctx) {
+                const refusal = await hostTokenRefusal(auth, request).catch(() => undefined);
+                if (refusal) return refuse(ShellCloseCodes.Forbidden, refusal);
+                if (auth.protectServer) return refuse(ShellCloseCodes.LoginRequired, 'login required');
+            } else if (auth.protectServer && endpoint.permission && !authHasPermission(auth, ctx, endpoint.permission)) {
+                return refuse(ShellCloseCodes.Forbidden, 'forbidden');
+            }
+        }
+        if (ws.readyState !== WebSocket.OPEN) return;
+        this._sessionBound.bind(ws, ctx, request);
+        ws.on('close', () => this._sessionBound.unbind(ws));
+        await endpoint.handle(ws, request, ctx);
     }
 
     /**

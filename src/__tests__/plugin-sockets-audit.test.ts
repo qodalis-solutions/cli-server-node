@@ -53,14 +53,15 @@ async function listen(cli: CliServerResult): Promise<number> {
     return (server.address() as AddressInfo).port;
 }
 
-/** Opens a socket: resolves with its first message, or the HTTP status of a refused upgrade. */
-function open(port: number, path: string): Promise<{ status?: number; first?: string }> {
+/** Opens a socket: resolves with its first message, or the code and reason it was closed with; an upgrade refused with an HTTP status gives `status`. */
+function open(port: number, path: string, headers: Record<string, string> = {}): Promise<{ status?: number; first?: string; code?: number; reason?: string }> {
     return new Promise((resolve) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
         ws.on('message', (data) => {
             resolve({ first: data.toString() });
             ws.close();
         });
+        ws.on('close', (code, reason) => resolve({ code, reason: reason.toString() }));
         ws.on('unexpected-response', (_req, res) => resolve({ status: res.statusCode }));
         ws.on('error', () => undefined);
     });
@@ -89,15 +90,11 @@ describe('plugin sockets', () => {
         const cli = createCliServer({ allowedOrigins: ['https://console.example'] });
         cli.mountPlugin(plugin([echoSocket()]));
         const port = await listen(cli);
-        const refused = await new Promise<number | undefined>((resolve) => {
-            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/demo/echo`, { headers: { Origin: 'https://evil.example' } });
-            ws.on('unexpected-response', (_r, res) => resolve(res.statusCode));
-            ws.on('error', () => undefined);
-        });
-        expect(refused).toBe(403);
+        expect((await open(port, '/ws/v1/qcli/demo/echo', { Origin: 'https://evil.example' })).status).toBe(403);
+        expect((await open(port, '/ws/v1/qcli/demo/echo', { Origin: 'https://console.example' })).first).toBe('{"hello":"anonymous"}');
     });
 
-    it('a protected server needs a ticket (401) and the endpoint\'s permission (403)', async () => {
+    it('a protected server: a missing or bad ticket closes 4401 login required, a missing permission 4403 forbidden (the shell socket\'s codes, never an HTTP status)', async () => {
         const cli = createCliServer();
         cli.mountPlugin(plugin([echoSocket({ permission: 'demo:use' })]));
         const { plugin: users, tokens } = await protect(cli, { plain: ['commands:execute'], allowed: ['commands:execute', 'demo:use'] });
@@ -105,19 +102,32 @@ describe('plugin sockets', () => {
         const port = await listen(cli);
         const ticket = async (token: string) => (await request(cli.app).post(`${V1}/sessions/ws-ticket`).set('Authorization', `Bearer ${token}`).expect(201)).body.ticket;
 
-        expect((await open(port, '/ws/v1/qcli/demo/echo')).status).toBe(401);
-        expect((await open(port, '/ws/v1/qcli/demo/echo?ticket=bogus')).status).toBe(401);
-        expect((await open(port, `/ws/v1/qcli/demo/echo?ticket=${await ticket(tokens.plain)}`)).status).toBe(403);
+        expect(await open(port, '/ws/v1/qcli/demo/echo')).toEqual({ code: 4401, reason: 'login required' });
+        expect(await open(port, '/ws/v1/qcli/demo/echo?ticket=bogus')).toEqual({ code: 4401, reason: 'login required' });
+        expect(await open(port, `/ws/v1/qcli/demo/echo?ticket=${await ticket(tokens.plain)}`)).toEqual({ code: 4403, reason: 'forbidden' });
         expect((await open(port, `/ws/qcli/demo/echo?ticket=${await ticket(tokens.allowed)}`)).first).toBe('{"hello":"allowed"}');
         expect((await open(port, `/ws/v1/qcli/demo/echo?ticket=${await ticket(tokens.root)}`)).first).toBe('{"hello":"root"}');
+        // a ticket is single use
+        const used = await ticket(tokens.allowed);
+        expect((await open(port, `/ws/v1/qcli/demo/echo?ticket=${used}`)).first).toBe('{"hello":"allowed"}');
+        expect(await open(port, `/ws/v1/qcli/demo/echo?ticket=${used}`)).toEqual({ code: 4401, reason: 'login required' });
     });
 
-    it('check() refuses before the upgrade with its HTTP status', async () => {
+    it('the plugin refuses what is its own to refuse with a message and a normal close (a browser cannot read an upgrade status)', async () => {
         const cli = createCliServer();
-        cli.mountPlugin(plugin([echoSocket({ check: (_r, url) => (url.searchParams.get('container') ? undefined : { status: 400, message: 'container is required' }) })]));
+        cli.mountPlugin(
+            plugin([
+                {
+                    path: '/ws/v1/qcli/demo/refuse',
+                    handle: (ws) => {
+                        (ws as WebSocket).send(JSON.stringify({ type: 'error', message: 'nope' }));
+                        (ws as WebSocket).close(1000, 'error');
+                    },
+                },
+            ]),
+        );
         const port = await listen(cli);
-        expect((await open(port, '/ws/v1/qcli/demo/echo')).status).toBe(400);
-        expect((await open(port, '/ws/v1/qcli/demo/echo?container=x')).first).toBe('{"hello":"anonymous"}');
+        expect((await open(port, '/ws/v1/qcli/demo/refuse')).first).toBe('{"type":"error","message":"nope"}');
     });
 
     it('a plugin loaded late (the loader) gets its sockets too, and context.audit reaches the server\'s audit sink', async () => {
