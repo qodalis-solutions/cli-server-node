@@ -2150,4 +2150,83 @@ describe('rules found in the fourth review', () => {
         expect(res.status).toBe(202);
         expect((await get('/compose')).body.bindMounts).toEqual(['/data']);
     });
+
+    it('1. text put into dockerfile_inline and labels keeps every $ literal: each is doubled, so the second config does not interpolate it', async () => {
+        const { h, post } = await start();
+        const dir = join(h.composeRoot, 'lit');
+        mkdirSync(join(dir, 'app'), { recursive: true });
+        writeFileSync(join(dir, 'app', 'Dockerfile'), 'ARG V=3\nFROM alpine:${V}\nRUN echo $HOME\n');
+        writeFileSync(join(dir, 'labels.env'), 'home=${HOME}\nprice=$5\n');
+        const raw = { name: 'lit', services: { web: { image: 'nginx', labels: { explicit: '$$kept' }, label_file: [`${dir}/labels.env`], build: { context: `${dir}/app`, dockerfile: 'Dockerfile' } } } };
+        writeFileSync(join(dir, 'compose.yaml'), `services: {}\n# fake-config: ${JSON.stringify(raw)}\n`);
+        const res = await post('/admin/stacks/lit/up', {}).expect(202);
+        await h.plugin.service.waitOperation(res.body.operation.id);
+        const run = JSON.parse(/up-file-content=(.*)/.exec(readFileSync(join(h.composeRoot, '.compose-calls.log'), 'utf8'))![1]);
+        expect(run.services.web.build.dockerfile_inline).toBe('ARG V=3\nFROM alpine:$${V}\nRUN echo $$HOME\n');
+        // the explicit label is what compose printed (already escaped); the file's values are doubled
+        expect(run.services.web.labels).toEqual({ home: '$${HOME}', price: '$$5', explicit: '$$kept' });
+    });
+
+    it('2. files are read safely: a final symbolic link, a link out of the stack folder, a directory and a file over 1 MB are refused', async () => {
+        const { h, put } = await start();
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(join(own, 'app'), { recursive: true });
+        writeFileSync(join(own, 'real.env'), 'A=1');
+        writeFileSync(join(h.composeRoot, 'secret.env'), 'S=1');
+        symlinkSync(join(own, 'real.env'), join(own, 'inside-link.env'));
+        symlinkSync(join(h.composeRoot, 'secret.env'), join(own, 'out-link.env'));
+        mkdirSync(join(own, 'dir.env'));
+        writeFileSync(join(own, 'big.env'), 'x'.repeat(1024 * 1024 + 1));
+        const at = (def: object) => cfg({ web: def });
+        const outside = (key: string, path: string) => `service web: ${key} ${path} is outside the stack folder`;
+        for (const link of ['inside-link.env', 'out-link.env']) {
+            const res = await put('/admin/stacks/newapp/compose', { content: at({ env_file: [{ path: `${own}/${link}` }] }) });
+            expect([link, res.status, res.body.error]).toEqual([link, 400, outside('env_file', `${own}/${link}`)]);
+        }
+        // a Dockerfile that is a link
+        writeFileSync(join(own, 'app', 'Real'), 'FROM x');
+        symlinkSync(join(own, 'app', 'Real'), join(own, 'app', 'Dockerfile'));
+        let res = await put('/admin/stacks/newapp/compose', { content: at({ build: { context: `${own}/app` } }) });
+        expect([res.status, res.body.error]).toEqual([400, outside('build.dockerfile', `${own}/app/Dockerfile`)]);
+        res = await put('/admin/stacks/newapp/compose', { content: at({ env_file: [{ path: `${own}/dir.env` }] }) });
+        expect(res.body.error).toBe(`service web: env_file ${own}/dir.env is not a file of 1 MB or less`);
+        res = await put('/admin/stacks/newapp/compose', { content: at({ env_file: [{ path: `${own}/big.env` }] }) });
+        expect(res.body.error).toBe(`service web: env_file ${own}/big.env is not a file of 1 MB or less`);
+        expect((await put('/admin/stacks/newapp/compose', { content: at({ env_file: [{ path: `${own}/real.env` }] }) })).status).toBe(200);
+    });
+
+    it('3. env files are copied into the private folder and env_file points at the copies: the second config reads nothing from the stack folder', async () => {
+        const { h, post } = await start();
+        const dir = join(h.composeRoot, 'envs');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'a.env'), 'A=1\n');
+        writeFileSync(join(dir, 'b.env'), 'B=2\n');
+        const raw = { name: 'envs', services: { web: { image: 'nginx', env_file: [{ path: `${dir}/a.env` }, { path: `${dir}/b.env`, required: true }, { path: `${dir}/gone.env`, required: false }] } } };
+        writeFileSync(join(dir, 'compose.yaml'), `services: {}\n# fake-config: ${JSON.stringify(raw)}\n`);
+        const res = await post('/admin/stacks/envs/up', {}).expect(202);
+        await h.plugin.service.waitOperation(res.body.operation.id);
+        // the fake renders the private copy as it is: the env_file entries point into the private folder, the missing optional one is gone
+        const run = JSON.parse(/up-file-content=(.*)/.exec(readFileSync(join(h.composeRoot, '.compose-calls.log'), 'utf8'))![1]);
+        const paths = run.services.web.env_file.map((e: any) => e.path);
+        expect(paths).toHaveLength(2);
+        for (const p of paths) {
+            expect(p.startsWith(`${join(h.dataDir, 'plugin-data', 'docker', 'tmp')}/c-`)).toBe(true);
+            expect(p.startsWith(dir)).toBe(false);
+        }
+        expect(run.services.web.env_file[1].required).toBe(true);
+        // the copies are gone afterwards
+        expect(readdirSync(join(h.dataDir, 'plugin-data', 'docker', 'tmp'))).toEqual([]);
+    });
+
+    it('4. without a data folder the private files go to a fresh 0700 folder straight under the system temporary folder', async () => {
+        const { h, post } = await start({ noDataDir: true });
+        const dir = join(h.composeRoot, 'nodata');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'compose.yaml'), cfg({ web: {} }));
+        const res = await post('/admin/stacks/nodata/up', {}).expect(202);
+        await h.plugin.service.waitOperation(res.body.operation.id);
+        const file = h.composeCalls().find((c) => c.args.includes('up'))!.args.find((a) => a.startsWith('--file='))!.slice('--file='.length);
+        expect(dirname(file)).toMatch(/\/qcli-docker-[^/]+$/);
+        expect(existsSync(dirname(file))).toBe(false);
+    });
 });
