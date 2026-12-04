@@ -7,7 +7,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { readDockerSettings } from '@qodalis/cli-server-plugin-docker';
 import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { protect, runCommand } from './command-test-helpers';
@@ -46,7 +46,8 @@ const waitOp = async (get: (p: string) => request.Test, id: string) => {
     await until(async () => (await get(`/operations/${id}`)).body.operation.state !== 'running');
     return (await get(`/operations/${id}`)).body.operation;
 };
-const UP = (project: string, file: string) => [`--project-name=${project}`, `--file=${file}`, 'up', '-d', '--remove-orphans'];
+/** `up` runs the checked configuration from a private temp file, with the stack's folder as project directory (the compose file's own folder) and no .env. */
+const UP = (project: string, file: string) => [`--project-name=${project}`, expect.stringMatching(/qcli-compose-[^/]+\/compose\.json$/), `--project-directory=${dirname(file)}`, '--env-file=/dev/null', 'up', '-d', '--remove-orphans'];
 /** The arguments of a call without the leading `--host <engine>` the tests' TCP (or temporary unix) host adds. */
 const own = (call: { args: string[] }): string[] => (call.args[0] === '--host' ? call.args.slice(2) : call.args);
 /** A compose CLI of the tests: answers `version`, and runs `body` for every other call. */
@@ -339,7 +340,7 @@ describe('POST /admin/stacks/:name/up', () => {
         expect((await post('/admin/stacks/Bad/up', {})).body).toEqual({ error: 'invalid stack name' });
         await post('/admin/stacks/analytics/up', { file: custom }).expect(202);
         await waitOp(get, 'op-2');
-        expect(own(h.composeCalls().filter((c) => c.args.includes('up')).at(-1)!)[1]).toBe(`--file=${join(h.composeRoot, 'analytics', 'compose.yaml')}`);
+        expect(own(h.composeCalls().filter((c) => c.args.includes('up')).at(-1)!)[2]).toBe(`--project-directory=${join(h.composeRoot, 'analytics')}`);
     });
 
     it('a stack with a protected container (running or not) or a hidden one is 409, nothing runs; audited', async () => {

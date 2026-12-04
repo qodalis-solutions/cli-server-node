@@ -400,7 +400,7 @@ describe('L6: the CLI is given the real path', () => {
         await post('/admin/stacks/app/up', {}).expect(202);
         await waitOp(get, 'op-1');
         const call = upCalls(h)[0];
-        expect(own(call)[1]).toBe(`--file=${join(real, 'app', 'compose.yaml')}`);
+        expect(own(call)[2]).toBe(`--project-directory=${join(real, 'app')}`);
         expect(call.cwd).toBe(join(real, 'app'));
     });
 });
@@ -445,7 +445,8 @@ describe('the temp file of config --quiet is not shown', () => {
         const { put } = await start({ settings: { composeRoots: [link], composeCommand: script } });
         const res = await put('/admin/stacks/bad/compose', { content: 'x: 1\n' });
         expect(res.status).toBe(400);
-        expect(res.body.error).toBe('failed to parse compose.yaml: yaml: line 4: bad\nagain compose.yaml');
+        // the 400 carries only compose's first line
+        expect(res.body.error).toBe('failed to parse compose.yaml: yaml: line 4: bad');
         expect(res.body.error).not.toContain('.qcli-');
     });
 });
