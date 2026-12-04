@@ -38,7 +38,7 @@ const forceParam = (text: string) => new CliCommandParameterDescriptor('force', 
 
 export const CONTAINER_STATE_TONES: Record<string, CliOutputTone> = { running: 'success', paused: 'warning', restarting: 'warning', removing: 'warning', created: 'muted', exited: 'muted', dead: 'error' };
 export const HEALTH_TONES: Record<string, CliOutputTone> = { healthy: 'success', unhealthy: 'error', starting: 'warning' };
-export const STACK_STATE_TONES: Record<string, CliOutputTone> = { running: 'success', partial: 'warning', stopped: 'muted' };
+export const STACK_STATE_TONES: Record<string, CliOutputTone> = { running: 'success', partial: 'warning', stopped: 'muted', down: 'muted' };
 export const HOST_STATE_TONES: Record<string, CliOutputTone> = { reachable: 'success', unreachable: 'error' };
 
 const hostOf = (command: CliProcessCommand): string | undefined => {
@@ -778,11 +778,11 @@ class StackPullProcessor extends DockerProcessor {
 
 class StackDownProcessor extends DockerProcessor {
     command = 'down';
-    description = 'Stops and removes the containers and networks of a stack (volumes stay)';
+    description = 'Stops and removes the containers and networks of a stack (volumes stay unless --volumes)';
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [DockerPermissions.Admin];
-    parameters = [hostParam, yesParam];
+    parameters = [hostParam, new CliCommandParameterDescriptor('volumes', 'Remove the stack\'s volumes too (a stack with a compose file)', false, 'boolean', ['v']), yesParam];
     /** Output v2: a confirm `Remove the containers and networks of stack <name>?`; declined: info `Not removed.`; success lines `Removed containers: <a, b>` and `Removed networks: <a>`; an error line per failure, exit 1. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         return this.guarded(out, async () => {
@@ -790,11 +790,12 @@ class StackDownProcessor extends DockerProcessor {
             if (!name) return fail(out, 'name a stack: docker stacks down <name>');
             this.service.assertWritable();
             await this.service.stack(hostOf(command), name);
-            if (!(await confirmed(command, out, `Remove the containers and networks of stack ${name}?`))) {
+            const volumes = flag(command, 'volumes', 'v');
+            if (!(await confirmed(command, out, volumes ? `Remove the containers, networks and volumes of stack ${name}?` : `Remove the containers and networks of stack ${name}?`))) {
                 out.info('Not removed.');
                 return;
             }
-            const r = await this.service.stackDown(hostOf(command), name, callerOf());
+            const r = await this.service.stackDown(hostOf(command), name, callerOf(), volumes ? { volumes: true } : {});
             if (r.removedContainers.length) out.success(`Removed containers: ${names(r.removedContainers)}`);
             if (r.removedNetworks.length) out.success(`Removed networks: ${names(r.removedNetworks)}`);
             for (const e of r.errors) out.error(`Error: ${e}`);
@@ -803,21 +804,73 @@ class StackDownProcessor extends DockerProcessor {
     }
 }
 
+class StackUpProcessor extends DockerProcessor {
+    command = 'up';
+    description = 'Deploys a stack from its compose file (docker compose up -d)';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [
+        hostParam,
+        new CliCommandParameterDescriptor('file', 'A compose file under composeRoots, for a stack that has none by the rule', false, 'string'),
+        new CliCommandParameterDescriptor('pull', 'Pull the images first (--pull always)', false, 'boolean'),
+    ];
+    examples = [{ command: 'docker stacks up shop --pull' }];
+    /** Output v2: a progress `Deploying stack <name>` whose label is the last line of compose's output; final `Deployed stack <name>`, or on failure `Could not deploy stack <name>`, `Error: <error>` and the log as a code block (title `Compose output`). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            const [name] = getPositionals(command);
+            if (!name) return fail(out, 'name a stack: docker stacks up <name>');
+            const file = command.args?.file;
+            const op = await this.service.upStack(hostOf(command), name, { ...(typeof file === 'string' && file ? { file } : {}), ...(flag(command, 'pull') ? { pull: true } : {}) }, callerOf());
+            const code = await followOperation(this.service, op, out, `Deploying stack ${name}`, `Deployed stack ${name}`, `Could not deploy stack ${name}`);
+            const log = this.service.operation(op.id).operation.log;
+            if (code !== 0 && log.length) out.code(log.join('\n'), { title: 'Compose output' });
+            return code;
+        });
+    }
+}
+
+class StackRmProcessor extends DockerProcessor {
+    command = 'rm';
+    description = 'Deletes the compose file of a stack that is down';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [hostParam, yesParam];
+    /** Output v2: a confirm `Delete the compose file of stack <name>?`; declined: info `Not removed.`; success `Deleted the compose file of stack <name>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            const [name] = getPositionals(command);
+            if (!name) return fail(out, 'name a stack: docker stacks rm <name>');
+            this.service.assertWritable();
+            if (!(await confirmed(command, out, `Delete the compose file of stack ${name}?`))) {
+                out.info('Not removed.');
+                return;
+            }
+            await this.service.deleteStackCompose(hostOf(command), name, callerOf());
+            out.success(`Deleted the compose file of stack ${name}`);
+        });
+    }
+}
+
 class StacksProcessor extends DockerProcessor {
     command = 'stacks';
     description = 'Lists the compose stacks (the containers with a compose project label)';
-    aliases = ['stack'];
+    aliases = ['stack', 'compose'];
     parameters = [hostParam, jsonParam];
     processors: ICliCommandProcessor[];
     constructor(service: DockerService) {
         super(service);
         this.processors = [
             new StacksShowProcessor(service),
-            new StackActionProcessor(service, 'start', ['up']),
+            new StackUpProcessor(service),
+            new StackActionProcessor(service, 'start'),
             new StackActionProcessor(service, 'stop'),
             new StackActionProcessor(service, 'restart'),
             new StackPullProcessor(service),
             new StackDownProcessor(service),
+            new StackRmProcessor(service),
         ];
     }
     /** Output v2: a table Name, State (status), Containers (number), Services; a row opens `docker stacks show <name>`. */

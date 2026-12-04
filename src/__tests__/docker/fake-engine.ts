@@ -59,6 +59,8 @@ export interface FakeEngineOptions {
     cloneRunning?: number;
     /** Each stats answer waits this many ms (`statsPeak` counts how many wait at once). */
     statsDelayMs?: number;
+    /** A file the fake compose CLI writes a project name to on `down`: that project's containers and networks are no longer listed. */
+    composeDownMarker?: string;
 }
 
 interface ExecRecord {
@@ -157,7 +159,8 @@ export class FakeEngine {
         const base = json('containers.json') as any[];
         const toolbox = base.find((c) => c.Names[0] === '/toolbox');
         const clones = Array.from({ length: this.options.cloneRunning ?? 0 }, (_, i) => ({ ...toolbox, Id: sha(`clone:${i + 1}`), Names: [`/clone-${i + 1}`] }));
-        return [...base, ...clones].map((c) => ({ ...c, ...(overrides[c.Names[0].slice(1)] ?? {}) }));
+        const gone = this.goneProject();
+        return [...base, ...clones].filter((c) => !gone || c.Labels?.['com.docker.compose.project'] !== gone).map((c) => ({ ...c, ...(overrides[c.Names[0].slice(1)] ?? {}) }));
     }
 
     private findContainer(ref: string): any | undefined {
@@ -165,8 +168,15 @@ export class FakeEngine {
         return list.find((c) => c.Names[0] === `/${ref}` || c.Id === ref) ?? (ref.length >= 3 ? list.find((c) => c.Id.startsWith(ref)) : undefined);
     }
 
+    /** The project the fake compose CLI took down (see `composeDownMarker`). */
+    private goneProject(): string {
+        const marker = this.options.composeDownMarker;
+        return marker && existsSync(marker) ? readFileSync(marker, 'utf8').trim() : '';
+    }
+
     private networks(): any[] {
-        return [...json('networks.json'), ...this.createdNetworks].filter((n) => !this.removedNetworks.has(n.Name));
+        const gone = this.goneProject();
+        return [...json('networks.json'), ...this.createdNetworks].filter((n) => !this.removedNetworks.has(n.Name) && (!gone || n.Labels?.['com.docker.compose.project'] !== gone));
     }
 
     private volumes(): any[] {

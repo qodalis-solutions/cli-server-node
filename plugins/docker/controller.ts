@@ -52,7 +52,7 @@ export function createDockerController(service: DockerService): Router {
             next(err);
         }
     });
-    router.use(json({ limit: '256kb' }));
+    router.use(json({ limit: '512kb' }));
     const wrap = (fn: (req: Request, res: Response) => Promise<void> | void) => (req: Request, res: Response, next: NextFunction) => {
         Promise.resolve()
             .then(() => fn(req, res))
@@ -84,6 +84,7 @@ export function createDockerController(service: DockerService): Router {
             res.json(await service.stats(host(req), ids));
         }),
     );
+    router.get('/compose', wrap(async (_req, res) => void res.json(await service.compose())));
     router.get('/images', wrap(async (req, res) => void res.json(await service.images(host(req)))));
     router.get('/stacks', wrap(async (req, res) => void res.json(await service.stacks(host(req)))));
     router.get('/stacks/:name', wrap(async (req, res) => void res.json(await service.stack(host(req), req.params.name))));
@@ -140,7 +141,10 @@ export function createDockerController(service: DockerService): Router {
     router.post('/admin/networks/prune', wrap(async (req, res) => void res.json(await service.pruneNetworks(host(req), callerOf(req)))));
     router.post('/admin/networks', wrap(async (req, res) => void res.status(201).json(await service.createNetwork(host(req), body(req), callerOf(req)))));
     router.delete('/admin/networks/:id', wrap(async (req, res) => void res.json(await service.removeNetwork(host(req), req.params.id, callerOf(req)))));
-    router.post('/admin/stacks/:name/down', wrap(async (req, res) => void res.json(await service.stackDown(host(req), req.params.name, callerOf(req)))));
+    router.post('/admin/stacks/:name/down', wrap(async (req, res) => void res.json(await service.stackDown(host(req), req.params.name, callerOf(req), { volumes: body(req).volumes }))));
+    router.post('/admin/stacks/:name/up', wrap(async (req, res) => void res.status(202).json({ operation: await service.upStack(host(req), req.params.name, body(req), callerOf(req)) })));
+    router.put('/admin/stacks/:name/compose', wrap(async (req, res) => void res.json(await service.writeStackCompose(host(req), req.params.name, body(req), callerOf(req)))));
+    router.delete('/admin/stacks/:name/compose', wrap(async (req, res) => void res.json(await service.deleteStackCompose(host(req), req.params.name, callerOf(req)))));
 
     router.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
         if (err instanceof DockerError) {

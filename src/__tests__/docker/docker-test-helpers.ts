@@ -1,11 +1,20 @@
 /** A server with the Docker plugin on a fake engine, for the Docker tests. */
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
 import { CliDockerBuilder, type CliDockerPluginResult, type DockerSettings } from '@qodalis/cli-server-plugin-docker';
 import { createCliServer, type CliServerResult } from '../../create-cli-server';
 import { FakeEngine, FIXTURE_NOW, FIXTURES_DIR, type FakeEngineOptions } from './fake-engine';
+
+export interface ComposeCall {
+    cwd: string;
+    args: string[];
+    env: Record<string, string>;
+}
+
+/** The fake compose CLI of the fixtures (a shell script that records its calls). */
+export const FAKE_COMPOSE = join(FIXTURES_DIR, 'compose', 'fake-compose.sh');
 
 export const DOCKER = '/api/v1/qcli/docker';
 
@@ -18,6 +27,8 @@ export interface DockerHarness {
     events: CliEvent[];
     /** The folder that stands for the fixtures' `/srv` (the compose file of `shop` is under it; it is the default `composeRoots`). */
     composeRoot: string;
+    /** The calls the fake compose CLI received (`fixtures/compose/fake-compose.sh`), oldest first. */
+    composeCalls(): ComposeCall[];
     dispose(): Promise<void>;
 }
 
@@ -31,7 +42,7 @@ export interface DockerHarnessOptions {
     /** Turn the server's MCP endpoint on. */
     mcp?: boolean;
     /** The service's test hooks (`pullSilenceMs`). */
-    testing?: { pullSilenceMs?: number };
+    testing?: { pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number };
     /** Add the plugin's audit to this array (default true). */
     withAudit?: boolean;
 }
@@ -43,7 +54,15 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
     const composeRoot = mkdtempSync(join(tmpdir(), 'qd-srv-'));
     mkdirSync(join(composeRoot, 'shop'));
     copyFileSync(join(FIXTURES_DIR, 'compose', 'shop.yml'), join(composeRoot, 'shop', 'docker-compose.yml'));
-    const engine = await new FakeEngine({ composeRoot, ...options.engine, ...(dir ? { socketPath: join(dir, 'e.sock') } : {}) }).listen();
+    // a folder with a compose file and no containers: the stack `analytics`, listed as down
+    mkdirSync(join(composeRoot, 'analytics'));
+    copyFileSync(join(FIXTURES_DIR, 'compose', 'analytics.yml'), join(composeRoot, 'analytics', 'compose.yaml'));
+    const composeLog = join(composeRoot, '.compose-calls.log');
+    const composeMarker = join(composeRoot, '.compose-down');
+    const previousEnv = { log: process.env.FAKE_COMPOSE_LOG, marker: process.env.FAKE_COMPOSE_DOWN_MARKER };
+    process.env.FAKE_COMPOSE_LOG = composeLog;
+    process.env.FAKE_COMPOSE_DOWN_MARKER = composeMarker;
+    const engine = await new FakeEngine({ composeRoot, composeDownMarker: composeMarker, ...options.engine, ...(dir ? { socketPath: join(dir, 'e.sock') } : {}) }).listen();
     // The tests run as an anonymous caller unless they say otherwise (allowUnprotected: false)
     const settings: DockerSettings = {
         endpoint: engine.endpoint,
@@ -54,6 +73,8 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         protect: [],
         timeoutSeconds: 15,
         composeRoots: [composeRoot],
+        composeCommand: FAKE_COMPOSE,
+        composeTimeoutSeconds: 900,
         allowUnprotected: true,
         ...options.settings,
     };
@@ -75,6 +96,21 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         plugin,
         settings,
         composeRoot,
+        composeCalls: () => {
+            if (!existsSync(composeLog)) return [];
+            return readFileSync(composeLog, 'utf8')
+                .split('--- call\n')
+                .filter(Boolean)
+                .map((block) => {
+                    const call: ComposeCall = { cwd: '', args: [], env: {} };
+                    for (const line of block.split('\n').filter(Boolean)) {
+                        if (line.startsWith('cwd=')) call.cwd = line.slice(4);
+                        else if (line.startsWith('arg=')) call.args.push(line.slice(4));
+                        else if (line.startsWith('env.')) call.env[line.slice(4, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
+                    }
+                    return call;
+                });
+        },
         audit,
         events,
         dispose: async () => {
@@ -83,6 +119,10 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
             await engine.close();
             if (dir) rmSync(dir, { recursive: true, force: true });
             rmSync(composeRoot, { recursive: true, force: true });
+            if (previousEnv.log === undefined) delete process.env.FAKE_COMPOSE_LOG;
+            else process.env.FAKE_COMPOSE_LOG = previousEnv.log;
+            if (previousEnv.marker === undefined) delete process.env.FAKE_COMPOSE_DOWN_MARKER;
+            else process.env.FAKE_COMPOSE_DOWN_MARKER = previousEnv.marker;
         },
     };
 }
@@ -99,5 +139,5 @@ export async function until(cond: () => boolean | Promise<boolean>, ms = 3000): 
 /** The address of a unix-socket fake, as the expected files show it. */
 export const normalizeEndpoint = (text: string, endpoint: string, composeRoot?: string): string => {
     const normalized = text.split(endpoint.replace(/^unix:\/\//, '')).join('/var/run/docker.sock');
-    return composeRoot ? normalized.split(`${composeRoot}/`).join('/srv/') : normalized;
+    return composeRoot ? normalized.split(`${composeRoot}/`).join('/srv/').split(`${composeRoot}"`).join('/srv"') : normalized;
 };

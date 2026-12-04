@@ -52,6 +52,22 @@ export const dockerSettings: CliConfigSettingDefinition[] = [
         type: 'boolean',
         default: false,
     },
+    {
+        key: 'composeCommand',
+        label: 'Compose command',
+        description: 'The compose CLI, words split like a shell line and run without a shell: docker compose (default) or docker-compose. It must be installed on the machine the server runs on',
+        type: 'string',
+        default: 'docker compose',
+        validation: { max: 500 },
+    },
+    {
+        key: 'composeTimeoutSeconds',
+        label: 'Compose time limit (seconds)',
+        description: 'Time limit of one compose up (down has 120 s)',
+        type: 'number',
+        default: 900,
+        validation: { min: 10, max: 3600 },
+    },
     { key: 'timeoutSeconds', label: 'Timeout (seconds)', description: 'Timeout of one Engine API call (not of streams, pulls or exec)', type: 'number', default: 15, validation: { min: 1, max: 120 } },
 ];
 
@@ -70,6 +86,7 @@ export function readDockerSettings(value: (key: string) => CliConfigValue | unde
         }
     }
     const timeout = Number(value('timeoutSeconds'));
+    const composeTimeout = Number(value('composeTimeoutSeconds'));
     return {
         endpoint: text(value('endpoint')),
         tlsCa: text(value('tlsCa')) || undefined,
@@ -82,6 +99,8 @@ export function readDockerSettings(value: (key: string) => CliConfigValue | unde
         protect: list(value('protect')),
         composeRoots: list(value('composeRoots')),
         allowUnprotected: value('allowUnprotected') === true,
+        composeCommand: text(value('composeCommand')) || 'docker compose',
+        composeTimeoutSeconds: Number.isFinite(composeTimeout) && composeTimeout >= 10 ? Math.min(3600, composeTimeout) : 900,
         timeoutSeconds: Number.isFinite(timeout) && timeout >= 1 ? Math.min(120, timeout) : 15,
     };
 }
