@@ -8,9 +8,9 @@ import request from 'supertest';
 import { createHash } from 'crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import {
-    bindAllowed, canonicalSpec, changedFields, mapSpec, maskSpec, normalizeHostPath, parseDuration, parseMount, parseOptions, parsePublish, parseRestart, parseSize, parseVolume, resolveMasked, specFromInspect,
+    bindAllowed, canonicalSpec, hasBindOutside, hasGatedPowers, changedFields, mapSpec, maskSpec, normalizeHostPath, parseDuration, parseMount, parseOptions, parsePublish, parseRestart, parseSize, parseVolume, resolveMasked, specFromInspect,
     validateSpec, wordsAfterVerb,
 } from '@qodalis/cli-server-plugin-docker';
 import { splitShellWords } from '@qodalis/cli-server-abstractions';
@@ -1532,7 +1532,7 @@ describe('compose follows the same rules', () => {
         const { h, put } = await start();
         await put('/admin/stacks/newapp/compose', { content: 'services:\n  web:\n    image: nginx\n' }).expect(200);
         const calls = h.composeCalls().filter((c) => c.args.includes('config'));
-        expect(calls.map((c) => c.args.slice(-2))).toEqual([['config', '--quiet'], ['--format', 'json']]);
+        expect(calls.map((c) => c.args.slice(-2))).toEqual([['config', '--quiet'], ['--format', 'json'], ['json', '--no-env-resolution']]);
         expect(calls[1].args.find((a) => a.startsWith('--file='))).toBe(calls[0].args.find((a) => a.startsWith('--file=')));
         expect(calls[1].cwd).toBe(join(h.composeRoot, 'newapp'));
         expect(readdirSync(join(h.composeRoot, 'newapp'))).toEqual(['compose.yaml']);
@@ -1556,7 +1556,10 @@ describe('compose follows the same rules', () => {
         mkdirSync(join(own, 'data'), { recursive: true });
         mkdirSync(join(h.composeRoot, 'other'));
         symlinkSync(join(h.composeRoot, 'other'), join(own, 'escape'));
-        for (const ok of [`${own}/data`, own, '/data/shared', '/data/shared/x/../y']) expect([ok, (await put('/admin/stacks/newapp/compose', { content: bind(ok) })).status]).toEqual([ok, 200]);
+        for (const ok of [`${own}/data`, '/data/shared', '/data/shared/x/../y']) expect([ok, (await put('/admin/stacks/newapp/compose', { content: bind(ok) })).status]).toEqual([ok, 200]);
+        // the stack folder itself is never a source
+        const folder = await put('/admin/stacks/newapp/compose', { content: bind(own) });
+        expect([folder.status, folder.body.error]).toEqual([400, `service web: bind mount ${own} would expose the stack folder`]);
         // outside the folders, a path under the stack folder that does not exist, and a link that leaves the folder
         for (const no of ['/etc', `${h.composeRoot}/other/data`, `${own}/../other`, '/data/sharedx', '/', `${own}/missing`, `${own}/escape`, `${own}/escape/x`]) {
             const res = await put('/admin/stacks/newapp/compose', { content: bind(no) });
@@ -1625,7 +1628,7 @@ describe('compose follows the same rules', () => {
             const res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) });
             expect([field, res.status, res.body.error]).toEqual([field, 400, `service web: ${field} needs the allowPrivileged setting`]);
         }
-        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { uts: 'private', deploy: { resources: { limits: { memory: '1g' } } } } }) })).status).toBe(200);
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { ipc: 'private', deploy: { resources: { limits: { memory: '1g' } } } } }) })).status).toBe(200);
         h.settings.allowPrivileged = true;
         for (const [, def] of cases) expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) })).status).toBe(200);
     });
@@ -1635,7 +1638,7 @@ describe('compose follows the same rules', () => {
         const own = join(h.composeRoot, 'newapp');
         mkdirSync(join(own, 'app'), { recursive: true });
         const build = (def: object) => cfg({ web: { build: def } });
-        for (const ok of [{ context: own }, { context: `${own}/app` }, { context: own, additional_contexts: { base: `${own}/app`, img: 'docker-image://alpine', other: 'service:db' } }, { context: own, network: 'default', privileged: false, ssh: [] }]) {
+        for (const ok of [{ context: own }, { context: `${own}/app` }, { context: own, additional_contexts: { base: `${own}/app`, img: 'docker-image://alpine', other: 'service:db' } }, { context: own, args: { A: '1' }, target: 'prod', cache_from: ['alpine:3.20', 'type=registry,ref=example.com/cache'] }]) {
             const res = await put('/admin/stacks/newapp/compose', { content: build(ok) });
             expect([JSON.stringify(ok), res.status, res.body.error]).toEqual([JSON.stringify(ok), 200, undefined]);
         }
@@ -1765,6 +1768,228 @@ describe('compose follows the same rules', () => {
         chmodSync(failing, 0o755);
         h.settings.composeCommand = failing;
         expect((await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' })).body).toEqual({ error: 'boom' });
+        rmSync(dir, { recursive: true, force: true });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+describe('rules found in the third review', () => {
+    const cfg = (services: object, extra: object = {}, paths?: object) =>
+        `services: {}\n# fake-config: ${JSON.stringify({ name: 'newapp', services, ...extra })}\n${paths ? `# fake-paths: ${JSON.stringify({ name: 'newapp', services: paths })}\n` : ''}`;
+
+    it('1. up runs the checked config from a private 0600 file outside the stack folder, with the project directory and no .env; the file is removed after', async () => {
+        const { h, post } = await start();
+        const dir = join(h.composeRoot, 'priv');
+        mkdirSync(dir, { recursive: true });
+        const checked = { name: 'priv', services: { web: { image: 'nginx' } } };
+        writeFileSync(join(dir, 'compose.yaml'), `services: {}\n# fake-config: ${JSON.stringify(checked)}\n`);
+        const res = await post('/admin/stacks/priv/up', {});
+        expect(res.status).toBe(202);
+        await h.plugin.service.waitOperation(res.body.operation.id);
+        const up = h.composeCalls().find((c) => c.args.includes('up'))!;
+        const file = up.args.find((a) => a.startsWith('--file='))!.slice('--file='.length);
+        expect(up.args.slice(up.args[0] === '--host' ? 2 : 0).filter((a) => !a.startsWith('--file='))).toEqual(['--project-name=priv', `--project-directory=${join(h.composeRoot, 'priv')}`, '--env-file=/dev/null', 'up', '-d', '--remove-orphans']);
+        expect(file.startsWith(h.composeRoot)).toBe(false);
+        const log = readFileSync(join(h.composeRoot, '.compose-calls.log'), 'utf8');
+        expect(log).toContain('up-file-mode=-rw-------');
+        // exactly what config printed (the fake prints the line), not the file on disk
+        expect(log).toContain(`up-file-content=${JSON.stringify(checked)}`);
+        expect(existsSync(file)).toBe(false);
+        expect(existsSync(dirname(file))).toBe(false);
+    });
+
+    it('1. a refused or failed up leaves no private file behind', async () => {
+        const { h, post } = await start({ settings: { allowPrivileged: false } });
+        mkdirSync(join(h.composeRoot, 'bad'), { recursive: true });
+        writeFileSync(join(h.composeRoot, 'bad', 'compose.yaml'), cfg({ web: { privileged: true } }));
+        mkdirSync(join(h.composeRoot, 'fail-x'), { recursive: true });
+        writeFileSync(join(h.composeRoot, 'fail-x', 'compose.yaml'), cfg({ web: {} }));
+        // a refused up never runs compose up at all
+        expect((await post('/admin/stacks/bad/up', {})).status).toBe(400);
+        expect(h.composeCalls().filter((c) => c.args.includes('up'))).toEqual([]);
+        const failing = await post('/admin/stacks/fail-x/up', {});
+        expect((await h.plugin.service.waitOperation(failing.body.operation.id)).state).toBe('failed');
+        const file = h.composeCalls().find((c) => c.args.includes('up'))!.args.find((a) => a.startsWith('--file='))!.slice('--file='.length);
+        expect(existsSync(dirname(file))).toBe(false);
+    });
+
+    it('2. top level: only name, services, networks, volumes, secrets and configs (and x- extensions); anything else needs allowPrivileged', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
+        let res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: {} }, { include: [{ path: 'x.yml' }] }) });
+        expect([res.status, res.body.error]).toEqual([400, 'include is not supported']);
+        res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: {} }, { models: { m: {} } }) });
+        expect(res.body.error).toBe('models is not supported');
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: {} }, { 'x-common': { a: 1 } }) })).status).toBe(200);
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: {} }, { models: { m: {} } }) })).status).toBe(200);
+    });
+
+    it('2. service keys outside the list need allowPrivileged, also unknown future keys; null values are absent', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
+        const keys: Array<[string, object]> = [
+            ['use_api_socket', { use_api_socket: true }], ['provider', { provider: { type: 'x' } }], ['models', { models: { m: {} } }], ['isolation', { isolation: 'hyperv' }],
+            ['credential_spec', { credential_spec: { file: 'x' } }], ['storage_opt', { storage_opt: { size: '1G' } }], ['oom_kill_disable', { oom_kill_disable: true }], ['group_add', { group_add: ['1'] }],
+            ['uts', { uts: 'private' }], ['userns_mode', { userns_mode: 'x' }], ['future_key', { future_key: 1 }], ['privileged', { privileged: true }],
+            ['post_start', { post_start: [{ command: 'x', privileged: true }] }], ['pre_stop', { pre_stop: [{ command: 'x', privileged: true }] }],
+            ['deploy.endpoint_mode', { deploy: { endpoint_mode: 'dnsrr' } }], ['deploy.mode', { deploy: { mode: 'replicated-job' } }], ['deploy.resources.reservations.devices', { deploy: { resources: { reservations: { devices: [{ capabilities: ['gpu'] }] } } } }],
+        ];
+        for (const [key, def] of keys) {
+            const res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) });
+            expect([key, res.status, res.body.error]).toEqual([key, 400, `service web: ${key} needs the allowPrivileged setting`]);
+        }
+        const fine = { image: 'nginx', command: null, 'x-note': 1, post_start: [{ command: 'x', privileged: false }], deploy: { mode: 'global', replicas: 2, resources: { limits: { cpus: '1' }, reservations: { memory: '1g' } }, restart_policy: { condition: 'any' } }, ipc: 'shareable', healthcheck: { test: ['CMD', 'true'] } };
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: fine }) })).status).toBe(200);
+        h.settings.allowPrivileged = true;
+        for (const [, def] of keys.slice(0, 12)) expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: def }) })).status).toBe(200);
+    });
+
+    it('2. build keys: the allowed ones only; cache_from / cache_to of a registry type are fine', async () => {
+        const { h, put } = await start();
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(own, { recursive: true });
+        const build = (def: object) => cfg({ web: { build: { context: own, ...def } } });
+        for (const key of ['isolation', 'ulimits', 'cache_to_local']) {
+            const def = key === 'cache_to_local' ? { cache_to: ['type=local,dest=/tmp/x'] } : { [key]: key === 'ulimits' ? { nofile: 1 } : 'x' };
+            const field = key === 'cache_to_local' ? 'cache_to' : key;
+            const res = await put('/admin/stacks/newapp/compose', { content: build(def) });
+            expect([key, res.status, res.body.error]).toEqual([key, 400, `service web: build.${field} is not allowed`]);
+        }
+        expect((await put('/admin/stacks/newapp/compose', { content: build({ cache_from: ['type=local,src=/x'] }) })).body.error).toBe('service web: build.cache_from is not allowed');
+        expect((await put('/admin/stacks/newapp/compose', { content: build({ cache_from: ['alpine:3.20', 'type=registry,ref=r/x'], cache_to: ['type=registry,ref=r/x'], dockerfile_inline: 'FROM x', tags: ['a:b'], platforms: ['linux/amd64'], no_cache: true, pull: true }) })).status).toBe(200);
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: build({ isolation: 'x' }) })).status).toBe(400);
+    });
+
+    it('2. top-level networks: driver bridge and the plain keys are fine, driver_opts or another driver needs allowPrivileged', async () => {
+        const { h, put } = await start({ settings: { allowPrivileged: false } });
+        const nets = (def: object) => cfg({ web: {} }, { networks: { n: def } });
+        expect((await put('/admin/stacks/newapp/compose', { content: nets({ driver: 'bridge', internal: true, attachable: true, labels: { a: 'b' }, ipam: { config: [{ subnet: '10.9.0.0/24', gateway: '10.9.0.1' }] } }) })).status).toBe(200);
+        for (const def of [{ driver: 'macvlan' }, { driver_opts: { parent: 'eth0' } }, { driver: 'bridge', driver_opts: { 'com.docker.network.bridge.name': 'br9' } }]) {
+            const res = await put('/admin/stacks/newapp/compose', { content: nets(def) });
+            expect([res.status, res.body.error]).toEqual([400, 'network n: driver options need the allowPrivileged setting']);
+        }
+        for (const def of [{ ipam: { driver: 'custom' } }, { ipam: { config: [{ subnet: '10.9.0.0/24', aux_addresses: { h: '10.9.0.9' } }] } }]) {
+            expect((await put('/admin/stacks/newapp/compose', { content: nets(def) })).body.error).toBe('network n: ipam needs the allowPrivileged setting');
+        }
+        expect((await put('/admin/stacks/newapp/compose', { content: nets({ x_unknown: true }) })).body.error).toBe('network n: x_unknown needs the allowPrivileged setting');
+        h.settings.allowPrivileged = true;
+        expect((await put('/admin/stacks/newapp/compose', { content: nets({ driver: 'macvlan' }) })).status).toBe(200);
+    });
+
+    it('3. env_file, label_file and build.dockerfile (from config --no-env-resolution) must resolve under the stack folder', async () => {
+        const { h, put } = await start();
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(join(own, 'app'), { recursive: true });
+        writeFileSync(join(own, 'app.env'), 'A=1');
+        writeFileSync(join(own, 'app', 'Dockerfile'), 'FROM x');
+        writeFileSync(join(h.composeRoot, 'outside.env'), 'S=1');
+        // fine: inside, relative dockerfile (joined to the context), an optional file that is missing
+        const ok = { web: { env_file: [{ path: `${own}/app.env` }, { path: `${own}/gone.env`, required: false }], label_file: [`${own}/app.env`], build: { context: `${own}/app`, dockerfile: 'Dockerfile' } } };
+        expect((await put('/admin/stacks/newapp/compose', { content: cfg({ web: { build: { context: `${own}/app` } } }, {}, ok) })).status).toBe(200);
+        const bad: Array<[string, object, string]> = [
+            ['env_file', { web: { env_file: [{ path: `${h.composeRoot}/outside.env` }] } }, `${h.composeRoot}/outside.env`],
+            ['env_file', { web: { env_file: [`${h.composeRoot}/outside.env`] } }, `${h.composeRoot}/outside.env`],
+            ['env_file', { web: { env_file: [{ path: `${own}/missing.env` }] } }, `${own}/missing.env`],
+            ['label_file', { web: { label_file: [`${h.composeRoot}/outside.env`] } }, `${h.composeRoot}/outside.env`],
+            ['build.dockerfile', { web: { build: { context: `${own}/app`, dockerfile: '../../outside.env' } } }, `${h.composeRoot}/outside.env`],
+            ['build.dockerfile', { web: { build: { context: `${own}/app`, dockerfile: '/etc/passwd' } } }, '/etc/passwd'],
+        ];
+        for (const [key, services, path] of bad) {
+            const res = await put('/admin/stacks/newapp/compose', { content: cfg({ web: { build: { context: `${own}/app` } } }, {}, services) });
+            expect([key, res.status, res.body.error]).toEqual([key, 400, `service web: ${key} ${path} is outside the stack folder`]);
+        }
+        const calls = h.composeCalls().filter((c) => c.args.includes('--no-env-resolution'));
+        expect(calls.length).toBeGreaterThan(0);
+        expect(calls[0].args.slice(-4)).toEqual(['config', '--format', 'json', '--no-env-resolution']);
+    });
+
+    it('3. a compose older than 2.24 is 409 `compose <version> is too old (2.24 or newer)`; newer ones pass', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cli-'));
+        const old = join(dir, 'old');
+        writeFileSync(old, '#!/bin/sh\ncase "$*" in *version*) echo 2.23.3;; *json*) echo "{}";; esac\nexit 0\n');
+        chmodSync(old, 0o755);
+        const { h, put } = await start({ settings: { composeCommand: old } });
+        const res = await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' });
+        expect([res.status, res.body.error]).toEqual([409, 'compose 2.23.3 is too old (2.24 or newer)']);
+        expect(existsSync(join(h.composeRoot, 'newapp'))).toBe(false);
+        const recent = join(dir, 'recent');
+        writeFileSync(recent, '#!/bin/sh\ncase "$*" in *version*) echo v2.24.0;; *json*) echo "{}";; esac\nexit 0\n');
+        chmodSync(recent, 0o755);
+        h.settings.composeCommand = recent;
+        await new Promise((r) => setTimeout(r, 5));
+        rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('4. no bind of a stack lies inside a read-write bind of it; the same source twice, or inside a read-only bind, is fine', async () => {
+        const { h, put } = await start();
+        const own = join(h.composeRoot, 'newapp');
+        mkdirSync(join(own, 'data', 'sub'), { recursive: true });
+        mkdirSync(join(own, 'other'), { recursive: true });
+        const vol = (source: string, read_only = false) => ({ type: 'bind', source, target: `/m${source.length}`, ...(read_only ? { read_only } : {}) });
+        const stack = (web: object[], db: object[] = []) => cfg({ web: { volumes: web }, db: { volumes: db } });
+        let res = await put('/admin/stacks/newapp/compose', { content: stack([vol(`${own}/data`)], [vol(`${own}/data/sub`)]) });
+        expect([res.status, res.body.error]).toEqual([400, `service db: bind mount ${own}/data/sub lies inside the read-write bind ${own}/data`]);
+        // the same service too, and the order does not matter
+        res = await put('/admin/stacks/newapp/compose', { content: stack([vol(`${own}/data/sub`), vol(`${own}/data`)]) });
+        expect(res.status).toBe(400);
+        expect((await put('/admin/stacks/newapp/compose', { content: stack([vol(`${own}/data`, true)], [vol(`${own}/data/sub`)]) })).status).toBe(200);
+        expect((await put('/admin/stacks/newapp/compose', { content: stack([vol(`${own}/data`)], [vol(`${own}/data`), vol(`${own}/other`)]) })).status).toBe(200);
+    });
+
+    it('4. within one container spec no bind lies inside a read-write bind (bindMounts sources)', async () => {
+        const { post } = await start({ settings: { bindMounts: ['/data'] } });
+        const mounts = (...m: object[]) => ({ spec: { image: 'nginx:1.27', mounts: m } });
+        const bind = (source: string, destination: string, readOnly?: boolean) => ({ type: 'bind', source, destination, ...(readOnly ? { readOnly } : {}) });
+        let res = await post('/admin/containers', mounts(bind('/data/a', '/a'), bind('/data/a/b', '/b')));
+        expect([res.status, res.body.error]).toEqual([400, 'bind mount /data/a/b lies inside the read-write bind /data/a']);
+        res = await post('/admin/containers', mounts(bind('/data/a/b', '/b'), bind('/data/a/../a', '/a')));
+        expect(res.status).toBe(400);
+        expect((await post('/admin/containers', mounts(bind('/data/a', '/a', true), bind('/data/a/b', '/b')))).status).toBe(202);
+        expect((await post('/admin/containers', mounts(bind('/data/a', '/a'), bind('/data/c', '/c')))).status).toBe(202);
+    });
+
+    it('5. the edit rule counts what a spec cannot express (device cgroup rules, device requests, UTS host, a runtime, a cgroup parent, GroupAdd) and binds outside bindMounts', () => {
+        const base = { HostConfig: {} };
+        expect(hasGatedPowers(base)).toBe(false);
+        for (const power of [{ DeviceCgroupRules: ['c 1:3 mr'] }, { DeviceRequests: [{ Driver: 'nvidia' }] }, { UTSMode: 'host' }, { Runtime: 'nvidia' }, { CgroupParent: 'g' }, { GroupAdd: ['1'] }, { CapAdd: ['X'] }, { Privileged: true }]) {
+            expect(hasGatedPowers({ HostConfig: power }), JSON.stringify(power)).toBe(true);
+        }
+        for (const none of [{ Runtime: 'runc' }, { Runtime: '' }, { UTSMode: '' }, { GroupAdd: [] }, { DeviceRequests: null }]) expect(hasGatedPowers({ HostConfig: none }), JSON.stringify(none)).toBe(false);
+        const withBind = { Mounts: [{ Type: 'bind', Source: '/etc' }, { Type: 'volume', Name: 'v' }] };
+        expect(hasBindOutside(withBind, ['/data'])).toBe(true);
+        expect(hasBindOutside(withBind, ['/etc'])).toBe(false);
+        expect(hasBindOutside({ Mounts: [{ Type: 'volume', Name: 'v' }] }, [])).toBe(false);
+    });
+
+    it('5. a container with a bind outside bindMounts needs allowPrivileged for a recreate; in place stays free', async () => {
+        const { h, create, edit, put, get } = await start({ settings: { bindMounts: ['/data'], allowPrivileged: false } });
+        expect((await create({ name: 'binder', image: 'nginx:1.27', mounts: [{ type: 'bind', source: '/data/x', destination: '/x' }] })).state).toBe('done');
+        // while its bind is allowed a recreate is fine
+        expect((await edit('binder', (s) => ({ ...s, workdir: '/srv' }))).state).toBe('done');
+        h.settings.bindMounts = [];
+        const spec = (await get('/admin/containers/binder/spec')).body.spec;
+        const res = await put('/admin/containers/binder', { spec: { ...spec, workdir: '/other' } });
+        expect([res.status, res.body.error]).toEqual([400, 'workdir needs the allowPrivileged setting']);
+        expect((await edit('binder', (s) => ({ ...s, memoryBytes: 67108864 }))).state).toBe('done');
+        h.settings.allowPrivileged = true;
+        expect((await edit('binder', (s) => ({ ...s, workdir: '/other' }))).state).toBe('done');
+    });
+
+    it('6. a compose error in a 400 is cut to its first line, 300 characters at most', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qd-cli-'));
+        const script = join(dir, 'cli');
+        writeFileSync(script, `#!/bin/sh\ncase "$*" in *version*) echo v5.7.1; exit 0;; esac\necho "${'x'.repeat(500)}" >&2\necho "second line with a secret" >&2\nexit 1\n`);
+        chmodSync(script, 0o755);
+        const { h, put } = await start({ settings: { composeCommand: script } });
+        const res = await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('x'.repeat(300));
+        // the config --format json failure is cut the same way
+        const second = join(dir, 'cli2');
+        writeFileSync(second, `#!/bin/sh\ncase "$*" in *version*) echo v5.7.1; exit 0;; *--quiet*) exit 0;; esac\necho "first" >&2\necho "second" >&2\nexit 1\n`);
+        chmodSync(second, 0o755);
+        h.settings.composeCommand = second;
+        expect((await put('/admin/stacks/newapp/compose', { content: 'services: {}\n' })).body.error).toBe('first');
         rmSync(dir, { recursive: true, force: true });
     });
 });
