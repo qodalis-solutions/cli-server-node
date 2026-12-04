@@ -82,7 +82,7 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
-import { CLI_NOTIFICATION_CHANGED_EVENT, CLI_SERVER_RESTART_REQUIRED_EVENT } from '@qodalis/cli-server-abstractions';
+import { CLI_NOTIFICATION_CHANGED_EVENT, CLI_SERVER_RESTART_REQUIRED_EVENT, type CliPluginSocket } from '@qodalis/cli-server-abstractions';
 
 /**
  * Generic interface for plugin results that can be auto-mounted.
@@ -150,6 +150,11 @@ export interface MountablePlugin {
      * (`/qcli/modules/<id>/extension.js`), so pages installed at runtime need no new route.
      */
     assetRoutes?: Array<{ prefix: string; handler: (req: Request, res: Response, next: NextFunction) => void }>;
+    /**
+     * WebSocket endpoints the plugin serves (`/ws/v1/qcli/<plugin>/...`), attached with the server's own sockets
+     * (same origin and ticket checks; each endpoint's `permission` is checked on a protected server).
+     */
+    sockets?: CliPluginSocket[];
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
     /** Releases the plugin's resources (timers, pools); called by a restart's graceful shutdown. */
@@ -883,6 +888,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         const pages = (plugin.consolePages ?? plugin.dashboardPages ?? []).filter((page) => !builder.consoleExtensions.some((e) => e.id === page.extension.id));
         for (const page of pages) builder.addConsoleExtension(page.extension);
         plugin.setEventBus?.(eventBus);
+        if (cliRoutes && !hostRoutes) {
+            for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);
+        }
         if (!cliRoutes && !hostRoutes) {
             // Installed (events, catalog, auth hooks above) but its CLI routes are not served
             console.warn(`[qcli] CLI routes are turned off; ${plugin.prefix} is not mounted`);
@@ -941,6 +949,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         config: builder.config,
         eventBus,
         restart,
+        audit: async (entry) => {
+            await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
+        },
         mount: (plugin) => mountInto(plugin as MountablePlugin, (path, handler) => lateRouter.use(path, handler)),
         afterLoad: () => {
             if (!cliRoutes) return;

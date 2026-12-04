@@ -102,7 +102,15 @@ export async function authorizeWsUpgrade(
 
 /** Rejects an upgrade with a bare HTTP status response. */
 export function rejectUpgrade(socket: Duplex, status: number): void {
-    const text = status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : status === 404 ? 'Not Found' : 'Error';
+    const texts: Record<number, string> = {
+        400: 'Bad Request',
+        401: 'Unauthorized',
+        403: 'Forbidden',
+        404: 'Not Found',
+        409: 'Conflict',
+        502: 'Bad Gateway',
+    };
+    const text = texts[status] ?? 'Error';
     try {
         socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     } catch {

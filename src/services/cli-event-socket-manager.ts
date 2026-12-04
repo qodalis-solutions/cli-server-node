@@ -1,5 +1,6 @@
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Server, IncomingMessage } from 'http';
+import type { Duplex } from 'stream';
 import { URL } from 'url';
 import { CliShellSessionManager } from './cli-shell-session-manager';
 import { CliShellAuthMode, CliShellOptions } from './cli-shell-options';
@@ -7,7 +8,7 @@ import { createLogger } from '../utils/logger';
 import { authHasPermission, CliServerAuthContext, ICliServerAuth } from '../auth/cli-server-auth';
 import { authorizeWsUpgrade, rejectUpgrade } from '../auth/ws-upgrade-auth';
 import { SessionBoundSockets } from './session-bound-sockets';
-import { CliEvent, CliEventAudience, CliEventPermissions, toCliEventMessage } from '@qodalis/cli-server-abstractions';
+import { CliEvent, CliEventAudience, CliEventPermissions, CliPluginSocket, toCliEventMessage } from '@qodalis/cli-server-abstractions';
 
 const logger = createLogger('EventSocket');
 
@@ -90,6 +91,9 @@ function defaultAudience(type: string, message: Record<string, unknown>): CliEve
  */
 export class CliEventSocketManager {
     private _wss: WebSocketServer | null = null;
+    private _pluginWss: WebSocketServer | null = null;
+    /** Sockets plugins serve (`MountablePlugin.sockets`), by path (versioned and unversioned). */
+    private readonly _pluginSockets = new Map<string, CliPluginSocket>();
     private readonly _clients = new Set<WebSocket>();
     private readonly _clientMeta = new Map<WebSocket, ClientEntry>();
     private readonly _shellManager: CliShellSessionManager;
@@ -156,6 +160,20 @@ export class CliEventSocketManager {
     ]);
 
     /**
+     * Serves a plugin's WebSocket endpoint at its versioned path (`/ws/v1/qcli/...`) and without the version
+     * (`/ws/qcli/...`), with the same origin and ticket checks as the server's own sockets. May be called before or
+     * after {@link attach} (plugins installed at runtime mount late). A path already served keeps its first handler.
+     */
+    addSocket(socket: CliPluginSocket): void {
+        const versioned = socket.path;
+        if (!/^\/ws\/v1\/qcli\/.+/.test(versioned)) throw new Error(`invalid socket path: ${versioned}`);
+        const unversioned = versioned.replace('/ws/v1/qcli/', '/ws/qcli/');
+        for (const path of [versioned, unversioned]) {
+            if (!this._pluginSockets.has(path)) this._pluginSockets.set(path, socket);
+        }
+    }
+
+    /**
      * Attach to an HTTP server and listen for WebSocket upgrades on
      * event and shell paths.
      */
@@ -163,6 +181,7 @@ export class CliEventSocketManager {
         // No CLI routes on this server: its sockets are not served either
         if (!this._cliRoutes) return;
         this._wss = new WebSocketServer({ noServer: true });
+        this._pluginWss = new WebSocketServer({ noServer: true });
         this._shellManager.logStartupState();
 
         server.on('upgrade', (request, socket, head) => {
@@ -212,6 +231,12 @@ export class CliEventSocketManager {
                 return;
             }
 
+            const pluginSocket = this._pluginSockets.get(pathname);
+            if (pluginSocket) {
+                this._upgradePluginSocket(pluginSocket, request, parsed, socket, head);
+                return;
+            }
+
             // Unrecognized path; leave for other upgrade handlers
         });
 
@@ -238,6 +263,39 @@ export class CliEventSocketManager {
             ws.on('close', disconnected);
             ws.on('error', disconnected);
         });
+    }
+
+    private _upgradePluginSocket(endpoint: CliPluginSocket, request: IncomingMessage, parsed: URL, socket: Duplex, head: Buffer): void {
+        const run = async () => {
+            const result = await authorizeWsUpgrade(request, parsed, {
+                auth: this._auth,
+                allowedOrigins: this._allowedOrigins,
+                trustProxy: this._trustProxy,
+                permission: endpoint.permission,
+            });
+            if (!result.ok) {
+                rejectUpgrade(socket, result.status);
+                return;
+            }
+            const refusal = await endpoint.check?.(request, parsed, result.ctx);
+            if (refusal) {
+                rejectUpgrade(socket, refusal.status);
+                return;
+            }
+            this._pluginWss!.handleUpgrade(request, socket, head, (ws) => {
+                this._sessionBound.bind(ws, result.ctx, request);
+                ws.on('close', () => this._sessionBound.unbind(ws));
+                Promise.resolve(endpoint.handle(ws, request, result.ctx)).catch((err) => {
+                    logger.error('Plugin socket %s error: %s', endpoint.path, err?.message ?? err);
+                    try {
+                        ws.close(1011, 'socket error');
+                    } catch {
+                        // ignore
+                    }
+                });
+            });
+        };
+        run().catch(() => rejectUpgrade(socket, 401));
     }
 
     /**
@@ -401,6 +459,8 @@ export class CliEventSocketManager {
         }
         this._clients.clear();
         this._clientMeta.clear();
+        for (const ws of this._pluginWss?.clients ?? []) ws.terminate();
+        this._pluginWss?.close();
         this._wss?.close();
     }
 }

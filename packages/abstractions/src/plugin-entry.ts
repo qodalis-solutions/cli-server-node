@@ -48,6 +48,7 @@ import type { CliConfigEntryType, CliConfigValidation, CliConfigValue } from './
 import type { ICliServerRestart } from './restart';
 import type { ICliNotifications } from './notifications';
 import type { CliPluginDependencyDeclaration, CliPluginDependencyState } from './plugin-dependencies';
+import type { AuditEntry } from './audit';
 
 /** The kind of a server plugin package (`qodalis.kind`). */
 export const CLI_SERVER_PLUGIN_KIND = 'server';
@@ -274,6 +275,30 @@ export interface CliPluginContext {
      * context.needsConfiguration(settings.missingRequired())`.
      */
     needsConfiguration(missing: string | string[]): undefined;
+    /**
+     * Records an action in the server's audit log (the users plugin's, or the store the host set): `timestamp`
+     * defaults to now. A no-op when the server has no audit log; never throws.
+     */
+    audit(entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }): Promise<void>;
+}
+
+/**
+ * A WebSocket endpoint a plugin serves (`sockets` of its mountable result). The server attaches it next to its own
+ * sockets with the same origin and ticket checks, at `path` (`/ws/v1/qcli/<plugin>/<name>`) and without the version
+ * (`/ws/qcli/<plugin>/<name>`). `ws`, `request` and `auth` are the `ws` package's `WebSocket`, Node's
+ * `IncomingMessage` and the server's `CliServerAuthContext` (undefined on a server without sign-in).
+ */
+export interface CliPluginSocket {
+    /** The versioned path, `/ws/v1/qcli/...`. */
+    path: string;
+    /** Permission the caller needs on a protected server (else 403). */
+    permission?: string;
+    /**
+     * Runs after authentication, before the upgrade: a refusal is answered as the HTTP status (400, 403, 404, 409,
+     * 502, ...) with that text as the close reason on the status line.
+     */
+    check?(request: unknown, url: URL, auth: unknown): Promise<{ status: number; message?: string } | undefined> | { status: number; message?: string } | undefined;
+    handle(ws: unknown, request: unknown, auth: unknown): void | Promise<void>;
 }
 
 /** A plugin as `context.plugin(id)` describes it. */
