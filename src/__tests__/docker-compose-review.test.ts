@@ -539,6 +539,12 @@ describe('the operations trim keeps the running ones', () => {
         expect([second.status, second.body]).toEqual([409, { error: 'stack slow-hold is already being updated' }]);
         const again = await post('/admin/stacks/slow-hold/up', {});
         expect([again.status, again.body]).toEqual([409, { error: 'stack slow-hold is already being updated' }]);
+        // the list keeps the running one (the oldest) and the newest finished ones up to 50 in all, newest first
+        const list = (await get('/operations').expect(200)).body.operations;
+        expect(list).toHaveLength(50);
+        expect(list.filter((o: any) => o.state === 'running').map((o: any) => o.title)).toEqual(['Deploy stack slow-hold']);
+        expect(list.at(-1).title).toBe('Deploy stack slow-hold');
+        expect(list.slice(0, -1).every((o: any) => o.state === 'done')).toBe(true);
     });
 });
 
