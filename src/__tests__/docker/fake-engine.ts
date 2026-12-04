@@ -463,6 +463,31 @@ export class FakeEngine {
         socket.on('close', () => void this.execSocketsClosed++);
         // an engine closes its side when the client hangs up
         socket.on('end', () => socket.end());
+        // The request body (the JSON of the start request) belongs to the request, not to the stream: like the real
+        // engine, read exactly Content-Length bytes of it, wherever they arrive (in `head`, split over several
+        // chunks, or long after the headers), and only what follows is the stream's input. Listening starts now,
+        // before any delay, so nothing is lost; input is held until the greeting. Which of the two takes the body depends on Node's version and on how the segments fell: its HTTP parser may
+        // already have taken some of it (then it is buffered in `req`), may keep taking it after the upgrade (then
+        // it comes through `req` later), or leave it to the socket. Count the bytes from all three.
+        let bodyLeft = Number(req.headers['content-length'] ?? 0) || 0;
+        bodyLeft = Math.max(0, bodyLeft - req.readableLength);
+        req.read();
+        req.on('data', (c: Buffer) => void (bodyLeft = Math.max(0, bodyLeft - c.length)));
+        let input: ((data: Buffer) => void) | undefined;
+        const held: Buffer[] = [];
+        const onData = (data: Buffer) => {
+            if (bodyLeft > 0) {
+                const taken = Math.min(bodyLeft, data.length);
+                bodyLeft -= taken;
+                data = data.subarray(taken);
+            }
+            if (!data.length) return;
+            if (input) input(data);
+            else held.push(data);
+        };
+        socket.on('data', onData);
+        socket.on('error', () => undefined);
+        if (head?.length) onData(head);
         if (this.options.execStartDelayMs) await new Promise((r) => setTimeout(r, this.options.execStartDelayMs));
         if (socket.destroyed) return;
         socket.write('HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
@@ -481,7 +506,6 @@ export class FakeEngine {
         }
         // interactive: a greeting, then every input echoed back, until the exit input
         const script = json('exec.json').interactive;
-        // (the JSON body of the start request is read by the HTTP parser before the upgrade: what comes next is input)
         const feed = (data: Buffer) => {
             if (!data.length) return;
             const text = data.toString('utf8');
@@ -493,8 +517,7 @@ export class FakeEngine {
             socket.write(`${script.echoPrefix}${text}`);
         };
         socket.write(script.greeting);
-        if (head?.length) feed(head);
-        socket.on('data', feed);
-        socket.on('error', () => undefined);
+        input = feed;
+        for (const data of held.splice(0)) feed(data);
     }
 }
