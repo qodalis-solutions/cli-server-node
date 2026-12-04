@@ -41,7 +41,9 @@ export class DockerMcpToolProvider {
             (fn: (args: Record<string, unknown>, caller: { name?: string }) => Promise<ToolResult>) =>
             async (args: Record<string, unknown>, context: { auth?: { userName?: string } }) => {
                 try {
-                    return await fn(args, { name: context.auth?.userName });
+                    const caller = { name: context.auth?.userName, signedIn: !!context.auth };
+                    s.assertCaller(caller);
+                    return await fn(args, caller);
                 } catch (err) {
                     if (err instanceof DockerError) return error(err.message);
                     return error(err instanceof Error ? err.message : String(err));

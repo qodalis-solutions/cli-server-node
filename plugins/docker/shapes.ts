@@ -165,7 +165,12 @@ export function matchesPattern(pattern: string, name: string, labels: Record<str
     return regex.test(name);
 }
 
-export const containerName = (raw: any): string => String((Array.isArray(raw?.Names) ? raw.Names[0] : raw?.Name) ?? '').replace(/^\//, '');
+/** The container's name: among `Names` the entry with a single `/` (legacy links add aliases such as `/other/alias`). */
+export const containerName = (raw: any): string => {
+    const names: string[] = Array.isArray(raw?.Names) ? raw.Names.map(String) : [];
+    const own = names.find((n) => /^\/[^/]+$/.test(n)) ?? names[0] ?? raw?.Name;
+    return String(own ?? '').replace(/^\//, '');
+};
 
 const healthOfStatus = (status: string): DockerContainer['health'] => {
     const m = /\((healthy|unhealthy|health: starting)\)/.exec(status);
@@ -259,12 +264,16 @@ export function parseLogs(body: Buffer, tty: boolean, timestamps: boolean): Dock
     return lines;
 }
 
+/** A log line longer than this is cut and ends with `…`. */
+export const MAX_LOG_LINE = 16 * 1024;
+const cut = (text: string): string => (text.length > MAX_LOG_LINE ? `${text.slice(0, MAX_LOG_LINE)}…` : text);
+
 function logLine(stream: 'stdout' | 'stderr', line: string, timestamps: boolean): DockerLogLine {
     if (timestamps) {
         const space = line.indexOf(' ');
-        if (space > 0 && /^\d{4}-\d{2}-\d{2}T/.test(line)) return { stream, time: line.slice(0, space), text: line.slice(space + 1) };
+        if (space > 0 && /^\d{4}-\d{2}-\d{2}T/.test(line)) return { stream, time: line.slice(0, space), text: cut(line.slice(space + 1)) };
     }
-    return { stream, text: line };
+    return { stream, text: cut(line) };
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;

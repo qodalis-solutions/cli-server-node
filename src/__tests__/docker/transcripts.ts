@@ -45,6 +45,8 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker ps --all --stack nothing' },
     { line: 'docker ps --all --json' },
     { line: 'docker ps --all', settings: { ...HIDE, ...PROTECT } },
+    { line: 'docker ps', settings: { allowUnprotected: false } },
+    { line: 'docker stop web', settings: { allowUnprotected: false } },
     { line: 'docker ps --host nope' },
     { line: 'docker inspect web' },
     { line: 'docker inspect worker' },
@@ -117,6 +119,8 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker stacks down jobs --yes' },
     { line: 'docker stacks down jobs' },
     { line: 'docker stacks down shop --yes', settings: { protect: ['db'] } },
+    { line: 'docker stacks down jobs --yes', settings: { protect: ['worker'] } },
+    { line: 'docker stacks down shop --yes', settings: { hide: ['cache'] } },
     { line: 'docker volumes' },
     { line: 'docker volumes inspect shop_pgdata' },
     { line: 'docker volumes inspect nope' },
@@ -137,6 +141,7 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker system events' },
     { line: 'docker system events --since 1d', settings: HIDE },
     { line: 'docker system events --since 5m' },
+    { line: 'docker system events --since 5m', settings: HIDE },
     { line: 'docker system events --since soon' },
     { line: 'docker system events --follow' },
 ];
@@ -193,6 +198,12 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'network-rm-builtin', method: 'DELETE', path: '/admin/networks/bridge' },
     { name: 'networks-prune', method: 'POST', path: '/admin/networks/prune' },
     { name: 'stack-down', method: 'POST', path: '/admin/stacks/jobs/down' },
+    { name: 'stack-down-protected-stopped', method: 'POST', path: '/admin/stacks/jobs/down', settings: { protect: ['worker'] } },
+    { name: 'stack-down-hidden', method: 'POST', path: '/admin/stacks/shop/down', settings: { hide: ['cache'] } },
+    { name: 'unprotected-refused', method: 'GET', path: '/containers', settings: { allowUnprotected: false } },
+    { name: 'unprotected-refused-write', method: 'POST', path: '/containers/web/restart', settings: { allowUnprotected: false } },
+    { name: 'stats-too-many', method: 'GET', path: `/stats?ids=${Array.from({ length: 101 }, (_, i) => `c${i}`).join(',')}` },
+    { name: 'stats-duplicates', method: 'GET', path: '/stats?ids=web,aa11bb2,web' },
     { name: 'stack-down-protected', method: 'POST', path: '/admin/stacks/shop/down', settings: { protect: ['db'] } },
     { name: 'unknown-host', method: 'GET', path: '/containers?host=nope' },
 ];
@@ -246,7 +257,7 @@ export async function buildCommandTranscripts(): Promise<{ v2: string; v1: strin
         for (const version of [2, 1] as const) {
             const text = await withHarness(scenario.settings, scenario.deadHost, async (h) => {
                 const result = await execute(h, scenario.line, version, scenario.sessions);
-                return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : '') + (scenario.sessions ? ' [sessions]' : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint);
+                return normalizeEndpoint(JSON.stringify({ command: scenario.line + (scenario.settings ? ` ${JSON.stringify(scenario.settings)}` : '') + (scenario.deadHost ? ' [+ host remote: tcp://127.0.0.1:1]' : '') + (scenario.sessions ? ' [sessions]' : ''), exitCode: result.exitCode, outputs: result.outputs }), h.engine.endpoint, h.composeRoot);
             });
             lines[version === 2 ? 'v2' : 'v1'].push(text);
         }
@@ -268,7 +279,7 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
                     await until(async () => (await request(h.cli.app).get(`${DOCKER}/operations/op-1`)).body.operation.state !== 'running');
                     entry.operation = (await request(h.cli.app).get(`${DOCKER}/operations/op-1`)).body.operation;
                 }
-                return normalizeEndpoint(JSON.stringify(entry, null, 2), h.engine.endpoint) + '\n';
+                return normalizeEndpoint(JSON.stringify(entry, null, 2), h.engine.endpoint, h.composeRoot) + '\n';
             }));
     }
     return files;

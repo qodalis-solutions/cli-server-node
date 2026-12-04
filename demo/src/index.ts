@@ -136,7 +136,9 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // (/api/v1/qcli/weather), the Console's Weather page and the `weather` settings (default location)
         builder.addPlugin(weatherPluginEntry);
         // Docker: opt-in, only when an endpoint is given (QCLI_DOCKER_ENDPOINT=unix:///var/run/docker.sock)
-        if (process.env.QCLI_DOCKER_ENDPOINT) builder.addPlugin(dockerPluginEntry, { endpoint: process.env.QCLI_DOCKER_ENDPOINT });
+        if (process.env.QCLI_DOCKER_ENDPOINT) {
+            builder.addPlugin(dockerPluginEntry, { endpoint: process.env.QCLI_DOCKER_ENDPOINT, allowUnprotected: process.env.QCLI_DOCKER_ALLOW_UNPROTECTED === 'true' });
+        }
         builder
             .addModule(new DemoModule())
             .addProcessor(new CliHttpCommandProcessor())

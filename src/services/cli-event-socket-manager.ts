@@ -7,7 +7,7 @@ import { CliShellAuthMode, CliShellOptions } from './cli-shell-options';
 import { createLogger } from '../utils/logger';
 import { authHasPermission, CliServerAuthContext, ICliServerAuth } from '../auth/cli-server-auth';
 import { authorizeWsUpgrade, hostTokenRefusal, rejectUpgrade } from '../auth/ws-upgrade-auth';
-import { ShellCloseCodes } from './cli-shell-options';
+import { ShellCloseCodes, effectiveSessionCheckIntervalMs } from './cli-shell-options';
 import { closeReason } from './cli-shell-session-manager';
 import { SessionBoundSockets } from './session-bound-sockets';
 import { CliEvent, CliEventAudience, CliEventPermissions, CliPluginSocket, toCliEventMessage } from '@qodalis/cli-server-abstractions';
@@ -79,6 +79,9 @@ function defaultAudience(type: string, message: Record<string, unknown>): CliEve
     return { permission };
 }
 
+/** The paths of the server's own sockets (versioned and not); a plugin cannot serve them. */
+const RESERVED_SOCKET_PATHS = new Set(['events', 'shell', 'logs'].flatMap((n) => [`/ws/v1/qcli/${n}`, `/ws/qcli/${n}`]));
+
 /**
  * Manages WebSocket connections for server-push events and interactive shell sessions.
  * Handles upgrades on `/ws/v1/qcli/events` and (when `enableShell` is set)
@@ -105,6 +108,7 @@ export class CliEventSocketManager {
     private readonly _trustProxy: boolean | number;
     private readonly _cliRoutes: boolean;
     private readonly _sessionBound: SessionBoundSockets;
+    private readonly _sessionCheckMs: number;
     private readonly _personalizers = new Map<string, CliEventPersonalizer>();
 
     constructor(options: CliEventSocketManagerOptions = {}) {
@@ -112,6 +116,7 @@ export class CliEventSocketManager {
             awaitKick: true,
             sessionCheckIntervalMs: options.shell?.sessionCheckIntervalMs,
         });
+        this._sessionCheckMs = effectiveSessionCheckIntervalMs(options.shell?.sessionCheckIntervalMs);
         this._shellManager = new CliShellSessionManager({
             enabled: options.enableShell ?? false,
             shell: options.shell,
@@ -170,6 +175,10 @@ export class CliEventSocketManager {
         const versioned = socket.path;
         if (!/^\/ws\/v1\/qcli\/.+/.test(versioned)) throw new Error(`invalid socket path: ${versioned}`);
         const unversioned = versioned.replace('/ws/v1/qcli/', '/ws/qcli/');
+        // The server's own sockets are not for a plugin to take
+        for (const path of [versioned, unversioned]) {
+            if (RESERVED_SOCKET_PATHS.has(path)) throw new Error(`the socket path ${path} belongs to the server`);
+        }
         for (const path of [versioned, unversioned]) {
             if (!this._pluginSockets.has(path)) this._pluginSockets.set(path, socket);
         }
@@ -324,7 +333,41 @@ export class CliEventSocketManager {
         if (ws.readyState !== WebSocket.OPEN) return;
         this._sessionBound.bind(ws, ctx, request);
         ws.on('close', () => this._sessionBound.unbind(ws));
+        if (auth && ctx && auth.protectServer && endpoint.permission) this._watchPermission(endpoint.permission, auth, ctx, ws, request);
         await endpoint.handle(ws, request, ctx);
+    }
+
+    /**
+     * A plugin socket checked its permission once at the upgrade; like the shell it is checked again (every session
+     * check interval and on the auth provider's session events) and closed with 4401 `permission removed` when the user
+     * no longer holds it. A session that ended is closed by the session binding.
+     */
+    private _watchPermission(permission: string, auth: ICliServerAuth, ctx: CliServerAuthContext, ws: WebSocket, request: IncomingMessage): void {
+        if (!auth.revalidate) return;
+        let checking = false;
+        let current = ctx;
+        const check = async () => {
+            if (checking || ws.readyState !== WebSocket.OPEN) return;
+            checking = true;
+            try {
+                const fresh = await auth.revalidate!(current, request);
+                if (fresh) {
+                    current = { ...current, permissions: fresh.permissions };
+                    if (!authHasPermission(auth, fresh, permission)) ws.close(ShellCloseCodes.LoginRequired, closeReason('permission removed'));
+                }
+            } catch {
+                // an unreadable session is the session binding's to close
+            } finally {
+                checking = false;
+            }
+        };
+        const timer = setInterval(() => void check(), this._sessionCheckMs);
+        timer.unref?.();
+        const off = auth.onSessionEvent?.(() => void check());
+        ws.on('close', () => {
+            clearInterval(timer);
+            off?.();
+        });
     }
 
     /**

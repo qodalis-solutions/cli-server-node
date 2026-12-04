@@ -136,9 +136,14 @@ export class EngineClient {
         if (this.endpoint.socketPath) return { ...base, socketPath: this.endpoint.socketPath };
         const options: https.RequestOptions = { ...base, host: this.endpoint.host, port: this.endpoint.port };
         if (this.endpoint.protocol === 'https') {
-            if (this.config.tlsCa) options.ca = readFileSync(this.config.tlsCa);
-            if (this.config.tlsCert) options.cert = readFileSync(this.config.tlsCert);
-            if (this.config.tlsKey) options.key = readFileSync(this.config.tlsKey);
+            // The files are read here, in their own try: the error of a missing file names a path, which no text may show
+            try {
+                if (this.config.tlsCa) options.ca = readFileSync(this.config.tlsCa);
+                if (this.config.tlsCert) options.cert = readFileSync(this.config.tlsCert);
+                if (this.config.tlsKey) options.key = readFileSync(this.config.tlsKey);
+            } catch {
+                throw new DockerError(502, `cannot read the TLS files of ${this.name}`);
+            }
             if (this.config.tlsVerify === false) options.rejectUnauthorized = false;
         }
         return options;

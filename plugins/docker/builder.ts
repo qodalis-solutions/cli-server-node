@@ -55,13 +55,13 @@ export interface CliDockerPluginResult {
  * ```
  */
 export class CliDockerBuilder {
-    private _settings: () => DockerSettings = () => ({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15 });
+    private _settings: () => DockerSettings = () => ({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15, composeRoots: [], allowUnprotected: false });
     private _audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
     private _consoleDir?: string | false;
     private _statsGapMs?: number;
     private _now?: () => Date;
     private _newId?: () => string;
-    private _readTextFile?: (path: string, maxBytes: number) => string | null;
+    private _pullSilenceMs?: number;
     private _logger?: { warn(message: string, ...args: unknown[]): void };
     private _eventBus?: ICliEventBus;
 
@@ -88,8 +88,8 @@ export class CliDockerBuilder {
     }
 
     /** Tests: the pause between the two stats samples, the clock and the operation ids. */
-    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; readTextFile?: (path: string, maxBytes: number) => string | null }): this {
-        this._readTextFile = options.readTextFile;
+    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; pullSilenceMs?: number }): this {
+        this._pullSilenceMs = options.pullSilenceMs;
         this._statsGapMs = options.statsGapMs;
         this._now = options.now;
         this._newId = options.newId;
@@ -105,7 +105,7 @@ export class CliDockerBuilder {
             statsGapMs: this._statsGapMs,
             now: this._now,
             newId: this._newId,
-            readTextFile: this._readTextFile,
+            pullSilenceMs: this._pullSilenceMs,
         });
         const page = dockerConsolePage(this._consoleDir);
         return {

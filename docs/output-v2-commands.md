@@ -1030,6 +1030,9 @@ and `commands.v1.jsonl` (one scenario per line: `{ command, exitCode, outputs }`
 - Confirms: a `confirm` prompt with flag `yes` (`--yes`, `-y`). A request that cannot answer ends with ONE error text
   `This command needs an answer (<question>). Run it in an interactive terminal, or pass --yes` (no `Error: ` prefix), exit 1, nothing changed. Declined: info
   line, exit 0 (texts per command). Read-only mode is refused (`Error: the Docker plugin is read-only`) before asking.
+- Sign-in: unless the setting `allowUnprotected` is on, every command of a call without a signed-in caller (a server that is not protected) ends with
+  `Error: the Docker plugin needs a protected server (sign-in); see its allowUnprotected setting`, exit 1, before anything is asked or sent to the engine.
+- A session that cannot be opened (the request did not send `sessions: true`) is the one text of the framework without `Error: ` prefix, as the prompt one.
 - Tones: container state `{ running: success, paused: warning, restarting: warning, removing: warning, created: muted, exited: muted, dead: error }`, health
   `{ healthy: success, unhealthy: error, starting: warning }`, stack state `{ running: success, partial: warning, stopped: muted }`, host state
   `{ reachable: success, unreachable: error }`.
@@ -1078,7 +1081,7 @@ Arguments: `--force`, `--volumes` (`-v`), `--yes` (`-y`). Confirm "Remove contai
 Arguments: `--user` (`-u`), `--workdir` (`-w`), `--timeout <s>` (1-300, default 30; `Error: --timeout must be a whole number from 1 to 300`). The command is the words after the container; ONE word containing white space is split like a shell
 line (`docker exec web "ls -la"`). Blocks: the standard output as a `text` block (one trailing newline removed) when not empty, the standard error as a `text` block with style `warning` when not empty, a `text` warning
 "The output was cut at 1 MB." when a stream was cut. Exit code: the command's own. No command: `Error: usage: docker exec <container> <command...>`. A timeout: `Error: the command did not finish in <n> s`, exit 1.
-Interactive: `--interactive` (`-i`), `--tty` (`-t`), `--it`, or no command. After the same checks as a run (read-only, host, container, protected, running; the errors are those of a run, e.g. `Error: container worker is not running`) the output is ONE `session` block: `path` `/ws/v1/qcli/docker/exec`, `params` `{ host, container (the name), cmd? (the words, shell-quoted), user? }`, `title` the container name; exit 0. A request that did not send `sessions: true` ends with `Error: This command opens an interactive session (<title>). Run it in a web CLI terminal, version 2.12 or newer`, exit 1; a v1 client sees `Interactive session: <title>`. `-it` may swallow the container as its value: the words are read again from the raw command line.
+Interactive: `--interactive` (`-i`), `--tty` (`-t`), `--it`, or no command. After the same checks as a run (read-only, host, container, protected, running; the errors are those of a run, e.g. `Error: container worker is not running`) the output is ONE `session` block: `path` `/ws/v1/qcli/docker/exec`, `params` `{ host, container (the name), cmd? (the words, shell-quoted), user? }`, `title` the container name; exit 0. A request that did not send `sessions: true` ends with the text `This command opens an interactive session (<title>). Run it in a web CLI terminal, version 2.12 or newer` (style `error`, no `Error: ` prefix), exit 1; a v1 client sees `Interactive session: <title>`. `-it` may swallow the container as its value: the words are read again from the raw command line.
 
 ### `docker images`, `docker images prune`
 `images`: `--json`; table Image (the tags joined by `, `, `<none>` when dangling), ID (code, 12 characters), Size (bytes), Created (datetime), Used by (number). Empty: info "No images."
@@ -1106,7 +1109,7 @@ As `docker pull`: progress `Pulling the images of <name>` (while running `...: <
 
 ### `docker stacks down <name>`
 Arguments: `--yes`. Confirm "Remove the containers and networks of stack <name>?"; declined: info "Not removed." Then success `Removed containers: <a, b>` and `Removed networks: <a>` (each only when not empty), one error line `Error: <container|network> <name>: <message>`
-per failure; exit 1 when any failed. A stack with a protected container: `Error: container <name> is protected`, nothing done.
+per failure; exit 1 when any failed. A stack with a protected container, running or not: `Error: container <name> is protected`, nothing done. When the stack has hidden containers they and the stack's networks are left alone (no `Removed networks` line).
 
 ### `docker volumes` (alias `volume`), `volumes inspect <name>`, `volumes create <name>`, `volumes rm <name...>`, `volumes prune`
 `volumes`: `--json`; table Name, Driver, Stack, In use (bool), Created (datetime); `rowCommands` `docker volumes inspect <name>`; empty: info "No volumes." `inspect`: key-value Name, Driver, Mountpoint, Created (datetime), Stack, In use (bool), Labels (tags of `key=value`).
@@ -1116,12 +1119,12 @@ per failure; exit 1 when any failed. A stack with a protected container: `Error:
 ### `docker networks` (alias `network`), `networks inspect <name>`, `networks create <name>`, `networks rm <name...>`, `networks prune`
 `networks`: `--json`; table Name, Driver, Scope, Subnets (tags), Containers (number), Stack; `rowCommands` `docker networks inspect <name>`. `inspect`: key-value Name, ID (12), Driver, Scope, Internal (bool), Created (datetime), Subnets (tags),
 Stack, Built-in (bool), then a table Container, IP when containers are attached. `create`: `--driver <d>` (`-d`), `--internal`, `--subnet <cidr>`; success `Created network <name>`. `rm`: `--yes`; confirm "Remove network <a>?" / "Remove networks <a, b>?"; declined
-info "Not removed."; a line per network (`<name>: removed` / `Error: <name>: <message>`, a built-in one: `bridge is a built-in network`). `prune`: `--yes`; confirm "Remove every unused network?"; declined info "Nothing removed."; success `Removed <n> network(s)`.
+info "Not removed."; a line per network (`<name>: removed` / `Error: <name>: <message>`, a built-in one: `bridge is a built-in network`). `prune`: `--yes`; confirm "Remove every unused network?"; declined info "Nothing removed."; success `Removed <n> network(s)`. The plugin removes the unused custom networks itself (never the engine's prune): a network no running container is on, and that no hidden or protected container (running or not) is attached to.
 
 ### `docker system`, `system info`, `system df`, `system events`
 `system`: `heading` "The Docker engine: info, disk usage, events" and the sub-command table. `info` (`--json`): key-value Host, Engine, API version, OS, Kernel, Architecture, CPUs (number), Memory (bytes), Name, Storage driver, Root directory,
 Containers (`<running> running, <paused> paused, <stopped> stopped`), Images (number). `df` (`--json`): table Type (Images, Containers, Volumes, Build cache), Count (number), Size (bytes), Reclaimable (bytes).
-`events`: `--since <30s|10m|1h|1d|ISO>` (default 1h, at most 1 day), `--follow` (`-f`), `--json`; table Time (datetime), Type, Action, Name (the name, else the first 12 characters of the id), newest first; empty: info "No events."; `--follow` then writes a table per batch of new events.
+`events` (events of other types that name a hidden container in their attributes are left out): `--since <30s|10m|1h|1d|ISO>` (default 1h, at most 1 day), `--follow` (`-f`), `--json`; table Time (datetime), Type, Action, Name (the name, else the first 12 characters of the id), newest first; empty: info "No events."; `--follow` then writes a table per batch of new events.
 
 ## http
 
