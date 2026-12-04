@@ -47,6 +47,8 @@ export interface DockerHarnessOptions {
     testing?: { pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number; suffix?: () => string; progressTickMs?: number };
     /** Add the plugin's audit to this array (default true). */
     withAudit?: boolean;
+    /** Do not give the plugin a data folder (the private compose files then use a fresh folder under the system temporary folder). */
+    noDataDir?: boolean;
 }
 
 
@@ -93,7 +95,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
     const builder = new CliDockerBuilder()
         .setSettings(() => settings)
         .setConsoleDir(false)
-        .setDataDirs(dataDir, serverDataDir)
+        .setDataDirs(...((options.noDataDir ? [] : [dataDir, serverDataDir]) as [string, string]))
         .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, progressTickMs: 0, suffix: () => (++suffixes).toString(16).padStart(6, '0'), ...options.testing });
     if (options.withAudit !== false) builder.setAudit(async (entry) => void audit.push({ timestamp: FIXTURE_NOW.getTime(), ...entry }));
     const plugin = builder.build();
