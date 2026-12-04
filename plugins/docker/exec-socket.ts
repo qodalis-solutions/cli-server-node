@@ -85,7 +85,8 @@ export function createExecSocket(service: DockerService): CliPluginSocket {
                 const text = decoder.write(data);
                 if (text) send({ type: 'stdout', data: text });
             };
-            send({ type: 'ready', shell: session.command.join(' '), os: 'linux' });
+            // a short label for the terminal: `sh` for the default shell, else the first word of the command
+            send({ type: 'ready', shell: url.searchParams.get('cmd') ? session.command[0] : 'sh', os: 'linux' });
             if (started.head?.length) out(started.head);
             let ended = false;
             const finish = (code: number | Promise<number>) => {

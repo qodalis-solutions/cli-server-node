@@ -64,7 +64,7 @@ describe('docker exec socket', () => {
         const { h, port } = await start();
         const s = await open(port, 'container=web');
         await until(() => s.messages.some((m) => m.type === 'stdout'));
-        expect(s.messages[0]).toEqual({ type: 'ready', shell: '/bin/sh -c command -v bash >/dev/null 2>&1 && exec bash || exec sh', os: 'linux' });
+        expect(s.messages[0]).toEqual({ type: 'ready', shell: 'sh', os: 'linux' });
         expect(s.messages[1]).toEqual({ type: 'stdout', data: 'welcome to the fake shell\r\n$ ' });
         s.send({ type: 'stdin', data: 'ls\r' });
         await until(() => s.messages.some((m) => m.data === 'echo: ls\r'));
@@ -83,7 +83,7 @@ describe('docker exec socket', () => {
         const { h, port } = await start();
         const s = await open(port, 'container=web&cmd=' + encodeURIComponent('bash -l') + '&user=app&cols=100&rows=30', '/ws/qcli/docker/exec');
         await until(() => s.messages.length >= 2);
-        expect(s.messages[0]).toMatchObject({ type: 'ready', shell: 'bash -l' });
+        expect(s.messages[0]).toMatchObject({ type: 'ready', shell: 'bash' });
         expect(h.engine.calls('POST', '/containers/')[0].body).toMatchObject({ Cmd: ['bash', '-l'], User: 'app' });
         await until(() => h.engine.resizes.length === 1);
         expect(h.engine.resizes[0]).toMatchObject({ w: '100', h: '30' });
@@ -193,6 +193,15 @@ describe('docker exec socket', () => {
         await s.closed;
         await until(() => h.engine.execSocketsClosed === 1);
         expect(s.messages.some((m) => m.type === 'ready')).toBe(false);
+    });
+
+    it('runs exactly the words of the session block\'s cmd: sh -c \'echo a; exit 3\'', async () => {
+        const { h, port } = await start();
+        const s = await open(port, 'container=web&cmd=' + encodeURIComponent('sh "-c" "echo a; exit 3"'));
+        await until(() => s.messages.length >= 2);
+        expect(s.messages[0]).toMatchObject({ type: 'ready', shell: 'sh' });
+        expect(h.engine.calls('POST', '/containers/')[0].body.Cmd).toEqual(['sh', '-c', 'echo a; exit 3']);
+        s.ws.close();
     });
 
     it('the sign-in rule: an unprotected server without allowUnprotected closes with 4401 login required', async () => {

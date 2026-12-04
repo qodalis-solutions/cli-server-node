@@ -229,6 +229,47 @@ describe('docker commands: audit, identity and permissions', () => {
         expect(JSON.stringify(v1.body.outputs)).toContain('Interactive session');
     });
 
+    describe('docker exec: options before the container, the command after it verbatim', () => {
+        const exec = async (h: DockerHarness, line: string) => {
+            const r = await runCommand(h.cli, line, undefined, { outputVersion: 2 });
+            return { exitCode: r.exitCode, text: r.body.outputs.map((o: any) => o.value ?? o).join('\n') };
+        };
+        const lastCmd = (h: DockerHarness) => h.engine.calls('POST', '/containers/').at(-1)!.body.Cmd;
+
+        it('keeps the flags of the command: uname -a, ls -la /, sh -c "echo a; exit 3"', async () => {
+            const h = await start();
+            expect((await exec(h, 'docker exec web uname -a')).text).toBe('Linux web 6.1.0 #1 SMP x86_64 GNU/Linux');
+            expect(lastCmd(h)).toEqual(['uname', '-a']);
+            expect((await exec(h, 'docker exec web ls -la /')).text).toBe('total 0');
+            expect(lastCmd(h)).toEqual(['ls', '-la', '/']);
+            expect(await exec(h, 'docker exec web sh -c "echo a; exit 3"')).toEqual({ exitCode: 3, text: 'a' });
+            expect(lastCmd(h)).toEqual(['sh', '-c', 'echo a; exit 3']);
+        });
+
+        it('--host (and any option) after the container belongs to the command; before it, it is ours', async () => {
+            const h = await start();
+            expect((await exec(h, 'docker exec web echo --host remote')).text).toBe('--host remote');
+            expect(lastCmd(h)).toEqual(['echo', '--host', 'remote']);
+            expect((await exec(h, 'docker exec --host nope web ls')).text).toBe('Error: unknown Docker host: nope');
+            expect((await exec(h, 'docker exec -u root --workdir /tmp web id -un')).text).toBe('root');
+            const create = h.engine.calls('POST', '/containers/').at(-1)!.body;
+            expect(create).toMatchObject({ Cmd: ['id', '-un'], User: 'root', WorkingDir: '/tmp' });
+            expect((await exec(h, 'docker exec --timeout=0 web ls')).text).toBe('Error: --timeout must be a whole number from 1 to 300');
+            expect((await exec(h, 'docker exec --timeout 1 web "sleep 60"')).text).toBe('Error: the command did not finish in 1 s');
+        });
+
+        it('the session block carries the command verbatim: -it web sh -c "echo a; exit 3"', async () => {
+            const h = await start();
+            const send = (line: string) => request(h.cli.app).post('/api/v1/qcli/execute').send({ command: 'docker', chainCommands: ['exec'], rawCommand: line, positionals: [], args: { it: 'web', c: 'echo a; exit 3' }, outputVersion: 2, sessions: true });
+            const res = await send('docker exec -it web sh -c "echo a; exit 3"');
+            const block = res.body.outputs[0];
+            expect(block).toMatchObject({ type: 'session', params: { container: 'web', cmd: 'sh "-c" "echo a; exit 3"' } });
+            // the socket splits it back into exactly the words that were typed
+            const { splitShellWords } = await import('@qodalis/cli-server-abstractions');
+            expect(splitShellWords(block.params.cmd)).toEqual(['sh', '-c', 'echo a; exit 3']);
+        });
+    });
+
     it('permissions are enforced through /execute: the root needs docker:read, a sub-command adds its own', async () => {
         const h = await start();
         const { plugin, tokens } = await protect(h.cli, {
