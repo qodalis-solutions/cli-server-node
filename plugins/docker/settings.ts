@@ -61,6 +61,20 @@ export const dockerSettings: CliConfigSettingDefinition[] = [
         validation: { max: 500 },
     },
     {
+        key: 'composeHosts',
+        label: 'Compose hosts',
+        description: 'The hosts compose may change (default: local only). Compose reads env_file, build contexts, file secrets and includes from the server\'s disk and sends them to the engine, so other hosts are off unless listed',
+        type: 'string[]',
+        default: ['local'],
+    },
+    {
+        key: 'composeEnv',
+        label: 'Compose environment',
+        description: 'Names of the server\'s environment variables the compose CLI may see (for ${VAR} in compose files); nothing else of the server\'s environment is passed, and names starting with DOCKER_ or COMPOSE_ are ignored',
+        type: 'string[]',
+        default: [],
+    },
+    {
         key: 'composeTimeoutSeconds',
         label: 'Compose time limit (seconds)',
         description: 'Time limit of one compose up (down has 120 s)',
@@ -100,6 +114,8 @@ export function readDockerSettings(value: (key: string) => CliConfigValue | unde
         composeRoots: list(value('composeRoots')),
         allowUnprotected: value('allowUnprotected') === true,
         composeCommand: text(value('composeCommand')) || 'docker compose',
+        composeHosts: value('composeHosts') === undefined ? ['local'] : list(value('composeHosts')),
+        composeEnv: list(value('composeEnv')),
         composeTimeoutSeconds: Number.isFinite(composeTimeout) && composeTimeout >= 10 ? Math.min(3600, composeTimeout) : 900,
         timeoutSeconds: Number.isFinite(timeout) && timeout >= 1 ? Math.min(120, timeout) : 15,
     };

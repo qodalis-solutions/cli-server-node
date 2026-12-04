@@ -5,8 +5,9 @@
 #   --- call
 #   cwd=<working directory>
 #   arg=<argument>          (one line per argument, in order)
-#   env.<NAME>=<value>      (NO_COLOR, COMPOSE_INTERACTIVE_NO_CLI, COMPOSE_MENU, DOCKER_HOST)
-# then behaves by the sub-command and by the project name (the value of -p):
+#   env.<NAME>=<value>      (NO_COLOR, COMPOSE_INTERACTIVE_NO_CLI, COMPOSE_MENU, DOCKER_HOST, DOCKER_CONTEXT,
+#                            COMPOSE_FILE, TEST_LISTED, TEST_SECRET, HOME, PATH)
+# then behaves by the sub-command and by the project name (the value of -p or --project-name=):
 #   version               prints v5.7.1
 #   config                exit 0, or exit 1 with a message on stderr when the file (-f) contains INVALID
 #   up                    project fail-*  : output, then "Error: boom" on stderr, exit 1
@@ -26,6 +27,12 @@ LOG="${FAKE_COMPOSE_LOG:-/dev/null}"
   echo "env.COMPOSE_INTERACTIVE_NO_CLI=$COMPOSE_INTERACTIVE_NO_CLI"
   echo "env.COMPOSE_MENU=$COMPOSE_MENU"
   echo "env.DOCKER_HOST=$DOCKER_HOST"
+  echo "env.DOCKER_CONTEXT=$DOCKER_CONTEXT"
+  echo "env.COMPOSE_FILE=$COMPOSE_FILE"
+  echo "env.TEST_LISTED=$TEST_LISTED"
+  echo "env.TEST_SECRET=$TEST_SECRET"
+  echo "env.HOME=$HOME"
+  echo "env.PATH=$PATH"
 } >> "$LOG"
 
 project=""; file=""; sub=""; prev=""
@@ -33,6 +40,10 @@ for a in "$@"; do
   case "$prev" in
     -p) project="$a" ;;
     -f) file="$a" ;;
+  esac
+  case "$a" in
+    --project-name=*) project="${a#--project-name=}" ;;
+    --file=*) file="${a#--file=}" ;;
   esac
   case "$a" in
     version|config|up|down) [ -z "$sub" ] && sub="$a" ;;

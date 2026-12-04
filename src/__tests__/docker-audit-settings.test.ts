@@ -115,10 +115,10 @@ describe('docker audit', () => {
 });
 
 describe('docker settings', () => {
-    it('declares the fourteen settings of the contract with their types and defaults', () => {
+    it('declares the sixteen settings of the contract with their types and defaults', () => {
         expect(dockerSettings.map((s) => [s.key, s.type, s.default ?? null, s.required === true])).toEqual([
             ['endpoint', 'string', null, true], ['tlsCa', 'string', null, false], ['tlsCert', 'string', null, false], ['tlsKey', 'string', null, false], ['tlsVerify', 'boolean', true, false],
-            ['hosts', 'json', {}, false], ['readOnly', 'boolean', false, false], ['hide', 'string[]', [], false], ['protect', 'string[]', [], false], ['composeRoots', 'string[]', [], false], ['allowUnprotected', 'boolean', false, false], ['composeCommand', 'string', 'docker compose', false], ['composeTimeoutSeconds', 'number', 900, false], ['timeoutSeconds', 'number', 15, false],
+            ['hosts', 'json', {}, false], ['readOnly', 'boolean', false, false], ['hide', 'string[]', [], false], ['protect', 'string[]', [], false], ['composeRoots', 'string[]', [], false], ['allowUnprotected', 'boolean', false, false], ['composeCommand', 'string', 'docker compose', false], ['composeHosts', 'string[]', ['local'], false], ['composeEnv', 'string[]', [], false], ['composeTimeoutSeconds', 'number', 900, false], ['timeoutSeconds', 'number', 15, false],
         ]);
         expect(dockerSettings.find((s) => s.key === 'timeoutSeconds')!.validation).toEqual({ min: 1, max: 120 });
     });
@@ -126,7 +126,7 @@ describe('docker settings', () => {
     it('reads the values: trimmed strings, a hosts object (or its JSON text), lists, a clamped timeout', () => {
         const values: Record<string, any> = { endpoint: ' unix:///var/run/docker.sock ', tlsVerify: false, hosts: '{"a":{"endpoint":"tcp://a:2375"}}', readOnly: true, hide: [' x* ', ''], protect: ['label:a'], timeoutSeconds: 500 };
         expect(readDockerSettings((k) => values[k])).toEqual({
-            endpoint: 'unix:///var/run/docker.sock', tlsCa: undefined, tlsCert: undefined, tlsKey: undefined, tlsVerify: false, hosts: { a: { endpoint: 'tcp://a:2375' } }, readOnly: true, hide: ['x*'], protect: ['label:a'], composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900, timeoutSeconds: 120,
+            endpoint: 'unix:///var/run/docker.sock', tlsCa: undefined, tlsCert: undefined, tlsKey: undefined, tlsVerify: false, hosts: { a: { endpoint: 'tcp://a:2375' } }, readOnly: true, hide: ['x*'], protect: ['label:a'], composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900, composeHosts: ['local'], composeEnv: [], timeoutSeconds: 120,
         });
         expect(readDockerSettings(() => undefined)).toMatchObject({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15 });
         expect(readDockerSettings((k) => (k === 'hosts' ? '{nope' : undefined)).hosts).toEqual({});

@@ -1,5 +1,5 @@
 /** A server with the Docker plugin on a fake engine, for the Docker tests. */
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { AuditEntry, CliEvent } from '@qodalis/cli-server-abstractions';
@@ -51,7 +51,7 @@ export interface DockerHarnessOptions {
 export async function startDocker(options: DockerHarnessOptions = {}): Promise<DockerHarness> {
     const dir = options.unix ? mkdtempSync(join(tmpdir(), 'qd-')) : undefined;
     // The fixtures' /srv is a real folder here, so the compose file can be read (it must be under a composeRoot)
-    const composeRoot = mkdtempSync(join(tmpdir(), 'qd-srv-'));
+    const composeRoot = realpathSync(mkdtempSync(join(tmpdir(), 'qd-srv-')));
     mkdirSync(join(composeRoot, 'shop'));
     copyFileSync(join(FIXTURES_DIR, 'compose', 'shop.yml'), join(composeRoot, 'shop', 'docker-compose.yml'));
     // a folder with a compose file and no containers: the stack `analytics`, listed as down
@@ -75,6 +75,8 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         composeRoots: [composeRoot],
         composeCommand: FAKE_COMPOSE,
         composeTimeoutSeconds: 900,
+        composeHosts: ['local'],
+        composeEnv: ['FAKE_COMPOSE_LOG', 'FAKE_COMPOSE_DOWN_MARKER'],
         allowUnprotected: true,
         ...options.settings,
     };

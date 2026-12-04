@@ -153,6 +153,22 @@
                     }
                 },
                 {
+                    "key": "composeHosts",
+                    "label": "Compose hosts",
+                    "description": "The hosts compose may change (default: local only). Compose reads env_file, build contexts, file secrets and includes from the server's disk and sends them to the engine, so other hosts are off unless listed",
+                    "type": "string[]",
+                    "default": [
+                        "local"
+                    ]
+                },
+                {
+                    "key": "composeEnv",
+                    "label": "Compose environment",
+                    "description": "Names of the server's environment variables the compose CLI may see (for ${VAR} in compose files); nothing else of the server's environment is passed, and names starting with DOCKER_ or COMPOSE_ are ignored",
+                    "type": "string[]",
+                    "default": []
+                },
+                {
                     "key": "composeTimeoutSeconds",
                     "label": "Compose time limit (seconds)",
                     "description": "Time limit of one compose up (down has 120 s)",

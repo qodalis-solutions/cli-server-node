@@ -55,6 +55,8 @@ read on every call, so a change applies without a restart, except hosts and TLS 
 | `timeoutSeconds` | number 1-120 | 15 | Timeout of one Engine API call (not of streams, pulls or exec) |
 | `composeRoots` | string[] | `[]` | The only folders compose files are read from, written to and run from (absolute paths); empty: no compose file is read and no compose feature works |
 | `composeCommand` | string | `docker compose` | The compose CLI: words split like a shell line, run without a shell (`docker-compose` works too) |
+| `composeHosts` | string[] | `["local"]` | The hosts compose may change; write, `up`, compose `down` and delete on another host are 409 `compose is not enabled for host <name>` (the Engine API way of `down` for a stack without a file works on any host) |
+| `composeEnv` | string[] | `[]` | Names of the server's environment variables the compose CLI may see (for `${VAR}` in compose files); names starting with `DOCKER_` or `COMPOSE_` are ignored |
 | `composeTimeoutSeconds` | number 10-3600 | 900 | Time limit of one compose `up` (`down` has 120 s) |
 | `allowUnprotected` | boolean | false | Serve callers that are not signed in (a server without the users plugin's protection); off: see the first rule below |
 
@@ -168,22 +170,31 @@ text of `GET /compose`).
 
 - Settings: `composeRoots` (the only folders files are read from, written to and run from), `composeCommand` (default
   `docker compose`; `docker-compose` works, except on a TLS host) and `composeTimeoutSeconds` (900).
+- Compose runs on the server's machine and **resolves `env_file`, build contexts, file secrets and `include`s on the server's disk**
+  (and sends them to the engine), so compose is on for the host `local` only unless `composeHosts` lists more hosts.
 - The file of stack `<name>` is the first of: the stack's `com.docker.compose.project.config_files` label (when the host is
   a unix socket and it passes the checks of the roots), `<root>/<name>/compose.yaml`, `compose.yml`, `docker-compose.yml`,
-  `docker-compose.yaml`. Every path is checked the same way: absolute, `.yml`/`.yaml`, real path under a root, regular file,
+  `docker-compose.yaml` (the folder `<root>/<name>` must be a real folder directly under the root, not a link). Every path is checked the same way: absolute, `.yml`/`.yaml`, real path under a root, regular file,
   at most 256 KB. A folder directly under a root with one of those files and a valid name (`^[a-z0-9][a-z0-9_-]{0,62}$`)
-  is a stack even without containers: it is listed with the state `down` (at most 200 folders per root).
-- `PUT .../compose` checks the content with `<composeCommand> -p <name> -f <temp file in the same folder> config --quiet`
+  is a stack even without containers: it is listed with the state `down` (at most 200 folders per root); a project that has
+  containers, hidden ones too, is never `down`, and a project whose containers are all hidden does not exist (`GET /stacks/<name>` is 404).
+  Relative `composeRoots` are ignored.
+- `PUT .../compose` checks the content with `<composeCommand> --project-name=<name> --file=<temp file in the same folder> config --quiet`
   (a failure is 400 with compose's message, nothing changes), then renames the temp file over the target: the existing
-  file, or `<first root>/<name>/compose.yaml` (the folder is created). The target and its folder are never links.
-- `POST .../up` is an operation of kind `stack-up` (`-p <name> -f <file> up -d --remove-orphans`, `--pull always` with
+  file (it keeps the file's mode; a new file is 0644), or `<first existing root>/<name>/compose.yaml` (the folder is created, and removed again when the write fails). The target and its folder are never links.
+- `POST .../up` is an operation of kind `stack-up` (`--project-name=<name> --file=<real path> up -d --remove-orphans`, `--pull always` with
   `pull`, in the file's folder, killed at `composeTimeoutSeconds`). `file` only serves a stack with no file by the rule.
   Its `log` holds the last 200 lines of the CLI's output (stdout and stderr merged, ANSI codes stripped, lines cut at 2000
-  characters); `message` is the last line. One stack has at most one running `up` (409), and it counts towards the 5
-  running operations. `down` with a file is `compose down` (`--volumes` with `volumes`), 120 s, 504 on timeout.
-- The CLI is started without a shell from an argument array, with the host's connection as docker's global flags when it is
-  not the default unix socket (`--host`, `--tlsverify --tlscacert --tlscert --tlskey`), and the server's environment plus
-  `COMPOSE_INTERACTIVE_NO_CLI=1`, `COMPOSE_MENU=false`, `NO_COLOR=1`. Its output is never interpreted, only shown.
+  characters); `message` is the last line. The `log` and `message` of a `stack-up` are shown only to `docker:admin` (`GET /operations`, `GET /operations/:id` and the
+  `docker:operation` event; the others get `log: []` and no `message`), because compose output can quote values. One stack has at
+  most one running `up` (409), it counts towards the 5 running operations, and `down`, a write and a delete of that stack are
+  409 `stack <name> is already being updated` meanwhile. At most 5 other compose processes (checks, `down`) run at once. `down` with a file is `compose down` (`--volumes` with `volumes`), 120 s, 504 on timeout.
+- The CLI is started without a shell from an argument array, with the host's connection always as docker's global flags, the
+  default socket included (`--host`, `--tlsverify --tlscacert --tlscert --tlskey`; `docker-compose` gets `DOCKER_HOST`), so a docker
+  context or `DOCKER_HOST` of the server can never pick another engine. Its environment is minimal: `PATH`, `HOME`, `USER`,
+  `LANG`, `TMPDIR`, the names in `composeEnv`, and `COMPOSE_INTERACTIVE_NO_CLI=1`, `COMPOSE_MENU=false`, `NO_COLOR=1`. Its
+  output is never interpreted, only shown. The running processes are killed when the plugin stops. The audit of a failed
+  write or `up` says `compose exited with code <n>`, never compose's message.
 - `up` and compose `down` are refused (409) when the stack has a protected container (`container <name> is protected`) or
   a hidden one (`stack <name> has containers this plugin may not change`). Changes are audited (`docker.stack.up`,
   `docker.stack.down`, `docker.stack.compose.write`, `docker.stack.compose.remove`; the content is not recorded).
