@@ -16,6 +16,9 @@ export const SERVICE_KEYS = new Set([
     'sysctls', 'tmpfs', 'tty', 'ulimits', 'user', 'volumes', 'volumes_from', 'working_dir', 'profiles', 'env_file', 'label_file',
 ]);
 
+/** The log drivers that are free: their options are free too. */
+export const LOG_DRIVERS = new Set(['json-file', 'local', 'journald', 'none']);
+
 export const DEPLOY_KEYS = new Set(['resources', 'replicas', 'restart_policy', 'labels', 'mode', 'update_config', 'rollback_config', 'placement']);
 
 export const BUILD_KEYS = new Set(['context', 'dockerfile', 'dockerfile_inline', 'args', 'target', 'labels', 'tags', 'shm_size', 'extra_hosts', 'platforms', 'pull', 'no_cache', 'additional_contexts']);
@@ -84,6 +87,12 @@ export function checkServiceKeys(service: string, def: any, allowPrivileged: boo
             if (Array.isArray(devices) && devices.length) needs(at, 'deploy.resources.reservations.devices');
         }
     }
+    const driver = def?.logging?.driver;
+    if (typeof driver === 'string' && driver && !LOG_DRIVERS.has(driver)) throw new DockerError(400, `${at}logging driver ${driver} needs the allowPrivileged setting`);
+    const annotations = def?.annotations;
+    const keys = Array.isArray(annotations) ? annotations.map((a) => String(a).split('=')[0]) : annotations && typeof annotations === 'object' ? Object.keys(annotations) : [];
+    const risky = keys.find((k) => k.startsWith('run.oci.') || k.startsWith('io.containerd.'));
+    if (risky) throw new DockerError(400, `${at}annotation ${risky} needs the allowPrivileged setting`);
     for (const hook of ['post_start', 'pre_stop']) {
         const list = def?.[hook];
         if (Array.isArray(list) && list.some((h) => h?.privileged === true)) needs(at, hook);

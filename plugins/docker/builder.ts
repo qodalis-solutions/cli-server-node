@@ -68,6 +68,8 @@ export class CliDockerBuilder {
     private _suffix?: () => string;
     private _pullSilenceMs?: number;
     private _progressTickMs?: number;
+    private _dataDir?: string;
+    private _serverDataDir?: string;
     private _composeTimeoutMs?: number;
     private _composeDownTimeoutMs?: number;
     private _logger?: { warn(message: string, ...args: unknown[]): void };
@@ -87,6 +89,13 @@ export class CliDockerBuilder {
 
     setConsoleDir(dir: string | false): this {
         this._consoleDir = dir;
+        return this;
+    }
+
+    /** The plugin's own data folder (`context.dataDir`: the private compose files live under `tmp/`) and the server's (`context.serverDataDir`: a `bindMounts` entry that covers it is ignored). */
+    setDataDirs(dataDir: string, serverDataDir?: string): this {
+        this._dataDir = dataDir;
+        this._serverDataDir = serverDataDir;
         return this;
     }
 
@@ -120,6 +129,8 @@ export class CliDockerBuilder {
             suffix: this._suffix,
             pullSilenceMs: this._pullSilenceMs,
             progressTickMs: this._progressTickMs,
+            dataDir: this._dataDir,
+            serverDataDir: this._serverDataDir,
             composeTimeoutMs: this._composeTimeoutMs,
             composeDownTimeoutMs: this._composeDownTimeoutMs,
         });
