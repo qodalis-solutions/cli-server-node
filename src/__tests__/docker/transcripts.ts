@@ -9,7 +9,7 @@ import request from 'supertest';
 import { splitShellWords, commandMatches, type ICliCommandProcessor } from '@qodalis/cli-server-abstractions';
 import type { DockerSettings } from '@qodalis/cli-server-plugin-docker';
 import { mkdirSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { DOCKER, normalizeEndpoint, startDocker, until, type DockerHarness } from './docker-test-helpers';
 import type { FakeEngineOptions } from './fake-engine';
 
@@ -66,11 +66,12 @@ const ownFolder = (...paths: string[]) => (h: DockerHarness) => {
     mkdirSync(join(h.composeRoot, 'newapp'), { recursive: true });
     for (const path of paths) {
         if (path.endsWith('/')) mkdirSync(join(h.composeRoot, 'newapp', path), { recursive: true });
-        else writeFileSync(join(h.composeRoot, 'newapp', path), 'x');
+        else {
+            mkdirSync(dirname(join(h.composeRoot, 'newapp', path)), { recursive: true });
+            writeFileSync(join(h.composeRoot, 'newapp', path), 'x');
+        }
     }
 };
-/** The same with the answer of `config --format json --no-env-resolution` (the files compose reads from the server stay paths). */
-const composeWithPaths = (config: object, paths: object) => `${composeWith(config)}# fake-paths: ${JSON.stringify({ name: 'newapp', services: paths })}\n`;
 const HIDE = { hide: ['internal-*'] };
 const PROTECT = { protect: ['postgres*'] };
 
@@ -439,21 +440,29 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'stack-compose-write-runtime', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { runtime: 'nvidia' } } }) } },
     { name: 'stack-compose-write-gpus', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { gpus: [{ driver: 'nvidia', count: 1 }] } } }) } },
     { name: 'stack-compose-write-build-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '/srv/other' } } } }) } },
-    { name: 'stack-compose-write-build-ssh', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', ssh: ['default'] } } } }) } },
-    { name: 'stack-compose-write-build-ok', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', additional_contexts: { base: 'docker-image://alpine' } } } } }) } },
+    { name: 'stack-compose-write-build-ssh', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', ssh: ['default'] } } } }) }, setup: ownFolder('Dockerfile') },
+    { name: 'stack-compose-write-build-ok', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', additional_contexts: { base: 'docker-image://alpine' } } } } }) }, setup: ownFolder('Dockerfile') },
     { name: 'stack-compose-write-volumes-from-privileged', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes_from: ['container:toolbox'] } } }) } },
     { name: 'stack-compose-write-replica-protected', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { scale: 3 } } }) }, settings: { protect: ['newapp-web-3'] } },
     { name: 'stack-compose-write-top-level-key', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {} }, include: [{ path: 'other.yml' }] }) } },
     { name: 'stack-compose-write-service-key', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { use_api_socket: true } } }) } },
     { name: 'stack-compose-write-hook-privileged', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { post_start: [{ command: 'chown 1:1 /d', privileged: true }] } } }) } },
-    { name: 'stack-compose-write-build-cache-local', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', cache_to: ['type=local,dest=/cache'] } } } }) } },
+    { name: 'stack-compose-write-build-cache-local', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', cache_to: ['type=local,dest=/cache'] } } } }) }, setup: ownFolder('Dockerfile') },
     { name: 'stack-compose-write-network-driver-opts', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: {} }, networks: { front: { driver: 'macvlan', driver_opts: { parent: 'eth0' } } } }) } },
-    { name: 'stack-compose-write-env-file-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWithPaths({ name: 'newapp', services: { web: {} } }, { web: { env_file: [{ path: '/etc/shadow' }] } }) } },
-    { name: 'stack-compose-write-env-file-own-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWithPaths({ name: 'newapp', services: { web: {} } }, { web: { env_file: [{ path: '@CWD@/app.env' }] } }) }, setup: ownFolder('app.env') },
-    { name: 'stack-compose-write-dockerfile-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWithPaths({ name: 'newapp', services: { web: { build: { context: '@CWD@' } } } }, { web: { build: { context: '@CWD@', dockerfile: '/etc/passwd' } } }) } },
+    { name: 'stack-compose-write-env-file-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { env_file: [{ path: '/etc/shadow' }] } } }) } },
+    { name: 'stack-compose-write-env-file-own-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { env_file: [{ path: '@CWD@/app.env' }] } } }) }, setup: ownFolder('app.env') },
+    { name: 'stack-compose-write-dockerfile-outside', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { build: { context: '@CWD@', dockerfile: '/etc/passwd' } } } }) } },
     { name: 'stack-compose-write-bind-stack-folder', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@', target: '/d' }] } } }) } },
     { name: 'stack-compose-write-bind-nested', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/data', target: '/d' }] }, db: { volumes: [{ type: 'bind', source: '@CWD@/data/sub', target: '/s' }] } } }) }, setup: ownFolder('data/sub/') },
     { name: 'container-create-bind-nested', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', mounts: [{ type: 'bind', source: '/data/shared/a', destination: '/a' }, { type: 'bind', source: '/data/shared/a/b', destination: '/b' }] } }, settings: { bindMounts: ['/data/shared'] } },
+    { name: 'stack-compose-write-logging-driver', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { logging: { driver: 'gelf', options: { 'gelf-address': 'udp://logs:12201' } } } } }) } },
+    { name: 'stack-compose-write-logging-driver-allowed', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { logging: { driver: 'json-file', options: { 'max-size': '10m' } } } } }) } },
+    { name: 'stack-compose-write-annotation', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { annotations: { 'run.oci.keep_original_groups': '1' } } } }) } },
+    { name: 'stack-compose-write-external-network-macvlan', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { networks: ['front'] } }, networks: { front: { name: 'lan', external: true } } }) } },
+    { name: 'stack-compose-write-build-context-nested', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/data', target: '/d' }], build: { context: '@CWD@/data/sub' } } } }) }, setup: ownFolder('data/sub/', 'data/sub/Dockerfile') },
+    { name: 'stack-compose-write-secret-nested', method: 'PUT', path: '/admin/stacks/newapp/compose', body: { content: composeWith({ name: 'newapp', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/data', target: '/d' }] } }, secrets: { token: { file: '@CWD@/data/token.txt' } } }) }, setup: ownFolder('data/token.txt') },
+    { name: 'container-create-log-driver', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', logDriver: 'gelf', logOptions: { 'gelf-address': 'udp://logs:12201' } } } },
+    { name: 'container-create-network-macvlan', method: 'POST', path: '/admin/containers', body: { spec: { image: 'nginx:1.27', networks: [{ name: 'lan' }] } } },
     { name: 'stack-up-privileged', method: 'POST', path: '/admin/stacks/priv-demo/up', body: {}, setup: withStack('priv-demo', composeWith({ name: 'priv-demo', services: { web: { privileged: true } } })) },
     { name: 'stack-up-bind-outside', method: 'POST', path: '/admin/stacks/bind-demo/up', body: {}, setup: withStack('bind-demo', composeWith({ name: 'bind-demo', services: { web: { volumes: [{ type: 'bind', source: '/etc', target: '/host' }] } } })) },
     { name: 'stack-up-rules-ok', method: 'POST', path: '/admin/stacks/ok-demo/up', body: {}, setup: (h) => { withStack('ok-demo', composeWith({ name: 'ok-demo', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/html', target: '/h' }] } } }))(h); mkdirSync(join(h.composeRoot, 'ok-demo', 'html')); }, waitOperation: true },

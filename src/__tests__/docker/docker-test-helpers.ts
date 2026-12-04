@@ -27,6 +27,8 @@ export interface DockerHarness {
     events: CliEvent[];
     /** The folder that stands for the fixtures' `/srv` (the compose file of `shop` is under it; it is the default `composeRoots`). */
     composeRoot: string;
+    /** The server's data folder (the plugin's own is `<dataDir>/plugin-data/docker`, the private compose files are under its `tmp/`). */
+    dataDir: string;
     /** The calls the fake compose CLI received (`fixtures/compose/fake-compose.sh`), oldest first. */
     composeCalls(): ComposeCall[];
     dispose(): Promise<void>;
@@ -57,6 +59,10 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
     // a folder with a compose file and no containers: the stack `analytics`, listed as down
     mkdirSync(join(composeRoot, 'analytics'));
     copyFileSync(join(FIXTURES_DIR, 'compose', 'analytics.yml'), join(composeRoot, 'analytics', 'compose.yaml'));
+    // the plugin's own data folder (the private compose files go under tmp/) and the server's (outside the compose root)
+    const serverDataDir = realpathSync(mkdtempSync(join(tmpdir(), 'qd-data-')));
+    const dataDir = join(serverDataDir, 'plugin-data', 'docker');
+    mkdirSync(dataDir, { recursive: true });
     const composeLog = join(composeRoot, '.compose-calls.log');
     const composeMarker = join(composeRoot, '.compose-down');
     const previousEnv = { log: process.env.FAKE_COMPOSE_LOG, marker: process.env.FAKE_COMPOSE_DOWN_MARKER };
@@ -87,6 +93,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
     const builder = new CliDockerBuilder()
         .setSettings(() => settings)
         .setConsoleDir(false)
+        .setDataDirs(dataDir, serverDataDir)
         .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, progressTickMs: 0, suffix: () => (++suffixes).toString(16).padStart(6, '0'), ...options.testing });
     if (options.withAudit !== false) builder.setAudit(async (entry) => void audit.push({ timestamp: FIXTURE_NOW.getTime(), ...entry }));
     const plugin = builder.build();
@@ -99,6 +106,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         plugin,
         settings,
         composeRoot,
+        dataDir: serverDataDir,
         composeCalls: () => {
             if (!existsSync(composeLog)) return [];
             return readFileSync(composeLog, 'utf8')
@@ -122,6 +130,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
             await engine.close();
             if (dir) rmSync(dir, { recursive: true, force: true });
             rmSync(composeRoot, { recursive: true, force: true });
+            rmSync(serverDataDir, { recursive: true, force: true });
             if (previousEnv.log === undefined) delete process.env.FAKE_COMPOSE_LOG;
             else process.env.FAKE_COMPOSE_LOG = previousEnv.log;
             if (previousEnv.marker === undefined) delete process.env.FAKE_COMPOSE_DOWN_MARKER;
