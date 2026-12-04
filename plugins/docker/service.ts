@@ -4,7 +4,8 @@
  * the rules hold for each of them.
  */
 import { randomBytes, randomUUID } from 'crypto';
-import { chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { splitShellWords } from '@qodalis/cli-server-abstractions';
 import {
@@ -41,6 +42,8 @@ import {
     hostNetworkNamed,
     hasGatedPowers,
     composeSourceAllowed,
+    composeSourceVerdict,
+    hasBindOutside,
     isUnder,
     specFromInspect,
     updateBody,
@@ -49,6 +52,7 @@ import {
     validateSpec,
     type ContainerSpec,
 } from './containers';
+import { checkBuildKeys, checkNetworkEntries, checkServiceKeys, checkTopLevelKeys, checkVolumeEntries, composeTooOld, firstLine } from './compose-rules';
 import { DockerError, EngineClient, type DockerHostConfig } from './engine';
 import {
     BUILTIN_NETWORKS,
@@ -208,6 +212,15 @@ export const COMPOSE_NOT_FOUND = 'the docker compose CLI was not found on this s
 export const COMPOSE_NO_ROOTS = 'no composeRoots are set';
 const COMPOSE_DOWN_SECONDS = 120;
 const COMPOSE_CONFIG_SECONDS = 60;
+
+/** The real path of a path that exists, else the path normalized as text. */
+const realOrText = (path: string): string => {
+    try {
+        return realpathSync(path);
+    } catch {
+        return normalizeHostPath(path) ?? path;
+    }
+};
 const COMPOSE_CHECK_CACHE_MS = 60_000;
 const MAX_COMPOSE_PROCESSES = 5;
 /** The only names of the server's environment the compose CLI gets besides the ones `composeEnv` lists. */
@@ -1574,8 +1587,9 @@ export class DockerService {
                 file = bodyFile;
             }
             if (!file || !real) throw new DockerError(400, `stack ${name} has no compose file under composeRoots`);
+            let checked = '';
             try {
-                await this.checkComposeRules(h, name, real, dirname(real));
+                checked = await this.checkComposeRules(h, name, real, dirname(real));
             } catch (err) {
                 await this.refusing(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name }, () => {
                     throw err;
@@ -1584,58 +1598,91 @@ export class DockerService {
             const key = `${h.name}/${name}`;
             const limitMs = this.options.composeTimeoutMs ?? Math.min(3600, Math.max(10, Number(this.settings.composeTimeoutSeconds) || 900)) * 1000;
             const seconds = limitMs / 1000;
-            const args = [`--project-name=${name}`, `--file=${real}`, 'up', '-d', '--remove-orphans', ...(body.pull === true ? ['--pull', 'always'] : [])];
-            const invocation = this.composeInvocation(h, args);
+            // `up` runs exactly the configuration that was checked: from a private temporary file outside the stack folder, with the
+            // stack folder as project directory and no .env (a container could rewrite the compose file, .env or included files meanwhile)
+            const privateDir = mkdtempSync(join(tmpdir(), 'qcli-compose-'));
+            const cleanPrivate = (): void => rmSync(privateDir, { recursive: true, force: true });
             const runFile = real;
-            return this.startOperation(
-                'stack-up',
-                `Deploy stack ${name}`,
-                h.name,
-                caller,
-                (update) =>
-                    this.audited(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name, file: file!, pull: body.pull === true }, async () => {
-                        const res = await runCompose({
-                            argv: invocation.argv,
-                            cwd: dirname(runFile),
-                            env: invocation.env,
-                            timeoutMs: limitMs,
-                            registry: this.composeProcesses,
-                            redact: this.tlsPaths(h),
-                            onLines: (lines) => update({ log: lines, ...(lines.length ? { message: lines[lines.length - 1] } : {}) }),
-                        });
-                        update({ log: res.lines });
-                        this.composeOutcome(res, `compose did not finish in ${seconds} s`);
-                        return res.lines.at(-1);
-                    }),
-                key,
-            );
+            let invocation: { argv: string[]; env: NodeJS.ProcessEnv };
+            try {
+                const privateFile = join(privateDir, 'compose.json');
+                writeFileSync(privateFile, checked, { flag: 'wx', mode: 0o600 });
+                chmodSync(privateFile, 0o600);
+                invocation = this.composeInvocation(h, [
+                    `--project-name=${name}`,
+                    `--file=${privateFile}`,
+                    `--project-directory=${dirname(runFile)}`,
+                    '--env-file=/dev/null',
+                    'up',
+                    '-d',
+                    '--remove-orphans',
+                    ...(body.pull === true ? ['--pull', 'always'] : []),
+                ]);
+            } catch (err) {
+                cleanPrivate();
+                throw err;
+            }
+            try {
+                return await this.startOperation(
+                    'stack-up',
+                    `Deploy stack ${name}`,
+                    h.name,
+                    caller,
+                    (update) =>
+                        this.audited(caller, h.name, event, { kind: 'stack', name }, `deploy stack ${name}`, { stack: name, file: file!, pull: body.pull === true }, async () => {
+                            const res = await runCompose({
+                                argv: invocation.argv,
+                                cwd: dirname(runFile),
+                                env: invocation.env,
+                                timeoutMs: limitMs,
+                                registry: this.composeProcesses,
+                                redact: this.tlsPaths(h),
+                                onLines: (lines) => update({ log: lines, ...(lines.length ? { message: lines[lines.length - 1] } : {}) }),
+                            });
+                            update({ log: res.lines });
+                            this.composeOutcome(res, `compose did not finish in ${seconds} s`);
+                            return res.lines.at(-1);
+                        }).finally(cleanPrivate),
+                    key,
+                );
+            } catch (err) {
+                cleanPrivate();
+                throw err;
+            }
         });
     }
 
-    /**
-     * Runs `config --format json` for a compose file and checks each service against the rules of the form: `allowPrivileged`,
-     * `container:<x>` modes, bind sources (under `bindMounts` or the stack's own folder), volumes of hidden and protected
-     * containers, `container_name` and labels against hide / protect, and `volumes_from`. Throws the refusal.
-     */
-    private async checkComposeRules(h: HostContext, name: string, file: string, folder: string): Promise<void> {
-        const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file}`, 'config', '--format', 'json']);
+    /** Runs `config --format json` (and the `extra` flags) for a compose file and parses it; the refusals are the CLI's first line (400) or a missing CLI (409). */
+    private async composeConfig(h: HostContext, name: string, file: string, folder: string, extra: string[] = []): Promise<{ text: string; config: any }> {
+        const { argv, env } = this.composeInvocation(h, [`--project-name=${name}`, `--file=${file}`, 'config', '--format', 'json', ...extra]);
         const res = await this.withComposeSlot(() => runCompose({ argv, cwd: folder, env, timeoutMs: COMPOSE_CONFIG_SECONDS * 1000, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
         if (res.spawnError) throw new DockerError(409, COMPOSE_NOT_FOUND);
         if (res.timedOut) throw new DockerError(504, `compose config did not finish in ${COMPOSE_CONFIG_SECONDS} s`);
-        if (res.exitCode !== 0) throw new DockerError(400, (res.text.trim() || `compose exited with code ${res.exitCode}`).slice(0, 2000));
-        let config: any;
+        if (res.exitCode !== 0) throw new DockerError(400, firstLine(res.text.trim() || `compose exited with code ${res.exitCode}`));
         try {
-            config = JSON.parse(res.stdout);
+            return { text: res.stdout, config: JSON.parse(res.stdout) };
         } catch {
             throw new DockerError(400, 'compose config did not answer JSON');
         }
+    }
+
+    /**
+     * Checks a compose file before it is written or deployed: runs `config --format json` and checks every key against the
+     * allow-lists (`compose-rules.ts`), `allowPrivileged`, `container:` modes, bind sources (`bindMounts` or the stack's own folder,
+     * real paths, no nesting), volumes of hidden and protected containers, `container_name` and labels against hide / protect,
+     * `volumes_from`, `build`; then a second `config --no-env-resolution` for the files compose reads from the server (`env_file`,
+     * `label_file`, `build.dockerfile`). Returns the JSON that passed: `up` runs exactly that. Throws the refusal.
+     */
+    private async checkComposeRules(h: HostContext, name: string, file: string, folder: string): Promise<string> {
+        const status = await this.composeStatus(h.name);
+        if (composeTooOld(status.version)) throw new DockerError(409, `compose ${String(status.version).replace(/^v/i, '')} is too old (2.24 or newer)`);
+        const { text, config } = await this.composeConfig(h, name, file, folder);
         const allowPrivileged = this.settings.allowPrivileged === true;
         const bindMounts = this.bindMounts();
         // the stack's own folder is a bind source only when the file's real folder is exactly <root>/<name> and the host is local
         const ownFolder = this.stackOwnFolder(name, folder);
         const bindFolder = h.name === LOCAL_HOST ? ownFolder : undefined;
         const localDisk = h.name === LOCAL_HOST;
-        const sourceAllowed = (source: string): boolean => (localDisk ? composeSourceAllowed(source, bindMounts, bindFolder) : bindAllowed(source, bindMounts));
         const all = await this.allRawContainers(h);
         const visible = this.visible(all);
         const volumeNames: Record<string, any> = config?.volumes && typeof config.volumes === 'object' ? config.volumes : {};
@@ -1645,23 +1692,17 @@ export class DockerService {
             return new Set(engineNetworks.filter((n) => n.Driver === 'host' || n.Name === 'host').flatMap((n) => [String(n.Name), String(n.Id)]));
         };
         const networkNames: Record<string, any> = config?.networks && typeof config.networks === 'object' ? config.networks : {};
+        checkTopLevelKeys(config, allowPrivileged);
+        const binds: Array<{ service: string; source: string; readOnly: boolean }> = [];
         for (const [service, def] of Object.entries((config?.services ?? {}) as Record<string, any>)) {
             const at = `service ${service}: `;
             const refuse = (field: string): never => {
                 throw new DockerError(400, `${at}${field} needs the allowPrivileged setting`);
             };
+            checkServiceKeys(service, def, allowPrivileged);
+            checkBuildKeys(service, def.build);
             if (!allowPrivileged) {
-                if (def.privileged === true) refuse('privileged');
-                if (Array.isArray(def.cap_add) && def.cap_add.length) refuse('cap_add');
-                if (Array.isArray(def.devices) && def.devices.length) refuse('devices');
-                if (Array.isArray(def.security_opt) && def.security_opt.length) refuse('security_opt');
-                if (Array.isArray(def.device_cgroup_rules) && def.device_cgroup_rules.length) refuse('device_cgroup_rules');
-                for (const field of ['network_mode', 'pid', 'ipc', 'userns_mode', 'cgroup', 'uts']) if (def[field] === 'host') refuse(field);
-                if (typeof def.runtime === 'string' && def.runtime) refuse('runtime');
-                if (typeof def.cgroup_parent === 'string' && def.cgroup_parent) refuse('cgroup_parent');
-                if (Array.isArray(def.gpus) ? def.gpus.length : def.gpus) refuse('gpus');
-                const reserved = def.deploy?.resources?.reservations?.devices;
-                if (Array.isArray(reserved) && reserved.length) refuse('deploy.resources.reservations.devices');
+                for (const field of ['network_mode', 'pid', 'ipc']) if (def[field] === 'host') refuse(field);
                 // a network named host (or the host network's id) is the host network
                 const used = Array.isArray(def.networks) ? def.networks : def.networks && typeof def.networks === 'object' ? Object.keys(def.networks) : [];
                 if (used.length) {
@@ -1679,7 +1720,10 @@ export class DockerService {
             for (const m of Array.isArray(def.volumes) ? def.volumes : []) {
                 if (m?.type === 'bind') {
                     const source = String(m.source ?? '');
-                    if (!sourceAllowed(source)) throw new DockerError(400, `${at}bind mount ${source} is outside the allowed folders`);
+                    const verdict = localDisk ? composeSourceVerdict(source, bindMounts, bindFolder) : bindAllowed(source, bindMounts) ? 'ok' : 'outside';
+                    if (verdict === 'folder') throw new DockerError(400, `${at}bind mount ${source} would expose the stack folder`);
+                    if (verdict !== 'ok') throw new DockerError(400, `${at}bind mount ${source} is outside the allowed folders`);
+                    binds.push({ service, source, readOnly: m.read_only === true });
                 } else if (m?.type === 'volume' && m.source) {
                     const actual = String(volumeNames[m.source]?.name ?? `${name}_${m.source}`);
                     this.checkVolumeUse(all, actual, m.read_only === true);
@@ -1700,26 +1744,52 @@ export class DockerService {
                 this.assertNotProtected(target);
                 if (allowPrivileged) continue;
                 const inspect = await h.client.json<any>('GET', `/containers/${target.id}/json`);
-                const outside = ((inspect?.Mounts ?? []) as any[]).some((x) => x.Type === 'bind' && !bindAllowed(String(x.Source ?? ''), [...bindMounts, ...(bindFolder ? [bindFolder] : [])]));
-                if (hasGatedPowers(inspect) || outside) throw new DockerError(400, `${at}volumes_from ${shown} needs the allowPrivileged setting`);
+                if (hasGatedPowers(inspect) || hasBindOutside(inspect, [...bindMounts, ...(bindFolder ? [bindFolder] : [])])) throw new DockerError(400, `${at}volumes_from ${shown} needs the allowPrivileged setting`);
             }
         }
-        if (!allowPrivileged) {
-            for (const [volume, def] of Object.entries(volumeNames)) {
-                const opts = (def as any)?.driver_opts;
-                const driver = (def as any)?.driver;
-                if ((opts && typeof opts === 'object' && Object.keys(opts).length) || (typeof driver === 'string' && driver && driver !== 'local')) {
-                    throw new DockerError(400, `volume ${volume}: driver options need the allowPrivileged setting`);
-                }
-            }
+        // no bind of the stack lies inside the source of another read-write bind of it (a container could swap that folder)
+        for (const inner of binds) {
+            const real = (source: string) => (localDisk ? realOrText(source) : source);
+            const outer = binds.find((o) => !o.readOnly && real(o.source) !== real(inner.source) && isUnder(real(inner.source), real(o.source)));
+            if (outer) throw new DockerError(400, `service ${inner.service}: bind mount ${inner.source} lies inside the read-write bind ${outer.source}`);
         }
+        checkVolumeEntries(config?.volumes, allowPrivileged);
+        checkNetworkEntries(config?.networks, allowPrivileged);
         // secrets and configs with a file are bind mounts of the server's disk
         for (const [kind, entries] of [['secret', config?.secrets], ['config', config?.configs]] as const) {
             for (const [entry, def] of Object.entries((entries && typeof entries === 'object' ? entries : {}) as Record<string, any>)) {
-                const file = typeof def?.file === 'string' ? def.file : undefined;
-                if (file !== undefined && !sourceAllowed(file)) throw new DockerError(400, `${kind} ${entry}: file ${file} is outside the allowed folders`);
+                const secretFile = typeof def?.file === 'string' ? def.file : undefined;
+                const ok = secretFile === undefined || (localDisk ? composeSourceAllowed(secretFile, bindMounts, bindFolder) : bindAllowed(secretFile, bindMounts));
+                if (!ok) throw new DockerError(400, `${kind} ${entry}: file ${secretFile} is outside the allowed folders`);
             }
         }
+        // the files compose reads from the server: env_file, label_file and build.dockerfile (the first call has already inlined the env files)
+        const paths = (await this.composeConfig(h, name, file, folder, ['--no-env-resolution'])).config;
+        for (const [service, def] of Object.entries((paths?.services ?? {}) as Record<string, any>)) {
+            const check = (key: string, path: unknown, optional = false): void => {
+                if (typeof path !== 'string' || !path) return;
+                let real: string | undefined;
+                try {
+                    real = realpathSync(path);
+                } catch {
+                    if (optional) return;
+                }
+                if (real === undefined || ownFolder === undefined || !isUnder(real, ownFolder)) throw new DockerError(400, `service ${service}: ${key} ${path} is outside the stack folder`);
+            };
+            for (const key of ['env_file', 'label_file'] as const) {
+                const list = def?.[key];
+                for (const entry of Array.isArray(list) ? list : list === undefined || list === null ? [] : [list]) {
+                    if (typeof entry === 'string') check(key, entry);
+                    else if (entry && typeof entry === 'object') check(key, entry.path, entry.required === false);
+                }
+            }
+            const build = def?.build;
+            if (build && typeof build === 'object' && typeof build.dockerfile === 'string' && build.dockerfile) {
+                const dockerfile = build.dockerfile.startsWith('/') ? build.dockerfile : join(typeof build.context === 'string' ? build.context : folder, build.dockerfile);
+                check('build.dockerfile', dockerfile);
+            }
+        }
+        return text;
     }
 
     /** The real folder of the stack when it is exactly `<root>/<name>` (a root's real path), else undefined. */
@@ -1741,14 +1811,10 @@ export class DockerService {
             : undefined;
     }
 
-    /** Compose `build`: the context and `additional_contexts` under the stack's own folder; `ssh`, `secrets`, `entitlements`, `privileged` and `network: host` are refused. */
+    /** Compose `build`: the context and `additional_contexts` under the stack's own folder (the allowed keys are `checkBuildKeys`). */
     private checkComposeBuild(at: string, build: any, ownFolder: string | undefined): void {
         if (build === undefined || build === null) return;
         const def = typeof build === 'string' ? { context: build } : build;
-        const present = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 : v && typeof v === 'object' ? Object.keys(v).length > 0 : Boolean(v));
-        for (const field of ['ssh', 'secrets', 'entitlements']) if (present(def[field])) throw new DockerError(400, `${at}build.${field} is not allowed`);
-        if (def.privileged === true) throw new DockerError(400, `${at}build.privileged is not allowed`);
-        if (def.network === 'host') throw new DockerError(400, `${at}build.network is not allowed`);
         const inside = (path: unknown): boolean => {
             if (typeof path !== 'string' || ownFolder === undefined) return false;
             const real = (() => {
@@ -1849,7 +1915,7 @@ export class DockerService {
                         // the caller sees compose's message; the audit log only the exit code (the message can quote values)
                         const tempPaths = Array.from(new Set([temp, join(folder, basename(temp)), join(realFolder, basename(temp))]));
                         const shownText = tempPaths.reduce((t, x) => t.split(x).join('compose.yaml'), res.text.trim());
-                        throw Object.assign(new DockerError(400, (shownText || `compose exited with code ${res.exitCode}`).slice(0, 2000)), { auditText: `compose exited with code ${res.exitCode}` });
+                        throw Object.assign(new DockerError(400, firstLine(shownText || `compose exited with code ${res.exitCode}`)), { auditText: `compose exited with code ${res.exitCode}` });
                     }
                     await this.checkComposeRules(h, name, temp, realFolder);
                     renameSync(temp, join(realFolder, basename(target)));
@@ -2176,8 +2242,10 @@ export class DockerService {
     }
 
     /** Whether a container's current spec has powers `allowPrivileged` gates, directly or through a `container:` target. */
-    private async currentHasGatedPowers(h: HostContext, current: ContainerSpec): Promise<boolean> {
-        if (privilegedFields(current).length) return true;
+    private async currentHasGatedPowers(h: HostContext, current: ContainerSpec, inspect: any): Promise<boolean> {
+        if (privilegedFields(current).length || hasGatedPowers(inspect)) return true;
+        // a bind mount `bindMounts` would not allow is a power too
+        if (hasBindOutside(inspect, this.bindMounts())) return true;
         for (const field of ['networkMode', 'pidMode', 'ipcMode'] as const) {
             const ref = containerModeRef(current[field]);
             if (ref === undefined) continue;
@@ -2327,7 +2395,7 @@ export class DockerService {
         }
         if (options.inPlaceOnly && !inPlace) throw new DockerError(400, 'the change cannot be applied in place (the engine cannot remove a limit; edit the container to recreate it)');
         // a container with powers over the host (its own, or through a `container:` target) keeps them: any edit that recreates it needs the setting; in-place updates do not
-        if (!inPlace && this.settings.allowPrivileged !== true && (await this.currentHasGatedPowers(h, current))) {
+        if (!inPlace && this.settings.allowPrivileged !== true && (await this.currentHasGatedPowers(h, current, inspect))) {
             const field = changed.find((k) => !IN_PLACE_FIELDS.has(k)) ?? 'image';
             await refuse(() => {
                 throw new DockerError(400, `${field} needs the allowPrivileged setting`);
