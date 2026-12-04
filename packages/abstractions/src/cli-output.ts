@@ -62,6 +62,20 @@ export class CliPromptUnavailableError extends Error {
     }
 }
 
+/**
+ * Thrown by {@link ICliOutput.session} when the request cannot open an interactive session (an older client, `/execute`
+ * from a script, MCP, a job). Uncaught, it ends the command with exit code 1 and its message as the one error text.
+ */
+export class CliSessionUnavailableError extends Error {
+    readonly title?: string;
+
+    constructor(title?: string) {
+        super(`This command opens an interactive session${title ? ` (${title})` : ''}. Run it in a web CLI terminal, version 2.12 or newer`);
+        this.name = 'CliSessionUnavailableError';
+        if (title) this.title = title;
+    }
+}
+
 /** A key-value entry value: a string, or a raw value with its type (formatted like a table cell). */
 export type CliOutputKeyValueInput = string | number | boolean | null | undefined | { value: unknown; type?: CliOutputColumnType; tones?: Record<string, CliOutputTone> };
 
@@ -102,6 +116,8 @@ export interface ICliOutput {
     readonly version: 1 | 2;
     /** Whether the client can answer prompts on this request. */
     readonly interactive: boolean;
+    /** Whether the client can open interactive sessions on this request ({@link ICliOutput.session}). */
+    readonly sessions: boolean;
 
     text(value: string, style?: 'success' | 'error' | 'info' | 'warning'): void;
     /** Rich text: the spans, with the plain text as `value`. */
@@ -129,6 +145,12 @@ export interface ICliOutput {
     callout(tone: CliOutputCalloutTone, value: string, options?: { title?: string; spans?: CliOutputSpan[] }): void;
     link(url: string, text?: string): void;
     actions(items: CliOutputAction[]): void;
+    /**
+     * Asks the client to open an interactive session on one of this server's WebSockets (`path` starts with `/ws/`;
+     * `params` are added to its query) once the blocks before it are shown. Write it last and return 0. Throws
+     * {@link CliSessionUnavailableError} when {@link ICliOutput.sessions} is false.
+     */
+    session(path: string, params?: Record<string, string>, options?: { title?: string }): void;
 
     /** Starts a progress (sent at once); `id` defaults to `progress-<n>`. */
     progress(label?: string, options?: { total?: number; value?: number; id?: string }): ICliOutputProgress;
@@ -215,6 +237,8 @@ export interface CliOutputOptions {
     command?: CliProcessCommand;
     /** Asks the client a prompt; without it the output is not interactive. */
     ask?: CliPromptAsker;
+    /** The client can open interactive sessions (the request said `sessions: true`). */
+    sessions?: boolean;
     /** Applied to every block before it is sent or collected (the `maxTableRows` limit). */
     transform?: (block: CliOutputBlock) => CliOutputBlock;
 }
@@ -226,6 +250,7 @@ export interface CliOutputOptions {
 export abstract class CliOutput implements ICliOutput {
     readonly version: 1 | 2;
     readonly interactive: boolean;
+    readonly sessions: boolean;
     private readonly v1Filter = new CliOutputV1Filter();
     private progressCount = 0;
     private promptCount = 0;
@@ -233,6 +258,7 @@ export abstract class CliOutput implements ICliOutput {
     constructor(protected readonly options: CliOutputOptions = {}) {
         this.version = (options.version ?? 2) >= 2 ? 2 : 1;
         this.interactive = !!options.ask;
+        this.sessions = options.sessions === true;
     }
 
     /** Sends or keeps one block, already downgraded for a v1 client. */
@@ -364,6 +390,11 @@ export abstract class CliOutput implements ICliOutput {
 
     link(url: string, text?: string): void {
         this.emit(put({ type: 'link' } as CliOutputBlock, { text, url }));
+    }
+
+    session(path: string, params?: Record<string, string>, options: { title?: string } = {}): void {
+        if (!this.sessions) throw new CliSessionUnavailableError(options.title);
+        this.emit(put({ type: 'session', path } as CliOutputBlock, { params, title: options.title }));
     }
 
     actions(items: CliOutputAction[]): void {
@@ -503,7 +534,7 @@ export async function runCliOutputMethod(fn: () => Promise<number | void> | numb
         const code = await fn();
         return typeof code === 'number' ? code : 0;
     } catch (err) {
-        if (err instanceof CliPromptUnavailableError || (err as Error)?.name === 'CliPromptUnavailableError') {
+        if (err instanceof CliPromptUnavailableError || err instanceof CliSessionUnavailableError || (err as Error)?.name === 'CliPromptUnavailableError' || (err as Error)?.name === 'CliSessionUnavailableError') {
             out.error((err as Error).message);
             return 1;
         }

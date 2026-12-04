@@ -73,6 +73,7 @@ export function createCliController(
             streaming: true,
             outputVersion: CLI_OUTPUT_VERSION,
             prompts: true,
+            sessions: true,
         });
     });
 
@@ -185,6 +186,7 @@ export function createCliController(
                 const out = new CliStreamingOutput(write, {
                     version: requestOutputVersion(command),
                     command,
+                    sessions: command.sessions === true,
                     transform: (block) => CliOutputLimits.apply(block, maxTableRows),
                     ...(stream
                         ? {

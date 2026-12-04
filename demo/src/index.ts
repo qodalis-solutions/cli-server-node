@@ -6,6 +6,7 @@ import {
 } from '@qodalis/cli-server-node';
 import { DemoModule } from './demo-module';
 import { weatherPluginEntry } from '@qodalis/cli-server-plugin-weather';
+import { dockerPluginEntry } from '@qodalis/cli-server-plugin-docker';
 import { SqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-sql';
 import { PostgresDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-postgres';
 import { MysqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mysql';
@@ -134,6 +135,8 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // The weather plugin through its entry point, as the plugin store installs it: the commands, its API
         // (/api/v1/qcli/weather), the Console's Weather page and the `weather` settings (default location)
         builder.addPlugin(weatherPluginEntry);
+        // Docker: opt-in, only when an endpoint is given (QCLI_DOCKER_ENDPOINT=unix:///var/run/docker.sock)
+        if (process.env.QCLI_DOCKER_ENDPOINT) builder.addPlugin(dockerPluginEntry, { endpoint: process.env.QCLI_DOCKER_ENDPOINT });
         builder
             .addModule(new DemoModule())
             .addProcessor(new CliHttpCommandProcessor())

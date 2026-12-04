@@ -318,8 +318,9 @@ Same-origin requests (such as the Qodalis Console at `/qcli/admin`) always pass 
 | WS | `/ws/v1/qcli/events` | Server-push events ([Server events](#server-events)) |
 | WS | `/ws/v1/qcli/logs` | Server log stream |
 | WS | `/ws/v1/qcli/shell` | Interactive PTY shell (when `enableShell` is on) |
+| WS | `/ws/v1/qcli/docker/exec` | Interactive exec session in a container (docker plugin; `docker:exec`; refusals are an error message then close 1000) |
 
-Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plugins add their own routes: users (`/api/v1/qcli/sessions`, `/users`, `/groups`, `/tokens`, `/permissions`, ...), audit (`/api/v1/qcli/audit`), jobs, weather (`/api/v1/qcli/weather`) and admin; see their READMEs.
+Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plugins add their own routes: users (`/api/v1/qcli/sessions`, `/users`, `/groups`, `/tokens`, `/permissions`, ...), audit (`/api/v1/qcli/audit`), jobs, weather (`/api/v1/qcli/weather`), docker (`/api/v1/qcli/docker`, [plugin README](plugins/docker/README.md#rest-api-apiv1qclidocker)) and admin; see their READMEs.
 
 ## Plugins
 
@@ -340,6 +341,7 @@ Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plu
 | [`@qodalis/cli-server-plugin-data-explorer`](plugins/data-explorer/README.md) | Data explorer core |
 | [`-data-explorer-sql`](plugins/data-explorer-sql/README.md), [`-postgres`](plugins/data-explorer-postgres/README.md), [`-mysql`](plugins/data-explorer-mysql/README.md), [`-mssql`](plugins/data-explorer-mssql/README.md), [`-mongo`](plugins/data-explorer-mongo/README.md), [`-redis`](plugins/data-explorer-redis/README.md), [`-elasticsearch`](plugins/data-explorer-elasticsearch/README.md) | Data explorer providers |
 | [`@qodalis/cli-server-plugin-aws`](plugins/aws/README.md) | AWS commands: S3, EC2, Lambda, CloudWatch, SNS, SQS, IAM, DynamoDB, ECS |
+| [`@qodalis/cli-server-plugin-docker`](plugins/docker/README.md) | Docker containers, images, compose stacks, volumes and networks of one or more hosts through the Docker Engine API: a Console page, the terminal (`docker`), MCP, a REST API and an interactive exec WebSocket; opt-in, hide / protect / read-only rules, audit |
 | [`@qodalis/cli-server-plugin-weather`](plugins/weather/README.md) | Example plugin: weather commands, a REST API (`/api/v1/qcli/weather`) and a Console page |
 
 Builder-based plugins are mounted with `mountPlugin`:
@@ -483,7 +485,7 @@ tie). `CLI_PLUGIN_LOAD_ORDER` (the same values on the Python and .NET servers):
 | `AUTH` 10 | the sign-in; requests wait until these are loaded, so the first one is protected | users (users-postgres at 5: its stores, before it) |
 | `CONFIG_STORE` 20 | config stores: `builder.replaceConfigStore(store)` moves the providers already on the default store (the AUTH plugins' settings wait for it) | config-redis |
 | `CORE` 30 | what others build on | databases, data-explorer (its rules for the sources) |
-| `DEFAULT` 50 | everything else | weather, aws, docs, jobs, audit, filesystem*, public-api |
+| `DEFAULT` 50 | everything else | weather, docker, aws, docs, jobs, audit, filesystem*, public-api |
 | 60 | after docs and public-api | portal |
 | `SOURCE` 70 | data explorer sources | data-explorer-* |
 
@@ -611,6 +613,7 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 | users, users-postgres | yes | users (`users-plugin`): root password (secret), protect the server, tokens without expiry, link approval page; users-postgres: connection string (required secret), schema, table prefix |
 | config-redis | yes | URL (required secret), key prefix, expiry |
 | databases | yes | name, dialect, connection (required secret), migrations folder, apply on startup |
+| docker | yes | endpoint (required; no default), TLS files and verify, more hosts (JSON), read only, hide and protect patterns, timeout; the demo server enables it only with `QCLI_DOCKER_ENDPOINT` |
 | public-api, portal | yes | public-api: path, title, OpenAPI file, server URL, quota, retention (needs the users plugin); portal (`portal-plugin`): path, name, logo (needs docs or public-api) |
 | admin | code only | it hosts the Console and the plugin store |
 
@@ -658,6 +661,7 @@ The Console core holds only the server's own pages; every plugin page is a Conso
 | Filesystem | the server, with a file storage provider | `files:read` | `builder.setConsoleModuleDir('filesystem', false)` |
 | Data explorer | the server, with a data explorer provider | `data:query` | `builder.setConsoleModuleDir('data-explorer', false)` |
 | Databases (Overview cards) | databases plugin (at `/qcli/databases`) | `databases:read` | `new CliDatabasesBuilder().setConsoleDir(false)` |
+| Docker (Overview card) | docker plugin (`CliDockerBuilder`, or its entry point) | `docker:read` | `new CliDockerBuilder().setConsoleDir(false)` |
 | Weather (Overview card) | weather plugin (`CliWeatherBuilder`, or its entry point) | none | `new CliWeatherBuilder().setConsoleDir(false)` |
 
 Each package copies its module's build into its `console/` folder at build/pack time (`npm run copy-console`: the
@@ -1450,6 +1454,7 @@ or `addModule`; permissions enforced on a protected server, along the command ch
 |---|---|---|
 | [admin](plugins/admin/README.md#terminal-commands) | `admin status [--history]`, `admin plugins [list\|show\|enable\|disable <id>\|deps\|search\|info\|installed\|install\|update\|remove]` (plan with `--dry-run`; disable and remove ask first), `admin updates [check]`, `admin console [list\|search\|info\|config\|install\|update\|remove]` (remove asks first), `admin clients`, `admin logs [--level] [--search] [--service] [--since] [-n]`, `admin restart [--yes]` (asks first) | `admin:access`; `logs` also `logs:read`; `restart` also `server:restart`; plugin changes `plugins:install`, Console plugin changes `console:install`; `updates` `updates:read` or `plugins:install` |
 | [databases](plugins/databases/README.md#terminal-commands) | `databases list\|stats\|migrations\|runs\|up\|down` (`down` asks first; `--yes`) | `databases:read`; `up`/`down` `databases:migrate` |
+| [docker](plugins/docker/README.md#terminal-commands) | `docker [hosts\|ps\|inspect\|logs\|stats\|start\|stop\|restart\|kill\|pause\|unpause\|rm\|exec\|images\|pull\|rmi\|stacks\|volumes\|networks\|system ...]` (removals and prunes ask first; `--yes`; `--host`, `--json`) | `docker:read`; actions `docker:manage`; `exec` `docker:exec`; removals, prunes, create `docker:admin` |
 | [docs](plugins/docs/README.md#terminal-commands) | `docs list [--group]`, `docs read <slug>` | none |
 | [public-api](plugins/public-api/README.md#terminal-commands) | `api usage [--user <name\|id>] [--days N]` | none for your own; `tokens:read` for another account |
 | [aws](plugins/aws/README.md#terminal-commands) | `aws configure\|status\|s3\|ec2\|lambda\|cloudwatch\|sns\|sqs\|iam\|ecs\|dynamodb ...` | `aws:read`; changes also `aws:write` |

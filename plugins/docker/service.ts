@@ -744,6 +744,17 @@ export class DockerService {
         });
     }
 
+    /** The rules an exec must pass (not read-only, a known host and container, not protected): the container, else the error. */
+    async checkExec(hostName: string | undefined, ref: string): Promise<{ host: string; container: DockerContainer }> {
+        this.assertWritable();
+        const h = this.host(hostName);
+        const container = this.map(await this.resolve(h, ref));
+        this.assertNotProtected(container);
+        if (container.state === 'paused') throw new DockerError(409, `container ${container.name} is paused, unpause it before exec`);
+        if (container.state !== 'running') throw new DockerError(409, `container ${container.name} is not running`);
+        return { host: h.name, container };
+    }
+
     /**
      * Prepares an interactive exec session (a TTY): the rules, the container and the exec created; the socket route
      * refuses the upgrade with the status of the error, and starts it (`startExecSession`) once upgraded.

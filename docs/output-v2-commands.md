@@ -40,6 +40,7 @@ this pass changed one of them it is listed here.
 - [aws plugin](#aws-plugin)
 - [Documentation, portal, public API](#documentation-portal-public-api)
 - [weather plugin](#weather-plugin)
+- [docker plugin](#docker-plugin)
 - [http](#http)
 - [Core and demo processors](#core-and-demo-processors)
 
@@ -1005,6 +1006,122 @@ Errors (style error, exit 1): "Error: failed to fetch forecast data: <message>";
 Exit codes: 0 ok, 1 error above.
 v1 plain text: `Fetching the forecast for Paris`, `3-day forecast for Paris, France`, `Date | Condition | Min (°C) | Max (°C) | Rain (%)`, `2026-12-03 | Sunny | 4 | 9 | 0`, ...
 Behaviour change: the lines `  2026-12-03: Sunny, 4°C - 9°C, rain 0%` become a table; the failure text gains `Error: `, a lowercase `failed`, and exit 1 (was `Failed to fetch forecast data: ...`, exit 0).
+
+## docker plugin
+
+New in this pass in all three servers (the Node implementation is the reference; design
+`web-cli/docs/superpowers/specs/2026-12-04-docker-plugin-design.md`, sections 5 and 6). Source: `plugins/docker/commands.ts`;
+the service the commands, routes, MCP tools and the exec socket share: `plugins/docker/service.ts`. The expected output of
+every command against the shared fixtures (`plugins/docker/fixtures`) is in `plugins/docker/fixtures/expected/commands.v2.jsonl`
+and `commands.v1.jsonl` (one scenario per line: `{ command, exitCode, outputs }`; regenerate with
+`npm run generate:docker-expected`): the Python and .NET servers must produce those lines byte for byte.
+
+### Conventions of this section
+
+- Root `docker` needs `docker:read`; a sub-command adds its permission (read: none more; `start|stop|restart|kill|pause|unpause|pull|stacks start|stop|restart|up|pull`
+  `docker:manage`; `exec` `docker:exec`; `rm`, `rmi`, `images prune`, `stacks down`, `volumes create|rm|prune`, `networks create|rm|prune` `docker:admin`).
+- Every command takes `--host <name>` (default `local`; an unknown name is `Error: unknown Docker host: <name>`). Where it prints data it takes
+  `--json`: one `text` block (no style) holding `JSON.stringify(<the REST route's answer>, null, 2)`, exit 0, for v1 and v2 clients.
+- Positionals after the sub-command are the objects (`docker stop web db`); a missing one is the error `Error: name a container: docker <cmd> <container...>`
+  (`name an image`, `name a stack`, `name a volume`, `name a network`), exit 1.
+- Errors: one `text` block, style `error`, value `Error: <message>` (the message of the REST error: `no such container: x`, `more than one container matches x`,
+  `container <name> is protected`, `the Docker plugin is read-only`, `cannot reach Docker at <host>: <message>`, the engine's own text), exit 1. A command over several
+  objects writes one line per object, `Error: <object>: <message>` for a failed one, and ends with exit 1 when any failed (the others still run).
+- Confirms: a `confirm` prompt with flag `yes` (`--yes`, `-y`). A request that cannot answer ends with ONE error text
+  `This command needs an answer (<question>). Run it in an interactive terminal, or pass --yes` (no `Error: ` prefix), exit 1, nothing changed. Declined: info
+  line, exit 0 (texts per command). Read-only mode is refused (`Error: the Docker plugin is read-only`) before asking.
+- Tones: container state `{ running: success, paused: warning, restarting: warning, removing: warning, created: muted, exited: muted, dead: error }`, health
+  `{ healthy: success, unhealthy: error, starting: warning }`, stack state `{ running: success, partial: warning, stopped: muted }`, host state
+  `{ reachable: success, unreachable: error }`.
+- Sizes are `bytes` columns, times `datetime` (ISO 8601 UTC, whole seconds), counts `number`. The ports text of a container is `<public>-><private>/<type>` (or
+  `<private>/<type>`) joined by `, `, the IPv4 and IPv6 binding of a port shown once.
+- Streaming commands (`logs --follow`, `stats --watch`, `system events --follow`) need a streaming terminal (`command.interactive`); elsewhere the error is
+  `Error: --follow needs a streaming terminal` (`--watch` likewise), after the first output where one was written.
+- Changes write an audit entry (see the plugin README); the audit `username` and `actor` are the signed-in user, `anonymous` without sign-in.
+
+### `docker`
+Arguments: none. Blocks: 1. `heading` "Docker" (level 1, icon `server`); 2. the table of `docker hosts`; 3. when the default host answers, `key-value` Engine (version),
+Containers (`<running> running of <total>`), Images (number), Mode (`read-write` or `read only`); 4. `heading` "Commands" (level 1, icon `server`); 5. `table`
+Command (code), Description of every sub-command in the order of the code, `rowCommands` `docker <name>` (null for those that need a value).
+Without any host: a `text` warning `No Docker host is configured: set endpoint in the docker settings.` instead of 2 and 3.
+
+### `docker hosts`
+`--json`: `{ hosts, readOnly }`. Blocks: `table` Name, Endpoint, State (status, host tones: `reachable` / `unreachable`), Version, Containers (number, null when unreachable); then one `text`
+warning line `<name>: <error>` per unreachable host (the 502 text).
+
+### `docker ps` (alias `ls`)
+Arguments: `--all` (`-a`), `--stack <name>`, `--json` (the route's answer with `all`: the route's `all` is false unless `--all`). Table: Name, Image, State (status), Status, Health (status; empty
+when none), Ports (text), Stack; `rowCommands` `docker inspect <name>`. Empty: info "No containers."
+
+### `docker inspect <container>`
+Blocks (panels, in this order): `Container` (key-value: Name, ID (12 characters), Image, State (status, tones), Status, Health (status), Created, Started, Finished (datetime), Exit code (number), Restart policy,
+Restarts (number), Command (the words joined by spaces), Stack, Service, Platform, Protected (bool)); `Ports` (table IP, Public (number), Private (number), Type, or info "No ports."); `Mounts` (table Type, Source,
+Destination, Writable (bool), or "No mounts."); `Networks` (table Name, IP, Gateway, MAC, or "No networks."); `Environment` (key-value, one entry per variable `NAME` -> value, secret-looking values `••••••`, or "No environment.").
+
+### `docker logs <container>`
+Arguments: `--tail <n>` (1-2000, default 100; `Error: --tail must be a whole number from 1 to 2000`), `--since <30s|10m|2h|1d|ISO>` (`Error: --since must be a duration (30s, 10m, 2h, 1d) or an ISO 8601 time`;
+a duration counts back from now), `--timestamps` (`-t`), `--follow` (`-f`), `--json`. Blocks: the lines oldest first, consecutive lines of one stream as ONE `text` block (lines joined by `\n`); the stderr blocks have style
+`warning`; with `--timestamps` each line is `<time> <text>` (the engine's time, with its fraction). Empty: info "No log lines." `--follow` writes the tail, then one block per batch of new lines, until aborted (exit 0).
+
+### `docker stats [container]`
+Arguments: container names (default every running container), `--watch` (`-w`), `--json`. Table: Name, CPU (%) (key `cpu`, number), Memory (bytes), Limit (bytes), Memory (%) (key `memoryPercent`, number), Net in, Net out, Block read,
+Block write (bytes), PIDs (number). Empty: info "No running containers." `--watch` sends the table with id `docker-stats` and again every 2 s (a later table with the same id replaces it) until aborted.
+
+### `docker start|stop|restart|kill|pause|unpause <container...>`
+One block per container: `text` style `success` `<name>: <started|stopped|restarted|killed|paused|unpaused>`, or style `error` `Error: <reference as typed>: <message>`; exit 1 when any failed. An action that is already true
+is a success.
+
+### `docker rm <container...>`
+Arguments: `--force`, `--volumes` (`-v`), `--yes` (`-y`). Confirm "Remove container <a, b>?" / "Remove containers <a, b>?"; declined: info "Not removed." Then one line per container as above with `<name>: removed`.
+
+### `docker exec <container> <command...>`
+Arguments: `--user` (`-u`), `--workdir` (`-w`), `--timeout <s>` (1-300, default 30; `Error: --timeout must be a whole number from 1 to 300`). The command is the words after the container; ONE word containing white space is split like a shell
+line (`docker exec web "ls -la"`). Blocks: the standard output as a `text` block (one trailing newline removed) when not empty, the standard error as a `text` block with style `warning` when not empty, a `text` warning
+"The output was cut at 1 MB." when a stream was cut. Exit code: the command's own. No command: `Error: usage: docker exec <container> <command...>`. A timeout: `Error: the command did not finish in <n> s`, exit 1.
+Interactive: `--interactive` (`-i`), `--tty` (`-t`), `--it`, or no command. After the same checks as a run (read-only, host, container, protected, running; the errors are those of a run, e.g. `Error: container worker is not running`) the output is ONE `session` block: `path` `/ws/v1/qcli/docker/exec`, `params` `{ host, container (the name), cmd? (the words, shell-quoted), user? }`, `title` the container name; exit 0. A request that did not send `sessions: true` ends with `Error: This command opens an interactive session (<title>). Run it in a web CLI terminal, version 2.12 or newer`, exit 1; a v1 client sees `Interactive session: <title>`. `-it` may swallow the container as its value: the words are read again from the raw command line.
+
+### `docker images`, `docker images prune`
+`images`: `--json`; table Image (the tags joined by `, `, `<none>` when dangling), ID (code, 12 characters), Size (bytes), Created (datetime), Used by (number). Empty: info "No images."
+`images prune`: `--all` (`-a`), `--yes`; confirm "Remove dangling images?" / "Remove every unused image?"; declined: info "Nothing removed."; a `text` success `Removed <n> item(s), reclaimed <size>` (size as `1.5 KB`, `296 MB`: one decimal below 10, none above).
+
+### `docker pull <image>`
+Blocks: `progress` id `progress-1`, label `Pulling <image with a tag>` (while running the label is `Pulling <ref>: <done> / <total>` in the units above), final label `Pulled <ref>` (done). A failure: the progress ends
+with tone `error` and label `Could not pull <ref>`, then a `text` error `Error: <engine message>`, exit 1. A `/execute` answer holds only the final blocks.
+
+### `docker rmi <image...>`
+Arguments: `--force`, `--yes`. Confirm "Remove image <a>?" / "Remove images <a, b>?"; declined: info "Not removed."; one line per image `<ref>: removed` or `Error: <ref>: <message>`.
+
+### `docker stacks` (alias `stack`)
+`--json`. Table Name, State (status, stack tones), Containers (number), Services (the names joined by `, `); `rowCommands` `docker stacks show <name>`. Empty: info "No stacks."
+
+### `docker stacks show <name>`
+`--json`. Blocks: `heading` `Stack <name> (<state>)` (level 1, icon `server`); the table of `docker ps` without the Stack column (`rowCommands` `docker inspect <name>`); `code` block (language `yaml`, title the file's path) with the first compose
+file when the host is a unix socket and the server can read it (at most 256 KB).
+
+### `docker stacks start|up|stop|restart <name>`
+One line per container, in name order: success `<name>: <started|stopped|restarted>`, or error `Error: <name>: <message>` (a protected container: `container <name> is protected`); exit 1 when any failed.
+
+### `docker stacks pull <name>`
+As `docker pull`: progress `Pulling the images of <name>` (while running `...: <image> (<i>/<n>)`), final `Pulled the images of <name>`, failure `Could not pull the images of <name>` plus the error.
+
+### `docker stacks down <name>`
+Arguments: `--yes`. Confirm "Remove the containers and networks of stack <name>?"; declined: info "Not removed." Then success `Removed containers: <a, b>` and `Removed networks: <a>` (each only when not empty), one error line `Error: <container|network> <name>: <message>`
+per failure; exit 1 when any failed. A stack with a protected container: `Error: container <name> is protected`, nothing done.
+
+### `docker volumes` (alias `volume`), `volumes inspect <name>`, `volumes create <name>`, `volumes rm <name...>`, `volumes prune`
+`volumes`: `--json`; table Name, Driver, Stack, In use (bool), Created (datetime); `rowCommands` `docker volumes inspect <name>`; empty: info "No volumes." `inspect`: key-value Name, Driver, Mountpoint, Created (datetime), Stack, In use (bool), Labels (tags of `key=value`).
+`create`: `--driver <d>` (`-d`); success `Created volume <name>`. `rm`: `--force`, `--yes`; confirm "Remove volume <a>?" / "Remove volumes <a, b>?"; declined info "Not removed."; a line per volume `<name>: removed` / `Error: <name>: <message>`.
+`prune`: `--yes`; confirm "Remove every unused volume?"; declined info "Nothing removed."; success `Removed <n> volume(s), reclaimed <size>`.
+
+### `docker networks` (alias `network`), `networks inspect <name>`, `networks create <name>`, `networks rm <name...>`, `networks prune`
+`networks`: `--json`; table Name, Driver, Scope, Subnets (tags), Containers (number), Stack; `rowCommands` `docker networks inspect <name>`. `inspect`: key-value Name, ID (12), Driver, Scope, Internal (bool), Created (datetime), Subnets (tags),
+Stack, Built-in (bool), then a table Container, IP when containers are attached. `create`: `--driver <d>` (`-d`), `--internal`, `--subnet <cidr>`; success `Created network <name>`. `rm`: `--yes`; confirm "Remove network <a>?" / "Remove networks <a, b>?"; declined
+info "Not removed."; a line per network (`<name>: removed` / `Error: <name>: <message>`, a built-in one: `bridge is a built-in network`). `prune`: `--yes`; confirm "Remove every unused network?"; declined info "Nothing removed."; success `Removed <n> network(s)`.
+
+### `docker system`, `system info`, `system df`, `system events`
+`system`: `heading` "The Docker engine: info, disk usage, events" and the sub-command table. `info` (`--json`): key-value Host, Engine, API version, OS, Kernel, Architecture, CPUs (number), Memory (bytes), Name, Storage driver, Root directory,
+Containers (`<running> running, <paused> paused, <stopped> stopped`), Images (number). `df` (`--json`): table Type (Images, Containers, Volumes, Build cache), Count (number), Size (bytes), Reclaimable (bytes).
+`events`: `--since <30s|10m|1h|1d|ISO>` (default 1h, at most 1 day), `--follow` (`-f`), `--json`; table Time (datetime), Type, Action, Name (the name, else the first 12 characters of the id), newest first; empty: info "No events."; `--follow` then writes a table per batch of new events.
 
 ## http
 

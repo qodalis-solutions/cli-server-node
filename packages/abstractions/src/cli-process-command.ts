@@ -23,4 +23,6 @@ export interface CliProcessCommand {
     outputVersion?: number;
     /** The client can answer prompts on this request (`/execute/stream` only); missing means false. */
     interactive?: boolean;
+    /** The client can open interactive sessions (output v2 `session` blocks; web CLI 2.12 and newer); missing means false. */
+    sessions?: boolean;
 }
