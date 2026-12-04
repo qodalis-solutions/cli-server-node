@@ -1,0 +1,148 @@
+import { Router, json, type NextFunction, type Request, type Response } from 'express';
+import { DockerError } from './engine';
+import { CONTAINER_ACTIONS, type ContainerAction, type DockerCaller, type DockerService } from './service';
+
+/** Permissions of the Docker plugin. */
+export const DockerPermissions = {
+    Read: 'docker:read',
+    Manage: 'docker:manage',
+    Exec: 'docker:exec',
+    Admin: 'docker:admin',
+} as const;
+
+export const DOCKER_PREFIX = '/api/v1/qcli/docker';
+
+/** The signed-in caller of a request (protected servers), for the audit log and the operations. */
+export function callerOf(req: Request): DockerCaller {
+    const name = (req as Request & { qcliServerAuth?: { userName?: string } }).qcliServerAuth?.userName;
+    return name ? { name } : {};
+}
+
+const str = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
+
+/** `true`/`1` and `false`/`0`; undefined when absent; 400 for anything else. */
+function flag(value: unknown, name: string): boolean | undefined {
+    if (value === undefined || value === '') return undefined;
+    if (value === 'true' || value === '1') return true;
+    if (value === 'false' || value === '0') return false;
+    throw new DockerError(400, `${name} must be true or false`);
+}
+
+function whole(value: unknown, name: string): number | undefined {
+    if (value === undefined || value === '') return undefined;
+    const n = Number(value);
+    if (typeof value !== 'string' || !/^-?\d+$/.test(value) || !Number.isInteger(n)) throw new DockerError(400, `${name} must be a whole number`);
+    return n;
+}
+
+/**
+ * The Docker API (mounted at `/api/v1/qcli/docker`; the permission of each route is in the contract):
+ * reads (`docker:read`), container, image and stack actions (`docker:manage`), `POST /exec/:id` (`docker:exec`) and
+ * removals, pruning, volumes and networks under `/admin` (`docker:admin`). Errors answer `{ error }`.
+ */
+export function createDockerController(service: DockerService): Router {
+    const router = Router();
+    router.use(json({ limit: '256kb' }));
+    const wrap = (fn: (req: Request, res: Response) => Promise<void> | void) => (req: Request, res: Response, next: NextFunction) => {
+        Promise.resolve()
+            .then(() => fn(req, res))
+            .catch(next);
+    };
+    const host = (req: Request) => str(req.query.host);
+    const body = (req: Request): Record<string, unknown> => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : {});
+
+    // ---- read ----
+    router.get('/hosts', wrap(async (_req, res) => void res.json(await service.hosts())));
+    router.get('/info', wrap(async (req, res) => void res.json(await service.info(host(req)))));
+    router.get('/df', wrap(async (req, res) => void res.json(await service.df(host(req)))));
+    router.get('/events', wrap(async (req, res) => void res.json(await service.events(host(req), { since: whole(req.query.since, 'since'), limit: whole(req.query.limit, 'limit') }))));
+    router.get('/containers', wrap(async (req, res) => void res.json(await service.listContainers(host(req), { all: flag(req.query.all, 'all'), stack: str(req.query.stack) }))));
+    router.get('/containers/:id', wrap(async (req, res) => void res.json(await service.getContainer(host(req), req.params.id))));
+    router.get(
+        '/containers/:id/logs',
+        wrap(async (req, res) =>
+            void res.json(await service.logs(host(req), req.params.id, { tail: whole(req.query.tail, 'tail'), since: str(req.query.since), timestamps: flag(req.query.timestamps, 'timestamps') })),
+        ),
+    );
+    router.get(
+        '/stats',
+        wrap(async (req, res) => {
+            const ids = str(req.query.ids)
+                ?.split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+            res.json(await service.stats(host(req), ids));
+        }),
+    );
+    router.get('/images', wrap(async (req, res) => void res.json(await service.images(host(req)))));
+    router.get('/stacks', wrap(async (req, res) => void res.json(await service.stacks(host(req)))));
+    router.get('/stacks/:name', wrap(async (req, res) => void res.json(await service.stack(host(req), req.params.name))));
+    router.get('/volumes', wrap(async (req, res) => void res.json(await service.volumes(host(req)))));
+    router.get('/volumes/:name', wrap(async (req, res) => void res.json(await service.volume(host(req), req.params.name))));
+    router.get('/networks', wrap(async (req, res) => void res.json(await service.networks(host(req)))));
+    router.get('/networks/:id', wrap(async (req, res) => void res.json(await service.network(host(req), req.params.id))));
+    router.get('/operations', wrap((_req, res) => void res.json(service.operations())));
+    router.get('/operations/:id', wrap((req, res) => void res.json(service.operation(req.params.id))));
+
+    // ---- manage ----
+    router.post(
+        '/containers/:id/:action',
+        wrap(async (req, res) => {
+            if (!CONTAINER_ACTIONS.includes(req.params.action as ContainerAction)) throw new DockerError(404, `unknown action: ${req.params.action}`);
+            res.json(await service.containerAction(host(req), req.params.id, req.params.action as ContainerAction, callerOf(req)));
+        }),
+    );
+    router.post('/images/pull', wrap((req, res) => void res.status(202).json({ operation: service.pull(host(req), body(req).image, callerOf(req)) })));
+    router.post(
+        '/stacks/:name/:action',
+        wrap(async (req, res) => {
+            const action = req.params.action;
+            if (action === 'pull') {
+                res.status(202).json({ operation: await service.stackPull(host(req), req.params.name, callerOf(req)) });
+                return;
+            }
+            if (action !== 'start' && action !== 'stop' && action !== 'restart') throw new DockerError(404, `unknown action: ${action}`);
+            res.json(await service.stackAction(host(req), req.params.name, action, callerOf(req)));
+        }),
+    );
+
+    // ---- exec ----
+    router.post('/exec/:id', wrap(async (req, res) => void res.json(await service.exec(host(req), req.params.id, body(req) as any, callerOf(req)))));
+
+    // ---- admin ----
+    router.post('/admin/containers/prune', wrap(async (req, res) => void res.json(await service.pruneContainers(host(req), callerOf(req)))));
+    router.delete(
+        '/admin/containers/:id',
+        wrap(async (req, res) => void res.json(await service.removeContainer(host(req), req.params.id, { force: flag(req.query.force, 'force'), volumes: flag(req.query.volumes, 'volumes') }, callerOf(req)))),
+    );
+    router.post(
+        '/admin/images/prune',
+        wrap(async (req, res) => {
+            const all = body(req).all;
+            if (all !== undefined && typeof all !== 'boolean') throw new DockerError(400, 'all must be true or false');
+            res.json(await service.pruneImages(host(req), { all }, callerOf(req)));
+        }),
+    );
+    router.delete('/admin/images/:id', wrap(async (req, res) => void res.json(await service.removeImage(host(req), req.params.id, { force: flag(req.query.force, 'force') }, callerOf(req)))));
+    router.post('/admin/volumes/prune', wrap(async (req, res) => void res.json(await service.pruneVolumes(host(req), callerOf(req)))));
+    router.post('/admin/volumes', wrap(async (req, res) => void res.status(201).json(await service.createVolume(host(req), body(req), callerOf(req)))));
+    router.delete('/admin/volumes/:name', wrap(async (req, res) => void res.json(await service.removeVolume(host(req), req.params.name, { force: flag(req.query.force, 'force') }, callerOf(req)))));
+    router.post('/admin/networks/prune', wrap(async (req, res) => void res.json(await service.pruneNetworks(host(req), callerOf(req)))));
+    router.post('/admin/networks', wrap(async (req, res) => void res.status(201).json(await service.createNetwork(host(req), body(req), callerOf(req)))));
+    router.delete('/admin/networks/:id', wrap(async (req, res) => void res.json(await service.removeNetwork(host(req), req.params.id, callerOf(req)))));
+    router.post('/admin/stacks/:name/down', wrap(async (req, res) => void res.json(await service.stackDown(host(req), req.params.name, callerOf(req)))));
+
+    router.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+        if (err instanceof DockerError) {
+            res.status(err.status).json({ error: err.message });
+            return;
+        }
+        const status = (err as { status?: number; statusCode?: number })?.status ?? (err as { statusCode?: number })?.statusCode;
+        if (status && status >= 400 && status < 500) {
+            res.status(status).json({ error: status === 413 ? 'the request body is too large' : 'invalid request body' });
+            return;
+        }
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    });
+    return router;
+}

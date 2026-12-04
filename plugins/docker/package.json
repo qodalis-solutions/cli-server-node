@@ -1,0 +1,149 @@
+{
+    "name": "@qodalis/cli-server-plugin-docker",
+    "version": "1.0.0-beta.38",
+    "description": "Docker for the Qodalis CLI server: containers, images, compose stacks, volumes and networks through the Docker Engine API, from the Console, the terminal, MCP and a REST API, with an interactive exec socket",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "console",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
+        "build": "tsc",
+        "prepublishOnly": "npm run copy-console"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "docker",
+        "containers",
+        "compose",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/docker"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+    },
+    "devDependencies": {
+        "@types/express": "^4.17.21",
+        "@types/ws": "^8.5.0",
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "docker",
+        "entry": "./dist/plugin.js",
+        "title": "Docker",
+        "icon": "🐳",
+        "platforms": {
+            "python": "qodalis-cli-server-plugin-docker",
+            "dotnet": "Qodalis.Cli.Plugin.Docker"
+        },
+        "config": {
+            "entries": [
+                {
+                    "key": "endpoint",
+                    "label": "Endpoint",
+                    "description": "The default host: unix:///var/run/docker.sock, tcp://host:2375, tcp://host:2376 (TLS) or https://host:2376. The socket is root-equivalent, so there is no default.",
+                    "type": "string",
+                    "default": null,
+                    "validation": {
+                        "max": 500
+                    },
+                    "required": true
+                },
+                {
+                    "key": "tlsCa",
+                    "label": "TLS CA file",
+                    "description": "Path of the PEM file of the CA of the default host",
+                    "type": "string",
+                    "default": null,
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "tlsCert",
+                    "label": "TLS certificate file",
+                    "description": "Path of the PEM client certificate of the default host",
+                    "type": "string",
+                    "default": null,
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "tlsKey",
+                    "label": "TLS key file",
+                    "description": "Path of the PEM client key of the default host",
+                    "type": "string",
+                    "default": null,
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "tlsVerify",
+                    "label": "Verify the certificate",
+                    "description": "Verify the certificate of the engine",
+                    "type": "boolean",
+                    "default": true
+                },
+                {
+                    "key": "hosts",
+                    "label": "More hosts",
+                    "description": "Other hosts as JSON: { \"<name>\": { \"endpoint\": \"...\", \"tlsCa\": \"...\", \"tlsCert\": \"...\", \"tlsKey\": \"...\", \"tlsVerify\": true } }; names are a-z, 0-9 and -, up to 32 characters, and local is the default host",
+                    "type": "json",
+                    "default": {}
+                },
+                {
+                    "key": "readOnly",
+                    "label": "Read only",
+                    "description": "Refuse every change (actions, pulls, exec, removals)",
+                    "type": "boolean",
+                    "default": false
+                },
+                {
+                    "key": "hide",
+                    "label": "Hidden containers",
+                    "description": "Containers nobody sees: names with * wildcards (postgres*) or label:<key>[=<value>]",
+                    "type": "string[]",
+                    "default": []
+                },
+                {
+                    "key": "protect",
+                    "label": "Protected containers",
+                    "description": "Containers that can be read but not changed: names with * wildcards or label:<key>[=<value>]",
+                    "type": "string[]",
+                    "default": []
+                },
+                {
+                    "key": "timeoutSeconds",
+                    "label": "Timeout (seconds)",
+                    "description": "Timeout of one Engine API call (not of streams, pulls or exec)",
+                    "type": "number",
+                    "default": 15,
+                    "validation": {
+                        "min": 1,
+                        "max": 120
+                    }
+                }
+            ],
+            "needsConfiguration": true
+        }
+    },
+    "peerDependencies": {
+        "express": "^4.18.0"
+    }
+}
