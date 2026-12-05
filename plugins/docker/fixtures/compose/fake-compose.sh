@@ -23,6 +23,7 @@
 #                         `docker-config-plugins=<link target>` when `$DOCKER_CONFIG/cli-plugins` is a symbolic link,
 #                         then behaves by the project:
 #                         project fail-*  : output, then "Error: boom" on stderr, exit 1
+#                         project leak-*  : prints the config.json of DOCKER_CONFIG and each auth decoded (user:password), exit 0
 #                         project slow-*  : sleeps 30 s (the plugin kills it at its time limit)
 #                         project ansi-*  : coloured output and a line of 3000 characters
 #                         project many-*  : 250 lines
@@ -100,6 +101,17 @@ case "$sub" in
     case "$project" in
       slow-*) sleep 30 ;;
       fail-*) echo " Container $project-web  Creating"; echo "Error: boom" >&2; exit 1 ;;
+      leak-*)
+        # a CLI that echoes the logins it was given: the raw config.json and each auth decoded (the plugin must blank every password)
+        echo " Container $project-web  Creating"
+        if [ -n "$DOCKER_CONFIG" ] && [ -f "$DOCKER_CONFIG/config.json" ]; then
+          cat "$DOCKER_CONFIG/config.json"; echo
+          for b in $(grep -o '"auth":"[^"]*"' "$DOCKER_CONFIG/config.json" | sed 's/^"auth":"\(.*\)"$/\1/'); do
+            echo "login $b"
+            { printf '%s\n' "$b" | base64 -d 2>/dev/null || printf '%s\n' "$b" | base64 -D; }
+            echo
+          done
+        fi ;;
       ansi-*)
         printf '\033[32m Container %s-web  Created\033[0m\n' "$project"
         printf 'x%.0s' $(seq 1 3000); echo

@@ -116,6 +116,8 @@ export const IN_PLACE_FIELDS: ReadonlySet<string> = new Set(['restartPolicy', 'm
 
 export const MIN_MEMORY_BYTES = 6291456;
 const COMPOSE_LABEL_PREFIX = 'com.docker.compose.';
+/** Dropped when a stack's container is recreated by hand: the next `docker compose up` then recreates it from its file. */
+const COMPOSE_CONFIG_HASH = 'com.docker.compose.config-hash';
 const DEFAULT_SHM = 67108864;
 const SPEC_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 const NETWORK_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/;
@@ -678,8 +680,8 @@ export function mapSpec(given: ContainerSpec): EngineCreate {
 /** The create body of a recreate: the container's own configuration with the fields the spec expresses replaced. */
 export function recreateBody(inspect: any, mapped: EngineCreate): Record<string, unknown> {
     const drop = (source: Record<string, unknown> | undefined, keys: string[]) => Object.fromEntries(Object.entries(source ?? {}).filter(([k]) => !keys.includes(k)));
-    // the compose labels of the old container stay (they are reserved in the spec, so the spec never carries them): a stack still knows its container
-    const kept = Object.fromEntries(Object.entries((inspect?.Config?.Labels ?? {}) as Record<string, string>).filter(([k]) => k.startsWith(COMPOSE_LABEL_PREFIX)));
+    // the compose labels of the old container stay (they are reserved in the spec, so the spec never carries them): a stack still knows its container; not the config hash
+    const kept = Object.fromEntries(Object.entries((inspect?.Config?.Labels ?? {}) as Record<string, string>).filter(([k]) => k.startsWith(COMPOSE_LABEL_PREFIX) && k !== COMPOSE_CONFIG_HASH));
     return {
         ...drop(inspect?.Config, CONFIG_KEYS),
         ...mapped.config,
