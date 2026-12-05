@@ -110,7 +110,7 @@ describe('stacks of the roots', () => {
         const { get } = await start({ settings: { composeRoots: [root] } });
         const stacks = (await get('/stacks').expect(200)).body.stacks.filter((s: any) => s.state === 'down');
         expect(stacks.map((s: any) => s.name)).toEqual(['alpha', 'beta', 'both']);
-        expect(stacks[0]).toEqual({ name: 'alpha', state: 'down', containers: 0, running: 0, services: [], workingDir: join(root, 'alpha'), configFiles: [join(root, 'alpha', 'compose.yml')], composeFile: join(root, 'alpha', 'compose.yml') });
+        expect(stacks[0]).toEqual({ name: 'alpha', state: 'down', containers: 0, running: 0, services: [], workingDir: join(root, 'alpha'), configFiles: [join(root, 'alpha', 'compose.yml')], composeFile: join(root, 'alpha', 'compose.yml'), editable: true });
         expect(stacks[2].composeFile).toBe(join(root, 'both', 'compose.yaml'));
         const one = (await get('/stacks/alpha').expect(200)).body;
         expect(one).toMatchObject({ host: 'local', containers: [], stack: { name: 'alpha', state: 'down' }, composeFile: { path: join(root, 'alpha', 'compose.yml'), content: 'services:\n  a:\n    image: a\n' } });

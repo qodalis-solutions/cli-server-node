@@ -12,6 +12,7 @@ import { mkdirSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { DOCKER, normalizeEndpoint, startDocker, until, type DockerHarness } from './docker-test-helpers';
 import type { FakeEngineOptions } from './fake-engine';
+import { REGISTRY_COMMAND_SCENARIOS, REGISTRY_REST_SCENARIOS } from './registry-scenarios';
 
 type Settings = Partial<DockerSettings>;
 
@@ -265,6 +266,7 @@ export const COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker update --memory 64m tmp', setup: made({ name: 'tmp', image: 'alpine:3.20', command: ['sleep', '60'], autoRemove: true }) },
     { line: 'docker stacks up priv-demo', setup: withStack('priv-demo', composeWith({ name: 'priv-demo', services: { web: { privileged: true } } })) },
     { line: 'docker stacks up ok-demo', setup: withStack('ok-demo', composeWith({ name: 'ok-demo', services: { web: {} } })) },
+    ...REGISTRY_COMMAND_SCENARIOS,
 ];
 
 /** The REST answers, one file each (`rest/<name>.json`). */
@@ -466,6 +468,7 @@ export const REST_SCENARIOS: RestScenario[] = [
     { name: 'stack-up-privileged', method: 'POST', path: '/admin/stacks/priv-demo/up', body: {}, setup: withStack('priv-demo', composeWith({ name: 'priv-demo', services: { web: { privileged: true } } })) },
     { name: 'stack-up-bind-outside', method: 'POST', path: '/admin/stacks/bind-demo/up', body: {}, setup: withStack('bind-demo', composeWith({ name: 'bind-demo', services: { web: { volumes: [{ type: 'bind', source: '/etc', target: '/host' }] } } })) },
     { name: 'stack-up-rules-ok', method: 'POST', path: '/admin/stacks/ok-demo/up', body: {}, setup: (h) => { withStack('ok-demo', composeWith({ name: 'ok-demo', services: { web: { volumes: [{ type: 'bind', source: '@CWD@/html', target: '/h' }] } } }))(h); mkdirSync(join(h.composeRoot, 'ok-demo', 'html')); }, waitOperation: true },
+    ...REGISTRY_REST_SCENARIOS,
 ];
 
 async function withHarness<T>(label: string, settings: Settings | undefined, deadHost: boolean | undefined, run: (h: DockerHarness, app: http.Server) => Promise<T>, setup?: (h: DockerHarness) => void | Promise<void>, engine?: FakeEngineOptions): Promise<T> {
@@ -552,7 +555,9 @@ export async function buildRestAnswers(): Promise<Record<string, string>> {
                 let req = request(app)[s.method.toLowerCase() as 'get' | 'post' | 'put' | 'delete'](`${DOCKER}${s.path}`);
                 if (body !== undefined) req = req.send(body as object);
                 const res = await req;
-                const entry: Record<string, unknown> = { request: `${s.method} ${s.path}${body !== undefined ? ` ${JSON.stringify(body)}` : ''}`, status: res.status, body: res.body };
+                // a password in a request body is never written down, not even in the expected files
+                const shown = body === undefined ? '' : ` ${JSON.stringify(body, (key, value) => (key === 'password' ? '***' : value))}`;
+                const entry: Record<string, unknown> = { request: `${s.method} ${s.path}${shown}`, status: res.status, body: res.body };
                 if (s.waitOperation) {
                     const opId = `op-${(s.priorOps ?? 0) + 1}`;
                     await until(async () => (await request(app).get(`${DOCKER}/operations/${opId}`)).body.operation.state !== 'running');

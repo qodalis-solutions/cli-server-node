@@ -422,7 +422,7 @@ describe('the spec of a container', () => {
     it('a container that is protected or belongs to a stack is not editable, with the reason; a hidden one is 404', async () => {
         const { get } = await start({ settings: { protect: ['postgres*'], hide: ['internal-*'] } });
         expect((await get('/admin/containers/postgres-prod/spec')).body).toMatchObject({ editable: false, reason: 'container postgres-prod is protected', stack: null });
-        expect((await get('/admin/containers/web/spec')).body).toMatchObject({ editable: false, reason: "container web belongs to stack shop; change the stack's compose file", stack: 'shop' });
+        expect((await get('/admin/containers/web/spec')).body).toMatchObject({ editable: false, reason: "container web belongs to stack shop; edit the stack", stack: 'shop' });
         expect((await get('/admin/containers/internal-agent/spec')).status).toBe(404);
         expect((await get('/admin/containers/nope/spec')).status).toBe(404);
         // the compose labels are not part of the spec: they cannot be set
@@ -876,7 +876,7 @@ describe('edit', () => {
         res = await put('/admin/containers/postgres-prod', body('postgres:17'));
         expect([res.status, res.body.error]).toEqual([409, 'container postgres-prod is protected']);
         res = await put('/admin/containers/web', body('nginx:1.27'));
-        expect([res.status, res.body.error]).toEqual([409, "container web belongs to stack shop; change the stack's compose file"]);
+        expect([res.status, res.body.error]).toEqual([409, "container web belongs to stack shop; edit the stack"]);
         res = await put('/admin/containers/aa11bb', body('nginx:1.27'));
         expect([res.status, res.body.error]).toEqual([400, 'more than one container matches aa11bb']);
         res = await put('/admin/containers/nope', body('nginx:1.27'));
@@ -1002,7 +1002,7 @@ describe('audit', () => {
         await b.post('/admin/containers', { spec: { name: 'postgres-x', image: 'postgres:17' } });
         expect(events(b.h).map((e) => [e[0], e[1], e[2]])).toEqual([
             ['docker.container.update', 'docker:local/container/postgres-prod', 'container postgres-prod is protected'],
-            ['docker.container.update', 'docker:local/container/web', "container web belongs to stack shop; change the stack's compose file"],
+            ['docker.container.update', 'docker:local/container/web', "container web belongs to stack shop; edit the stack"],
             ['docker.container.create', 'docker:local/container/a', 'privileged needs the allowPrivileged setting'],
             ['docker.container.create', 'docker:local/container/postgres-x', 'container postgres-x would be hidden or protected'],
         ]);
@@ -1090,7 +1090,7 @@ describe('docker run / create / update', () => {
         expect(await err('docker update --memory 512m')).toBe('Error: name a container: docker update [options] <container>');
         expect(await err('docker update --memory 512m toolbox web')).toBe('Error: docker update takes one container');
         expect(await err('docker update --memory 0 toolbox')).toContain('cannot be applied in place');
-        expect(await err('docker update --memory 512m web')).toBe("Error: container web belongs to stack shop; change the stack's compose file");
+        expect(await err('docker update --memory 512m web')).toBe("Error: container web belongs to stack shop; edit the stack");
         expect(await err('docker update --memory 512m nope')).toBe('Error: no such container: nope');
         expect(await err('docker update --memory 1000 toolbox')).toBe('Error: memory must be at least 6 MB');
         expect(h.engine.calls('POST', '/containers/create')).toHaveLength(0);

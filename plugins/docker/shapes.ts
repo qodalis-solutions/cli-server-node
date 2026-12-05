@@ -77,6 +77,18 @@ export interface DockerStack {
     configFiles: string[];
     /** The compose file found by the rule (a label under the composeRoots, else a file of a root's sub-folder), or null. */
     composeFile: string | null;
+    /** Whether the plugin may edit and deploy the stack; `reason` says why not (section 14.3). */
+    editable: boolean;
+    reason?: string;
+}
+
+/** A line of the merged logs of a stack (`GET /stacks/:name/logs`). */
+export interface DockerStackLogLine {
+    container: string;
+    service: string | null;
+    stream: 'stdout' | 'stderr';
+    time?: string;
+    text: string;
 }
 
 export interface DockerVolume {

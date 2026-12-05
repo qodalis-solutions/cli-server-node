@@ -55,6 +55,20 @@ import {
 import { checkBuildKeys, checkNetworkEntries, checkServiceKeys, checkTopLevelKeys, checkVolumeEntries, composeTooOld, firstLine } from './compose-rules';
 import { DockerError, EngineClient, type DockerHostConfig } from './engine';
 import {
+    MAX_REGISTRIES,
+    RegistryStore,
+    checkPassword,
+    checkUsername,
+    dockerConfigJson,
+    normalizeRegistryServer,
+    registryAuthHeader,
+    registryOfImage,
+    scrub,
+    toRegistry,
+    type DockerRegistry,
+    type RegistryEntry,
+} from './registries';
+import {
     BUILTIN_NETWORKS,
     COMPOSE_CONFIG_FILES,
     COMPOSE_PROJECT,
@@ -77,6 +91,7 @@ import {
     type DockerNetwork,
     type DockerOperation,
     type DockerStack,
+    type DockerStackLogLine,
     type DockerStats,
     type DockerVolume,
 } from './shapes';
@@ -285,6 +300,10 @@ function assertPathName(kind: string, name: string | undefined): void {
     if (name === '.' || name === '..') throw new DockerError(404, `no such ${kind}: ${name}`);
 }
 
+/** The warning of a container of a stack whose compose file the plugin does not manage (section 14.2). */
+export const unmanagedWarning = (container: string, stack: string): string =>
+    `container ${container} belongs to stack ${stack}, whose compose file the Console does not manage: docker compose up of that stack will undo these changes`;
+
 /** The Docker plugin's service. */
 export class DockerService {
     private readonly clients = new Map<string, { key: string; client: EngineClient }>();
@@ -302,9 +321,13 @@ export class DockerService {
         return this.options.progressTickMs ?? 150;
     }
 
+    /** The registry logins (`<plugin data dir>/registries.json`). */
+    private readonly registryStore: RegistryStore;
+
     constructor(private readonly options: DockerServiceOptions) {
         this.now = options.now ?? (() => new Date());
         this.newId = options.newId ?? (() => randomUUID());
+        this.registryStore = new RegistryStore(options.dataDir);
     }
 
     /** The service's clock (tests fix it). */
@@ -1269,7 +1292,8 @@ export class DockerService {
     private async pullInto(h: HostContext, image: string, update: (patch: Partial<DockerOperation>) => void): Promise<string | undefined> {
         const { name, tag } = normalizeImageRef(image);
         const query = tag.startsWith('@') ? { fromImage: `${name}${tag}` } : { fromImage: name, tag };
-        const res = await h.client.stream('POST', '/images/create', { query, timeoutMs: 60_000 });
+        const login = this.registryFor(name);
+        const res = await h.client.stream('POST', '/images/create', { query, timeoutMs: 60_000, ...(login ? { headers: { 'X-Registry-Auth': registryAuthHeader(login) } } : {}) });
         const layers = new Map<string, { current: number; total: number }>();
         let last: string | undefined;
         let error: string | undefined;
@@ -1351,6 +1375,177 @@ export class DockerService {
     }
 
     // ---------------------------------------------------------------------------------------------------------
+    // Registries (section 14.1)
+    // ---------------------------------------------------------------------------------------------------------
+
+    /** The login for the registry an image comes from (used by every Engine API pull); a registries file that cannot be read is warned about once and the pull goes without. */
+    private registryFor(imageName: string): RegistryEntry | undefined {
+        try {
+            return this.registryStore.find(registryOfImage(imageName));
+        } catch (err) {
+            this.warnOnce('registries', `docker: ${message(err)}; pulls go without registry logins`);
+            return undefined;
+        }
+    }
+
+    /** The logins as the engine hands them to compose: `<private folder>/docker/config.json` (0600) and its folder (0700), or undefined without any login. */
+    private writeDockerConfig(privateDir: string): string | undefined {
+        let entries: RegistryEntry[];
+        try {
+            entries = this.registryStore.load();
+        } catch (err) {
+            this.warnOnce('registries', `docker: ${message(err)}; compose runs go without registry logins`);
+            return undefined;
+        }
+        if (!entries.length) return undefined;
+        const folder = join(privateDir, 'docker');
+        mkdirSync(folder, { mode: 0o700 });
+        chmodSync(folder, 0o700);
+        const file = join(folder, 'config.json');
+        writeFileSync(file, dockerConfigJson(entries), { flag: 'wx', mode: 0o600 });
+        chmodSync(file, 0o600);
+        return folder;
+    }
+
+    /** The server of a registry named by a path or an argument; 404 `no such registry` for text that is not a server. */
+    private registryServer(raw: string): string {
+        try {
+            return normalizeRegistryServer(raw);
+        } catch {
+            throw new DockerError(404, `no such registry: ${String(raw).slice(0, 253)}`);
+        }
+    }
+
+    /** The server a refused or failed change is audited under (a name that is not a server is `(invalid)`). */
+    private registryLabel(raw: unknown): string {
+        try {
+            return normalizeRegistryServer(raw);
+        } catch {
+            return '(invalid)';
+        }
+    }
+
+    /** Checks a login with the engine's `POST /auth`: its status text, or 400 `login to <server> failed: <engine message>` (an unreachable engine keeps its 502). */
+    private async engineLogin(h: HostContext, server: string, username: string, password: string): Promise<string> {
+        try {
+            const res = await h.client.json<{ Status?: string }>('POST', '/auth', { body: { username, password, serveraddress: server } });
+            return typeof res?.Status === 'string' && res.Status ? scrub(res.Status, password) : 'Login Succeeded';
+        } catch (err) {
+            if (!(err instanceof DockerError) || err.message.startsWith('cannot reach Docker at ') || err.message.startsWith('cannot read the TLS files of ')) throw err;
+            throw new DockerError(400, `login to ${server} failed: ${scrub(err.message, password)}`);
+        }
+    }
+
+    /** The logins, without their passwords, sorted by server. */
+    registries(): { registries: DockerRegistry[] } {
+        return { registries: this.registryStore.load().map(toRegistry) };
+    }
+
+    /** One login without its password, or undefined. */
+    registry(server: string): DockerRegistry | undefined {
+        const entry = this.registryStore.find(this.registryServer(server));
+        return entry ? toRegistry(entry) : undefined;
+    }
+
+    /** Adds a login after the engine of the host accepted it; 409 for a server that is already there. */
+    async addRegistry(hostName: string | undefined, body: { server?: unknown; username?: unknown; password?: unknown }, caller: DockerCaller = {}): Promise<{ registry: DockerRegistry }> {
+        const event = 'docker.registry.add';
+        const input = body && typeof body === 'object' ? body : {};
+        const label = this.registryLabel(input.server);
+        await this.refusing(caller, hostName, event, { kind: 'registry', name: label }, `add the login to registry ${label}`, {}, () => this.assertWritable());
+        const server = normalizeRegistryServer(input.server);
+        const username = checkUsername(input.username);
+        const password = checkPassword(input.password);
+        const h = this.host(hostName);
+        const target = { kind: 'registry', name: server };
+        const details = `add the login to registry ${server}`;
+        await this.refusing(caller, h.name, event, target, details, { server, username }, () => {
+            const entries = this.registryStore.load();
+            if (entries.some((e) => e.server === server)) throw new DockerError(409, `registry ${server} already exists`);
+            if (entries.length >= MAX_REGISTRIES) throw new DockerError(409, `too many registries (${MAX_REGISTRIES} at most)`);
+        });
+        const entry = await this.audited(caller, h.name, event, target, details, { server, username }, async () => {
+            await this.engineLogin(h, server, username, password);
+            const at = this.iso();
+            const created: RegistryEntry = { server, username, password, addedBy: caller.name || 'anonymous', addedAt: at, updatedAt: at };
+            return this.registryStore.mutate((entries) => {
+                if (entries.some((e) => e.server === server)) throw new DockerError(409, `registry ${server} already exists`);
+                if (entries.length >= MAX_REGISTRIES) throw new DockerError(409, `too many registries (${MAX_REGISTRIES} at most)`);
+                return { entries: [...entries, created], result: created };
+            });
+        });
+        return { registry: toRegistry(entry) };
+    }
+
+    /** Changes the username or the password of a login, checked with the engine like an add; 404 for an unknown server. */
+    async updateRegistry(hostName: string | undefined, rawServer: string, body: { username?: unknown; password?: unknown }, caller: DockerCaller = {}): Promise<{ registry: DockerRegistry }> {
+        const event = 'docker.registry.update';
+        const server = this.registryServer(rawServer);
+        await this.refusing(caller, hostName, event, { kind: 'registry', name: server }, `update the login to registry ${server}`, {}, () => this.assertWritable());
+        const input = body && typeof body === 'object' ? body : {};
+        if (input.username === undefined && input.password === undefined) throw new DockerError(400, 'username or password is required');
+        const username = input.username === undefined ? undefined : checkUsername(input.username);
+        const password = input.password === undefined ? undefined : checkPassword(input.password);
+        const h = this.host(hostName);
+        const current = this.registryStore.find(server);
+        if (!current) throw new DockerError(404, `no such registry: ${server}`);
+        const nextUser = username ?? current.username;
+        const nextPassword = password ?? current.password;
+        const entry = await this.audited(caller, h.name, event, { kind: 'registry', name: server }, `update the login to registry ${server}`, { server, username: nextUser }, async () => {
+            await this.engineLogin(h, server, nextUser, nextPassword);
+            const at = this.iso();
+            return this.registryStore.mutate((entries) => {
+                const at2 = entries.findIndex((e) => e.server === server);
+                if (at2 < 0) throw new DockerError(404, `no such registry: ${server}`);
+                const updated: RegistryEntry = { ...entries[at2], username: nextUser, password: nextPassword, updatedAt: at };
+                return { entries: entries.map((e, i) => (i === at2 ? updated : e)), result: updated };
+            });
+        });
+        return { registry: toRegistry(entry) };
+    }
+
+    /** Removes a login (it applies to every host); 404 for an unknown server. */
+    async removeRegistry(rawServer: string, caller: DockerCaller = {}): Promise<{ ok: true }> {
+        const event = 'docker.registry.remove';
+        const server = this.registryServer(rawServer);
+        await this.refusing(caller, undefined, event, { kind: 'registry', name: server }, `remove the login to registry ${server}`, {}, () => this.assertWritable());
+        const current = this.registryStore.find(server);
+        if (!current) throw new DockerError(404, `no such registry: ${server}`);
+        await this.audited(caller, LOCAL_HOST, event, { kind: 'registry', name: server }, `remove the login to registry ${server}`, { server, username: current.username }, () =>
+            this.registryStore.mutate((entries) => {
+                if (!entries.some((e) => e.server === server)) throw new DockerError(404, `no such registry: ${server}`);
+                return { entries: entries.filter((e) => e.server !== server), result: undefined };
+            }),
+        );
+        return { ok: true };
+    }
+
+    /** Tries a stored login with the engine of the host: `ok` false with the engine's message for a refused login (never a 4xx for that). */
+    async testRegistry(hostName: string | undefined, rawServer: string, caller: DockerCaller = {}): Promise<{ ok: boolean; message: string }> {
+        const server = this.registryServer(rawServer);
+        const h = this.host(hostName);
+        const current = this.registryStore.find(server);
+        if (!current) throw new DockerError(404, `no such registry: ${server}`);
+        return this.audited(
+            caller,
+            h.name,
+            'docker.registry.test',
+            { kind: 'registry', name: server },
+            `test the login to registry ${server}`,
+            { server, username: current.username },
+            async () => {
+                try {
+                    return { ok: true, message: await this.engineLogin(h, server, current.username, current.password) };
+                } catch (err) {
+                    if (err instanceof DockerError && err.status === 400 && err.message.startsWith(`login to ${server} failed: `)) return { ok: false, message: err.message.slice(`login to ${server} failed: `.length) };
+                    throw err;
+                }
+            },
+            (r) => ({ ok: r.ok }),
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
     // Stacks
     // ---------------------------------------------------------------------------------------------------------
 
@@ -1381,7 +1576,38 @@ export class DockerService {
         return findRootComposeFile(name, roots);
     }
 
-    private stackOf(name: string, containers: DockerContainer[], composeFile: string | null): DockerStack {
+    /** Whether a path lies in one of the plugin's private folders (the compose files of a run: `<dataDir>/tmp/...`, or `qcli-docker-*` under the system temporary folder). */
+    private isPrivatePath(path: string): boolean {
+        const roots: string[] = [];
+        if (this.options.dataDir) {
+            const own = join(this.options.dataDir, 'tmp');
+            roots.push(own, realOrText(own));
+        }
+        for (const base of [tmpdir(), realOrText(tmpdir())]) roots.push(join(base, 'qcli-docker-'));
+        const normalized = normalizeHostPath(path) ?? path;
+        // `<tmp>/qcli-docker-<random>/...` is a folder named by prefix, the others are folders
+        return roots.some((root) => (root.endsWith('qcli-docker-') ? normalized.startsWith(root) : isUnder(normalized, root)));
+    }
+
+    /**
+     * The compose files a label names, as they are shown: a file in the plugin's private folder is replaced by the stack's
+     * managed file (rule 2 of section 12) or left out, and a name shows once.
+     */
+    private shownConfigFiles(h: HostContext, name: string, labelFiles: string[]): string[] {
+        const shown: string[] = [];
+        let managed: string | undefined;
+        for (const file of labelFiles) {
+            let path = file;
+            if (this.isPrivatePath(file)) {
+                managed ??= findRootComposeFile(name, this.composeRootsFor(h))?.path ?? '';
+                path = managed;
+            }
+            if (path && !shown.includes(path)) shown.push(path);
+        }
+        return shown;
+    }
+
+    private stackOf(h: HostContext, name: string, containers: DockerContainer[], composeFile: string | null): DockerStack {
         const running = containers.filter((c) => c.state === 'running').length;
         const first = containers.find((c) => c.labels[COMPOSE_WORKING_DIR] || c.labels[COMPOSE_CONFIG_FILES]);
         return {
@@ -1391,30 +1617,80 @@ export class DockerService {
             running,
             services: Array.from(new Set(containers.map((c) => c.service).filter((s): s is string => !!s))).sort(),
             workingDir: first?.labels[COMPOSE_WORKING_DIR] ?? '',
-            configFiles: (first?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+            configFiles: this.shownConfigFiles(h, name, (first?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
             composeFile,
+            editable: false,
         };
     }
 
     private downStack(name: string, file: string): DockerStack {
-        return { name, state: 'down', containers: 0, running: 0, services: [], workingDir: dirname(file), configFiles: [file], composeFile: file };
+        return { name, state: 'down', containers: 0, running: 0, services: [], workingDir: dirname(file), configFiles: [file], composeFile: file, editable: false };
+    }
+
+    /** The `GET /compose` error of a host (why no stack can be edited there), or undefined when compose is available. */
+    private async composeUnavailable(h: HostContext): Promise<string | undefined> {
+        try {
+            const status = await this.composeStatus(h.name);
+            return status.available ? undefined : (status.error ?? COMPOSE_NOT_FOUND);
+        } catch (err) {
+            return message(err);
+        }
+    }
+
+    /**
+     * Section 14.3: whether a stack may be edited and deployed, and why not (in this order: compose is not available, the
+     * compose file is not one the plugin may use, a protected container, a hidden one). `raw` are the engine's containers
+     * of the project, hidden ones included.
+     */
+    private editability(name: string, raw: any[], found: FoundComposeFile | null, labelFile: string | undefined, unavailable: string | undefined): { editable: boolean; reason?: string } {
+        const no = (reason: string) => ({ editable: false, reason });
+        if (unavailable) return no(unavailable);
+        if (!found) return no(labelFile ? `the compose file of stack ${name} is outside the compose folders (composeRoots): ${labelFile}` : `stack ${name} has no compose file under composeRoots`);
+        if (raw.some((c) => this.map(c).protected)) return no(`stack ${name} has a protected container`);
+        if (raw.some((c) => this.isHidden(containerName(c), c.Labels ?? {}))) return no(`stack ${name} has containers this plugin may not change`);
+        return { editable: true };
+    }
+
+    /** A stack that has visible containers, with its compose file by the rule of section 12 and its editability. */
+    private stackWithContainers(h: HostContext, name: string, list: DockerContainer[], raw: any[], unavailable: string | undefined): { stack: DockerStack; found: FoundComposeFile | null } {
+        const stack = this.stackOf(h, name, list, null);
+        const found = this.composeFileOf(h, name, stack.configFiles);
+        stack.composeFile = found?.path ?? null;
+        Object.assign(stack, this.editability(name, raw, found, stack.configFiles[0], unavailable));
+        return { stack, found };
+    }
+
+    /** A stack of a root's folder that has no containers at all. */
+    private downStackOf(name: string, file: FoundComposeFile, unavailable: string | undefined): DockerStack {
+        return Object.assign(this.downStack(name, file.path), this.editability(name, [], file, undefined, unavailable));
+    }
+
+    /** The compose project of each engine container, hidden ones included. */
+    private byProject(all: any[]): Map<string, any[]> {
+        const groups = new Map<string, any[]>();
+        for (const c of all) {
+            const project = (c.Labels ?? {})[COMPOSE_PROJECT];
+            if (project) groups.set(project, [...(groups.get(project) ?? []), c]);
+        }
+        return groups;
     }
 
     /** The compose projects that have containers at all, hidden ones included. */
     private async projectsWithContainers(h: HostContext): Promise<Set<string>> {
-        return new Set((await this.allRawContainers(h)).map((c) => (c.Labels ?? {})[COMPOSE_PROJECT]).filter((p): p is string => !!p));
+        return new Set(this.byProject(await this.allRawContainers(h)).keys());
     }
 
     async stacks(hostName?: string): Promise<{ host: string; stacks: DockerStack[] }> {
         const h = this.host(hostName);
         const all = await this.allRawContainers(h);
+        const unavailable = await this.composeUnavailable(h);
         const containers = this.visible(all).map((c) => this.map(c));
         const groups = new Map<string, DockerContainer[]>();
         for (const c of containers) if (c.stack) groups.set(c.stack, [...(groups.get(c.stack) ?? []), c]);
-        const stacks = Array.from(groups.entries()).map(([name, list]) => this.stackOf(name, list, this.composeFileOf(h, name, this.stackOf(name, list, null).configFiles)?.path ?? null));
+        const projects = this.byProject(all);
+        const stacks = Array.from(groups.entries()).map(([name, list]) => this.stackWithContainers(h, name, list, projects.get(name) ?? [], unavailable).stack);
         // a folder of a root with a compose file is a stack even without containers; a project whose containers are all hidden is not
-        const projects = new Set(all.map((c) => (c.Labels ?? {})[COMPOSE_PROJECT]).filter((p): p is string => !!p));
-        for (const found of discoverComposeStacks(this.composeRootsFor(h))) if (!projects.has(found.name)) stacks.push(this.downStack(found.name, found.file.path));
+        for (const found of discoverComposeStacks(this.composeRootsFor(h))) if (!projects.has(found.name)) stacks.push(this.downStackOf(found.name, found.file, unavailable));
         return { host: h.name, stacks: sortBy(stacks, (s) => s.name) };
     }
 
@@ -1427,24 +1703,48 @@ export class DockerService {
     async stack(hostName: string | undefined, name: string) {
         const h = this.host(hostName);
         const all = await this.allRawContainers(h);
+        const unavailable = await this.composeUnavailable(h);
         const containers = this.visible(all).map((c) => this.map(c)).filter((c) => c.stack === name);
         const roots = this.composeRootsFor(h);
         let stack: DockerStack;
         let real: string | null = null;
         if (containers.length) {
-            stack = this.stackOf(name, sortBy(containers, (c) => c.name), null);
-            const found = this.composeFileOf(h, name, stack.configFiles);
-            stack.composeFile = found?.path ?? null;
-            real = found?.real ?? null;
+            const described = this.stackWithContainers(h, name, sortBy(containers, (c) => c.name), this.byProject(all).get(name) ?? [], unavailable);
+            stack = described.stack;
+            real = described.found?.real ?? null;
         } else {
             // no containers at all: a down stack (a project whose containers are all hidden does not exist)
             const found = all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) ? null : findRootComposeFile(name, roots);
             if (!found) throw new DockerError(404, `no such stack: ${name}`);
-            stack = this.downStack(name, found.path);
+            stack = this.downStackOf(name, found, unavailable);
             real = found.real;
         }
         const content = real ? readComposeFile(real, roots, COMPOSE_FILE_CAP) : null;
         return { host: h.name, stack, containers: sortBy(containers, (c) => c.name), composeFile: stack.composeFile && content !== null ? { path: stack.composeFile, content } : null };
+    }
+
+    /** The merged logs of a stack's containers (each one's tail), oldest first: `GET /stacks/:name/logs`. */
+    async stackLogs(hostName: string | undefined, name: string, options: { tail?: number; since?: string } = {}): Promise<{ host: string; lines: DockerStackLogLine[] }> {
+        const h = this.host(hostName);
+        const tail = options.tail ?? 100;
+        if (!Number.isInteger(tail) || tail < 1 || tail > 2000) throw new DockerError(400, 'tail must be a whole number from 1 to 2000');
+        const all = await this.allRawContainers(h);
+        const containers = sortBy(this.visible(all).map((c) => this.map(c)).filter((c) => c.stack === name), (c) => c.name);
+        if (!containers.length) {
+            // a stack of a root's folder has no containers and no logs; any other name does not exist
+            const known = !all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) && findRootComposeFile(name, this.composeRootsFor(h)) !== null;
+            if (!known) throw new DockerError(404, `no such stack: ${name}`);
+            return { host: h.name, lines: [] };
+        }
+        const perContainer = await Promise.all(containers.map((c) => this.logs(h.name, c.id, { tail, since: options.since, timestamps: true })));
+        // the engine's times have nine fractional digits; padded, the text compares like the time
+        const key = (time: string | undefined): string => (time ? time.replace(/(\.\d*)?Z$/, (_m, f: string | undefined) => `.${(f ?? '').slice(1).padEnd(9, '0')}Z`) : '');
+        const merged = perContainer.flatMap((r, ci) => r.lines.map((line, li) => ({ ci, li, container: containers[ci], line })));
+        merged.sort((a, b) => (key(a.line.time) < key(b.line.time) ? -1 : key(a.line.time) > key(b.line.time) ? 1 : a.ci - b.ci || a.li - b.li));
+        return {
+            host: h.name,
+            lines: merged.map(({ container, line }) => ({ container: container.name, service: container.service, stream: line.stream, ...(line.time ? { time: line.time } : {}), text: line.text })),
+        };
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -1584,14 +1884,14 @@ export class DockerService {
      * The CLI's words and the host's connection as docker's global flags: always, the default socket included, so a docker
      * context or `DOCKER_HOST` of the server can never pick another engine (`docker-compose` gets `DOCKER_HOST`).
      */
-    private composeInvocation(h: HostContext, args: string[]): { argv: string[]; env: NodeJS.ProcessEnv } {
+    private composeInvocation(h: HostContext, args: string[], extraEnv: Record<string, string> = {}): { argv: string[]; env: NodeJS.ProcessEnv } {
         const words = this.composeWords();
         const c = h.client.connection;
         const target = c.tcp ?? `unix://${c.unixPath}`;
         if (isLegacyCompose(words)) {
             // docker-compose has no global connection flags: DOCKER_HOST cannot carry separate TLS files
             if (c.tls) throw new DockerError(400, 'compose on a TLS host needs "docker compose"');
-            return { argv: [...words, ...args], env: this.composeEnv({ DOCKER_HOST: target }) };
+            return { argv: [...words, ...args], env: this.composeEnv({ DOCKER_HOST: target, ...extraEnv }) };
         }
         const flags = ['--host', target];
         if (c.tls) {
@@ -1601,7 +1901,7 @@ export class DockerService {
             if (c.tlsKey) flags.push('--tlskey', c.tlsKey);
         }
         // the global flags come right after the program (`docker --host x compose ...`)
-        return { argv: [words[0], ...flags, ...words.slice(1), ...args], env: this.composeEnv() };
+        return { argv: [words[0], ...flags, ...words.slice(1), ...args], env: this.composeEnv(extraEnv) };
     }
 
     private assertStackName(name: string): void {
@@ -1692,16 +1992,22 @@ export class DockerService {
                 const privateFile = join(privateDir, 'compose.json');
                 writeFileSync(privateFile, checked, { flag: 'wx', mode: 0o600 });
                 chmodSync(privateFile, 0o600);
-                invocation = this.composeInvocation(h, [
-                    `--project-name=${name}`,
-                    `--file=${privateFile}`,
-                    `--project-directory=${dirname(runFile)}`,
-                    '--env-file=/dev/null',
-                    'up',
-                    '-d',
-                    '--remove-orphans',
-                    ...(body.pull === true ? ['--pull', 'always'] : []),
-                ]);
+                // the registry logins go to compose as a docker config folder inside the private folder (removed with it): the pulls and builds of `up` use them
+                const dockerConfig = this.writeDockerConfig(privateDir);
+                invocation = this.composeInvocation(
+                    h,
+                    [
+                        `--project-name=${name}`,
+                        `--file=${privateFile}`,
+                        `--project-directory=${dirname(runFile)}`,
+                        '--env-file=/dev/null',
+                        'up',
+                        '-d',
+                        '--remove-orphans',
+                        ...(body.pull === true ? ['--pull', 'always'] : []),
+                    ],
+                    dockerConfig ? { DOCKER_CONFIG: dockerConfig } : {},
+                );
             } catch (err) {
                 cleanPrivate();
                 throw err;
@@ -2317,13 +2623,36 @@ export class DockerService {
     }
 
     /** `GET /admin/containers/:id/spec`: the container's configuration as a spec, secret-like env values masked. */
-    async containerSpec(hostName: string | undefined, ref: string): Promise<{ host: string; spec: ContainerSpec; stack: string | null; editable: boolean; reason?: string }> {
+    async containerSpec(
+        hostName: string | undefined,
+        ref: string,
+    ): Promise<{ host: string; spec: ContainerSpec; stack: string | null; stackEditable?: boolean; editable: boolean; reason?: string; warning?: string }> {
         const h = this.host(hostName);
         const container = this.map(await this.resolve(h, ref));
         const inspect = await h.client.json<any>('GET', `/containers/${container.id}/json`);
         const spec = maskSpec(await this.specOf(h, inspect));
-        const reason = container.protected ? `container ${container.name} is protected` : container.stack ? `container ${container.name} belongs to stack ${container.stack}; change the stack's compose file` : undefined;
-        return { host: h.name, spec, stack: container.stack, editable: reason === undefined, ...(reason ? { reason } : {}) };
+        const belongs = container.stack ? await this.stackOfContainer(h, container.stack) : undefined;
+        let reason: string | undefined;
+        let warning: string | undefined;
+        if (container.protected) reason = `container ${container.name} is protected`;
+        else if (belongs?.found) reason = `container ${container.name} belongs to stack ${container.stack}; edit the stack`;
+        else if (belongs) warning = unmanagedWarning(container.name, container.stack!);
+        return {
+            host: h.name,
+            spec,
+            stack: container.stack,
+            ...(belongs ? { stackEditable: belongs.stack.editable } : {}),
+            editable: reason === undefined,
+            ...(reason ? { reason } : {}),
+            ...(warning ? { warning } : {}),
+        };
+    }
+
+    /** The stack a container belongs to (visible containers) and the compose file the plugin may use for it (null: the stack is not managed). */
+    private async stackOfContainer(h: HostContext, name: string): Promise<{ stack: DockerStack; found: FoundComposeFile | null }> {
+        const all = await this.allRawContainers(h);
+        const list = sortBy(this.visible(all).map((c) => this.map(c)).filter((c) => c.stack === name), (c) => c.name);
+        return this.stackWithContainers(h, name, list, this.byProject(all).get(name) ?? [], await this.composeUnavailable(h));
     }
 
     /** Pulls as asked (`missing`: only when the host does not have it; `never` fails without it). */
@@ -2578,9 +2907,11 @@ export class DockerService {
         const raw = await this.resolve(h, ref);
         const container = this.map(raw);
         const properties = { image: submitted.image, recreated: false };
+        // a container of a stack whose compose file the plugin manages is changed through the stack; any other is edited like a standalone one
+        const managed = container.stack && !container.protected ? (await this.stackOfContainer(h, container.stack)).found !== null : false;
         await this.refusing(caller, h.name, event, { kind: 'container', name: container.name }, `update container ${container.name}`, properties, () => {
             this.assertNotProtected(container);
-            if (container.stack) throw new DockerError(409, `container ${container.name} belongs to stack ${container.stack}; change the stack's compose file`);
+            if (managed) throw new DockerError(409, `container ${container.name} belongs to stack ${container.stack}; edit the stack`);
             this.assertNotLocked(h.name, container);
         });
         const inspect = await h.client.json<any>('GET', `/containers/${container.id}/json`);
@@ -2731,11 +3062,15 @@ export class DockerService {
         return { host: h.name, volumes: sortBy(((res?.Volumes ?? []) as any[]).map((v) => this.mapVolume(v, used)), (v) => v.name) };
     }
 
-    async volume(hostName: string | undefined, name: string): Promise<{ host: string; volume: DockerVolume }> {
+    async volume(hostName: string | undefined, name: string): Promise<{ host: string; volume: DockerVolume; containers: Array<{ id: string; name: string }> }> {
         const h = this.host(hostName);
         assertPathName('volume', name);
-        const [raw, used] = await Promise.all([h.client.json<any>('GET', `/volumes/${encodeURIComponent(name)}`), this.volumesInUse(h)]);
-        return { host: h.name, volume: this.mapVolume(raw, used) };
+        const [raw, all] = await Promise.all([h.client.json<any>('GET', `/volumes/${encodeURIComponent(name)}`), this.allRawContainers(h)]);
+        const used = new Set<string>();
+        for (const c of all) for (const m of (c.Mounts ?? []) as any[]) if (m.Type === 'volume' && m.Name) used.add(String(m.Name));
+        // the containers that mount it: visible ones only (a hidden container does not exist)
+        const users = this.visible(all).filter((c) => ((c.Mounts ?? []) as any[]).some((m) => m.Type === 'volume' && m.Name === String(raw.Name)));
+        return { host: h.name, volume: this.mapVolume(raw, used), containers: sortBy(users.map((c) => ({ id: String(c.Id), name: containerName(c) })), (c) => c.name) };
     }
 
     async createVolume(hostName: string | undefined, body: { name?: unknown; driver?: unknown; labels?: unknown }, caller: DockerCaller = {}): Promise<{ volume: DockerVolume }> {
@@ -2850,6 +3185,45 @@ export class DockerService {
                 }),
         );
         return { network: (await this.network(h.name, created.Id)).network };
+    }
+
+    /**
+     * Connects a container to a network (`POST /admin/networks/:id/connect`, body `{ container, aliases? }`) or takes it off
+     * (`.../disconnect`, body `{ container, force? }`). The container is resolved like any reference (hidden: 404), a protected
+     * one is 409, a built-in network other than `bridge` is 409, and, without `allowPrivileged`, a network of a driver that
+     * reaches the physical network (macvlan, ipvlan, plugins) is refused for a connect, as for a created container.
+     */
+    async changeNetwork(hostName: string | undefined, id: string, action: 'connect' | 'disconnect', body: { container?: unknown; aliases?: unknown; force?: unknown }, caller: DockerCaller = {}): Promise<{ ok: true }> {
+        const event = `docker.network.${action}`;
+        const input = body && typeof body === 'object' ? body : {};
+        const shown = String(id).slice(0, 255);
+        await this.refusing(caller, hostName, event, { kind: 'network', name: shown }, `${action} a container ${action === 'connect' ? 'to' : 'from'} network ${shown}`, {}, () => this.assertWritable());
+        if (typeof input.container !== 'string' || !input.container.trim()) throw new DockerError(400, 'container must be a container name or id');
+        let aliases: string[] | undefined;
+        if (action === 'connect' && input.aliases !== undefined && input.aliases !== null) {
+            if (!Array.isArray(input.aliases) || input.aliases.length > 20 || input.aliases.some((a) => typeof a !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(a))) {
+                throw new DockerError(400, 'aliases must be a list of up to 20 names (letters, digits, _ . -)');
+            }
+            aliases = input.aliases as string[];
+        }
+        if (action === 'disconnect' && input.force !== undefined && typeof input.force !== 'boolean') throw new DockerError(400, 'force must be true or false');
+        const h = this.host(hostName);
+        assertPathName('network', id);
+        const raw = await h.client.json<any>('GET', `/networks/${encodeURIComponent(id)}`);
+        const network = String(raw.Name);
+        const container = this.map(this.resolveIn(await this.rawContainers(h), input.container));
+        const details = `${action} container ${container.name} ${action === 'connect' ? 'to' : 'from'} network ${network}`;
+        const properties = { network, container: container.name, ...(aliases?.length ? { aliases } : {}), ...(action === 'disconnect' ? { force: input.force === true } : {}) };
+        await this.refusing(caller, h.name, event, { kind: 'network', name: network }, details, properties, () => {
+            if (BUILTIN_NETWORKS.has(network) && network !== 'bridge') throw new DockerError(409, `${network} is a built-in network`);
+            this.assertNotProtected(container);
+            this.assertNotLocked(h.name, container);
+            if (action === 'connect' && this.settings.allowPrivileged !== true) this.refuseNetworkDriver(network, String(raw.Driver ?? ''));
+        });
+        await this.audited(caller, h.name, event, { kind: 'network', name: network }, details, properties, () =>
+            h.client.request('POST', `/networks/${raw.Id}/${action}`, { body: action === 'connect' ? { Container: container.id, ...(aliases?.length ? { EndpointConfig: { Aliases: aliases } } : {}) } : { Container: container.id, Force: input.force === true } }),
+        );
+        return { ok: true };
     }
 
     async removeNetwork(hostName: string | undefined, id: string, caller: DockerCaller = {}): Promise<{ ok: true }> {

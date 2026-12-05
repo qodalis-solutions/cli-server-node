@@ -17,6 +17,11 @@ export const FIXTURE_NOW = new Date('2026-12-04T10:15:00Z');
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const json = (name: string): any => JSON.parse(readFileSync(join(ENGINE_FIXTURES, name), 'utf8'));
+/** `https://Registry.Example.com/v1/` -> `registry.example.com`; Docker Hub is `docker.io`. */
+const registryHost = (server: string): string => {
+    const host = server.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
+    return ['docker.io', 'index.docker.io', 'registry-1.docker.io'].includes(host) ? 'docker.io' : host;
+};
 const frame = (stream: 'stdout' | 'stderr', text: string): Buffer => {
     const payload = Buffer.from(text, 'utf8');
     const header = Buffer.alloc(8);
@@ -30,6 +35,8 @@ export interface RecordedRequest {
     path: string;
     query: Record<string, string>;
     body?: any;
+    /** The decoded `X-Registry-Auth` header of the request (a test reads it; the plugin's answers never carry it). */
+    registryAuth?: { username: string; password: string; serveraddress: string };
 }
 
 export interface FakeEngineOptions {
@@ -169,6 +176,11 @@ export class FakeEngine {
         for (const res of this.eventFollowers) res.write(`${JSON.stringify(event)}\n`);
     }
 
+    /** From now on the compose files label of every container is this (a test points it into the plugin's private folder). */
+    setConfigFilesLabel(label: string | undefined): void {
+        (this.options as { configFilesLabel?: string }).configFilesLabel = label;
+    }
+
     /** The requests of `method` whose path starts with `prefix`. */
     calls(method: string, prefix: string): RecordedRequest[] {
         return this.requests.filter((r) => r.method === method && r.path.startsWith(prefix));
@@ -244,7 +256,20 @@ export class FakeEngine {
 
     private networks(): any[] {
         const gone = this.goneProject();
-        return [...json('networks.json'), ...this.createdNetworks].filter((n) => !this.removedNetworks.has(n.Name) && (!gone || n.Labels?.['com.docker.compose.project'] !== gone));
+        return [...json('networks.json'), ...this.createdNetworks]
+            .filter((n) => !this.removedNetworks.has(n.Name) && (!gone || n.Labels?.['com.docker.compose.project'] !== gone))
+            .map((n) => {
+                // a running container made by a test has an endpoint on each network it is on
+                const joined = this.created.filter((c) => (c.state === 'running' || c.state === 'paused') && n.Name in c.networks);
+                if (!joined.length) return n;
+                return {
+                    ...n,
+                    Containers: {
+                        ...(n.Containers ?? {}),
+                        ...Object.fromEntries(joined.map((c) => [c.id, { Name: c.name, EndpointID: c.networks[n.Name].EndpointID, MacAddress: c.networks[n.Name].MacAddress, IPv4Address: `${c.networks[n.Name].IPAddress}/16`, IPv6Address: '' }])),
+                    },
+                };
+            });
     }
 
     private volumes(): any[] {
@@ -292,7 +317,16 @@ export class FakeEngine {
         const query = Object.fromEntries(url.searchParams.entries());
         const method = req.method ?? 'GET';
         const body = method === 'POST' || method === 'DELETE' ? await this.readBody(req) : undefined;
-        this.requests.push({ method, path, query, ...(body !== undefined ? { body } : {}) });
+        let registryAuth: RecordedRequest['registryAuth'];
+        const header = req.headers['x-registry-auth'];
+        if (typeof header === 'string') {
+            try {
+                registryAuth = JSON.parse(Buffer.from(header, 'base64url').toString('utf8'));
+            } catch {
+                registryAuth = undefined;
+            }
+        }
+        this.requests.push({ method, path, query, ...(body !== undefined ? { body } : {}), ...(registryAuth ? { registryAuth } : {}) });
         if (this.options.hang?.test(path)) return;
         const failing = this.options.failRequests?.find((f) => f.method === method && f.path.test(path) && Object.entries(f.query ?? {}).every(([k, re]) => re.test(query[k] ?? '')));
         if (failing) return this.fail(res, failing.status ?? 500, failing.message);
@@ -382,6 +416,19 @@ export class FakeEngine {
             if (made) Object.assign(made.hostConfig, body ?? {});
             return this.send(res, 200, { Warnings: [] });
         }
+        if ((m = /^\/networks\/([^/]+)\/disconnect$/.exec(path)) && method === 'POST') {
+            const ref = decodeURIComponent(m[1]);
+            const network = this.networks().find((n) => n.Name === ref || n.Id === ref);
+            if (!network) return this.fail(res, 404, `network ${ref} not found`);
+            const c = this.findContainer(String(body?.Container ?? ''));
+            if (!c) return this.fail(res, 404, `No such container: ${body?.Container}`);
+            const made = this.created.find((x) => x.id === c.Id);
+            if (made) {
+                if (!(network.Name in made.networks)) return this.fail(res, 400, `container ${made.id} is not connected to network ${network.Name}`);
+                delete made.networks[network.Name];
+            }
+            return this.send(res, 200);
+        }
         if ((m = /^\/networks\/([^/]+)\/connect$/.exec(path)) && method === 'POST') {
             const ref = decodeURIComponent(m[1]);
             const network = this.networks().find((n) => n.Name === ref || n.Id === ref);
@@ -413,7 +460,8 @@ export class FakeEngine {
         }
         // images
         if (method === 'GET' && path === '/images/json') return this.send(res, 200, json('images.json'));
-        if (method === 'POST' && path === '/images/create') return this.pull(query, res);
+        if (method === 'POST' && path === '/auth') return this.auth(body, res);
+        if (method === 'POST' && path === '/images/create') return this.pull(query, res, req);
         if (method === 'POST' && path === '/images/prune') return this.send(res, 200, json('images-prune.json'));
         if ((m = /^\/images\/(.+)$/.exec(path)) && method === 'DELETE') {
             const ref = decodeURIComponent(m[1]);
@@ -541,8 +589,37 @@ export class FakeEngine {
         }
     }
 
-    private async pull(query: Record<string, string>, res: http.ServerResponse): Promise<void> {
+    /** `POST /auth`: one fixture user per registry (`registries.json`); any other login is the engine's 401 text. */
+    private auth(body: any, res: http.ServerResponse): void {
+        const server = registryHost(String(body?.serveraddress ?? ''));
+        const user = (json('registries.json') as Record<string, { username: string; password: string }>)[server];
+        if (user && user.username === body?.username && user.password === body?.password) return this.send(res, 200, { IdentityToken: '', Status: 'Login Succeeded' });
+        this.fail(res, 401, `Get "https://${server === 'docker.io' ? 'registry-1.docker.io' : server}/v2/": unauthorized: incorrect username or password`);
+    }
+
+    /** The registry of a repo and whether it needs a login: every image of a fixture registry, and the private repos of Docker Hub. */
+    private registryOf(repo: string): { server: string; private: boolean } {
+        const first = repo.split('/')[0];
+        const registries = json('registries.json') as Record<string, { privateRepos?: string[] }>;
+        const server = repo.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost') ? registryHost(first) : 'docker.io';
+        return { server, private: server === 'docker.io' ? (registries['docker.io']?.privateRepos ?? []).includes(repo) : server in registries };
+    }
+
+    private async pull(query: Record<string, string>, res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
         const repo = query.fromImage.replace(/@.*$/, '');
+        const registry = this.registryOf(repo);
+        if (registry.private) {
+            // the engine pulls with the login of the X-Registry-Auth header: without the right one the registry says no
+            const header = req.headers['x-registry-auth'];
+            let given: { username?: string; password?: string } = {};
+            try {
+                given = typeof header === 'string' ? JSON.parse(Buffer.from(header, 'base64url').toString('utf8')) : {};
+            } catch {
+                given = {};
+            }
+            const user = (json('registries.json') as Record<string, { username: string; password: string }>)[registry.server];
+            if (!user || given.username !== user.username || given.password !== user.password) return this.fail(res, 401, `Head "https://${registry.server === 'docker.io' ? 'registry-1.docker.io' : registry.server}/v2/${registry.server === 'docker.io' ? repo : repo.slice(repo.indexOf('/') + 1)}/manifests/${query.tag ?? 'latest'}": unauthorized: authentication required`);
+        }
         const file = `pull-${repo.replace(/\//g, '_')}.json`;
         if (!existsSync(join(ENGINE_FIXTURES, file))) return this.fail(res, 404, `pull access denied for ${repo}, repository does not exist or may require 'docker login'`);
         this.pulled.add(query.tag ? `${query.fromImage}:${query.tag}` : query.fromImage.includes('@') ? query.fromImage : `${query.fromImage}:latest`);

@@ -109,6 +109,7 @@ export function createDockerController(service: DockerService): Router {
     router.get('/images', wrap(async (req, res) => void res.json(await service.images(host(req)))));
     router.get('/stacks', wrap(async (req, res) => void res.json(await service.stacks(host(req)))));
     router.get('/stacks/:name', wrap(async (req, res) => void res.json(await service.stack(host(req), req.params.name))));
+    router.get('/stacks/:name/logs', wrap(async (req, res) => void res.json(await service.stackLogs(host(req), req.params.name, { tail: whole(req.query.tail, 'tail'), since: str(req.query.since) }))));
     router.get('/volumes', wrap(async (req, res) => void res.json(await service.volumes(host(req)))));
     router.get('/volumes/:name', wrap(async (req, res) => void res.json(await service.volume(host(req), req.params.name))));
     router.get('/networks', wrap(async (req, res) => void res.json(await service.networks(host(req)))));
@@ -162,6 +163,13 @@ export function createDockerController(service: DockerService): Router {
     router.post('/admin/volumes/prune', wrap(async (req, res) => void res.json(await service.pruneVolumes(host(req), callerOf(req)))));
     router.post('/admin/volumes', wrap(async (req, res) => void res.status(201).json(await service.createVolume(host(req), body(req), callerOf(req)))));
     router.delete('/admin/volumes/:name', wrap(async (req, res) => void res.json(await service.removeVolume(host(req), req.params.name, { force: flag(req.query.force, 'force') }, callerOf(req)))));
+    router.get('/admin/registries', wrap((_req, res) => void res.json(service.registries())));
+    router.post('/admin/registries', wrap(async (req, res) => void res.status(201).json(await service.addRegistry(host(req), body(req), callerOf(req)))));
+    router.put('/admin/registries/:server', wrap(async (req, res) => void res.json(await service.updateRegistry(host(req), req.params.server, body(req), callerOf(req)))));
+    router.delete('/admin/registries/:server', wrap(async (req, res) => void res.json(await service.removeRegistry(req.params.server, callerOf(req)))));
+    router.post('/admin/registries/:server/test', wrap(async (req, res) => void res.json(await service.testRegistry(host(req), req.params.server, callerOf(req)))));
+    router.post('/admin/networks/:id/connect', wrap(async (req, res) => void res.json(await service.changeNetwork(host(req), req.params.id, 'connect', body(req), callerOf(req)))));
+    router.post('/admin/networks/:id/disconnect', wrap(async (req, res) => void res.json(await service.changeNetwork(host(req), req.params.id, 'disconnect', body(req), callerOf(req)))));
     router.post('/admin/networks/prune', wrap(async (req, res) => void res.json(await service.pruneNetworks(host(req), callerOf(req)))));
     router.post('/admin/networks', wrap(async (req, res) => void res.status(201).json(await service.createNetwork(host(req), body(req), callerOf(req)))));
     router.delete('/admin/networks/:id', wrap(async (req, res) => void res.json(await service.removeNetwork(host(req), req.params.id, callerOf(req)))));
