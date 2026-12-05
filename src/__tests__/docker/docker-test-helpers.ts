@@ -11,6 +11,8 @@ export interface ComposeCall {
     cwd: string;
     args: string[];
     env: Record<string, string>;
+    /** The other `<key>=<value>` lines of the call (`up-file-mode`, `docker-config-content`, ...). */
+    records: Record<string, string>;
 }
 
 /** The fake compose CLI of the fixtures (a shell script that records its calls). */
@@ -49,6 +51,8 @@ export interface DockerHarnessOptions {
     withAudit?: boolean;
     /** Do not give the plugin a data folder (the private compose files then use a fresh folder under the system temporary folder). */
     noDataDir?: boolean;
+    /** The plugin's logger (its warnings), as an array the harness collects the messages in. */
+    logs?: string[];
 }
 
 
@@ -97,6 +101,7 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         .setConsoleDir(false)
         .setDataDirs(...((options.noDataDir ? [] : [dataDir, serverDataDir]) as [string, string]))
         .setTesting({ statsGapMs: 0, now: () => FIXTURE_NOW, newId: () => `op-${++counter}`, progressTickMs: 0, suffix: () => (++suffixes).toString(16).padStart(6, '0'), ...options.testing });
+    if (options.logs) builder.setLogger({ warn: (text: string, ...args: unknown[]) => void options.logs!.push([text, ...args.map(String)].join(' ')) });
     if (options.withAudit !== false) builder.setAudit(async (entry) => void audit.push({ timestamp: FIXTURE_NOW.getTime(), ...entry }));
     const plugin = builder.build();
     const cli = createCliServer({ serverPlugins: false, ...(options.mcp ? { mcp: {} } : {}) });
@@ -115,11 +120,12 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
                 .split('--- call\n')
                 .filter(Boolean)
                 .map((block) => {
-                    const call: ComposeCall = { cwd: '', args: [], env: {} };
+                    const call: ComposeCall = { cwd: '', args: [], env: {}, records: {} };
                     for (const line of block.split('\n').filter(Boolean)) {
                         if (line.startsWith('cwd=')) call.cwd = line.slice(4);
                         else if (line.startsWith('arg=')) call.args.push(line.slice(4));
                         else if (line.startsWith('env.')) call.env[line.slice(4, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
+                        else if (line.includes('=')) call.records[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
                     }
                     return call;
                 });

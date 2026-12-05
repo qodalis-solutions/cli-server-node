@@ -28,6 +28,7 @@ import { dockerInstalledPlugin } from './package-info';
 import { CONTAINER_ACTIONS, type ContainerAction, type DockerCaller, type DockerService } from './service';
 import type { DockerContainer, DockerOperation } from './shapes';
 import { parseOptions, RUN_OPTION_NAMES, wordsAfterVerb } from './run-options';
+import { normalizeRegistryServer } from './registries';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Parameters, tones and small helpers
@@ -1013,7 +1014,7 @@ class VolumesInspectProcessor extends DockerProcessor {
     acceptsValue = true;
     valueRequired = true;
     parameters = [hostParam, jsonParam];
-    /** Output v2: a key-value Name, Driver, Mountpoint, Created (datetime), Stack, In use (bool), Labels (tags). */
+    /** Output v2: a key-value Name, Driver, Mountpoint, Created (datetime), Stack, In use (bool), Labels (tags); then a table Container, ID (12) when containers use it. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         return this.guarded(out, async () => {
             const [name] = getPositionals(command);
@@ -1030,6 +1031,7 @@ class VolumesInspectProcessor extends DockerProcessor {
                 { key: 'In use', value: { value: v.inUse, type: 'bool' } },
                 { key: 'Labels', value: { value: Object.entries(v.labels).map(([k, x]) => `${k}=${x}`), type: 'tags' } },
             ] as any);
+            if (result.containers.length) out.table(result.containers.map((c) => [c.name, c.id.slice(0, 12)]), [col.text('Container'), col.text('ID')]);
         });
     }
 }
@@ -1187,6 +1189,49 @@ class NetworksCreateProcessor extends DockerProcessor {
     }
 }
 
+/** The values of a flag given once or several times (`--alias a --alias b`). */
+function listArg(command: CliProcessCommand, name: string): string[] {
+    const v = command.args?.[name];
+    return (Array.isArray(v) ? v : [v]).filter((x): x is string => typeof x === 'string' && x !== '');
+}
+
+class NetworksConnectProcessor extends DockerProcessor {
+    command = 'connect';
+    description = 'Connects a container to a network';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [hostParam, new CliCommandParameterDescriptor('alias', 'A name the container answers to on the network (repeat the flag for more)', false, 'string')];
+    /** Output v2: a success `Connected <container> to <network>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            const [network, container] = getPositionals(command);
+            if (!network || !container) return fail(out, 'name a network and a container: docker networks connect <network> <container>');
+            const aliases = listArg(command, 'alias');
+            await this.service.changeNetwork(hostOf(command), network, 'connect', { container, ...(aliases.length ? { aliases } : {}) }, callerOf());
+            out.success(`Connected ${container} to ${network}`);
+        });
+    }
+}
+
+class NetworksDisconnectProcessor extends DockerProcessor {
+    command = 'disconnect';
+    description = 'Disconnects a container from a network';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [hostParam, forceParam('Force the disconnect')];
+    /** Output v2: a success `Disconnected <container> from <network>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            const [network, container] = getPositionals(command);
+            if (!network || !container) return fail(out, 'name a network and a container: docker networks disconnect <network> <container>');
+            await this.service.changeNetwork(hostOf(command), network, 'disconnect', { container, ...(flag(command, 'force') ? { force: true } : {}) }, callerOf());
+            out.success(`Disconnected ${container} from ${network}`);
+        });
+    }
+}
+
 class NetworksRmProcessor extends DockerProcessor {
     command = 'rm';
     description = 'Removes one or more networks';
@@ -1246,7 +1291,7 @@ class NetworksProcessor extends DockerProcessor {
     processors: ICliCommandProcessor[];
     constructor(service: DockerService) {
         super(service);
-        this.processors = [new NetworksInspectProcessor(service), new NetworksCreateProcessor(service), new NetworksRmProcessor(service), new NetworksPruneProcessor(service)];
+        this.processors = [new NetworksInspectProcessor(service), new NetworksCreateProcessor(service), new NetworksConnectProcessor(service), new NetworksDisconnectProcessor(service), new NetworksRmProcessor(service), new NetworksPruneProcessor(service)];
     }
     /** Output v2: a table Name, Driver, Scope, Subnets (tags), Containers (number), Stack; a row opens `docker networks inspect <name>`. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -1359,6 +1404,89 @@ class SystemProcessor extends DockerProcessor {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Registries
+// ---------------------------------------------------------------------------------------------------------------
+
+class RegistriesProcessor extends DockerProcessor {
+    command = 'registries';
+    description = 'Lists the registry logins';
+    aliases = ['registry'];
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [jsonParam];
+    /** Output v2: a table Server, Username, Added by, Updated (datetime); empty: info `No registries.` `--json`: the route's answer. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            const result = this.service.registries();
+            if (flag(command, 'json')) return printJson(out, result);
+            if (result.registries.length === 0) {
+                out.info('No registries.');
+                return;
+            }
+            out.table(
+                result.registries.map((r) => [r.server, r.username, r.addedBy, r.updatedAt]),
+                [col.text('Server'), col.text('Username'), col.text('Added by', 'addedBy'), col.datetime('Updated')],
+            );
+        });
+    }
+}
+
+class LoginProcessor extends DockerProcessor {
+    command = 'login';
+    description = 'Saves the login to a private registry (the password is asked)';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [hostParam, new CliCommandParameterDescriptor('username', 'The user name (asked when missing)', false, 'string')];
+    /**
+     * Output v2: asks the user name (when `--username` is missing) and the password (a password prompt), checks the login with the engine of the host and adds or
+     * updates the entry: success `Logged in to <server> as <username>`. There is no flag that takes a password.
+     */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            const [raw] = getPositionals(command);
+            if (!raw) return fail(out, 'name a registry: docker login <server>');
+            if (command.args?.password !== undefined) return fail(out, 'docker login has no --password flag: it asks for the password');
+            const server = normalizeRegistryServer(raw);
+            this.service.assertWritable();
+            if (!out.interactive) return fail(out, 'docker login needs an interactive terminal');
+            const given = command.args?.username;
+            const username = typeof given === 'string' && given ? given : await out.input('Username');
+            if (!username) return fail(out, 'a username is required');
+            const password = await out.password('Password');
+            if (!password) return fail(out, 'a password is required');
+            if (this.service.registry(server)) await this.service.updateRegistry(hostOf(command), server, { username, password }, callerOf());
+            else await this.service.addRegistry(hostOf(command), { server, username, password }, callerOf());
+            out.success(`Logged in to ${server} as ${username}`);
+        });
+    }
+}
+
+class LogoutProcessor extends DockerProcessor {
+    command = 'logout';
+    description = 'Removes the login to a registry';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [DockerPermissions.Admin];
+    parameters = [yesParam];
+    /** Output v2: a confirm `Remove the login to <server>?`; declined: info `Not removed.`; a success `Removed the login to <server>`. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.guarded(out, async () => {
+            const [raw] = getPositionals(command);
+            if (!raw) return fail(out, 'name a registry: docker logout <server>');
+            this.service.assertWritable();
+            const found = this.service.registry(raw);
+            if (!found) throw new DockerError(404, `no such registry: ${raw}`);
+            if (!(await confirmed(command, out, `Remove the login to ${found.server}?`))) {
+                out.info('Not removed.');
+                return;
+            }
+            await this.service.removeRegistry(found.server, callerOf());
+            out.success(`Removed the login to ${found.server}`);
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The root
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1394,6 +1522,9 @@ class DockerRootProcessor extends DockerProcessor {
             new StacksProcessor(service),
             new VolumesProcessor(service),
             new NetworksProcessor(service),
+            new RegistriesProcessor(service),
+            new LoginProcessor(service),
+            new LogoutProcessor(service),
             new SystemProcessor(service),
         ];
     }

@@ -678,9 +678,12 @@ export function mapSpec(given: ContainerSpec): EngineCreate {
 /** The create body of a recreate: the container's own configuration with the fields the spec expresses replaced. */
 export function recreateBody(inspect: any, mapped: EngineCreate): Record<string, unknown> {
     const drop = (source: Record<string, unknown> | undefined, keys: string[]) => Object.fromEntries(Object.entries(source ?? {}).filter(([k]) => !keys.includes(k)));
+    // the compose labels of the old container stay (they are reserved in the spec, so the spec never carries them): a stack still knows its container
+    const kept = Object.fromEntries(Object.entries((inspect?.Config?.Labels ?? {}) as Record<string, string>).filter(([k]) => k.startsWith(COMPOSE_LABEL_PREFIX)));
     return {
         ...drop(inspect?.Config, CONFIG_KEYS),
         ...mapped.config,
+        ...(Object.keys(kept).length ? { Labels: { ...((mapped.config as Record<string, unknown>).Labels as Record<string, string> | undefined), ...kept } } : {}),
         HostConfig: { ...drop(inspect?.HostConfig, HOST_CONFIG_KEYS), ...mapped.hostConfig },
         ...(mapped.networking ? { NetworkingConfig: mapped.networking } : {}),
     };

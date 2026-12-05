@@ -79,6 +79,8 @@ export interface EngineRequestOptions {
     timeoutMs?: number;
     /** Statuses that are answers, not errors (default 2xx and 304 where `allow304`). */
     allow304?: boolean;
+    /** More request headers (`X-Registry-Auth` of a pull). */
+    headers?: Record<string, string>;
 }
 
 export interface EngineResponse {
@@ -188,7 +190,7 @@ export class EngineClient {
     }
 
     private prepare(method: string, path: string, opts: EngineRequestOptions): { req: http.ClientRequest; send: () => void } {
-        const headers: Record<string, string> = {};
+        const headers: Record<string, string> = { ...(opts.headers ?? {}) };
         let payload: Buffer | undefined;
         if (opts.body !== undefined) {
             payload = Buffer.from(JSON.stringify(opts.body));

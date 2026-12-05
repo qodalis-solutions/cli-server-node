@@ -50,7 +50,7 @@ describe('docker permissions', () => {
 
     it('reads need docker:read (401 without a session, 403 without the permission)', async () => {
         const { tokens, call } = await protectedServer();
-        const reads = ['/hosts', '/info', '/df', '/events', '/containers', '/containers/web', '/containers/web/logs', '/stats', '/images', '/stacks', '/stacks/shop', '/volumes', '/networks', '/operations'];
+        const reads = ['/hosts', '/info', '/df', '/events', '/containers', '/containers/web', '/containers/web/logs', '/stats', '/images', '/stacks', '/stacks/shop', '/stacks/shop/logs', '/volumes', '/networks', '/operations'];
         for (const path of reads) {
             expect([path, (await call('get', path)).status]).toEqual([path, 401]);
             expect([path, (await call('get', path, tokens.none)).status]).toEqual([path, 403]);
@@ -95,6 +95,35 @@ describe('docker permissions', () => {
         }
     });
 
+    it('registries and network connect and disconnect need docker:admin; the login is stored under the name of the signed-in user', async () => {
+        const { h, tokens, call } = await protectedServer();
+        const login = { server: 'registry.example.com', username: 'ci', password: 'Zk3x-fixture-secret-91' };
+        const routes: Array<['get' | 'post' | 'put' | 'delete', string, object | undefined, number]> = [
+            ['get', '/admin/registries', undefined, 200],
+            ['post', '/admin/registries', login, 201],
+            ['put', '/admin/registries/registry.example.com', { password: login.password }, 200],
+            ['post', '/admin/registries/registry.example.com/test', undefined, 200],
+            ['post', '/admin/networks/backnet/connect', { container: 'toolbox' }, 200],
+            ['post', '/admin/networks/backnet/disconnect', { container: 'toolbox' }, 200],
+            ['delete', '/admin/registries/registry.example.com', undefined, 200],
+        ];
+        const send = (method: string, path: string, token: string | undefined, body?: object) => {
+            const req = (request(h.cli.app) as any)[method](`${DOCKER}${path}`);
+            if (token) req.set('Authorization', `Bearer ${token}`);
+            return body ? req.send(body) : req;
+        };
+        for (const [method, path, body] of routes) {
+            expect([method, path, (await send(method, path, undefined, body)).status]).toEqual([method, path, 401]);
+            for (const role of ['none', 'reader', 'manager', 'manageOnly', 'exec']) expect([method, path, role, (await send(method, path, tokens[role], body)).status]).toEqual([method, path, role, 403]);
+        }
+        for (const [method, path, body, status] of routes) expect([method, path, (await send(method, path, tokens.admin, body)).status]).toEqual([method, path, status]);
+        const adds = h.audit.filter((e) => e.event === 'docker.registry.add');
+        expect(adds.map((e) => [e.username, e.actor])).toEqual([['admin', 'admin']]);
+        // the entry itself was removed by the last route: add again to see who is recorded
+        await send('post', '/admin/registries', tokens.admin, login).expect(201);
+        expect((await send('get', '/admin/registries', tokens.admin).expect(200)).body.registries[0]).toMatchObject({ server: 'registry.example.com', addedBy: 'admin' });
+    });
+
     it('the commands: docker needs docker:read, each sub-command adds its own', async () => {
         const h = await startDocker();
         harnesses.push(h);
@@ -115,6 +144,8 @@ describe('docker permissions', () => {
             'images prune': ['docker:admin'], 'stacks start': ['docker:manage'], 'stacks stop': ['docker:manage'], 'stacks restart': ['docker:manage'], 'stacks pull': ['docker:manage'], 'stacks down': ['docker:admin'],
             'volumes create': ['docker:admin'], 'volumes rm': ['docker:admin'], 'volumes prune': ['docker:admin'],
             'networks create': ['docker:admin'], 'networks rm': ['docker:admin'], 'networks prune': ['docker:admin'],
+            'networks connect': ['docker:admin'], 'networks disconnect': ['docker:admin'],
+            registries: ['docker:admin'], login: ['docker:admin'], logout: ['docker:admin'],
         });
     });
 });
