@@ -5,6 +5,7 @@
  * (see `buildRestAnswers`), and nothing the plugin answers may contain a password: `docker-registries.test.ts` greps for them.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import type { DockerHarness } from './docker-test-helpers';
 import { ENGINE_FIXTURES } from './fake-engine';
@@ -49,6 +50,7 @@ const fifty = (h: DockerHarness) => writeStore(h, Array.from({ length: 50 }, (_,
 /** A request body for POST /admin/registries. */
 const add = (server: string, username: string, password: string) => ({ server, username, password });
 const CI = login('registry.example.com');
+const PRIVATE_LABEL = join(tmpdir(), 'qcli-docker-fixture', 'compose.json');
 
 export const REGISTRY_COMMAND_SCENARIOS: CommandScenario[] = [
     { line: 'docker registries' },
@@ -166,6 +168,11 @@ export const REGISTRY_REST_SCENARIOS: RestScenario[] = [
     { name: 'stack-logs-bad-since', method: 'GET', path: '/stacks/shop/logs?since=yesterday' },
     { name: 'stack-logs-hidden-member', method: 'GET', path: '/stacks/shop/logs', settings: { hide: ['cache'] } },
     { name: 'stack-logs-unknown-host', method: 'GET', path: '/stacks/shop/logs?host=nope' },
+    // a label that points into the plugin's private folder (here `<system tmp>/qcli-docker-fixture/compose.json`, where an `up` without a data folder ran)
+    { name: 'stack-shop-private-label', method: 'GET', path: '/stacks/shop', engine: { configFilesLabel: PRIVATE_LABEL } },
+    { name: 'stack-jobs-private-label', method: 'GET', path: '/stacks/jobs', engine: { configFilesLabel: PRIVATE_LABEL } },
+    { name: 'container-web-private-label', method: 'GET', path: '/containers/web', engine: { configFilesLabel: PRIVATE_LABEL } },
+    { name: 'containers-jobs-private-label', method: 'GET', path: '/containers?stack=jobs', engine: { configFilesLabel: PRIVATE_LABEL } },
     // ---- 14.4 volumes and networks
     { name: 'volume-pgdata', method: 'GET', path: '/volumes/shop_pgdata' },
     { name: 'volume-pgdata-hidden-user', method: 'GET', path: '/volumes/shop_pgdata', settings: { hide: ['db'] } },

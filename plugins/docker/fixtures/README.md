@@ -23,7 +23,7 @@ compose/fake-compose.sh   a fake `docker compose` CLI (POSIX sh) for the compose
              nothing in the fake: the paths form is the same JSON (a service's `env_file`, `label_file` and `build.dockerfile` are written in the `# fake-config:` line).
              On `up` it records `up-file-mode=` and `up-file-content=` of the file it was given (the second private file: the checked config), and, when
              `DOCKER_CONFIG` is set (section 14.1: the registry logins), `docker-config=<DOCKER_CONFIG>` with the header of the call, then
-             `docker-config-mode=`, `docker-config-folder-mode=` and `docker-config-content=`: the `config.json` with every `auth` decoded and its password
+             `docker-config-mode=`, `docker-config-folder-mode=`, `docker-config-plugins=<target>` (when `DOCKER_CONFIG/cli-plugins` is a link: it points to `$HOME/.docker/cli-plugins`, which the server's user has) and `docker-config-content=`: the `config.json` with every `auth` decoded and its password
              replaced by `***` (`{"auths":{"registry.example.com":{"auth":"ci:***"}}}`), so no log or transcript holds a password.
              The tests set `composeCommand` to the script. `compose/analytics.yml` is the file of the stack `analytics`
              (a folder under the root with no containers: listed as `down`)
@@ -37,6 +37,8 @@ expected files are written by `npm run generate:docker-expected` (`scripts/gener
 `src/__tests__/docker-expected.test.ts` fails when a committed file differs from what the code produces. The address of
 the fake (a unix socket in a temporary folder) is replaced by `unix:///var/run/docker.sock`, and the temporary compose folder
 by `/srv/`, in the output before it is written or compared.
+
+Private labels: the scenarios `*-private-label` serve `<system temporary folder>/qcli-docker-fixture/compose.json` as the `config_files` label of every container (option `configFilesLabel`; a port uses its own temporary folder): the plugin must answer the stack's managed file in `configFiles`, `composeFile` and in the containers' label, and no label at all when the stack has none (`jobs`).
 
 Section 14 (registries, stack containers, the Console's lists) has its scenarios in `src/__tests__/docker/registry-scenarios.ts`
 (added to the arrays of `transcripts.ts`; the expected files are `rest/registr*.json`, `rest/pull-private*.json`, `rest/network-connect*.json`,

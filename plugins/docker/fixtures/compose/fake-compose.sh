@@ -19,7 +19,8 @@
 #   up                    records the mode and the content (one line) of the file it was given (-f / --file=) as
 #                         `up-file-mode=` and `up-file-content=` in the log, and, when DOCKER_CONFIG is set and holds a
 #                         config.json, `docker-config-mode=`, `docker-config-folder-mode=` and `docker-config-content=`
-#                         (the config.json with every `auth` decoded and its password replaced by `***`: `user:***`),
+#                         (the config.json with every `auth` decoded and its password replaced by `***`: `user:***`), and
+#                         `docker-config-plugins=<link target>` when `$DOCKER_CONFIG/cli-plugins` is a symbolic link,
 #                         then behaves by the project:
 #                         project fail-*  : output, then "Error: boom" on stderr, exit 1
 #                         project slow-*  : sleeps 30 s (the plugin kills it at its time limit)
@@ -93,6 +94,7 @@ case "$sub" in
         echo "docker-config-mode=$(ls -ln "$DOCKER_CONFIG/config.json" 2>/dev/null | cut -c1-10)"
         echo "docker-config-folder-mode=$(ls -ldn "$DOCKER_CONFIG" 2>/dev/null | cut -c1-10)"
         printf 'docker-config-content=%s\n' "$content"
+        [ -L "$DOCKER_CONFIG/cli-plugins" ] && echo "docker-config-plugins=$(readlink "$DOCKER_CONFIG/cli-plugins")"
       } >> "$LOG"
     fi
     case "$project" in
