@@ -220,12 +220,28 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
         };
         const redact = Array.from(new Set((options.redact ?? []).filter((x) => typeof x === 'string' && x))).sort((a, b) => b.length - a.length);
         const secrets = Array.from(new Set((options.secrets ?? []).filter((x) => typeof x === 'string' && x))).sort((a, b) => b.length - a.length);
+        const scrub = (text: string) => {
+            for (const secret of redact) text = text.split(secret).join('<tls file>');
+            for (const secret of secrets) text = text.split(secret).join('***');
+            return text;
+        };
+        // a line cut at the limit: blank what is left of a secret whose rest was cut away
+        const cutAt = (text: string) => {
+            let cut = text.slice(0, MAX_LINE);
+            for (const secret of [...secrets, ...redact]) {
+                for (let k = Math.min(secret.length - 1, cut.length); k > 0; k--) {
+                    if (cut.endsWith(secret.slice(0, k))) {
+                        cut = `${cut.slice(0, cut.length - k)}***`;
+                        break;
+                    }
+                }
+            }
+            return `${cut}…`;
+        };
         const push = (line: string) => {
-            let clean = stripAnsi(line).replace(/\r/g, '');
-            for (const secret of redact) clean = clean.split(secret).join('<tls file>');
-            for (const secret of secrets) clean = clean.split(secret).join('***');
+            const clean = scrub(stripAnsi(line).replace(/\r/g, ''));
             if (!clean.trim()) return;
-            const cut = clean.length > MAX_LINE ? `${clean.slice(0, MAX_LINE)}…` : clean;
+            const cut = clean.length > MAX_LINE ? cutAt(clean) : clean;
             lines.push(cut);
             if (lines.length > MAX_LOG_LINES) lines.shift();
             if (text.length < MAX_OUTPUT) text += `${cut}\n`;
@@ -242,7 +258,8 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
                 dropping[kind] = false;
             }
             if (partial[kind].length > MAX_LINE) {
-                partial[kind] = `${partial[kind].slice(0, MAX_LINE)}…`;
+                // scrubbed before the cut: a secret across the limit must not leave its start behind
+                partial[kind] = cutAt(scrub(stripAnsi(partial[kind]).replace(/\r/g, '')));
                 dropping[kind] = true;
             } else if (dropping[kind]) {
                 partial[kind] = '';

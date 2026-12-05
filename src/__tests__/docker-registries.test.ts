@@ -11,6 +11,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { DOCKER, startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { runInteractive } from './command-test-helpers';
+import { runCompose } from '../../plugins/docker/compose';
 import { ALL_PASSWORDS, FIXTURE_LOGINS, pluginDataDir, writeStore } from './docker/registry-scenarios';
 import { buildCommandTranscripts, buildRestAnswers } from './docker/transcripts';
 import { MAX_REGISTRIES, RegistryStore, dockerConfigJson, normalizeRegistryServer, registryAuthHeader, registryOfImage, scrub } from '@qodalis/cli-server-plugin-docker';
@@ -218,6 +219,31 @@ describe('stale temporary files', () => {
             new RegistryStore(join(dir, 'missing'));
         } finally {
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('review hardening', () => {
+    it('a write that fails leaves no temporary file behind', () => {
+        const dir = realpathSync(mkdtempSync(join(tmpdir(), 'qd-store-')));
+        try {
+            const store = new RegistryStore(dir);
+            const broken = { server: 'ghcr.io', toJSON: () => { throw new Error('disk full'); } };
+            expect(() => (store as unknown as { write(e: unknown[]): void }).write([broken])).toThrow('disk full');
+            expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('a line cut at the limit never keeps a secret, whole or the start of one', async () => {
+        const secret = 'Sup3r-secret-pass';
+        for (const before of [1990, 1995, 1999, 2000]) {
+            const script = `printf '%s' "$(head -c ${before} /dev/zero | tr '\\0' x)${secret}"; head -c 5000 /dev/zero | tr '\\0' y; echo; echo done`;
+            const res = await runCompose({ argv: ['sh', '-c', script], cwd: tmpdir(), env: { PATH: process.env.PATH }, timeoutMs: 20000, secrets: [secret] });
+            expect(res.lines[1]).toBe('done');
+            for (let k = 3; k <= secret.length; k++) expect(res.lines[0].includes(secret.slice(0, k)), `${before}: ${secret.slice(0, k)}`).toBe(false);
+            expect(res.lines[0].length).toBeLessThanOrEqual(2004);
         }
     });
 });
