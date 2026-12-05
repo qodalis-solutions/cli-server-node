@@ -6,7 +6,8 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import { DOCKER, startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { runInteractive } from './command-test-helpers';
@@ -351,6 +352,32 @@ describe('compose gets the logins as DOCKER_CONFIG', () => {
         await h.plugin.service.waitOperation(second.body.operation.id);
         const contents = h.composeCalls().filter((c) => c.args.includes('up')).map((c) => c.records['docker-config-content']);
         expect(contents).toEqual(['{"auths":{"ghcr.io":{"auth":"octo:***"}}}', '{"auths":{"registry.example.com":{"auth":"ci:***"}}}']);
+    });
+
+    it('the server user\'s docker plugins stay findable: cli-plugins in the private folder links to $HOME/.docker/cli-plugins when it exists', async () => {
+        const home = realpathSync(mkdtempSync(join(tmpdir(), 'qd-home-')));
+        const previous = process.env.HOME;
+        process.env.HOME = home;
+        try {
+            const { h, add, post } = await start();
+            await add(CI).expect(201);
+            const run = async () => {
+                const res = await post('/admin/stacks/analytics/up', {}).expect(202);
+                await h.plugin.service.waitOperation(res.body.operation.id);
+                return h.composeCalls().filter((c) => c.args.includes('up')).at(-1)!;
+            };
+            expect((await run()).records['docker-config-plugins']).toBeUndefined();
+            mkdirSync(join(home, '.docker', 'cli-plugins'), { recursive: true });
+            const linked = await run();
+            expect(linked.records['docker-config-plugins']).toBe(join(home, '.docker', 'cli-plugins'));
+            // the link lived in the private folder, which is gone, and the user's folder is untouched
+            expect(existsSync(linked.records['docker-config'])).toBe(false);
+            expect(existsSync(join(home, '.docker', 'cli-plugins'))).toBe(true);
+        } finally {
+            if (previous === undefined) delete process.env.HOME;
+            else process.env.HOME = previous;
+            rmSync(home, { recursive: true, force: true });
+        }
     });
 
     it('a failed up leaves no private folder (and so no config.json) behind', async () => {

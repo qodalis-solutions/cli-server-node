@@ -173,7 +173,15 @@ describe('14.3 stacks', () => {
             const listed = (await get('/stacks').expect(200)).body.stacks.find((s: any) => s.name === 'shop');
             expect(listed.configFiles).toEqual([`${h.composeRoot}/shop/docker-compose.yml`]);
             // what the stack says (not the engine's own labels of its containers) never names the private folder
-            expect(JSON.stringify([shop.stack, shop.composeFile, listed])).not.toContain('c-abc123');
+            expect(JSON.stringify([shop, listed])).not.toContain('c-abc123');
+            // the containers' labels say the same (also in the container routes)
+            const managed = `${h.composeRoot}/shop/docker-compose.yml`;
+            expect(shop.containers.map((c: any) => c.labels['com.docker.compose.project.config_files'])).toEqual([managed, managed, managed]);
+            const all = (await get('/containers').expect(200)).body.containers;
+            expect(all.find((c: any) => c.name === 'web').labels['com.docker.compose.project.config_files']).toBe(managed);
+            const detail = (await get('/containers/web').expect(200)).body.container;
+            expect(detail.labels['com.docker.compose.project.config_files']).toBe(managed);
+            expect(JSON.stringify(all)).not.toContain('c-abc123');
         });
 
         it('...or left out when the stack has no managed file', async () => {
@@ -183,7 +191,9 @@ describe('14.3 stacks', () => {
             expect(jobs.stack.configFiles).toEqual([]);
             expect(jobs.stack.composeFile).toBeNull();
             expect(jobs.stack).toMatchObject({ editable: false, reason: 'stack jobs has no compose file under composeRoots' });
-            expect(JSON.stringify(jobs.stack)).not.toContain('compose.json');
+            expect(JSON.stringify(jobs)).not.toContain('compose.json');
+            expect(jobs.containers.map((c: any) => 'com.docker.compose.project.config_files' in c.labels)).toEqual([false, false]);
+            expect(Object.keys((await get('/containers/scheduler').expect(200)).body.container.labels)).not.toContain('com.docker.compose.project.config_files');
         });
 
         it('a list of several files shows each once, a private one replaced by the managed file', async () => {

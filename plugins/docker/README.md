@@ -304,7 +304,7 @@ part before the first `/` when it has a `.` or `:` or is `localhost`, else `dock
 (only when there is at least one login) holding `config.json` `{ "auths": { "<server>": { "auth": "<base64 user:password>" } } }` (0600 in a
 0700 folder; Docker Hub as `https://index.docker.io/v1/`; no credential helper), made for that run and removed with the private folder; no other
 compose call gets it, and the server's own `DOCKER_CONFIG` never reaches compose. The password is never answered, logged, audited or put in an
-error text (an engine message that echoes it is scrubbed). Audit: `docker.registry.add|update|remove|test` with `properties` `{ host, server,
+error text (an engine message that echoes it is scrubbed). When `$HOME/.docker/cli-plugins` exists, `<private folder>/docker/cli-plugins` is a symbolic link to it, so the docker CLI still finds its compose plugin. Audit: `docker.registry.add|update|remove|test` with `properties` `{ host, server,
 username, ok? }` (a remove has host `local`). A registries file that cannot be read is 500 `cannot read the registries file` on the admin routes;
 pulls go on without logins (one warning).
 
@@ -321,7 +321,7 @@ enabled for host <name>`), `stack <name> has no compose file under composeRoots`
 `the compose file of stack <name> is outside the compose folders (composeRoots): <file>` (the label names a file the rule refuses),
 `stack <name> has a protected container`, `stack <name> has containers this plugin may not change` (a hidden one). `configFiles` and
 `composeFile` never name the plugin's private files: a label that points into the private folder (`<data dir>/tmp/...`, or `qcli-docker-*`
-under the system temporary folder, where an `up` ran) is reported as the stack's managed file or left out.
+under the system temporary folder, where an `up` ran) is reported as the stack's managed file or left out. The same holds for the `com.docker.compose.project.config_files` label in every Container shape (lists, details, a stack's containers) and in event attributes: the managed file, or no label.
 
 ## MCP tools
 

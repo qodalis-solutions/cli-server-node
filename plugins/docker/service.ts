@@ -4,8 +4,8 @@
  * the rules hold for each of them.
  */
 import { randomBytes, randomUUID } from 'crypto';
-import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
+import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
+import { homedir, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { splitShellWords } from '@qodalis/cli-server-abstractions';
 import {
@@ -463,7 +463,25 @@ export class DockerService {
     }
 
     private map(raw: any): DockerContainer {
-        return mapContainer(raw, this.isProtected(containerName(raw), raw.Labels ?? {}));
+        const container = mapContainer(raw, this.isProtected(containerName(raw), raw.Labels ?? {}));
+        const files = this.cleanConfigFilesLabel(container.stack, container.labels[COMPOSE_CONFIG_FILES]);
+        if (files === container.labels[COMPOSE_CONFIG_FILES]) return container;
+        const labels = { ...container.labels };
+        if (files === undefined) delete labels[COMPOSE_CONFIG_FILES];
+        else labels[COMPOSE_CONFIG_FILES] = files;
+        return { ...container, labels };
+    }
+
+    /**
+     * The `config_files` label as an answer shows it: a file in the plugin's private folder is replaced by the stack's managed file
+     * (as `Stack.configFiles` does) or left out, and the label itself is dropped (undefined) when nothing is left.
+     */
+    private cleanConfigFilesLabel(stack: string | null, value: string | undefined): string | undefined {
+        if (!value) return value;
+        const files = value.split(',').map((x) => x.trim()).filter(Boolean);
+        if (!files.some((f) => this.isPrivatePath(f))) return value;
+        const shown = this.shownConfigFiles(this.composeRoots(), stack ?? '', files);
+        return shown.length ? shown.join(',') : undefined;
     }
 
     /**
@@ -791,6 +809,9 @@ export class DockerService {
     private mapEvent(raw: any): DockerEvent {
         const attributes: Record<string, string> = {};
         for (const [k, v] of Object.entries((raw.Actor?.Attributes ?? {}) as Record<string, unknown>)) attributes[k] = String(v);
+        const files = this.cleanConfigFilesLabel(attributes[COMPOSE_PROJECT] ?? null, attributes[COMPOSE_CONFIG_FILES]);
+        if (files === undefined) delete attributes[COMPOSE_CONFIG_FILES];
+        else attributes[COMPOSE_CONFIG_FILES] = files;
         return {
             time: isoSeconds(raw.time ?? (raw.timeNano ? raw.timeNano / 1e9 : undefined)),
             type: String(raw.Type ?? raw.type ?? ''),
@@ -1404,6 +1425,9 @@ export class DockerService {
         const file = join(folder, 'config.json');
         writeFileSync(file, dockerConfigJson(entries), { flag: 'wx', mode: 0o600 });
         chmodSync(file, 0o600);
+        // the docker CLI finds its plugins (compose) under DOCKER_CONFIG: keep the server user's plugins findable through a link in the private folder
+        const plugins = join(process.env.HOME || homedir(), '.docker', 'cli-plugins');
+        if (statSync(plugins, { throwIfNoEntry: false })?.isDirectory()) symlinkSync(plugins, join(folder, 'cli-plugins'));
         return folder;
     }
 
@@ -1593,13 +1617,13 @@ export class DockerService {
      * The compose files a label names, as they are shown: a file in the plugin's private folder is replaced by the stack's
      * managed file (rule 2 of section 12) or left out, and a name shows once.
      */
-    private shownConfigFiles(h: HostContext, name: string, labelFiles: string[]): string[] {
+    private shownConfigFiles(roots: string[], name: string, labelFiles: string[]): string[] {
         const shown: string[] = [];
         let managed: string | undefined;
         for (const file of labelFiles) {
             let path = file;
             if (this.isPrivatePath(file)) {
-                managed ??= findRootComposeFile(name, this.composeRootsFor(h))?.path ?? '';
+                managed ??= findRootComposeFile(name, roots)?.path ?? '';
                 path = managed;
             }
             if (path && !shown.includes(path)) shown.push(path);
@@ -1617,7 +1641,7 @@ export class DockerService {
             running,
             services: Array.from(new Set(containers.map((c) => c.service).filter((s): s is string => !!s))).sort(),
             workingDir: first?.labels[COMPOSE_WORKING_DIR] ?? '',
-            configFiles: this.shownConfigFiles(h, name, (first?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
+            configFiles: this.shownConfigFiles(this.composeRootsFor(h), name, (first?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
             composeFile,
             editable: false,
         };
