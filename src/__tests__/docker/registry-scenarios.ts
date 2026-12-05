@@ -4,7 +4,7 @@
  * `plugins/docker/fixtures/engine/registries.json`; a request body's `password` is written as `***` in the expected files
  * (see `buildRestAnswers`), and nothing the plugin answers may contain a password: `docker-registries.test.ts` greps for them.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { DockerHarness } from './docker-test-helpers';
@@ -50,6 +50,17 @@ const fifty = (h: DockerHarness) => writeStore(h, Array.from({ length: 50 }, (_,
 /** A request body for POST /admin/registries. */
 const add = (server: string, username: string, password: string) => ({ server, username, password });
 const CI = login('registry.example.com');
+/** A stack folder with a compose file (the fake compose answers `up` of `leak-*` by echoing the logins it was given). */
+const stackFolder = (name: string) => (h: DockerHarness) => {
+    mkdirSync(join(h.composeRoot, name), { recursive: true });
+    writeFileSync(join(h.composeRoot, name, 'compose.yaml'), 'services:\n  web:\n    image: busybox:musl\n');
+};
+/** A stack folder that holds a link to the server's data folder: it is ignored. */
+const holder = (h: DockerHarness) => {
+    stackFolder('holder')(h);
+    symlinkSync(h.dataDir, join(h.composeRoot, 'holder', 'data'));
+};
+const NEW_FILE = 'services:\n  web:\n    image: nginx:1.27\n';
 const PRIVATE_LABEL = join(tmpdir(), 'qcli-docker-fixture', 'compose.json');
 
 export const REGISTRY_COMMAND_SCENARIOS: CommandScenario[] = [
@@ -173,6 +184,18 @@ export const REGISTRY_REST_SCENARIOS: RestScenario[] = [
     { name: 'stack-jobs-private-label', method: 'GET', path: '/stacks/jobs', engine: { configFilesLabel: PRIVATE_LABEL } },
     { name: 'container-web-private-label', method: 'GET', path: '/containers/web', engine: { configFilesLabel: PRIVATE_LABEL } },
     { name: 'containers-jobs-private-label', method: 'GET', path: '/containers?stack=jobs', engine: { configFilesLabel: PRIVATE_LABEL } },
+    // ---- 14.7 rules found in review
+    { name: 'stack-compose-write-protected-member', method: 'PUT', path: '/admin/stacks/shop/compose', body: { content: NEW_FILE }, settings: { protect: ['db'] } },
+    { name: 'stack-compose-write-hidden-member', method: 'PUT', path: '/admin/stacks/shop/compose', body: { content: NEW_FILE }, settings: { hide: ['cache'] } },
+    { name: 'stack-compose-delete-protected-member', method: 'DELETE', path: '/admin/stacks/shop/compose', settings: { protect: ['db'] } },
+    { name: 'stack-compose-delete-hidden-member', method: 'DELETE', path: '/admin/stacks/shop/compose', settings: { hide: ['cache'] } },
+    { name: 'stack-compose-delete-with-containers', method: 'DELETE', path: '/admin/stacks/shop/compose' },
+    { name: 'stacks-data-folder-ignored', method: 'GET', path: '/stacks', setup: holder },
+    { name: 'stack-data-folder-ignored', method: 'GET', path: '/stacks/holder', setup: holder },
+    { name: 'stack-data-folder-up', method: 'POST', path: '/admin/stacks/holder/up', body: {}, setup: holder },
+    { name: 'stack-data-folder-write', method: 'PUT', path: '/admin/stacks/holder/compose', body: { content: NEW_FILE }, setup: holder },
+    { name: 'stack-data-folder-delete', method: 'DELETE', path: '/admin/stacks/holder/compose', setup: holder },
+    { name: 'stack-up-login-redacted', method: 'POST', path: '/admin/stacks/leak-demo/up', body: {}, setup: async (h) => { stackFolder('leak-demo')(h); await withLogins('registry.example.com', 'docker.io')(h); }, waitOperation: true },
     // ---- 14.4 volumes and networks
     { name: 'volume-pgdata', method: 'GET', path: '/volumes/shop_pgdata' },
     { name: 'volume-pgdata-hidden-user', method: 'GET', path: '/volumes/shop_pgdata', settings: { hide: ['db'] } },

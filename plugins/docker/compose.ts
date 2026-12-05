@@ -181,6 +181,8 @@ export interface ComposeRunOptions {
     registry?: Set<{ kill(): void }>;
     /** Texts (the TLS file paths of the host) replaced by `<tls file>` in every line of the output. */
     redact?: string[];
+    /** Secrets (registry passwords, in clear and encoded) replaced by `***` in every line of the output. */
+    secrets?: string[];
 }
 
 const MAX_STDOUT = 2 * 1024 * 1024;
@@ -217,9 +219,11 @@ export function runCompose(options: ComposeRunOptions): Promise<ComposeRunResult
             resolve({ exitCode: null, timedOut, lines: lines.slice(-MAX_LOG_LINES), text, stdout, ...result });
         };
         const redact = Array.from(new Set((options.redact ?? []).filter((x) => typeof x === 'string' && x))).sort((a, b) => b.length - a.length);
+        const secrets = Array.from(new Set((options.secrets ?? []).filter((x) => typeof x === 'string' && x))).sort((a, b) => b.length - a.length);
         const push = (line: string) => {
             let clean = stripAnsi(line).replace(/\r/g, '');
             for (const secret of redact) clean = clean.split(secret).join('<tls file>');
+            for (const secret of secrets) clean = clean.split(secret).join('***');
             if (!clean.trim()) return;
             const cut = clean.length > MAX_LINE ? `${clean.slice(0, MAX_LINE)}…` : clean;
             lines.push(cut);

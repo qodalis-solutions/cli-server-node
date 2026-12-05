@@ -5,7 +5,7 @@
  * lives only in the store, in those two places and in the memory of the request that checks it: it is never answered,
  * logged, audited or put in an error text.
  */
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'fs';
 import { join } from 'path';
 import { randomBytes } from 'crypto';
 import { DockerError } from './engine';
@@ -55,12 +55,15 @@ export function normalizeRegistryServer(input: unknown): string {
     return HUB_ALIASES.has(text) ? DOCKER_HUB : text;
 }
 
-/** The registry an image comes from: the part before the first `/` when it holds a `.` or `:` or is `localhost`, else Docker Hub. */
+/**
+ * The registry an image comes from, by Docker's `splitDockerDomain`: the part before the first `/` is a registry host when it
+ * contains a `.` or `:`, is `localhost` or contains an upper-case letter (then matched lower-cased); anything else is Docker Hub.
+ */
 export function registryOfImage(imageName: string): string {
     const slash = imageName.indexOf('/');
     if (slash < 0) return DOCKER_HUB;
-    const first = imageName.slice(0, slash).toLowerCase();
-    if (first.includes('.') || first.includes(':') || first === 'localhost') return HUB_ALIASES.has(first) ? DOCKER_HUB : first;
+    const first = imageName.slice(0, slash);
+    if (first.includes('.') || first.includes(':') || first === 'localhost' || first !== first.toLowerCase()) return HUB_ALIASES.has(first.toLowerCase()) ? DOCKER_HUB : first.toLowerCase();
     return DOCKER_HUB;
 }
 
@@ -99,6 +102,19 @@ export function dockerConfigJson(entries: RegistryEntry[]): string {
     return JSON.stringify({ auths });
 }
 
+/** Every form of the stored passwords a compose line could echo: clear, base64 of the password and of `user:password` (standard and URL-safe). */
+export function registrySecrets(entries: RegistryEntry[]): string[] {
+    const out = new Set<string>();
+    for (const e of entries) {
+        for (const text of [e.password, `${e.username}:${e.password}`]) {
+            out.add(text);
+            out.add(Buffer.from(text).toString('base64'));
+            out.add(Buffer.from(text).toString('base64url'));
+        }
+    }
+    return Array.from(out).filter(Boolean);
+}
+
 const byServer = (a: RegistryEntry, b: RegistryEntry): number => (a.server < b.server ? -1 : a.server > b.server ? 1 : 0);
 
 /**
@@ -109,7 +125,23 @@ export class RegistryStore {
     private memory: RegistryEntry[] = [];
     private chain: Promise<unknown> = Promise.resolve();
 
-    constructor(private readonly dataDir?: string) {}
+    constructor(private readonly dataDir?: string) {
+        this.removeStaleTemps();
+    }
+
+    /** Temporary files of a write that never finished (`registries.json.<hex>.tmp`) older than an hour are removed. */
+    private removeStaleTemps(): void {
+        if (!this.dataDir) return;
+        try {
+            for (const name of readdirSync(this.dataDir)) {
+                if (!/^registries\.json\.[0-9a-f]+\.tmp$/.test(name)) continue;
+                const path = join(this.dataDir, name);
+                if (Date.now() - statSync(path).mtimeMs > 3_600_000) rmSync(path, { force: true });
+            }
+        } catch {
+            // no folder yet, or not readable: nothing to clean
+        }
+    }
 
     private get file(): string | undefined {
         return this.dataDir ? join(this.dataDir, 'registries.json') : undefined;

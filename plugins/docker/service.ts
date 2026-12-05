@@ -4,7 +4,7 @@
  * the rules hold for each of them.
  */
 import { randomBytes, randomUUID } from 'crypto';
-import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
+import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { splitShellWords } from '@qodalis/cli-server-abstractions';
@@ -63,6 +63,7 @@ import {
     normalizeRegistryServer,
     registryAuthHeader,
     registryOfImage,
+    registrySecrets,
     scrub,
     toRegistry,
     type DockerRegistry,
@@ -1410,7 +1411,7 @@ export class DockerService {
     }
 
     /** The logins as the engine hands them to compose: `<private folder>/docker/config.json` (0600) and its folder (0700), or undefined without any login. */
-    private writeDockerConfig(privateDir: string): string | undefined {
+    private writeDockerConfig(privateDir: string): { folder: string; secrets: string[] } | undefined {
         let entries: RegistryEntry[];
         try {
             entries = this.registryStore.load();
@@ -1428,7 +1429,7 @@ export class DockerService {
         // the docker CLI finds its plugins (compose) under DOCKER_CONFIG: keep the server user's plugins findable through a link in the private folder
         const plugins = join(process.env.HOME || homedir(), '.docker', 'cli-plugins');
         if (statSync(plugins, { throwIfNoEntry: false })?.isDirectory()) symlinkSync(plugins, join(folder, 'cli-plugins'));
-        return folder;
+        return { folder, secrets: registrySecrets(entries) };
     }
 
     /** The server of a registry named by a path or an argument; 404 `no such registry` for text that is not a server. */
@@ -1584,6 +1585,68 @@ export class DockerService {
         return Array.isArray(this.settings.composeRoots) ? this.settings.composeRoots.filter((r) => typeof r === 'string' && isAbsolute(r.trim())).map((r) => r.trim()) : [];
     }
 
+    private readonly folderChecks = new Map<string, { at: number; forbidden: boolean }>();
+
+    /**
+     * Section 14.7: a stack folder that is the server's data folder or the plugin's, lies inside one, or contains one (found by device
+     * and inode, searching at most 4 levels deep and 2000 entries, so another mount or a link to the same folder is found too) is never
+     * used: not found, not written, not deployed, not taken down. One warning in the log. The answer is kept for 10 s.
+     */
+    private forbiddenFolder(folder: string): boolean {
+        const targets = [this.options.serverDataDir, this.options.dataDir].filter((x): x is string => typeof x === 'string' && x !== '');
+        if (!targets.length) return false;
+        const cached = this.folderChecks.get(folder);
+        if (cached && Date.now() - cached.at < 10_000) return cached.forbidden;
+        const ids = new Set<string>();
+        const reals: string[] = [];
+        for (const t of targets) {
+            const st = statSync(t, { throwIfNoEntry: false });
+            if (st) ids.add(`${st.dev}:${st.ino}`);
+            reals.push(realOrText(t));
+        }
+        const same = (path: string): boolean => {
+            const st = statSync(path, { throwIfNoEntry: false });
+            return !!st && ids.has(`${st.dev}:${st.ino}`);
+        };
+        const search = (): boolean => {
+            if (same(folder)) return true;
+            const real = realOrText(folder);
+            if (reals.some((r) => isUnder(real, r))) return true;
+            let seen = 0;
+            let level: string[] = [folder];
+            for (let depth = 1; depth <= 4 && level.length; depth++) {
+                const next: string[] = [];
+                for (const dir of level) {
+                    let entries: string[];
+                    try {
+                        entries = readdirSync(dir);
+                    } catch {
+                        continue;
+                    }
+                    for (const entry of entries) {
+                        if (++seen > 2000) return false;
+                        const path = join(dir, entry);
+                        if (same(path)) return true;
+                        // links are compared but not followed
+                        if (depth < 4 && lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) next.push(path);
+                    }
+                }
+                level = next;
+            }
+            return false;
+        };
+        const forbidden = search();
+        this.folderChecks.set(folder, { at: Date.now(), forbidden });
+        if (forbidden) this.warnOnce(`datafolder:${folder}`, `docker: ignoring the stack folder ${folder}: it is, contains or lies inside the server's data folder`);
+        return forbidden;
+    }
+
+    /** {@link findRootComposeFile} without the folders the server's data may be in. */
+    private rootComposeFile(name: string, roots: string[]): FoundComposeFile | null {
+        const found = findRootComposeFile(name, roots);
+        return found && !this.forbiddenFolder(dirname(found.path)) ? found : null;
+    }
+
     /**
      * The compose file of a stack: the first of the stack's `config_files` label (only on a unix socket host, and it must
      * pass the checks of the roots) and `<root>/<name>/compose.yaml|compose.yml|docker-compose.yml|docker-compose.yaml`
@@ -1595,9 +1658,9 @@ export class DockerService {
         const label = configFiles[0];
         if (label && h.client.isUnixSocket) {
             const real = checkStackComposeFile(label, roots);
-            if (real) return { path: label, real };
+            if (real && !this.forbiddenFolder(dirname(label))) return { path: label, real };
         }
-        return findRootComposeFile(name, roots);
+        return this.rootComposeFile(name, roots);
     }
 
     /** Whether a path lies in one of the plugin's private folders (the compose files of a run: `<dataDir>/tmp/...`, or `qcli-docker-*` under the system temporary folder). */
@@ -1623,7 +1686,7 @@ export class DockerService {
         for (const file of labelFiles) {
             let path = file;
             if (this.isPrivatePath(file)) {
-                managed ??= findRootComposeFile(name, roots)?.path ?? '';
+                managed ??= this.rootComposeFile(name, roots)?.path ?? '';
                 path = managed;
             }
             if (path && !shown.includes(path)) shown.push(path);
@@ -1714,7 +1777,7 @@ export class DockerService {
         const projects = this.byProject(all);
         const stacks = Array.from(groups.entries()).map(([name, list]) => this.stackWithContainers(h, name, list, projects.get(name) ?? [], unavailable).stack);
         // a folder of a root with a compose file is a stack even without containers; a project whose containers are all hidden is not
-        for (const found of discoverComposeStacks(this.composeRootsFor(h))) if (!projects.has(found.name)) stacks.push(this.downStackOf(found.name, found.file, unavailable));
+        for (const found of discoverComposeStacks(this.composeRootsFor(h))) if (!projects.has(found.name) && !this.forbiddenFolder(dirname(found.file.path))) stacks.push(this.downStackOf(found.name, found.file, unavailable));
         return { host: h.name, stacks: sortBy(stacks, (s) => s.name) };
     }
 
@@ -1738,7 +1801,7 @@ export class DockerService {
             real = described.found?.real ?? null;
         } else {
             // no containers at all: a down stack (a project whose containers are all hidden does not exist)
-            const found = all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) ? null : findRootComposeFile(name, roots);
+            const found = all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) ? null : this.rootComposeFile(name, roots);
             if (!found) throw new DockerError(404, `no such stack: ${name}`);
             stack = this.downStackOf(name, found, unavailable);
             real = found.real;
@@ -1756,7 +1819,7 @@ export class DockerService {
         const containers = sortBy(this.visible(all).map((c) => this.map(c)).filter((c) => c.stack === name), (c) => c.name);
         if (!containers.length) {
             // a stack of a root's folder has no containers and no logs; any other name does not exist
-            const known = !all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) && findRootComposeFile(name, this.composeRootsFor(h)) !== null;
+            const known = !all.some((c) => (c.Labels ?? {})[COMPOSE_PROJECT] === name) && this.rootComposeFile(name, this.composeRootsFor(h)) !== null;
             if (!known) throw new DockerError(404, `no such stack: ${name}`);
             return { host: h.name, lines: [] };
         }
@@ -1991,6 +2054,7 @@ export class DockerService {
             if (!file && bodyFile !== undefined) {
                 // `file` is only for a stack that has no file by the rule, and it must pass the same checks
                 real = checkStackComposeFile(bodyFile, this.composeRoots());
+                if (real && this.forbiddenFolder(dirname(bodyFile))) real = null;
                 if (!real) throw new DockerError(400, 'file must be a compose file under composeRoots');
                 file = bodyFile;
             }
@@ -2012,12 +2076,14 @@ export class DockerService {
             const cleanPrivate = (): void => rmSync(privateDir, { recursive: true, force: true });
             const runFile = real;
             let invocation: { argv: string[]; env: NodeJS.ProcessEnv };
+            let secrets: string[] = [];
             try {
                 const privateFile = join(privateDir, 'compose.json');
                 writeFileSync(privateFile, checked, { flag: 'wx', mode: 0o600 });
                 chmodSync(privateFile, 0o600);
                 // the registry logins go to compose as a docker config folder inside the private folder (removed with it): the pulls and builds of `up` use them
                 const dockerConfig = this.writeDockerConfig(privateDir);
+                secrets = dockerConfig?.secrets ?? [];
                 invocation = this.composeInvocation(
                     h,
                     [
@@ -2030,7 +2096,7 @@ export class DockerService {
                         '--remove-orphans',
                         ...(body.pull === true ? ['--pull', 'always'] : []),
                     ],
-                    dockerConfig ? { DOCKER_CONFIG: dockerConfig } : {},
+                    dockerConfig ? { DOCKER_CONFIG: dockerConfig.folder } : {},
                 );
             } catch (err) {
                 cleanPrivate();
@@ -2051,6 +2117,7 @@ export class DockerService {
                                 timeoutMs: limitMs,
                                 registry: this.composeProcesses,
                                 redact: this.tlsPaths(h),
+                                secrets,
                                 onLines: (lines) => update({ log: lines, ...(lines.length ? { message: lines[lines.length - 1] } : {}) }),
                             });
                             update({ log: res.lines });
@@ -2091,7 +2158,7 @@ export class DockerService {
     private async checkComposeRules(h: HostContext, name: string, file: string, folder: string): Promise<string> {
         const status = await this.composeStatus(h.name);
         if (composeTooOld(status.version)) throw new DockerError(409, `compose ${String(status.version).replace(/^v/i, '')} is too old (2.24 or newer)`);
-        const ownFolder = this.stackOwnFolder(name, folder);
+        const ownFolder = this.forbiddenFolder(folder) ? undefined : this.stackOwnFolder(name, folder);
         const raw = (await this.composeConfig(h, name, file, folder, { flags: ['--no-env-resolution'] })).config;
         this.checkRawPaths(raw, ownFolder, folder);
         const privateDir = this.makePrivateDir();
@@ -2365,6 +2432,9 @@ export class DockerService {
         await this.assertCompose(h.name);
         return this.reserving(h, name, async () => {
             const roots = this.composeRoots();
+            // refused like `up`: a protected container, or hidden ones, of the stack (a write would change what the next `up` does to them)
+            const unfiltered = await this.stackContainersUnfiltered(h, name);
+            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `write the compose file of stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, unfiltered, h.name));
             const visible = (await this.rawContainers(h)).map((c) => this.map(c)).filter((c) => c.stack === name);
             const labelFiles = (visible.find((c) => c.labels[COMPOSE_CONFIG_FILES])?.labels[COMPOSE_CONFIG_FILES] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
             const existing = this.composeFileOf(h, name, labelFiles);
@@ -2404,7 +2474,7 @@ export class DockerService {
                         }
                     }
                     // the folder and the target are never links, and the folder's real path is under a root
-                    if (!isPlainFolderUnderRoot(folder, roots)) throw new DockerError(400, 'the folder of the compose file is not a plain folder under composeRoots');
+                    if (!isPlainFolderUnderRoot(folder, roots) || this.forbiddenFolder(folder)) throw new DockerError(400, 'the folder of the compose file is not a plain folder under composeRoots');
                     let mode = 0o644;
                     try {
                         const stat = lstatSync(target);
@@ -2450,8 +2520,10 @@ export class DockerService {
         this.assertComposeHost(h.name);
         await this.assertCompose(h.name);
         return this.reserving(h, name, async () => {
-            if ((await this.stackContainersUnfiltered(h, name)).length) throw new DockerError(409, `stack ${name} still has containers`);
-            const file = findRootComposeFile(name, this.composeRoots());
+            const raw = await this.stackContainersUnfiltered(h, name);
+            await this.refusing(caller, h.name, event, { kind: 'stack', name }, `remove the compose file of stack ${name}`, { stack: name }, () => this.assertStackChangeable(name, raw, h.name));
+            if (raw.length) throw new DockerError(409, `stack ${name} still has containers`);
+            const file = this.rootComposeFile(name, this.composeRoots());
             if (!file) throw new DockerError(404, `stack ${name} has no compose file under composeRoots`);
             await this.audited(caller, h.name, event, { kind: 'stack', name }, `remove the compose file of stack ${name}`, { stack: name, file: file.path }, async () => {
                 unlinkSync(file.path);

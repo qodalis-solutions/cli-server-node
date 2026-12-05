@@ -6,14 +6,14 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { DOCKER, startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
 import { runInteractive } from './command-test-helpers';
 import { ALL_PASSWORDS, FIXTURE_LOGINS, pluginDataDir, writeStore } from './docker/registry-scenarios';
 import { buildCommandTranscripts, buildRestAnswers } from './docker/transcripts';
-import { MAX_REGISTRIES, dockerConfigJson, normalizeRegistryServer, registryAuthHeader, registryOfImage, scrub } from '@qodalis/cli-server-plugin-docker';
+import { MAX_REGISTRIES, RegistryStore, dockerConfigJson, normalizeRegistryServer, registryAuthHeader, registryOfImage, scrub } from '@qodalis/cli-server-plugin-docker';
 
 const harnesses: DockerHarness[] = [];
 afterEach(async () => {
@@ -92,6 +92,13 @@ describe('server names and images', () => {
         of('localhost/app', 'localhost');
         of('localhost:5000/app', 'localhost:5000');
         of('GHCR.io/octo/app', 'ghcr.io');
+        // Docker's splitDockerDomain: an upper-case first part is a registry host too (matched lower-cased)
+        of('Foo/bar', 'foo');
+        of('MyRegistry/team/app', 'myregistry');
+        of('host:443/x', 'host:443');
+        of('library/nginx', 'docker.io');
+        of('foo/Bar', 'docker.io');
+        of('INDEX.DOCKER.IO/acme/x', 'docker.io');
     });
 
     it('the header is base64url of { username, password, serveraddress }; the config.json has base64 user:password per server, Docker Hub under its CLI name', () => {
@@ -192,6 +199,26 @@ describe('the store', () => {
         const results = await Promise.all([add(CI), add(GH), add(HUB), add(CI)]);
         expect(results.map((r) => r.status).sort()).toEqual([201, 201, 201, 409]);
         expect(JSON.parse(readFileSync(STORE(h), 'utf8')).registries.map((r: any) => r.server)).toEqual(['docker.io', 'ghcr.io', 'registry.example.com']);
+    });
+});
+
+describe('stale temporary files', () => {
+    it('registries.json.<hex>.tmp files older than an hour are removed when the store starts; newer ones and other files stay', () => {
+        const dir = realpathSync(mkdtempSync(join(tmpdir(), 'qd-store-')));
+        try {
+            const old = join(dir, 'registries.json.abc123.tmp');
+            const fresh = join(dir, 'registries.json.def456.tmp');
+            const other = join(dir, 'registries.json.not-hex.tmp');
+            for (const f of [old, fresh, other, join(dir, 'registries.json')]) writeFileSync(f, '{}');
+            const twoHours = new Date(Date.now() - 2 * 3_600_000);
+            utimesSync(old, twoHours, twoHours);
+            utimesSync(other, twoHours, twoHours);
+            new RegistryStore(dir);
+            expect(readdirSync(dir).sort()).toEqual(['registries.json', 'registries.json.def456.tmp', 'registries.json.not-hex.tmp']);
+            new RegistryStore(join(dir, 'missing'));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
 
@@ -378,6 +405,22 @@ describe('compose gets the logins as DOCKER_CONFIG', () => {
             else process.env.HOME = previous;
             rmSync(home, { recursive: true, force: true });
         }
+    });
+
+    it('the compose output of a run with logins is blanked of every stored password: clear, base64 of the password and of user:password', async () => {
+        const { h, add, post } = await start();
+        await add(CI).expect(201);
+        await add(HUB).expect(201);
+        mkdirSync(join(h.composeRoot, 'leak-demo'));
+        writeFileSync(join(h.composeRoot, 'leak-demo', 'compose.yaml'), 'services:\n  web:\n    image: busybox:musl\n');
+        const res = await post('/admin/stacks/leak-demo/up', {}).expect(202);
+        const op = await h.plugin.service.waitOperation(res.body.operation.id);
+        expect(op.state).toBe('done');
+        const shown = JSON.stringify({ log: op.log, message: op.message });
+        expect(shown).toContain('***');
+        for (const l of [CI, HUB]) for (const secret of [l.password, Buffer.from(l.password).toString('base64'), Buffer.from(`${l.username}:${l.password}`).toString('base64')]) expect(shown.includes(secret), secret).toBe(false);
+        // the fake echoed them: without the plugin's redaction they would be there
+        expect(readFileSync(join(h.composeRoot, '.compose-calls.log'), 'utf8')).not.toContain(CI.password);
     });
 
     it('a failed up leaves no private folder (and so no config.json) behind', async () => {

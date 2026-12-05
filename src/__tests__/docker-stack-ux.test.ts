@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { readFileSync } from 'fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { DOCKER, startDocker, type DockerHarness, type DockerHarnessOptions } from './docker/docker-test-helpers';
@@ -66,6 +66,7 @@ describe('14.2 containers that belong to a stack', () => {
         expect(read.reason).toBeUndefined();
         // the spec does not carry the compose labels (they are reserved), the recreate keeps them anyway
         expect(read.spec.labels ?? {}).toEqual({});
+        const hashBefore = (await get('/containers/scheduler').expect(200)).body.container.labels['com.docker.compose.config-hash'];
         const op = await edit('scheduler', (s) => ({ ...s, env: [...(s.env ?? []), 'EXTRA=1'] }));
         expect(op.state).toBe('done');
         const created = h.engine.calls('POST', '/containers/create').at(-1)!;
@@ -77,6 +78,10 @@ describe('14.2 containers that belong to a stack', () => {
             'com.docker.compose.project.config_files': `${h.composeRoot}/jobs/compose.yaml,${h.composeRoot}/jobs/compose.override.yaml`,
         });
         expect(created.body.Env).toContain('EXTRA=1');
+        // the config hash was on the old container and is not kept: the next `docker compose up` recreates it from its file
+        expect(Object.keys(created.body.Labels)).not.toContain('com.docker.compose.config-hash');
+        expect(hashBefore).toMatch(/^[0-9a-f]{64}$/);
+        expect((await get('/containers/scheduler').expect(200)).body.container.labels['com.docker.compose.config-hash']).toBeUndefined();
     });
 
     it('the labels of the spec are kept together with the compose ones, and the spec still cannot name a compose label', async () => {
@@ -422,6 +427,103 @@ describe('14.4 volumes and networks', () => {
             expect(h.engine.calls('POST', '/networks/').at(-1)!.body.EndpointConfig).toEqual({ Aliases: ['tb'] });
             expect(await run('docker networks disconnect backnet toolbox --force')).toBe('Disconnected toolbox from backnet');
             expect(h.engine.calls('POST', '/networks/').at(-1)!.body.Force).toBe(true);
+        });
+    });
+});
+
+describe('14.7 rules found in review', () => {
+    const FILE = 'services:\n  web:\n    image: nginx:1.27\n';
+
+    it('PUT and DELETE of a stack\'s compose file are refused like up: a protected container (409), hidden ones (409), recorded in the audit log', async () => {
+        const { h, get, put } = await start();
+        const del = (path: string) => request(h.cli.app).delete(`${DOCKER}${path}`);
+        h.settings.protect = ['db'];
+        let res = await put('/admin/stacks/shop/compose', { content: FILE });
+        expect([res.status, res.body.error]).toEqual([409, 'container db is protected']);
+        res = await del('/admin/stacks/shop/compose');
+        expect([res.status, res.body.error]).toEqual([409, 'container db is protected']);
+        h.settings.protect = [];
+        h.settings.hide = ['cache'];
+        res = await put('/admin/stacks/shop/compose', { content: FILE });
+        expect([res.status, res.body.error]).toEqual([409, 'stack shop has containers this plugin may not change']);
+        res = await del('/admin/stacks/shop/compose');
+        expect([res.status, res.body.error]).toEqual([409, 'stack shop has containers this plugin may not change']);
+        h.settings.hide = [];
+        expect((await del('/admin/stacks/shop/compose')).body.error).toBe('stack shop still has containers');
+        expect(audits(h, 'docker.stack.compose.').map((e) => [e.event, e.properties.error])).toEqual([
+            ['docker.stack.compose.write', 'container db is protected'],
+            ['docker.stack.compose.remove', 'container db is protected'],
+            ['docker.stack.compose.write', 'stack shop has containers this plugin may not change'],
+            ['docker.stack.compose.remove', 'stack shop has containers this plugin may not change'],
+        ]);
+        // the file is untouched
+        expect((await get('/stacks/shop').expect(200)).body.composeFile.content).toContain('image: nginx:1.27');
+        expect((await get('/stacks/shop').expect(200)).body.composeFile.content).toContain('pgdata');
+    });
+
+    describe('the server\'s data folder is never a stack folder', () => {
+        const names = async (get: (p: string) => request.Test) => (await get('/stacks').expect(200)).body.stacks.map((s: any) => s.name);
+        const folder = (h: DockerHarness, ...parts: string[]) => {
+            mkdirSync(join(h.composeRoot, ...parts), { recursive: true });
+            return join(h.composeRoot, ...parts);
+        };
+
+        it('a stack folder that holds a link to the data folder is ignored for discovery, up, write, down and delete, with one warning', async () => {
+            const logs: string[] = [];
+            const { h, get, post, put } = await start({ logs });
+            const del = (path: string) => request(h.cli.app).delete(`${DOCKER}${path}`);
+            writeFileSync(join(folder(h, 'holder'), 'compose.yaml'), FILE);
+            symlinkSync(h.dataDir, join(h.composeRoot, 'holder', 'data'));
+            expect(await names(get)).toEqual(['analytics', 'jobs', 'shop']);
+            expect((await get('/stacks/holder')).body).toEqual({ error: 'no such stack: holder' });
+            expect((await post('/admin/stacks/holder/up', {})).body.error).toBe('stack holder has no compose file under composeRoots');
+            expect((await put('/admin/stacks/holder/compose', { content: FILE })).body.error).toBe('the folder of the compose file is not a plain folder under composeRoots');
+            expect(readFileSync(join(h.composeRoot, 'holder', 'compose.yaml'), 'utf8')).toBe(FILE);
+            expect((await del('/admin/stacks/holder/compose')).body.error).toBe('stack holder has no compose file under composeRoots');
+            expect((await post('/admin/stacks/holder/down', {})).status).toBe(404);
+            expect(logs.filter((l) => l.includes('ignoring the stack folder'))).toHaveLength(1);
+            expect(logs.find((l) => l.includes('ignoring the stack folder'))).toContain(join(h.composeRoot, 'holder'));
+        });
+
+        it('the folder that is the plugin\'s own (found through a second path to the data folder: a root that is a link) or contains it is ignored; others are not', async () => {
+            const { h, get } = await start();
+            // a root that is a link to the server's data folder: its folder `plugin-data` contains the plugin's folder
+            const link = join(h.composeRoot, 'via-link');
+            symlinkSync(h.dataDir, link);
+            writeFileSync(join(h.dataDir, 'plugin-data', 'compose.yaml'), FILE);
+            h.settings.composeRoots = [link, h.composeRoot];
+            const listed = await names(get);
+            expect(listed).not.toContain('plugin-data');
+            expect(listed).toEqual(expect.arrayContaining(['analytics', 'shop']));
+            expect((await get('/stacks/plugin-data')).status).toBe(404);
+        });
+
+        it('the search goes 4 levels deep: a link at level 4 is found, one at level 5 is not', async () => {
+            const { h, get } = await start();
+            for (const [name, levels] of [['deep4', ['a', 'b', 'c']], ['deep5', ['a', 'b', 'c', 'd']]] as Array<[string, string[]]>) {
+                const dir = folder(h, name, ...levels);
+                writeFileSync(join(h.composeRoot, name, 'compose.yaml'), FILE);
+                symlinkSync(h.dataDir, join(dir, 'link'));
+            }
+            const listed = await names(get);
+            expect(listed).not.toContain('deep4');
+            expect(listed).toContain('deep5');
+        });
+
+        it('at most 2000 entries are looked at', async () => {
+            const { h, get } = await start();
+            const dir = folder(h, 'wide');
+            writeFileSync(join(dir, 'compose.yaml'), FILE);
+            for (let i = 0; i < 2001; i++) writeFileSync(join(dir, `f${String(i).padStart(4, '0')}`), '');
+            symlinkSync(h.dataDir, join(dir, 'zz-link'));
+            expect(await names(get)).toContain('wide');
+        });
+
+        it('without data folders nothing is ignored', async () => {
+            const { h, get } = await start({ noDataDir: true });
+            writeFileSync(join(folder(h, 'holder'), 'compose.yaml'), FILE);
+            symlinkSync(h.dataDir, join(h.composeRoot, 'holder', 'data'));
+            expect(await names(get)).toContain('holder');
         });
     });
 });

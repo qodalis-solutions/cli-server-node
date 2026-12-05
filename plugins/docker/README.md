@@ -308,12 +308,18 @@ error text (an engine message that echoes it is scrubbed). When `$HOME/.docker/c
 username, ok? }` (a remove has host `local`). A registries file that cannot be read is 500 `cannot read the registries file` on the admin routes;
 pulls go on without logins (one warning).
 
+A login is sent to the engine of every host that pulls with it (`X-Registry-Auth`) and of the host of `POST /auth`, so use TLS for remote
+hosts. While at least one login exists, compose runs with the plugin's `DOCKER_CONFIG`: the server user's own `~/.docker/config.json` (its
+logins, credential helpers, proxies) is not used by those runs; compose plugins under the user's `~/.docker/cli-plugins` stay available through
+the link. Every stored password (clear, and base64 of the password and of `user:password`) is blanked to `***` in the `log` and `message` of a
+`stack-up`, like the TLS paths. `registries.json.<hex>.tmp` files of a write that never finished, older than an hour, are removed on start.
+
 **Containers of stacks**: a container whose stack's compose file the plugin manages (found by the rule of the Compose section for that host) is
 not editable: the spec read says `editable: false`, `reason: "container <name> belongs to stack <stack>; edit the stack"`, `stack` and
 `stackEditable` (whether the stack itself is editable, see below); the edit is 409 with that reason. A container of a stack the plugin does not
 manage (no compose file it may use) is edited like any other: `editable: true` and `warning: "container <name> belongs to stack <stack>, whose
 compose file the Console does not manage: docker compose up of that stack will undo these changes"`; a recreate keeps every
-`com.docker.compose.*` label of the old container (they stay reserved in the spec). Protected and hidden containers are as before.
+`com.docker.compose.*` label of the old container except `com.docker.compose.config-hash` (they stay reserved in the spec), so the next `docker compose up` of that stack recreates the container from its file. Protected and hidden containers are as before.
 
 **Stacks**: `editable` (and `reason` when false) says whether the plugin may edit and deploy the stack, with the first of: compose is not
 available (the `GET /compose` error: `the docker compose CLI was not found on this server`, `no composeRoots are set`, `compose is not
@@ -322,6 +328,13 @@ enabled for host <name>`), `stack <name> has no compose file under composeRoots`
 `stack <name> has a protected container`, `stack <name> has containers this plugin may not change` (a hidden one). `configFiles` and
 `composeFile` never name the plugin's private files: a label that points into the private folder (`<data dir>/tmp/...`, or `qcli-docker-*`
 under the system temporary folder, where an `up` ran) is reported as the stack's managed file or left out. The same holds for the `com.docker.compose.project.config_files` label in every Container shape (lists, details, a stack's containers) and in event attributes: the managed file, or no label.
+
+**Rules found in review**: a stack folder (directly under a root) that is the server's data folder or the plugin's, lies inside one, or
+contains one (found by device and inode, at most 4 levels deep and 2000 entries, so another mount or a link to the same folder is found too) is
+ignored for discovery, write, `up`, `down` and delete, with one warning in the log. `PUT` and `DELETE /admin/stacks/:name/compose` are refused like
+`up` (409 `container <name> is protected`, 409 `stack <name> has containers this plugin may not change`). The registry of an image follows Docker's
+`splitDockerDomain`: the first part of the name is a registry host when it contains `.` or `:`, is `localhost` or has an upper-case letter (matched
+lower-cased), else Docker Hub.
 
 ## MCP tools
 

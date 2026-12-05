@@ -38,6 +38,8 @@ expected files are written by `npm run generate:docker-expected` (`scripts/gener
 the fake (a unix socket in a temporary folder) is replaced by `unix:///var/run/docker.sock`, and the temporary compose folder
 by `/srv/`, in the output before it is written or compared.
 
+Review rules (14.7): `container-scheduler.json` and `containers.json` carry a `com.docker.compose.config-hash` label on `scheduler` (a recreate must drop it); the fake compose's project `leak-*` echoes the logins it was given (the plugin blanks them in the operation's log); the scenarios `*-data-folder*` make a stack folder with a link to the server's data folder (the folder is ignored).
+
 Private labels: the scenarios `*-private-label` serve `<system temporary folder>/qcli-docker-fixture/compose.json` as the `config_files` label of every container (option `configFilesLabel`; a port uses its own temporary folder): the plugin must answer the stack's managed file in `configFiles`, `composeFile` and in the containers' label, and no label at all when the stack has none (`jobs`).
 
 Section 14 (registries, stack containers, the Console's lists) has its scenarios in `src/__tests__/docker/registry-scenarios.ts`
