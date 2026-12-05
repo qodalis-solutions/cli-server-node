@@ -192,13 +192,15 @@ export class RegistryStore {
         mkdirSync(this.dataDir!, { recursive: true, mode: 0o700 });
         const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
         const fd = openSync(temp, 'wx', 0o600);
+        // a failed write (a full disk) never leaves the temporary file behind
         try {
-            writeSync(fd, `${JSON.stringify({ registries: sorted }, null, 2)}\n`);
-            fsyncSync(fd);
-        } finally {
-            closeSync(fd);
-        }
-        try {
+            try {
+                const data = Buffer.from(`${JSON.stringify({ registries: sorted }, null, 2)}\n`, 'utf8');
+                for (let done = 0; done < data.length; ) done += writeSync(fd, data, done, data.length - done);
+                fsyncSync(fd);
+            } finally {
+                closeSync(fd);
+            }
             chmodSync(temp, 0o600);
             renameSync(temp, file);
         } catch (err) {
