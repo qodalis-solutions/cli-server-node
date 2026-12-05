@@ -855,11 +855,12 @@ describe('C3: limits', () => {
 describe('C3: timeouts', () => {
     it('idle timeout (no stdin) => 4408 "shell timed out"', async () => {
         const h = await start({ shell: { allowAnonymous: true, idleTimeoutMs: 300 } });
+        // the idle timer starts with the session, i.e. after this moment: the close can only come later than the timeout (load delays it, never hastens it)
+        const t0 = Date.now();
         const c = open(h.port, '/ws/v1/qcli/shell');
         await c.ready;
-        const t0 = Date.now();
         expect(await c.closed).toEqual({ code: 4408, reason: 'shell timed out' });
-        expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
+        expect(Date.now() - t0).toBeGreaterThanOrEqual(290);
     });
 
     it('stdin keeps the shell alive', async () => {
