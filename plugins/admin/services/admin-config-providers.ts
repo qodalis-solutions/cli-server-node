@@ -136,10 +136,14 @@ export function createConsoleConfigProvider(): CliStoredConfigProvider & { hidde
                         type: 'string[]',
                         default: [],
                         validation: { max: CONSOLE_HIDDEN_PAGES_MAX, pattern: '^[A-Za-z0-9._-]+$' },
-                        validate: (value) =>
-                            Array.isArray(value) && value.some((id) => typeof id === 'string' && (id.length < 1 || id.length > 100))
+                        validate: (value) => {
+                            if (!Array.isArray(value)) return undefined;
+                            // Explicit (the pattern already rejects it): a trailing newline must never pass, ports copy this.
+                            if (value.some((id) => typeof id === 'string' && /[\r\n]/.test(id))) return 'ids must not contain line breaks';
+                            return value.some((id) => typeof id === 'string' && (id.length < 1 || id.length > 100))
                                 ? 'each id must be 1 to 100 characters'
-                                : undefined,
+                                : undefined;
+                        },
                     },
                 ],
             },
