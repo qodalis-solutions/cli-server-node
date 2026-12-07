@@ -528,7 +528,7 @@ describe('Console plugin settings: restart and stores', () => {
 
         const plain = await start({ net });
         expect((await request(plain.cli.app).get(`${CONFIG}/console-plugins`).set(auth(plain.token))).body.store).toEqual({ kind: 'memory', title: 'In memory', detail: '', persistent: false });
-        expect(plain.admin.configProviders.map((p) => p.id)).toEqual(['auth', 'logs', 'console-plugins']);
+        expect(plain.admin.configProviders.map((p) => p.id)).toEqual(['auth', 'logs', 'console', 'console-plugins']);
     });
 });
 

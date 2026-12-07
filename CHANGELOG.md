@@ -3,6 +3,11 @@
 Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions`,
 `@qodalis/cli-server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## Unreleased
+
+- **Weather: Open-Meteo instead of wttr.in** (design `web-cli/docs/superpowers/specs/2026-12-07-console-overview-plugin-settings-weather-design.md`, section 1): wttr.in answered 500 to every JSON request, so the commands and `GET /api/v1/qcli/weather/*` always failed. The plugin now geocodes the place (`geocoding-api.open-meteo.com`; `Paris, France` is a name and a qualifier matched against country, country code or region; `<lat>,<lon>` is not geocoded) and reads the forecast (`api.open-meteo.com`, no key). The output shapes are unchanged; conditions are WMO codes as text, numbers are rounded half away from zero, `observedAt` is Open-Meteo's observation time in UTC. A place that is not found is a 404 `{ "error": "place not found: <place>" }` from the API (the commands print it as `Error: failed to fetch weather data: place not found: <place>`); other failures stay 502. Cache unchanged (per place, 10 minutes, 100 places). Fixtures and expected answers shared with the Python and .NET servers (`plugins/weather/fixtures`, `npm run generate:weather-expected`). Weather data by Open-Meteo.com (CC BY 4.0).
+- **Console: the `console` config provider**: settings of the Qodalis Console for every user (title `Qodalis Console`, order 85, kept in the config store like `logs`). Section `navigation`, entry `hiddenPages` (`string[]`, default `[]`, at most 100 ids of 1 to 100 characters of `[A-Za-z0-9._-]`, duplicates removed): Console pages left out of the left menu. `GET /api/v1/qcli/console/extensions` (and `/dashboard/extensions`) adds `"menu": false` to the extensions in `hiddenPages` and nothing to the others, so the answer is unchanged when nothing is hidden. A change publishes `config:changed` (provider `console`, section `navigation`) like every config change.
+
 ## 1.0.0-beta.41
 
 - The admin plugin embeds Qodalis Console 1.0.0-beta.38 (the Docker page's Registries tab, actions on every list, Edit stack, stack logs).

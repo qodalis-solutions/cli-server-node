@@ -108,3 +108,48 @@ export function createLogsConfigProvider(buffer: LogRingBuffer): CliStoredConfig
         ],
     });
 }
+
+/** The most pages the `console` provider's `hiddenPages` holds. */
+export const CONSOLE_HIDDEN_PAGES_MAX = 100;
+
+/**
+ * `console`: settings of the Qodalis Console for every user. One section, `navigation`, with `hiddenPages`: the Console
+ * pages (plugin ids) left out of the left menu; they stay reachable from the Plugins page and by their address.
+ * At most 100 ids, each 1 to 100 characters of `[A-Za-z0-9._-]`; duplicates are removed when the value is applied.
+ */
+export function createConsoleConfigProvider(): CliStoredConfigProvider & { hiddenPages(): Set<string> } {
+    const provider = new CliStoredConfigProvider({
+        id: 'console',
+        title: 'Qodalis Console',
+        description: 'Settings of the Qodalis Console for every user',
+        order: 85,
+        sections: [
+            {
+                id: 'navigation',
+                title: 'Navigation',
+                settings: [
+                    {
+                        key: 'hiddenPages',
+                        label: 'Pages hidden from the menu',
+                        description:
+                            'Console pages (plugin ids) left out of the left menu for every user; they stay reachable from the Plugins page and by their address',
+                        type: 'string[]',
+                        default: [],
+                        validation: { max: CONSOLE_HIDDEN_PAGES_MAX, pattern: '^[A-Za-z0-9._-]+$' },
+                        validate: (value) =>
+                            Array.isArray(value) && value.some((id) => typeof id === 'string' && (id.length < 1 || id.length > 100))
+                                ? 'each id must be 1 to 100 characters'
+                                : undefined,
+                    },
+                ],
+            },
+        ],
+    });
+    return Object.assign(provider, {
+        /** The ids hidden now (duplicates removed). */
+        hiddenPages(): Set<string> {
+            const value = provider.value('navigation', 'hiddenPages');
+            return new Set(Array.isArray(value) ? (value as unknown[]).filter((id): id is string => typeof id === 'string') : []);
+        },
+    });
+}

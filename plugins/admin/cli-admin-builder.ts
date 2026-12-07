@@ -14,7 +14,7 @@ import { ModuleRegistry, IRegistryLike, IBuilderLike } from './services/module-r
 import { LogRingBuffer } from './services/log-ring-buffer';
 import { StatusSampler } from './services/status-sampler';
 import { AdminConfig } from './services/admin-config';
-import { createAdminAuthConfigProvider, createLogsConfigProvider } from './services/admin-config-providers';
+import { createAdminAuthConfigProvider, createConsoleConfigProvider, createLogsConfigProvider } from './services/admin-config-providers';
 import { resolveConsoleDir } from './services/console-dir';
 import { AdminTheme, AdminThemeDocument, validateAdminTheme } from './services/admin-theme';
 import { AdminBranding, AdminBrandingDocument, validateAdminBranding } from './services/admin-branding';
@@ -92,7 +92,7 @@ export interface CliAdminPluginResult {
     installedPlugin: CliInstalledPlugin;
     /** `config:read` for `GET /config`, `config:write` for `PATCH` (enforced on a protected server). */
     routePermissions: Array<{ path: string; read: string; write: string }>;
-    /** The `auth` (read-only), `logs` and `console-plugins` (with the marketplace) config providers, registered with the server's (also by `build`). */
+    /** The `auth` (read-only), `logs`, `console` and `console-plugins` (with the marketplace) config providers, registered with the server's (also by `build`). */
     configProviders: ICliConfigProvider[];
     /**
      * The `admin` terminal command (`status`, `plugins`, `clients`, `logs`), registered by `mountPlugin`; needs
@@ -466,18 +466,20 @@ export class CliAdminBuilder {
         const folderWarning = unwritableFoldersWarning(writableFolders);
         if (folderWarning) console.warn(folderWarning);
 
+        // The `console` config provider (settings of the Console for every user): `navigation.hiddenPages` marks pages `menu: false`
+        const consoleConfig = createConsoleConfigProvider().setStore(this._configStore) as ReturnType<typeof createConsoleConfigProvider>;
+
         // The Console's pages, at the new path and the old one (Consoles before the rename)
         router.get(['/console/extensions', '/dashboard/extensions'], authMiddleware, (_req, res) => {
             res.setHeader('Cache-Control', 'no-cache');
-            const extensions = extensionList();
-            res.json({
-                extensions: marketplace
-                    ? extensions.map((e) => {
-                          const pkg = marketplace!.packageOf(e.id);
-                          return pkg ? { ...e, source: 'marketplace', package: pkg } : e;
-                      })
-                    : extensions,
+            const hidden = consoleConfig.hiddenPages();
+            const extensions = extensionList().map((e) => {
+                const pkg = marketplace?.packageOf(e.id);
+                const entry = pkg ? { ...e, source: 'marketplace', package: pkg } : e;
+                // No `menu` field unless the page is hidden, so the answer is unchanged when nothing is
+                return hidden.has(e.id) ? { ...entry, menu: false } : entry;
             });
+            res.json({ extensions });
         });
 
         // Plugins
@@ -490,6 +492,7 @@ export class CliAdminBuilder {
         const configProviders: ICliConfigProvider[] = [
             createAdminAuthConfigProvider(this._config, authMode, () => !!this._jwtSecret || !!process.env.QCLI_ADMIN_JWT_SECRET),
             createLogsConfigProvider(logBuffer).setStore(this._configStore),
+            consoleConfig,
             // The Console plugins' settings: the host's store for `console-plugins` (or `dashboard-plugins`), else the default store
             ...(marketplace ? [marketplace.config] : []),
         ];

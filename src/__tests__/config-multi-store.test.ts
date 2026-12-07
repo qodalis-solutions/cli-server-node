@@ -406,6 +406,7 @@ describe('a server with providers in several stores', () => {
             cors: { kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true },
             mcp: { kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true },
             logs: { kind: 'custom', title: 'logs-store', detail: 'logs-store-detail', persistent: true },
+            console: { kind: 'custom', title: 'logs-store', detail: 'logs-store-detail', persistent: true },
             // the Console plugins' settings: no store of their own, the default one
             'console-plugins': { kind: 'file', title: 'JSON file', detail: 'app.json, section qcli', persistent: true },
             jobs: { kind: 'database', title: 'Database', detail: 'SQLite database qcli-demo.sqlite, table QcliConfig', persistent: true },
@@ -486,6 +487,7 @@ describe('a server with providers in several stores', () => {
             ['mcp', 'JSON file (app.json, section qcli)'],
             ['jobs', 'Database (SQLite database qcli-demo.sqlite, table QcliConfig)'],
             ['logs', 'logs-store (logs-store-detail)'],
+            ['console', 'logs-store (logs-store-detail)'],
             ['console-plugins', 'JSON file (app.json, section qcli)'],
             ['billing', 'Redis (Redis-detail)'],
             ['custom', 'Redis (Redis-detail)'],
