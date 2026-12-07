@@ -77,34 +77,51 @@ async function stream(cli: CliServerResult, body: Record<string, unknown>): Prom
 
 // ------------------------------------------------------------------ weather
 
-const WTTR = {
-    current_condition: [
-        { weatherDesc: [{ value: 'Partly cloudy' }], temp_C: '12', FeelsLikeC: '10', humidity: '81', windspeedKmph: '15', winddir16Point: 'WSW', visibility: '10', pressure: '1015' },
-    ],
-    nearest_area: [{ areaName: [{ value: 'Paris' }], country: [{ value: 'France' }] }],
-    weather: [
-        { date: '2026-12-03', mintempC: '4', maxtempC: '9', hourly: [{}, {}, {}, {}, { weatherDesc: [{ value: 'Sunny' }], chanceofrain: '0' }] },
-        { date: '2026-12-04', mintempC: '5', maxtempC: '11', hourly: [{}, {}, {}, {}, { weatherDesc: [{ value: 'Light rain' }], chanceofrain: '85' }] },
-    ],
+const GEO = { results: [{ name: 'Paris', country: 'France', country_code: 'FR', latitude: 48.85341, longitude: 2.3488 }] };
+
+const WX = {
+    utc_offset_seconds: 3600,
+    current: {
+        time: '2026-12-03T11:15',
+        temperature_2m: 12.4,
+        apparent_temperature: 9.6,
+        relative_humidity_2m: 81,
+        weather_code: 2,
+        wind_speed_10m: 15.2,
+        wind_direction_10m: 250,
+        pressure_msl: 1014.6,
+        visibility: 10000,
+    },
+    daily: {
+        time: ['2026-12-03', '2026-12-04'],
+        weather_code: [0, 61],
+        temperature_2m_max: [8.6, 10.5],
+        temperature_2m_min: [3.6, 5.4],
+        precipitation_probability_max: [0, 85],
+    },
 };
 
-function mockFetch(response: { ok?: boolean; status?: number; statusText?: string; body?: unknown } = {}) {
-    const fetch = vi.fn(async () => ({
+/** Stubs the global fetch: the geocoder answers `geo`, the forecast `body` (or a failure). */
+function mockFetch(response: { ok?: boolean; status?: number; statusText?: string; body?: unknown; geo?: unknown } = {}) {
+    const fetch = vi.fn(async (url: string) => ({
         ok: response.ok ?? true,
         status: response.status ?? 200,
         statusText: response.statusText ?? 'OK',
-        json: async () => response.body ?? WTTR,
+        json: async () => (url.includes('geocoding-api') ? (response.geo ?? GEO) : (response.body ?? WX)),
     }));
     vi.stubGlobal('fetch', fetch);
     return fetch;
 }
+
+const geocodingUrl = (name: string) => `https://geocoding-api.open-meteo.com/v1/search?name=${name}&count=10&language=en&format=json`;
 
 describe('weather (output v2)', () => {
     it('weather current: a progress, a heading and a typed key-value', async () => {
         const fetch = mockFetch();
         const cli = start();
         const res = await v2(cli, 'weather current Paris');
-        expect(fetch).toHaveBeenCalledWith('https://wttr.in/Paris?format=j1', expect.anything());
+        expect(fetch).toHaveBeenCalledWith(geocodingUrl('Paris'), expect.anything());
+        expect(fetch).toHaveBeenCalledWith(expect.stringContaining('https://api.open-meteo.com/v1/forecast?latitude=48.85341&longitude=2.3488&'), expect.anything());
         expect(res.exitCode).toBe(0);
         expect(res.body.outputs).toEqual([
             { type: 'progress', id: 'progress-1', label: 'Fetching the weather for Paris', done: true },
@@ -141,7 +158,7 @@ describe('weather (output v2)', () => {
             'Pressure (hPa): 1015',
         ].join('\n');
         expect((await runCommand(cli, 'weather')).plain).toBe(expected);
-        expect(fetch).toHaveBeenCalledWith('https://wttr.in/London?format=j1', expect.anything());
+        expect(fetch).toHaveBeenCalledWith(geocodingUrl('London'), expect.anything());
         expect((await runCommand(cli, 'weather current --location London')).plain).toBe(expected);
     });
 
@@ -163,7 +180,7 @@ describe('weather (output v2)', () => {
                     { key: 'rain', title: 'Rain (%)', type: 'number' },
                 ],
                 rows: [
-                    ['2026-12-03', 'Sunny', 4, 9, 0],
+                    ['2026-12-03', 'Clear', 4, 9, 0],
                     ['2026-12-04', 'Light rain', 5, 11, 85],
                 ],
             },
@@ -174,7 +191,7 @@ describe('weather (output v2)', () => {
                 'Fetching the forecast for Paris',
                 '3-day forecast for Paris, France',
                 'Date | Condition | Min (°C) | Max (°C) | Rain (%)',
-                '2026-12-03 | Sunny | 4 | 9 | 0',
+                '2026-12-03 | Clear | 4 | 9 | 0',
                 '2026-12-04 | Light rain | 5 | 11 | 85',
             ].join('\n'),
         );
@@ -196,7 +213,22 @@ describe('weather (output v2)', () => {
         mockFetch({ body: {} });
         const bad = await runCommand(cli, 'weather Paris');
         expect(bad.exitCode).toBe(1);
-        expect(bad.body.outputs.at(-1).value).toMatch(/^Error: failed to fetch weather data: /);
+        expect(bad.body.outputs.at(-1).value).toBe('Error: failed to fetch weather data: unexpected answer from Open-Meteo');
+    });
+
+    it('a place that is not found is an error like any other failure (the forecast is not requested)', async () => {
+        const fetch = mockFetch({ geo: { generationtime_ms: 0.1 } });
+        const cli = start();
+        const res = await v2(cli, 'weather current Qzxqzx');
+        expect(res.exitCode).toBe(1);
+        expect(res.body.outputs).toEqual([
+            { type: 'progress', id: 'progress-1', label: 'Fetching the weather for Qzxqzx', done: true, tone: 'error' },
+            { type: 'text', value: 'Error: failed to fetch weather data: place not found: Qzxqzx', style: 'error' },
+        ]);
+        const fc = await runCommand(cli, 'weather forecast Qzxqzx');
+        expect(fc.exitCode).toBe(1);
+        expect(fc.plain).toBe('Fetching the forecast for Qzxqzx\nError: failed to fetch forecast data: place not found: Qzxqzx');
+        expect(fetch).toHaveBeenCalledTimes(2);
     });
 });
 

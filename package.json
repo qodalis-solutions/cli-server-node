@@ -21,7 +21,8 @@
         "test": "vitest run",
         "test:watch": "vitest",
         "sync:plugin-config": "tsx scripts/sync-plugin-config.ts",
-        "generate:docker-expected": "tsx scripts/generate-docker-expected.ts"
+        "generate:docker-expected": "tsx scripts/generate-docker-expected.ts",
+        "generate:weather-expected": "tsx scripts/generate-weather-expected.ts"
     },
     "keywords": [
         "cli",
