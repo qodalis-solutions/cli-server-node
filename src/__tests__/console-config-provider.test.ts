@@ -94,6 +94,23 @@ describe('the console config provider', () => {
         for (const good of [['a'], ['A.b_c-1'], ['x.y'], []]) expect((await patch(good)).status, JSON.stringify(good)).toBe(200);
     });
 
+    it('rejects ids with a line break (400), also a trailing one', async () => {
+        const { patch, section } = await setup();
+        for (const bad of [['billing\n'], ['billing\r'], ['bill\ning'], ['ok', 'billing\r\n']]) {
+            expect((await patch(bad)).status, JSON.stringify(bad)).toBe(400);
+        }
+        expect((await section()).sections[0].entries[0].value).toEqual([]);
+    });
+
+    it('GET /config/console returns the stored array as it was stored, while the extensions list marks weather once', async () => {
+        const { patch, section, extensions } = await setup();
+        expect((await patch(['weather', 'weather'])).status).toBe(200);
+        expect((await section()).sections[0].entries[0].value).toEqual(['weather', 'weather']);
+        const list = await extensions();
+        expect(list.filter((e) => e.menu === false)).toEqual([{ id: 'weather', title: 'Weather', entry: '/weather/admin.js', menu: false }]);
+        expect(list).toHaveLength(2);
+    });
+
     it('duplicates are removed when the value is applied', async () => {
         const provider = createConsoleConfigProvider();
         await provider.update('navigation', { hiddenPages: ['billing', 'weather', 'billing', 'billing', 'weather'] }, undefined);
