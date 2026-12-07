@@ -1,14 +1,14 @@
 import { Request, Response, Router } from 'express';
 import { DEFAULT_WEATHER_LOCATION } from './defaults';
-import { mapCurrentWeather, mapWeatherForecast, WEATHER_FORECAST_DAYS, WeatherCache } from './weather-data';
+import { mapCurrentWeather, PlaceNotFoundError, mapWeatherForecast, WEATHER_FORECAST_DAYS, WeatherCache } from './weather-data';
 
 /** The longest place the API accepts. */
 export const MAX_WEATHER_LOCATION_LENGTH = 100;
 
 /**
  * The weather API (mounted at `/api/v1/qcli/weather`): `GET /current?location=` and `GET /forecast?location=&days=`.
- * A missing or blank `location` is `defaultLocation()`. 400 for a place over 100 characters or `days` not 1-3, 502
- * when wttr.in fails, as `{ error }`.
+ * A missing or blank `location` is `defaultLocation()`. 400 for a place over 100 characters or `days` not 1-3, 404
+ * for a place that is not found, 502 when Open-Meteo fails, as `{ error }`.
  */
 export function createWeatherController(cache: WeatherCache, defaultLocation: () => string): Router {
     const router = Router();
@@ -25,6 +25,10 @@ export function createWeatherController(cache: WeatherCache, defaultLocation: ()
     };
 
     const failed = (res: Response, err: unknown) => {
+        if (err instanceof PlaceNotFoundError) {
+            res.status(404).json({ error: err.message });
+            return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         res.status(502).json({ error: `failed to fetch weather data: ${message}` });
     };

@@ -977,7 +977,7 @@ Behaviour change: `alice: 13 request(s) today (every token, revoked ones too)` /
 
 ## weather plugin
 
-Exists in all three servers (Python `plugins/weather/qodalis_cli_weather/weather_module.py`, .NET `plugins/weather/CliWeatherCommandProcessor.cs`). Data from `https://wttr.in/<url-encoded location>?format=j1` (header `User-Agent: qodalis-cli/1.0`); a non-2xx answer is the error `HTTP <status>: <statusText>`. Numbers from wttr.in (sent as strings) are converted to numbers; a value that is not a finite number is `null`.
+Exists in all three servers (Python `plugins/weather/qodalis_cli_weather/weather_module.py`, .NET `plugins/weather/CliWeatherCommandProcessor.cs`). Data from Open-Meteo (header `User-Agent: qodalis-cli/1.0`): the geocoder `https://geocoding-api.open-meteo.com/v1/search?name=<name>&count=10&language=en&format=json` (the place split at its first comma into a name and a qualifier; a `<lat>,<lon>` place is not geocoded), then `https://api.open-meteo.com/v1/forecast?...` (design `web-cli/docs/superpowers/specs/2026-12-07-console-overview-plugin-settings-weather-design.md`, section 1). A non-2xx answer is the error `HTTP <status>: <statusText>`; a place the geocoder does not know is the error `place not found: <place>`; an answer without `current` or `daily.time` is `unexpected answer from Open-Meteo`. Numbers are rounded half away from zero to whole numbers (visibility to one decimal); a value that is not a finite number is `null`. The expected output of every scenario against the shared fixtures (`plugins/weather/fixtures`) is in `plugins/weather/fixtures/expected/commands.v2.jsonl` and `commands.v1.jsonl` (regenerate with `npm run generate:weather-expected`); the Python and .NET servers must produce those lines byte for byte, and the REST answers (`expected/rest/*.json`) as parsed JSON. Attribution: Weather data by Open-Meteo.com (CC BY 4.0).
 
 ### `weather`, `weather current`
 Source: `plugins/weather/weather-module.ts`. Node only: no.
@@ -985,10 +985,10 @@ Arguments: positional location text (all positionals), or flag `--location` (str
 --json: none (no flag).
 Blocks, in order:
 1. `progress` id `progress-1`, label "Fetching the weather for <location>" (sent at once without `done`; then the same id with `done: true`, or `done: true, tone: error` on failure). `/execute` returns only the final version.
-2. `heading` "Weather for <areaName>, <country>" (level 2, no icon; `nearest_area[0].areaName[0].value`, `nearest_area[0].country[0].value`)
-3. `key-value` (from `current_condition[0]`): Condition (text, `weatherDesc[0].value`), Temperature (°C) (number, `temp_C`), Feels like (°C) (number, `FeelsLikeC`), Humidity (%) (number, `humidity`), Wind (km/h) (number, `windspeedKmph`), Wind direction (text, `winddir16Point`), Visibility (km) (number, `visibility`), Pressure (hPa) (number, `pressure`).
+2. `heading` "Weather for <name>, <country>" (level 2, no icon; the geocoding result's `name` and `country`, `<name>` alone without a country, the text as asked for coordinates)
+3. `key-value` (from `current`): Condition (text, WMO `weather_code` as text), Temperature (°C) (number, `temperature_2m`), Feels like (°C) (number, `apparent_temperature`), Humidity (%) (number, `relative_humidity_2m`), Wind (km/h) (number, `wind_speed_10m`), Wind direction (text, `wind_direction_10m` as a 16-point compass name), Visibility (km) (number, `visibility` / 1000, one decimal), Pressure (hPa) (number, `pressure_msl`).
 Prompts: none.
-Errors (style error, exit 1): "Error: failed to fetch weather data: <message>" (fetch failed, non-2xx, or the answer lacks the fields read above); the progress ends with `tone: error` first.
+Errors (style error, exit 1): "Error: failed to fetch weather data: <message>" (fetch failed, non-2xx, place not found, or the answer lacks the fields read above); the progress ends with `tone: error` first.
 Exit codes: 0 ok, 1 error above.
 v1 plain text: `Fetching the weather for Paris` (the finished progress label), `Weather for Paris, France`, `Condition: Partly cloudy`, `Temperature (°C): 12`, `Feels like (°C): 10`, `Humidity (%): 81`, `Wind (km/h): 15`, `Wind direction: WSW`, `Visibility (km): 10`, `Pressure (hPa): 1015`.
 Behaviour change: the text layout (`Temperature: 12°C (feels like 10°C)` is now two typed entries, units in the keys); a failed fetch was `Failed to fetch weather data: <message>` with exit 0, now `Error: failed to fetch weather data: <message>` with exit 1.
@@ -999,8 +999,8 @@ Arguments: as `weather current`.
 --json: none.
 Blocks, in order:
 1. `progress` id `progress-1`, label "Fetching the forecast for <location>" (as above).
-2. `heading` "3-day forecast for <areaName>, <country>" (level 2, no icon)
-3. `table`: columns Date (`date`, text, `YYYY-MM-DD` as wttr.in sends it), Condition (`condition`, text, `hourly[4].weatherDesc[0].value`, noon), Min (°C) (`min`, number, `mintempC`), Max (°C) (`max`, number, `maxtempC`), Rain (%) (`rain`, number, `hourly[4].chanceofrain`); one row per entry of `weather` (wttr.in sends 3); no rowCommands.
+2. `heading` "3-day forecast for <name>, <country>" (level 2, no icon)
+3. `table`: columns Date (`date`, text, `daily.time[i]`, `YYYY-MM-DD`), Condition (`condition`, text, WMO `weather_code[i]` as text), Min (°C) (`min`, number, `temperature_2m_min[i]`), Max (°C) (`max`, number, `temperature_2m_max[i]`), Rain (%) (`rain`, number, `precipitation_probability_max[i]`); one row per entry of `daily.time` (3); no rowCommands.
 Prompts: none.
 Errors (style error, exit 1): "Error: failed to fetch forecast data: <message>"; the progress ends with `tone: error` first.
 Exit codes: 0 ok, 1 error above.

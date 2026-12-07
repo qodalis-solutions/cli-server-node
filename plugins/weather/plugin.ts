@@ -25,7 +25,7 @@ export const settings: CliConfigSettingDefinition[] = [
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
     const provider = await context.settings({
         title: 'Weather',
-        description: 'The weather commands (wttr.in)',
+        description: 'The weather commands (Open-Meteo)',
         settings,
     });
     return new CliWeatherBuilder().setDefaultLocation(() => String(provider.value('settings', 'defaultLocation') ?? DEFAULT_WEATHER_LOCATION)).build();

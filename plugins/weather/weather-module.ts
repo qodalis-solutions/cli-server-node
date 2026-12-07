@@ -143,7 +143,7 @@ class CliWeatherCommandProcessor extends CliCommandProcessor {
         { command: 'weather forecast --location Paris', description: 'Three-day forecast for Paris' },
     ];
     documentation =
-        'Weather from wttr.in, fetched by the server. Give the place as the value or with --location; the default is London.';
+        'Weather from Open-Meteo, fetched by the server. Give the place as the value or with --location; the default is London.';
     parameters = [locationParam];
     acceptsValue = true;
     processors: ICliCommandProcessor[];
@@ -174,7 +174,7 @@ export class WeatherModule extends CliModule {
 
     /**
      * `defaultLocation`: the place when a command names none (read on every command; default London). `fetch`: what
-     * wttr.in is called with (default the global `fetch`). The commands fetch live, without the API's cache.
+     * Open-Meteo is called with (default the global `fetch`). The commands fetch live, without the API's cache.
      */
     constructor(options: { defaultLocation?: () => string; fetch?: WeatherFetch } = {}) {
         super();

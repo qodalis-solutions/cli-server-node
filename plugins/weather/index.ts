@@ -8,6 +8,7 @@ export type { WeatherCurrent, WeatherForecast, WeatherForecastDay, WeatherFetch,
 export {
     WeatherCache,
     WEATHER_FORECAST_DAYS,
+    PlaceNotFoundError,
     fetchWeatherAnswer,
     mapCurrentWeather,
     mapWeatherForecast,

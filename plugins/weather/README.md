@@ -1,6 +1,6 @@
 # @qodalis/cli-server-plugin-weather
 
-Weather information plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides current weather conditions and 3-day forecast commands using the wttr.in API, the same data as a REST API (`/api/v1/qcli/weather`) and a page of the Qodalis Console.
+Weather information plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node). Provides current weather conditions and 3-day forecast commands using the Open-Meteo API (no key needed), the same data as a REST API (`/api/v1/qcli/weather`) and a page of the Qodalis Console.
 
 ## Install
 
@@ -27,7 +27,7 @@ page: `builder.addModule(new WeatherModule())`.
 |---|---|
 | `setDefaultLocation(place \| () => place)` | The place when a command or request names none (default London; a function is read on every use) |
 | `setConsoleDir(dir \| false)` | Where the Console page's build is; `false` leaves the page out |
-| `setFetch(fetch)` | What wttr.in is called with (tests) |
+| `setFetch(fetch)` | What Open-Meteo is called with (tests) |
 | `setCache({ ttlMs, maxEntries })` | The API's cache (default 10 minutes, 100 places) |
 
 ## Commands
@@ -74,7 +74,7 @@ Pressure (hPa): 1015
 
 ## REST API
 
-Mounted at `/api/v1/qcli/weather`. Data from wttr.in, mapped by the same function the commands use. On a protected
+Mounted at `/api/v1/qcli/weather`. Data from Open-Meteo (the place is geocoded, then its forecast fetched), mapped by the same function the commands use. On a protected
 server (users plugin, `protectServer`) the routes need a signed-in caller (session or API token) and no specific
 permission, like the commands.
 
@@ -86,10 +86,12 @@ permission, like the commands.
   "pressureHpa": 1016, "observedAt": "2026-12-03T10:15:00Z" }
 ```
 
-`query` is the place asked for (trimmed, after the default), `location` the place wttr.in found. Numbers are `null`
-(and texts `null`) when wttr.in sent no usable value. `observedAt` is when the server received wttr.in's answer, in
-UTC, whole seconds (wttr.in's local observation time has no zone); `null` when wttr.in gave no observation time that
-can be parsed (`localObsDateTime`).
+`query` is the place asked for (trimmed, after the default), `location` the place Open-Meteo's geocoder found
+(`<name>, <country>`; a `<lat>,<lon>` place is not geocoded and is named as asked). Numbers are `null` (and texts
+`null`) when Open-Meteo sent no usable value; temperatures, humidity, wind and pressure are whole numbers. `observedAt`
+is Open-Meteo's observation time (`current.time`, local) converted to UTC with `utc_offset_seconds`, whole seconds;
+`null` when it cannot be parsed. A place can be a name (`Paris`), a name with a country, region or country code
+(`Paris, France`: the first result matching it is used) or coordinates (`51.5,-0.12`).
 
 `GET /api/v1/qcli/weather/forecast?location=<place>&days=<1-3>`: `days` is optional (missing: 3; blank or anything but 1-3 is 400).
 
@@ -98,16 +100,17 @@ can be parsed (`localObsDateTime`).
   "days": [ { "date": "2026-12-03", "condition": "Light rain", "minC": 6, "maxC": 11, "rain": 80 } ] }
 ```
 
-The condition and `rain` (chance of rain, %) are the noon values the `weather forecast` command shows.
+The condition is the WMO weather code of the day as text; `rain` is the day's highest chance of rain (%).
 
 | Status | Body |
 |---|---|
 | 400 | `{ "error": "location is too long (100 characters at most)" }` |
 | 400 | `{ "error": "days must be a number from 1 to 3" }` |
-| 502 | `{ "error": "failed to fetch weather data: <message>" }` (wttr.in failed or answered something unusable) |
+| 404 | `{ "error": "place not found: <place>" }` (the geocoder knows no such place) |
+| 502 | `{ "error": "failed to fetch weather data: <message>" }` (Open-Meteo failed or answered something unusable) |
 
 Answers are cached in memory per place (lower-cased, trimmed) for 10 minutes, at most 100 places (the oldest is
-dropped), shared by both routes: one wttr.in call serves both, and concurrent requests for a place wait for the same
+dropped), shared by both routes: one Open-Meteo lookup serves both, and concurrent requests for a place wait for the same
 call. Failures are not cached. The commands always fetch live.
 
 ## Console page
@@ -134,3 +137,7 @@ start, no code ([runtime plugins](../../README.md#server-plugins-installed-at-ru
 ## License
 
 MIT
+
+## Attribution
+
+Weather data by Open-Meteo.com (CC BY 4.0)

@@ -53,7 +53,7 @@ export class CliWeatherBuilder {
         return this;
     }
 
-    /** The `fetch` the API calls wttr.in with (tests); the commands use it too. */
+    /** The `fetch` the API calls Open-Meteo with (tests); the commands use it too. */
     setFetch(fetchFn: WeatherFetch): CliWeatherBuilder {
         this._cache = { ...this._cache, fetch: fetchFn };
         return this;
