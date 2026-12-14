@@ -14,6 +14,13 @@ export class MemoryMessagingStore implements MessagingStore {
     private providers = new Map<string, ProviderRecord>();
     private capture: CaptureRecord[] = [];
 
+    async insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent }>) {
+        for (const { message } of items) {
+            if (message.idempotencyKey) for (const m of this.messages.values()) if (m.idempotencyKey === message.idempotencyKey) throw new DuplicateIdempotencyKeyError(message.idempotencyKey);
+        }
+        for (const { message, event } of items) await this.insertMessage(message, event);
+    }
+
     async insertMessage(message: MessageRecord, event: MessageEvent) {
         if (message.idempotencyKey) for (const m of this.messages.values()) if (m.idempotencyKey === message.idempotencyKey) throw new DuplicateIdempotencyKeyError(message.idempotencyKey);
         this.messages.set(message.id, clone(message));

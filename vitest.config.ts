@@ -132,6 +132,8 @@ export default defineConfig({
     },
     test: {
         globals: true,
+        // Suites that run on a real PostgreSQL or MySQL (env-gated) are slower under load
+        testTimeout: Object.keys(process.env).some((k) => /^(MESSAGING|CONTENT)_TEST_(PG|MYSQL)$/.test(k) && process.env[k]) ? 30_000 : 5_000,
         environment: 'node',
         setupFiles: ['src/__tests__/setup/supertest-loopback.ts'],
         exclude: ['dist/**', '**/node_modules/**', 'packages/**', 'demo/**'],

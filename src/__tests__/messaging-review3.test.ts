@@ -80,3 +80,81 @@ describe('two servers on one database', () => {
         }
     });
 });
+
+describe('deadline aborts the send', () => {
+    it('a slow SMTP server cannot accept the message after the deadline: the connection is destroyed', async () => {
+        const { SMTPServer } = await import('smtp-server');
+        const { smtpProviderType } = await import('../../plugins/messaging-smtp/index');
+        let accepted = 0;
+        let connections = 0;
+        const closed = new Set<string>();
+        const server = new SMTPServer({
+            onClose: (session) => void closed.add(session.id),
+            authOptional: true,
+            disabledCommands: ['STARTTLS'],
+            onConnect(_s, cb) {
+                connections++;
+                cb();
+            },
+            onData(stream, session, cb) {
+                stream.on('data', () => undefined);
+                stream.on('end', () => setTimeout(() => (closed.has(session.id) ? cb(new Error('gone')) : (accepted++, cb())), 1500));
+            },
+        });
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        const port = (server.server.address() as { port: number }).port;
+        try {
+            const smtp = smtpProviderType.create('smtp', { host: '127.0.0.1', port, from: 'a@example.com', security: 'none' }, { fetch, now: () => new Date(), capture: async () => undefined });
+            const h = await startMessaging('memory', { configure: (b) => b.addProvider(smtp).sendTimeouts({ sendDeadlineMs: 400 }) });
+            harnesses.push(h);
+            const { id } = (await request(h.cli.app).post(`${ADMIN}/send`).send(mail())).body;
+            await h.plugin.service.tick();
+            const m = (await h.plugin.store.getMessage(id))!;
+            expect([m.status, m.error]).toEqual(['queued', expect.stringContaining('did not finish')]);
+            await new Promise((r) => setTimeout(r, 2000));
+            expect(connections).toBe(1);
+            expect(accepted).toBe(0); // the connection was closed, so the server never answered 250
+        } finally {
+            await new Promise((r) => server.close(() => r(undefined)));
+        }
+    });
+
+    it('an HTTP provider call is aborted by the deadline (the signal reaches fetch)', async () => {
+        let aborted = false;
+        const hung: typeof fetch = (_url, init) =>
+            new Promise((_res, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                    aborted = true;
+                    reject(init.signal!.reason);
+                });
+            });
+        const { webhookProviderType } = await import('../../plugins/messaging/index');
+        const h = await startMessaging('memory', { configure: (b) => b.registerProviderType(webhookProviderType).setFetch(hung).providerTimeoutMs(60_000).sendTimeouts({ sendDeadlineMs: 100 }) });
+        harnesses.push(h);
+        await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'w', type: 'webhook', settings: { url: 'https://hook.example/x' } });
+        await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'chat', to: ['1'], text: 'T' });
+        await h.plugin.service.tick();
+        expect(aborted).toBe(true);
+    });
+});
+
+describe.each(STORES)('split sends and settings (%s)', (kind) => {
+    it('concurrent duplicate push sends all answer with the full id set', async () => {
+        const h = await startMessaging(kind, { configure: (b) => b.addProvider(new FakeProvider('p', ['push'])) });
+        harnesses.push(h);
+        const sends = await Promise.all(Array.from({ length: 12 }, () => h.plugin.service.send({ channel: 'push', to: ['t1', 't2', 't3'], text: 'T', idempotencyKey: 'push-key' })));
+        expect(new Set(sends.map((s) => JSON.stringify(s.ids))).size).toBe(1);
+        expect(sends[0].ids).toHaveLength(3);
+        expect((await h.plugin.store.listMessages({ channel: 'push', skip: 0, take: 100 } as never)).total).toBe(3);
+    });
+
+    it('a number setting is stored as a number even when the form sends text', async () => {
+        const { smtpProviderType } = await import('../../plugins/messaging-smtp/index');
+        const h = await startMessaging(kind, { configure: (b) => b.registerProviderType(smtpProviderType) });
+        harnesses.push(h);
+        const res = await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'm', type: 'smtp', settings: { host: '127.0.0.1', port: '2525', from: 'a@example.com' } });
+        expect(res.body.settings.port).toBe(2525);
+        expect((await h.plugin.store.listProviders())[0].settings.port).toBe(2525);
+        expect((await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'n', type: 'smtp', settings: { host: 'h', port: 'abc', from: 'a@example.com' } })).body.field).toBe('port');
+    });
+});

@@ -10,6 +10,8 @@ import {
     MessagingPermissions,
     PRIORITIES,
     ProviderError,
+    currentSendSignal,
+    runWithSendSignal,
     type ProviderSendResult,
     ProviderSettingsError,
     SUPPRESSION_REASONS,
@@ -137,6 +139,9 @@ const LEASE_MS = 5 * 60_000;
 const SEND_DEADLINE_MS = 2 * 60_000;
 const PROVIDER_TIMEOUT_MS = 30_000;
 
+/** The per-call timeout combined with the signal of the send in progress (the deadline's). */
+const sendSignal = (timeoutMs: number): AbortSignal => AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(currentSendSignal() ? [currentSendSignal()!] : [])]);
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** The delivery log, templates, providers and suppressions: the logic behind the API, the commands and MCP. */
@@ -166,7 +171,7 @@ export class MessagingService implements ICliMessaging {
         const timeoutMs = options.providerTimeoutMs ?? PROVIDER_TIMEOUT_MS;
         this.deps = {
             // Every provider call is cut after 30 s (a timeout is a temporary error)
-            fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => baseFetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) })) as typeof fetch,
+            fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => baseFetch(input, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), sendSignal(timeoutMs)]) })) as typeof fetch,
             now: () => this.now(),
             logger: options.logger,
             capture: (m) => this.capture(m),
@@ -176,7 +181,7 @@ export class MessagingService implements ICliMessaging {
             ? {}
             : {
                   guardedFetch: (url, init) =>
-                      guardedFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs), allowPrivate: options.allowPrivateWebhookHosts === true }),
+                      guardedFetch(url, { ...init, signal: sendSignal(timeoutMs), allowPrivate: options.allowPrivateWebhookHosts === true }),
               };
         Object.assign(this.deps, guardedDeps);
         this.storedDeps = { ...this.deps, allowFiles: false };
@@ -621,25 +626,26 @@ export class MessagingService implements ICliMessaging {
         // Push and chat: one message per recipient (a retry never repeats a delivery that worked for another device or chat);
         // email keeps one message for all its recipients
         const groups = channel === 'email' ? [kept] : kept.map((a) => [a]);
-        const ids: string[] = [];
-        for (const [n, to] of groups.entries()) {
-            const message: MessageRecord = { ...base, id: n === 0 ? base.id : newId(now.getTime()), to, idempotencyKey: base.idempotencyKey && n > 0 ? `${base.idempotencyKey}#${n + 1}` : base.idempotencyKey };
-            try {
-                // A key older than the 24 h window is released first so it can be used again
-                if (message.idempotencyKey) await this.store.releaseIdempotencyKeys([message.idempotencyKey], this.iso(new Date(now.getTime() - DAY)));
-                await this.store.insertMessage(message, { messageId: message.id, status: 'queued', at: createdAt, detail: n === 0 && dropped.length ? `dropped: ${dropped.join('; ')}` : null });
-            } catch (err) {
-                // The unique index: a send with the same key got in first (another process, or this one a moment ago). Its message is the answer.
-                if (err instanceof DuplicateIdempotencyKeyError && input.idempotencyKey) {
-                    const first = await this.store.findByIdempotencyKey(input.idempotencyKey, this.iso(new Date(now.getTime() - DAY)));
-                    if (first) {
-                        // Messages already made for this send (push and chat) are removed: the first send owns the key
-                        for (const made of ids) await this.store.deleteMessage(made);
-                        return this.idempotentAnswer(input.idempotencyKey, first, now);
-                    }
-                }
-                throw err;
+        const made = groups.map((to, n) => ({
+            message: { ...base, id: n === 0 ? base.id : newId(now.getTime()), to, idempotencyKey: base.idempotencyKey && n > 0 ? `${base.idempotencyKey}#${n + 1}` : base.idempotencyKey } as MessageRecord,
+            event: { messageId: '', status: 'queued' as MessageStatus, at: createdAt, detail: n === 0 && dropped.length ? `dropped: ${dropped.join('; ')}` : null },
+        }));
+        for (const item of made) item.event.messageId = item.message.id;
+        try {
+            // A key older than the 24 h window is released first so it can be used again
+            if (base.idempotencyKey) await this.store.releaseIdempotencyKeys(made.map((m) => m.message.idempotencyKey!), this.iso(new Date(now.getTime() - DAY)));
+            // All the messages of one send together: a concurrent duplicate sees all of them or none
+            await this.store.insertMessages(made);
+        } catch (err) {
+            // The unique index: a send with the same key got in first (another process, or this one a moment ago). Its messages are the answer.
+            if (err instanceof DuplicateIdempotencyKeyError && input.idempotencyKey) {
+                const first = await this.store.findByIdempotencyKey(input.idempotencyKey, this.iso(new Date(now.getTime() - DAY)));
+                if (first) return this.idempotentAnswer(input.idempotencyKey, first, now);
             }
+            throw err;
+        }
+        const ids: string[] = [];
+        for (const { message } of made) {
             await this.audit('messaging.send', caller, `messaging:message/${message.id}`, 'Message queued', { id: message.id });
             this.publishStatus(message);
             ids.push(message.id);
@@ -836,12 +842,17 @@ export class MessagingService implements ICliMessaging {
     /** The provider's send with an overall deadline (every protocol step included); past it the send is a temporary error. */
     private async sendWithDeadline(provider: ICliMessageProvider, outbound: OutboundMessage): Promise<ProviderSendResult> {
         const ms = this.options.sendDeadlineMs ?? SEND_DEADLINE_MS;
+        const controller = new AbortController();
         let timer: NodeJS.Timeout | undefined;
         try {
             return await Promise.race([
-                provider.send(outbound),
+                // The signal aborts the connections the send holds (HTTP calls, the SMTP socket): a slow server cannot accept it after the deadline
+                runWithSendSignal(controller.signal, () => provider.send(outbound)),
                 new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => reject(new ProviderError(`the send did not finish within ${Math.round(ms / 1000)} s`, false, 'deadline')), ms);
+                    timer = setTimeout(() => {
+                        controller.abort();
+                        reject(new ProviderError(`the send did not finish within ${Math.round(ms / 1000)} s`, false, 'deadline'));
+                    }, ms);
                 }),
             ]);
         } finally {
@@ -1154,6 +1165,13 @@ export class MessagingService implements ICliMessaging {
             const v = incoming[def.key];
             // The masked value of a secret means "unchanged"
             if (secrets.has(def.key) && (v === undefined || v === null || v === '' || (typeof v === 'string' && v.startsWith(SECRET_MASK_PREFIX)))) continue;
+            if (def.type === 'number' && v !== undefined && v !== null && v !== '') {
+                // A number is stored as a number (a form may send "587")
+                const n = Number(v);
+                if (!Number.isFinite(n)) throw new MessagingError(`${def.key} must be a number`, 400, def.key);
+                merged[def.key] = n;
+                continue;
+            }
             merged[def.key] = v;
         }
         for (const def of type.settings) if (def.default !== undefined && merged[def.key] === undefined) merged[def.key] = def.default;
