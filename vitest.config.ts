@@ -36,6 +36,26 @@ export default defineConfig({
                 __dirname,
                 'plugins/content/index.ts',
             ),
+            '@qodalis/cli-server-plugin-messaging': path.resolve(
+                __dirname,
+                'plugins/messaging/index.ts',
+            ),
+            '@qodalis/cli-server-plugin-messaging-smtp': path.resolve(
+                __dirname,
+                'plugins/messaging-smtp/index.ts',
+            ),
+            '@qodalis/cli-server-plugin-messaging-resend': path.resolve(
+                __dirname,
+                'plugins/messaging-resend/index.ts',
+            ),
+            '@qodalis/cli-server-plugin-messaging-fcm': path.resolve(
+                __dirname,
+                'plugins/messaging-fcm/index.ts',
+            ),
+            '@qodalis/cli-server-plugin-messaging-telegram': path.resolve(
+                __dirname,
+                'plugins/messaging-telegram/index.ts',
+            ),
             '@qodalis/cli-server-plugin-config-redis': path.resolve(
                 __dirname,
                 'plugins/config-redis/index.ts',

@@ -17,6 +17,11 @@ import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-ser
 import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
 import { CliAdminBuilder } from '@qodalis/cli-server-plugin-admin';
 import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
+import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
+import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
+import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
+import { fcmProviderType } from '@qodalis/cli-server-plugin-messaging-fcm';
+import { telegramProviderType } from '@qodalis/cli-server-plugin-messaging-telegram';
 import { AwsModule } from '@qodalis/cli-server-plugin-aws';
 import { CliUsersBuilder } from '@qodalis/cli-server-plugin-users';
 import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
@@ -455,6 +460,25 @@ const contentPlugin = new CliContentBuilder()
 mountPlugin(contentPlugin);
 
 // -----------------------------------------------------------
+// Messaging: send email, SMS, push and chat through providers with queued, retried delivery, templates, a delivery log,
+// suppressions and provider webhooks, in the demo SQLite database (tables QcliMessage*, migration source qcli-messaging);
+// the Console's Messaging page, `messaging` commands and MCP tools. The demo's only provider is the capture inbox (a fake
+// inbox in the Console, nothing leaves the machine): add SMTP, Resend, FCM or Telegram providers in the Console.
+// -----------------------------------------------------------
+const messagingPlugin = new CliMessagingBuilder()
+    .useDatabase(databasesPlugin, 'demo')
+    .registerProviderType(smtpProviderType)
+    .registerProviderType(resendProviderType)
+    .registerProviderType(fcmProviderType)
+    .registerProviderType(telegramProviderType)
+    .addTemplate({ key: 'demo.welcome', channel: 'email', subject: 'Welcome, {{ name }}!', text: 'Hello {{ name }}, your demo account is ready.', html: '<p>Hello <b>{{ name }}</b>, your demo account is ready.</p>' })
+    .useJobs(jobsPlugin.scheduler)
+    .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
+    .build();
+messagingPlugin.service.addBuiltinProvider('capture');
+mountPlugin(messagingPlugin);
+
+// -----------------------------------------------------------
 // Public API (host tokens, quotas, OpenAPI + Swagger UI), guides and the portal
 // -----------------------------------------------------------
 addPublicApi({ app, builder, mountPlugin }, usersPlugin);
@@ -477,6 +501,7 @@ const server = app.listen(port, () => {
     console.log(`  MCP:       http://localhost:${port}/api/qcli/mcp`);
     console.log(`  Databases: http://localhost:${port}/api/v1/qcli/databases`);
     console.log(`  Content:   http://localhost:${port}/api/qcli/content/public/articles (admin API: /api/v1/qcli/content)`);
+    console.log(`  Messaging: admin API /api/v1/qcli/messaging (capture inbox: GET /capture; Console page /qcli/admin)`);
     console.log(`  Portal:    http://localhost:${port}/qcli/portal/`);
     console.log(`  Swagger:   http://localhost:${port}/qcli/api/swagger`);
     console.log(`  Public:    http://localhost:${port}/v1/demo/time (host token, demo:read)`);

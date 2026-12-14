@@ -45,6 +45,11 @@ jobs:
           cd ../weather && npx tsc
           cd ../docker && npx tsc
           cd ../content && npx tsc
+          cd ../messaging && npx tsc
+          cd ../messaging-smtp && npx tsc
+          cd ../messaging-resend && npx tsc
+          cd ../messaging-fcm && npx tsc
+          cd ../messaging-telegram && npx tsc
           cd ../filesystem-json && npx tsc
           cd ../filesystem-sqlite && npx tsc
           cd ../filesystem-s3 && npx tsc
@@ -134,6 +139,11 @@ jobs:
           publish_pkg plugins/users
           publish_pkg plugins/databases
           publish_pkg plugins/content
+          publish_pkg plugins/messaging
+          publish_pkg plugins/messaging-smtp
+          publish_pkg plugins/messaging-resend
+          publish_pkg plugins/messaging-fcm
+          publish_pkg plugins/messaging-telegram
           publish_pkg plugins/docker
           publish_pkg plugins/users-postgres
           publish_pkg plugins/config-redis
