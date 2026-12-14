@@ -313,9 +313,9 @@ export class SqlMessagingStore implements MessagingStore {
             if (query.status) (where.push(`m.${q('Status')} = ?`), params.push(query.status));
             if (query.channel) (where.push(`m.${q('Channel')} = ?`), params.push(query.channel));
             if (query.template) (where.push(`m.${q('Template')} = ?`), params.push(query.template));
-            if (query.from) (where.push(`m.${q('CreatedAt')} >= ?`), params.push(query.from));
+            if (query.since) (where.push(`m.${q('CreatedAt')} >= ?`), params.push(query.since));
             if (query.until) (where.push(`m.${q('CreatedAt')} <= ?`), params.push(query.until));
-            if (query.to) (where.push(`m.${q('Id')} IN (SELECT ${q('MessageId')} FROM ${t('MessageRecipients')} WHERE ${q('Address')} = ?)`), params.push(query.to.toLowerCase()));
+            if (query.to) (where.push(`m.${q('Id')} IN (SELECT ${q('MessageId')} FROM ${t('MessageRecipients')} WHERE ${q('Address')} LIKE ? ESCAPE '!')`), params.push(`%${query.to.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`));
             if (query.tag) {
                 // Tags are a JSON array of strings: a quoted match, `"` and `\` escaped as JSON does
                 const quoted = JSON.stringify(query.tag).replace(/[!%_]/g, (c) => `!${c}`);

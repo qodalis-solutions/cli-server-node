@@ -246,10 +246,12 @@ describe.each(STORES)('scheduling, idempotency, suppression and limits (%s)', (k
         expect((await log('')).items.map((m: any) => m.to[0])).toEqual(['c@example.com', 'b@example.com', 'a@example.com']);
         expect((await log('status=sent')).total).toBe(2);
         expect((await log('status=queued')).items.map((m: any) => m.to[0])).toEqual(['c@example.com']);
-        expect((await log('to=A@example.com')).items.map((m: any) => m.id)).toEqual([a.body.id]);
+        expect((await log('to=A@example')).items.map((m: any) => m.id)).toEqual([a.body.id]);
+        expect((await log('to=example.com')).total).toBe(3);
+        expect((await log('to=100%25')).total).toBe(0);
         expect((await log('tag=y')).items.map((m: any) => m.id)).toEqual([b.body.id]);
         expect((await log('size=1&page=2')).items.map((m: any) => m.to[0])).toEqual(['b@example.com']);
-        expect((await log('from=' + encodeURIComponent(new Date(h.clock.now.getTime() - 1500).toISOString()))).total).toBe(2);
+        expect((await log('since=' + encodeURIComponent(new Date(h.clock.now.getTime() - 1500).toISOString()))).total).toBe(2);
         expect((await request(h.cli.app).get(`${ADMIN}/messages?status=weird`)).body.field).toBe('status');
         const stats = (await request(h.cli.app).get(`${ADMIN}/stats`)).body;
         expect(stats.byStatus).toEqual({ queued: 1, sent: 2 });

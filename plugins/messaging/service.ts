@@ -238,6 +238,7 @@ export class MessagingService implements ICliMessaging {
                 this.providerErrors.delete(record.id);
             } catch (err) {
                 this.providerErrors.set(record.id, err instanceof Error ? err.message : String(err));
+                this.options.logger?.warn(`messaging: provider ${record.id} did not start: ${this.providerErrors.get(record.id)}`);
             }
         }
     }
@@ -279,10 +280,6 @@ export class MessagingService implements ICliMessaging {
         return undefined;
     }
 
-    private templateJson(t: TemplateRecord) {
-        const hasDefault = this.defaults.has(`${t.key}\u0000${t.channel}\u0000${t.language}`);
-        return { ...t, hasDefault };
-    }
 
     async listTemplates(caller: MessagingCaller) {
         this.require(caller, MessagingPermissions.Manage);
@@ -290,7 +287,7 @@ export class MessagingService implements ICliMessaging {
         const out = new Map<string, TemplateRecord>();
         for (const d of this.defaults.values()) out.set(`${d.key}\u0000${d.channel}\u0000${d.language}`, this.defaultRecord(d));
         for (const o of overrides) out.set(`${o.key}\u0000${o.channel}\u0000${o.language}`, o);
-        return { items: [...out.values()].sort((a, b) => (a.key + a.channel + a.language < b.key + b.channel + b.language ? -1 : 1)).map((t) => this.templateJson(t)) };
+        return { items: [...out.values()].sort((a, b) => (a.key + a.channel + a.language < b.key + b.channel + b.language ? -1 : 1)) };
     }
 
     private checkChannel(channel: unknown): Channel {
@@ -311,7 +308,7 @@ export class MessagingService implements ICliMessaging {
         const d = this.defaults.get(`${key}\u0000${c}\u0000${language}`);
         const found = override ?? (d ? this.defaultRecord(d) : undefined);
         if (!found) throw new MessagingError('template not found', 404);
-        return { ...this.templateJson(found), defaultText: d?.text ?? null, defaultSubject: d?.subject ?? null, defaultHtml: d?.html ?? null };
+        return found;
     }
 
     private compileAll(body: { subject?: string | null; text?: string | null; html?: string | null }): void {
@@ -321,7 +318,7 @@ export class MessagingService implements ICliMessaging {
             try {
                 compileTemplate(source);
             } catch (err) {
-                if (err instanceof TemplateSyntaxError) throw new MessagingError(`${field}: ${err.message}`, 400, field, err.position);
+                if (err instanceof TemplateSyntaxError) throw this.syntaxError(source, err, field);
                 throw err;
             }
         }
@@ -372,9 +369,15 @@ export class MessagingService implements ICliMessaging {
                 html: t.html ? renderTemplate(t.html, data, 'html') : null,
             };
         } catch (err) {
-            if (err instanceof TemplateSyntaxError) throw new MessagingError(err.message, 400, 'template', err.position);
+            if (err instanceof TemplateSyntaxError) throw this.syntaxError(t.text ?? '', err);
             throw err;
         }
+    }
+
+    /** `400 { error, position, line, column }` (position 0-based, line and column 1-based) of a template that does not compile. */
+    private syntaxError(source: string, err: TemplateSyntaxError, field?: string): MessagingError {
+        const before = source.slice(0, err.position).split('\n');
+        return new MessagingError(field ? `${field}: ${err.message}` : err.message, 400, undefined, err.position, before.length, before[before.length - 1].length + 1);
     }
 
     async preview(caller: MessagingCaller, body: unknown) {
@@ -392,11 +395,12 @@ export class MessagingService implements ICliMessaging {
         return this.renderParts(t, data);
     }
 
-    async testSend(caller: MessagingCaller, body: unknown): Promise<SendResult> {
+    async testSend(caller: MessagingCaller, body: unknown): Promise<{ id: string }> {
         this.require(caller, MessagingPermissions.Manage);
         const b = isObject(body) ? body : {};
         const to = typeof b.to === 'string' ? [b.to] : Array.isArray(b.to) ? b.to : [];
-        return this.enqueue({ channel: this.checkChannel(b.channel), to: to as string[], template: String(b.key ?? ''), language: typeof b.language === 'string' ? b.language : undefined, data: isObject(b.data) ? b.data : {}, tags: ['test'], priority: 'high' }, caller);
+        const { id } = await this.enqueue({ channel: this.checkChannel(b.channel), to: to as string[], template: String(b.key ?? ''), language: typeof b.language === 'string' ? b.language : undefined, data: isObject(b.data) ? b.data : {}, tags: ['test'], priority: 'high' }, caller);
+        return { id };
     }
 
     // ---------------------------------------------------------------- send
@@ -700,7 +704,7 @@ export class MessagingService implements ICliMessaging {
             updatedAt: message.updatedAt,
             createdBy: message.createdBy,
         };
-        return full ? { ...base, subject: message.subject, text: message.text, html: message.html, data: message.data } : base;
+        return { ...base, subject: full ? message.subject : null, text: full ? message.text : null, html: full ? message.html : null, data: full ? message.data : null };
     }
 
     parseQuery(q: Record<string, unknown>): MessageQuery {
@@ -724,8 +728,8 @@ export class MessagingService implements ICliMessaging {
             to: one(q.to)?.toLowerCase(),
             template: one(q.template),
             tag: one(q.tag),
-            from: date(q.from, 'from'),
-            until: date(q.until ?? q.until, 'until'),
+            since: date(q.since, 'since'),
+            until: date(q.until, 'until'),
             skip: (page - 1) * size,
             take: size,
         };
@@ -742,7 +746,8 @@ export class MessagingService implements ICliMessaging {
         const m = await this.store.getMessage(id);
         if (!m) throw new MessagingError('message not found', 404);
         const events = await this.store.listEvents(id);
-        return { ...this.view(m, caller), events: events.map((e) => ({ status: e.status, at: e.at, detail: caller.can(MessagingPermissions.Manage) ? e.detail : null })) };
+        const v = this.view(m, caller);
+        return { ...v, rendered: { subject: v.subject, text: v.text, html: v.html }, events: events.map((e) => ({ status: e.status, at: e.at, detail: caller.can(MessagingPermissions.Manage) ? e.detail : null })) };
     }
 
     async retry(caller: MessagingCaller, id: string): Promise<{ id: string; status: MessageStatus }> {
@@ -855,20 +860,16 @@ export class MessagingService implements ICliMessaging {
     private providerJson(id: string) {
         const entry = this.providers.get(id);
         const record = entry?.record;
-        const type = this.providerTypes.get(record?.type ?? entry?.provider.type ?? '');
-        const secrets = this.secretKeys(type?.type ?? '');
+        const secrets = this.secretKeys(record?.type ?? entry?.provider.type ?? '');
         const settings = Object.fromEntries(Object.entries(record ? this.openSettings(record.type, record.settings) : {}).map(([k, v]) => [k, secrets.has(k) ? maskSecret(v) : v]));
         return {
             id,
             type: entry?.provider.type ?? record?.type,
             channels: entry?.provider.channels ?? record?.channels,
+            settings,
             priority: entry?.priority ?? record?.priority ?? 100,
             enabled: record ? record.enabled : true,
             readOnly: entry?.readOnly ?? false,
-            settings,
-            webhook: typeof entry?.provider.parseWebhook === 'function',
-            testable: typeof entry?.provider.test === 'function',
-            error: this.providerErrors.get(id) ?? null,
         };
     }
 
@@ -885,7 +886,7 @@ export class MessagingService implements ICliMessaging {
             return j;
         });
         items.sort((a, b) => (a.priority as number) - (b.priority as number) || (a.id < b.id ? -1 : 1));
-        return { items, types: this.listProviderTypes().map((t) => ({ type: t.type, title: t.title, channels: t.channels, settings: t.settings })) };
+        return { items };
     }
 
     private async saveProviderRecord(caller: MessagingCaller, id: string, body: unknown, creating: boolean) {
@@ -908,7 +909,7 @@ export class MessagingService implements ICliMessaging {
             if (!(def.key in incoming)) continue;
             const v = incoming[def.key];
             // The masked value of a secret means "unchanged"
-            if (secrets.has(def.key) && typeof v === 'string' && v.startsWith(SECRET_MASK_PREFIX)) continue;
+            if (secrets.has(def.key) && (v === undefined || v === null || v === '' || (typeof v === 'string' && v.startsWith(SECRET_MASK_PREFIX)))) continue;
             merged[def.key] = v;
         }
         for (const def of type.settings) if (def.default !== undefined && merged[def.key] === undefined) merged[def.key] = def.default;
@@ -1021,7 +1022,7 @@ export class MessagingService implements ICliMessaging {
         this.require(caller, MessagingPermissions.Read);
         const items = await this.store.listCapture(200);
         const full = caller.can(MessagingPermissions.Manage);
-        return { items: full ? items : items.map((c) => ({ id: c.id, messageId: c.messageId, channel: c.channel, to: c.to.map(maskAddress), createdAt: c.createdAt })) };
+        return { items: items.map((c) => ({ id: c.id, channel: c.channel, to: full ? c.to : c.to.map(maskAddress), subject: full ? c.subject : null, text: full ? c.text : null, html: full ? c.html : null, data: full ? c.data : null, createdAt: c.createdAt })) };
     }
 
     async clearCapture(caller: MessagingCaller): Promise<void> {

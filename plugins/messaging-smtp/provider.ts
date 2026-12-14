@@ -4,10 +4,8 @@ import { ProviderError, type ICliMessageProvider, type OutboundMessage, type Pro
 export interface SmtpSettings {
     host: string;
     port: number;
-    /** Implicit TLS (port 465). Otherwise STARTTLS is used when the server offers it. */
-    secure: boolean;
-    /** Refuse to send without STARTTLS. */
-    requireTls: boolean;
+    /** `none`: plain (STARTTLS is not used); `starttls`: upgrade, and refuse to send without it; `tls`: implicit TLS (port 465). */
+    security: 'none' | 'starttls' | 'tls';
     user?: string;
     password?: string;
     from: string;
@@ -19,13 +17,14 @@ export function smtpSettingsOf(settings: Record<string, unknown>): SmtpSettings 
     if (!host) throw new Error('host is required');
     const from = String(settings.from ?? '').trim();
     if (!from) throw new Error('from is required');
+    const security = String(settings.security ?? 'starttls') as SmtpSettings['security'];
+    if (!['none', 'starttls', 'tls'].includes(security)) throw new Error("security must be 'none', 'starttls' or 'tls'");
     const port = Number(settings.port ?? 587);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('port must be 1-65535');
     return {
         host,
         port,
-        secure: settings.secure === true || settings.secure === 'true',
-        requireTls: settings.requireTls === true || settings.requireTls === 'true',
+        security,
         user: settings.user ? String(settings.user) : undefined,
         password: settings.password ? String(settings.password) : undefined,
         from,
@@ -46,8 +45,9 @@ export class SmtpProvider implements ICliMessageProvider {
         this.transport = createTransport({
             host: settings.host,
             port: settings.port,
-            secure: settings.secure,
-            requireTLS: settings.requireTls,
+            secure: settings.security === 'tls',
+            requireTLS: settings.security === 'starttls',
+            ignoreTLS: settings.security === 'none',
             auth: settings.user ? { user: settings.user, pass: settings.password ?? '' } : undefined,
             tls: { rejectUnauthorized: settings.rejectUnauthorized },
             connectionTimeout: 15_000,
@@ -103,8 +103,7 @@ export const smtpProviderType: ProviderType = {
     settings: [
         { key: 'host', label: 'Host', type: 'string', required: true },
         { key: 'port', label: 'Port', type: 'number', default: 587 },
-        { key: 'secure', label: 'Implicit TLS (port 465)', type: 'boolean', default: false },
-        { key: 'requireTls', label: 'Require STARTTLS', type: 'boolean', default: false },
+        { key: 'security', label: 'Security', type: 'string', default: 'starttls', description: "none, starttls (upgrade, required) or tls (implicit TLS, port 465)" },
         { key: 'user', label: 'User', type: 'string' },
         { key: 'password', label: 'Password', type: 'string', secret: true },
         { key: 'from', label: 'From', type: 'string', required: true, description: 'Ana <ana@example.com>' },

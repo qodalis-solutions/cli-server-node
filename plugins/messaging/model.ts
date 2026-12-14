@@ -31,6 +31,8 @@ export class MessagingError extends Error {
         readonly status: number = 400,
         readonly field?: string,
         readonly position?: number,
+        readonly line?: number,
+        readonly column?: number,
     ) {
         super(message);
         this.name = 'MessagingError';
@@ -142,7 +144,7 @@ export interface MessageQuery {
     to?: string;
     template?: string;
     tag?: string;
-    from?: string;
+    since?: string;
     until?: string;
     skip: number;
     take: number;
