@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction, RequestHandler, ErrorRequestHandler } from 'express';
+import { PagingError } from '@qodalis/cli-server-abstractions';
 
 /** An error carrying an HTTP status; rendered as `{ error: message }`. */
 export class HttpError extends Error {
@@ -32,6 +33,10 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     }
     if (err instanceof HttpError) {
         res.status(err.status).json({ error: err.message });
+        return;
+    }
+    if (err instanceof PagingError) {
+        res.status(400).json({ error: err.message, field: err.field });
         return;
     }
     // body-parser errors (malformed JSON, payload too large) carry a status
