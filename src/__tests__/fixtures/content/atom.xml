@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+  <title>Central bank news</title>
+  <id>urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</id>
+  <updated>2026-12-12T10:00:00Z</updated>
+  <entry>
+    <title>Policy rate decision</title>
+    <link rel="self" href="https://bank.example/feed/1"/>
+    <link rel="alternate" type="text/html" href="https://bank.example/news/policy-rate"/>
+    <id>urn:uuid:1</id>
+    <published>2026-12-12T09:30:00Z</published>
+    <updated>2026-12-12T09:45:00Z</updated>
+    <summary type="html">&lt;p&gt;The board &lt;em&gt;raised&lt;/em&gt; the policy rate by 25 basis points.&lt;/p&gt;</summary>
+    <media:thumbnail url="https://bank.example/img/rate.png"/>
+  </entry>
+  <entry>
+    <title>Second entry</title>
+    <link href="https://bank.example/news/second"/>
+    <id>urn:uuid:2</id>
+    <updated>2026-12-10T08:00:00Z</updated>
+    <content type="text">Plain text content of the second entry.</content>
+  </entry>
+</feed>

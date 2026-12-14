@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE rss [<!ENTITY xxe "never expanded">]>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>ECB press</title>
+    <link>https://example.org/</link>
+    <description>Press releases</description>
+    <item>
+      <title>ECB leaves rates unchanged &amp; signals patience</title>
+      <link>https://example.org/news/ecb-rates</link>
+      <description><![CDATA[<p>The <b>Governing Council</b> decided to keep the key interest rates unchanged. Inflation is expected to return to target &mdash; but the path remains uncertain, and officials stress that data will decide the next steps.</p><script>alert(1)</script>]]></description>
+      <pubDate>Thu, 12 Dec 2026 13:15:00 GMT</pubDate>
+      <enclosure url="https://example.org/img/ecb.jpg" type="image/jpeg" length="1234"/>
+    </item>
+    <item>
+      <title>Țara &amp; Ärger: new euro banknotes</title>
+      <link>https://example.org/news/banknotes</link>
+      <description>Short note.</description>
+      <pubDate>Wed, 11 Dec 2026 09:00:00 +0000</pubDate>
+      <media:thumbnail url="https://example.org/img/notes.png"/>
+    </item>
+    <item>
+      <title>Already known story</title>
+      <link>https://example.org/news/known</link>
+      <description>Known.</description>
+    </item>
+    <item>
+      <title>No link here</title>
+      <description>Skipped: nothing to link to.</description>
+    </item>
+    <item>
+      <title>Bad scheme</title>
+      <link>javascript:alert(1)</link>
+    </item>
+  </channel>
+</rss>
