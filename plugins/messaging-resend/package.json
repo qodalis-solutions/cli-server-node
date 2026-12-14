@@ -1,0 +1,47 @@
+{
+    "name": "@qodalis/cli-server-plugin-messaging-resend",
+    "version": "1.0.0-beta.42",
+    "description": "Resend email (API and delivery webhooks) for the Qodalis CLI server messaging plugin",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "messaging",
+        "resend",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/messaging-resend"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+    },
+    "peerDependencies": {
+        "@qodalis/cli-server-plugin-messaging": "^1.0.0-beta.42"
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "messaging-resend",
+        "entry": "./dist/plugin.js",
+        "order": 60,
+        "title": "Messaging: Resend",
+        "icon": "✉️"
+    }
+}

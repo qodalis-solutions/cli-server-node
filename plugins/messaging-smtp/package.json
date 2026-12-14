@@ -1,0 +1,49 @@
+{
+    "name": "@qodalis/cli-server-plugin-messaging-smtp",
+    "version": "1.0.0-beta.42",
+    "description": "SMTP email for the Qodalis CLI server messaging plugin (nodemailer)",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "messaging",
+        "smtp",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/messaging-smtp"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "nodemailer": "^6.9.0"
+    },
+    "peerDependencies": {
+        "@qodalis/cli-server-plugin-messaging": "^1.0.0-beta.42"
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0",
+        "@types/nodemailer": "^6.4.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "messaging-smtp",
+        "entry": "./dist/plugin.js",
+        "order": 60,
+        "title": "Messaging: SMTP",
+        "icon": "✉️"
+    }
+}
