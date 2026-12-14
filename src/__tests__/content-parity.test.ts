@@ -214,6 +214,19 @@ describe.each(STORES)('default list order (%s)', (kind) => {
     });
 });
 
+describe.each(STORES)('taxonomy keys (%s)', (kind) => {
+    it('a taxonomy name is [A-Za-z0-9_-]{1,50}: 50 characters pass, 51 and other characters are a 400', async () => {
+        const h = await startContent(kind);
+        harnesses.push(h);
+        const post = (terms: object) => request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 'T', terms });
+        expect((await post({ ['k'.repeat(50)]: ['v'] })).status).toBe(201);
+        const long = await post({ ['k'.repeat(51)]: ['v'] });
+        expect([long.status, long.body.field]).toEqual([400, 'terms']);
+        expect((await post({ '_-x': ['v'], A1: ['v'] })).status).toBe(201);
+        for (const bad of ['a b', 'a.b', 'é', '']) expect([bad, (await post({ [bad]: ['v'] })).status]).toEqual([bad, 400]);
+    });
+});
+
 describe('database errors', () => {
     it('recognises deadlocks and serialization failures of every dialect', () => {
         expect([{ code: '40P01' }, { code: '40001' }, { code: 'ER_LOCK_DEADLOCK' }, { errno: 1213 }, { number: 1205 }, { originalError: { number: 1205 } }].every(isDeadlock)).toBe(true);

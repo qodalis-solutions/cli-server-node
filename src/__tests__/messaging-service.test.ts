@@ -109,8 +109,8 @@ describe.each(STORES)('delivery (%s)', (kind) => {
             delays.push((new Date(m.nextAttemptAt).getTime() - before) / 1000);
             h.clock.now = new Date(m.nextAttemptAt);
         }
-        // p1: first try + 5 retries, p2: the same; the switch is immediate
-        expect(delays).toEqual([...BACKOFF_SECONDS, 0, ...BACKOFF_SECONDS]);
+        // p1: first try + 5 retries, p2: the same; the switch is immediate (p2's first try is in the same pass as p1's last)
+        expect(delays).toEqual([...BACKOFF_SECONDS, ...BACKOFF_SECONDS]);
         expect(p1.sent).toHaveLength(6);
         expect(p2.sent).toHaveLength(6);
         const m = await get(body.id);

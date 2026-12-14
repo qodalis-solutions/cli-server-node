@@ -46,7 +46,7 @@ describe.each(STORES)('case variants and limits on %s', (kind) => {
             language: 'zh-Hant-TW-x-' + 'a'.repeat(8),
             authors: ['a'.repeat(200)],
             tags: ['t'.repeat(64)],
-            terms: { ['x'.repeat(64)]: ['v'.repeat(200)] },
+            terms: { ['x'.repeat(50)]: ['v'.repeat(200)] },
             slug: 's'.repeat(200),
         };
         const created = await request(h.cli.app).post(`${ADMIN}/articles`).send(body);
