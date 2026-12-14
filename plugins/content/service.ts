@@ -1036,6 +1036,11 @@ export class ContentService {
         return (await this.store.listArticles({ language, category, publicAt: this.iso(), sort: '-publishedAt', skip: 0, take: limit })).items;
     }
 
+    /** Category id → name, for the feeds' `<category>` elements. */
+    async categoryNames(): Promise<Map<string, string>> {
+        return new Map((await this.store.listCategories()).map((c) => [c.id, c.name]));
+    }
+
     async sitemapArticles(): Promise<ArticleRecord[]> {
         const out: ArticleRecord[] = [];
         for (let skip = 0; skip < 50_000; skip += 1000) {

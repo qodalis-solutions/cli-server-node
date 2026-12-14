@@ -116,7 +116,7 @@ describe.each(STORES)('public API on %s', (kind) => {
         expect(text(items[2], 'description')).toBe('About <rates> & more');
         expect(res.text).toContain('About &lt;rates&gt; &amp; more');
         expect(text(items[2], 'pubDate')).toMatch(/^\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/);
-        expect(text(items[2], 'category')).toBe('ecb');
+        expect(items[2].children.filter((c: any) => c.name === 'category').map((c: any) => c.text)).toEqual(['Rates', 'ecb']);
         const ro = parseXml((await pub('/feed.xml?language=ro')).text).children[0].children.filter((c: any) => c.name === 'item');
         expect(ro.map((i: any) => text(i, 'title'))).toEqual(['Al doilea']);
         const cat = parseXml((await pub('/feed.xml?category=rates')).text).children[0].children.filter((c: any) => c.name === 'item');

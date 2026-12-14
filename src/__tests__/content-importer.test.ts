@@ -173,6 +173,7 @@ describe.each(STORES)('importer on %s', (kind) => {
         const { api, h } = await start(kind, { [RSS]: fixture('rss.xml') }, scheduler);
         expect(jobs.map((j) => j.options.id)).toEqual(['content-publish-scheduled', 'content-import:ecb']);
         expect(jobs[0].options).toMatchObject({ interval: '1m', group: 'content' });
+        expect(jobs.map((j) => [j.options.name, j.options.tags])).toEqual([['Content: publish scheduled articles', ['content']], ['Content: import ECB', ['content', 'import']]]);
         expect(jobs[1].options).toMatchObject({ interval: '60m', group: 'content', tags: ['content', 'import'] });
         // a source made in the Console gets its job; changing the interval updates it (when the scheduler can)
         await api.post('/sources', { id: 'bank', name: 'Bank', feedUrl: ATOM, intervalMinutes: 5 });

@@ -65,6 +65,23 @@ describe.each(STORES)('parity rules (%s)', (kind) => {
         expect((await request(h.cli.app).get(`${PUBLIC}/articles/parity-renamed`)).headers['cache-control']).toBe('public, max-age=60');
     });
 
+    it("an author's edit of an approved comment re-runs the filters (pending, recount, notification); reporting needs a public article", async () => {
+        const { h, tokens, admin, article } = await protectedServer();
+        await admin('put', '/settings', { autoApproveUsers: true, wordFilter: ['casino'] });
+        const url = `${PUBLIC}/articles/${article.slug}/comments`;
+        const c = (await request(h.cli.app).post(url).set('Authorization', `Bearer ${tokens.alice}`).send({ body: 'fine' })).body;
+        expect((await admin('get', `/articles/${article.id}`)).body.commentCount).toBe(1);
+        const edited = await request(h.cli.app).patch(`${PUBLIC}/comments/${c.id}`).set('Authorization', `Bearer ${tokens.alice}`).send({ body: 'visit my casino' });
+        expect(edited.status).toBe(200);
+        const row = (await admin('get', '/comments')).body.items.find((x: any) => x.id === c.id);
+        expect(row.status).toBe('pending');
+        expect((await admin('get', `/articles/${article.id}`)).body.commentCount).toBe(0);
+        // a comment reported on an article that is no longer public is a 404
+        const d = (await request(h.cli.app).post(url).set('Authorization', `Bearer ${tokens.alice}`).send({ body: 'clean' })).body;
+        await admin('put', `/articles/${article.id}`, { status: 'draft' });
+        expect((await request(h.cli.app).post(`${PUBLIC}/comments/${d.id}/report`).send({ reason: 'x' })).status).toBe(404);
+    });
+
     it('limits: excerpt up to 2000, summaryLength 20..2000; tags are lowercased, term values keep the first spelling, both filters ignore case', async () => {
         const h = await startContent(kind);
         harnesses.push(h);
@@ -151,6 +168,19 @@ describe.each(STORES)('API limits (%s)', (kind) => {
         const id = (await post({})).body.id;
         expect((await request(h.cli.app).put(`${ADMIN}/articles/${id}`).send({ coverUrl: url(701) })).body.field).toBe('coverUrl');
         expect((await request(h.cli.app).put(`${ADMIN}/articles/${id}`).send({ title: 't'.repeat(501) })).body.field).toBe('title');
+    });
+});
+
+describe.each(STORES)('parity with the Python server (%s)', (kind) => {
+    it('feeds carry the category names as <category> besides the tags', async () => {
+        const h = await startContent(kind, { configure: (b) => b.publicBaseUrl('https://example.com/blog').feed('T', 'D') });
+        harnesses.push(h);
+        const cat = (await request(h.cli.app).post(`${ADMIN}/categories`).send({ name: 'Central banks' })).body;
+        await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 'A', status: 'published', categories: [cat.id], tags: ['ECB'] });
+        const rss = (await request(h.cli.app).get(`${PUBLIC}/feed.xml`)).text;
+        expect(rss).toContain('<category>Central banks</category><category>ecb</category>');
+        const atom = (await request(h.cli.app).get(`${PUBLIC}/atom.xml`)).text;
+        expect(atom).toContain('<category term="Central banks"/><category term="ecb"/>');
     });
 });
 

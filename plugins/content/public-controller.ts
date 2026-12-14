@@ -99,13 +99,14 @@ export function createPublicContentController(service: ContentService, options: 
 
     router.get('/feed.xml', wrap(async (req, res) => {
         const articles = await service.feedArticles(req.query);
+        const names = await service.categoryNames();
         const self = selfOf(req);
         const items = articles
             .map(
                 (a) =>
                     `<item><title>${xml(a.title)}</title><link>${xml(linkOf(req, a))}</link><guid isPermaLink="true">${xml(linkOf(req, a))}</guid>` +
                     `${a.publishedAt ? `<pubDate>${new Date(a.publishedAt).toUTCString()}</pubDate>` : ''}` +
-                    `${a.excerpt ? `<description>${xml(a.excerpt)}</description>` : ''}${a.tags.map((t) => `<category>${xml(t)}</category>`).join('')}</item>`,
+                    `${a.excerpt ? `<description>${xml(a.excerpt)}</description>` : ''}${[...a.categories.map((c) => names.get(c)).filter((n): n is string => !!n), ...a.tags].map((t) => `<category>${xml(t)}</category>`).join('')}</item>`,
             )
             .join('');
         const latest = articles[0]?.publishedAt;
@@ -121,13 +122,14 @@ export function createPublicContentController(service: ContentService, options: 
 
     router.get('/atom.xml', wrap(async (req, res) => {
         const articles = await service.feedArticles(req.query);
+        const names = await service.categoryNames();
         const self = selfOf(req);
         const updated = articles.map((a) => a.updatedAt).sort().pop() ?? new Date(0).toISOString();
         const entries = articles
             .map(
                 (a) =>
                     `<entry><title>${xml(a.title)}</title><link href="${xml(linkOf(req, a))}"/><id>${xml(linkOf(req, a))}</id><updated>${a.updatedAt}</updated>` +
-                    `${a.publishedAt ? `<published>${a.publishedAt}</published>` : ''}${a.excerpt ? `<summary>${xml(a.excerpt)}</summary>` : ''}${a.tags.map((t) => `<category term="${xml(t)}"/>`).join('')}</entry>`,
+                    `${a.publishedAt ? `<published>${a.publishedAt}</published>` : ''}${a.excerpt ? `<summary>${xml(a.excerpt)}</summary>` : ''}${[...a.categories.map((c) => names.get(c)).filter((n): n is string => !!n), ...a.tags].map((t) => `<category term="${xml(t)}"/>`).join('')}</entry>`,
             )
             .join('');
         send(

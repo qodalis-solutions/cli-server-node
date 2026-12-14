@@ -38,10 +38,16 @@ export class SmtpProvider implements ICliMessageProvider {
     readonly channels = ['email'] as const;
     private readonly transport: Transporter;
 
+    /** False when the server's certificate is not verified (`rejectUnauthorized` off): shown in the provider list. */
+    readonly certificateVerified: boolean;
+
     constructor(
         readonly id: string,
         private readonly settings: SmtpSettings,
+        logger?: { warn(message: string): void },
     ) {
+        this.certificateVerified = settings.rejectUnauthorized;
+        if (!settings.rejectUnauthorized) logger?.warn(`messaging: SMTP provider ${id} does not verify the server certificate (rejectUnauthorized is off); mail to ${settings.host} can be intercepted`);
         this.transport = createTransport({
             host: settings.host,
             port: settings.port,
@@ -128,5 +134,5 @@ export const smtpProviderType: ProviderType = {
         { key: 'from', label: 'From', type: 'string', required: true, description: 'Ana <ana@example.com>' },
         { key: 'rejectUnauthorized', label: 'Verify the certificate', type: 'boolean', default: true },
     ],
-    create: (id, settings) => new SmtpProvider(id, smtpSettingsOf(settings)),
+    create: (id, settings, deps) => new SmtpProvider(id, smtpSettingsOf(settings), deps.logger),
 };
