@@ -29,11 +29,11 @@ export function matchesJobState(job: JobDto, state: JobStateFilter): boolean {
     }
 }
 
-/** Case-insensitive substring of the job's id, name, description or group. */
+/** Case-insensitive substring of the job's id, name, description, group or a tag. */
 export function jobMatchesSearch(job: JobDto, search: string): boolean {
     const needle = search.trim().toLowerCase();
     if (!needle) return true;
-    return [job.id, job.name, job.description, job.group].some((v) => !!v && v.toLowerCase().includes(needle));
+    return [job.id, job.name, job.description, job.group, ...(job.tags ?? [])].some((v) => !!v && v.toLowerCase().includes(needle));
 }
 
 export interface JobFilterParams {

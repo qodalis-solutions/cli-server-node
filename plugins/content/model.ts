@@ -218,6 +218,8 @@ export interface CommentQuery {
     parentId?: string | null;
     /** Newest first (admin) or oldest first (public). */
     order?: 'asc' | 'desc';
+    /** `reported`: most reports first, then oldest first (the moderation queue). Default newest first. */
+    sort?: 'reported';
     skip: number;
     take: number;
 }

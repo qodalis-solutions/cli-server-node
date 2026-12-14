@@ -740,6 +740,19 @@ export class CliJobScheduler implements ICliJobScheduler {
         this._broadcast({ type: 'job:stopped', jobId: reg.id, status: reg.status });
     }
 
+    /**
+     * Removes a job registered by code that no longer exists (a plugin's job for a deleted record): its timer is cleared and
+     * its running runs are cancelled. Its history stays. Returns false when there is no such job.
+     */
+    unregister(id: string): boolean {
+        const reg = this._registrations.get(id);
+        if (!reg) return false;
+        this._stopTimer(reg);
+        this._cancelAll(reg);
+        this._registrations.delete(id);
+        return true;
+    }
+
     /** Cancel every running run of a job and drop a queued one, without changing its schedule. */
     async cancelCurrentAsync(id: string): Promise<void> {
         const reg = this._registrations.get(id);
