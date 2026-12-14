@@ -103,59 +103,65 @@ export class ContentImporter {
             const mode = await this.options.commentsMode();
             const seen = new Set<string>();
             for (const item of items) {
-                const link = item.link.trim();
-                if (!link || !isHttpUrl(link) || link.length > 700 || seen.has(link)) {
-                    result.skipped++;
-                    continue;
-                }
-                seen.add(link);
-                // Any status counts: a hidden article is a tombstone, a draft waits for approval
-                if (await store.findBySourceUrl(link)) {
-                    result.skipped++;
-                    continue;
-                }
-                const title = (item.title.trim() || link).slice(0, 500);
-                const slug = await uniqueSlug(slugify(title) || 'link', (s) => store.slugTaken(s));
-                const excerpt = cutAtWord(stripHtml(item.summary), Math.max(1, source.summaryLength)) || null;
-                const article: ArticleRecord = {
-                    id: newId(),
-                    kind: 'link',
-                    slug,
-                    title,
-                    excerpt,
-                    body: null,
-                    sourceUrl: link,
-                    sourceId: source.id,
-                    coverUrl: source.allowImages && item.image && isHttpUrl(item.image) ? item.image : null,
-                    language: source.language ?? 'en',
-                    authors: [],
-                    status: source.requireApproval ? 'draft' : 'published',
-                    publishAt: null,
-                    publishedAt: item.date ?? now,
-                    createdAt: now,
-                    updatedAt: now,
-                    createdBy: `importer:${source.id}`,
-                    updatedBy: `importer:${source.id}`,
-                    metaTitle: null,
-                    metaDescription: null,
-                    canonicalUrl: null,
-                    ogImageUrl: null,
-                    commentsMode: mode,
-                    commentCount: 0,
-                    revision: 1,
-                    categories: [...categoryIds].sort(),
-                    tags: [],
-                    terms: Object.fromEntries(Object.entries(source.terms).map(([k, v]) => [k, [...v].sort()])),
-                };
+                // One item that cannot be stored never fails the run
                 try {
-                    await store.saveArticle(article, {
-                        create: true,
-                        keepRevisions: this.options.keepRevisions,
-                        revision: { articleId: article.id, revision: 1, snapshot: snapshotOf(article), createdAt: now, createdBy: article.createdBy },
-                    });
-                    result.added++;
+                    const link = item.link.trim();
+                    if (!link || !isHttpUrl(link) || link.length > 700 || seen.has(link)) {
+                        result.skipped++;
+                        continue;
+                    }
+                    seen.add(link);
+                    // Any status counts: a hidden article is a tombstone, a draft waits for approval
+                    if (await store.findBySourceUrl(link)) {
+                        result.skipped++;
+                        continue;
+                    }
+                    const title = (item.title.trim() || link).slice(0, 500);
+                    const slug = await uniqueSlug(slugify(title) || 'link', (s) => store.slugTaken(s));
+                    const excerpt = cutAtWord(stripHtml(item.summary), Math.min(Math.max(1, source.summaryLength), 2000)) || null;
+                    const article: ArticleRecord = {
+                        id: newId(),
+                        kind: 'link',
+                        slug,
+                        title,
+                        excerpt,
+                        body: null,
+                        sourceUrl: link,
+                        sourceId: source.id,
+                        // An image address longer than the column is left out, not a reason to skip the item
+                        coverUrl: source.allowImages && item.image && isHttpUrl(item.image) && item.image.length <= 700 ? item.image : null,
+                        language: source.language ?? 'en',
+                        authors: [],
+                        status: source.requireApproval ? 'draft' : 'published',
+                        publishAt: null,
+                        publishedAt: item.date ?? now,
+                        createdAt: now,
+                        updatedAt: now,
+                        createdBy: `importer:${source.id}`,
+                        updatedBy: `importer:${source.id}`,
+                        metaTitle: null,
+                        metaDescription: null,
+                        canonicalUrl: null,
+                        ogImageUrl: null,
+                        commentsMode: mode,
+                        commentCount: 0,
+                        revision: 1,
+                        categories: [...categoryIds].sort(),
+                        tags: [],
+                        terms: Object.fromEntries(Object.entries(source.terms).map(([k, v]) => [k, [...v].sort()])),
+                    };
+                    try {
+                        await store.saveArticle(article, {
+                            create: true,
+                            keepRevisions: this.options.keepRevisions,
+                            revision: { articleId: article.id, revision: 1, snapshot: snapshotOf(article), createdAt: now, createdBy: article.createdBy },
+                        });
+                        result.added++;
+                    } catch {
+                        // Added meanwhile (a concurrent run, another server): the same as an existing one
+                        result.skipped++;
+                    }
                 } catch {
-                    // Added meanwhile (a concurrent run, another server): the same as an existing one
                     result.skipped++;
                 }
             }

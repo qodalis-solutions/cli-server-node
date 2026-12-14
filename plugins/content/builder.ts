@@ -84,7 +84,7 @@ export class CliContentBuilder {
     private scheduler?: ContentJobScheduler;
     private consoleDir?: string | false;
     private notificationsFn?: () => ICliNotifications | undefined;
-    private publicOptions: { feedTitle?: string; feedDescription?: string; cacheSeconds?: number } = {};
+    private publicOptions: { feedTitle?: string; feedDescription?: string; cacheSeconds?: number; publicApiBaseUrl?: string } = {};
     private migrationTargets: Array<{ add(source: CliMigrationSource): void }> = [];
 
     /** Keeps the content in an in-memory store (the default; lost on a restart). */
@@ -129,6 +129,12 @@ export class CliContentBuilder {
     /** `https://example.com/blog`: an article's link in the feeds and the sitemap is this + `/` + slug. */
     publicBaseUrl(url: string): this {
         this.serviceOptions.publicBaseUrl = url;
+        return this;
+    }
+
+    /** `https://api.example.com`: the feeds' `rel="self"` link is this + the endpoint's path (default: built from the request). */
+    publicApiBaseUrl(url: string): this {
+        this.publicOptions.publicApiBaseUrl = url;
         return this;
     }
 
@@ -186,6 +192,12 @@ export class CliContentBuilder {
      */
     allowPrivateFeedHosts(allow = true): this {
         this.serviceOptions.allowPrivateFeedHosts = allow;
+        return this;
+    }
+
+    /** The time one feed download (connect, headers and body together) may take, in milliseconds (default 20000). */
+    importTimeoutMs(ms: number): this {
+        this.serviceOptions.importTimeoutMs = ms;
         return this;
     }
 
@@ -297,6 +309,7 @@ export class CliContentBuilder {
         const page = contentConsolePage(this.consoleDir);
         const publicRouter = createPublicContentController(service, {
             publicBaseUrl: this.serviceOptions.publicBaseUrl,
+            publicApiBaseUrl: this.publicOptions.publicApiBaseUrl,
             feedTitle: this.publicOptions.feedTitle ?? 'Articles',
             feedDescription: this.publicOptions.feedDescription ?? '',
             cacheSeconds: this.publicOptions.cacheSeconds ?? 60,

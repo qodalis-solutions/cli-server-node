@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 
 async function start(kind: (typeof STORES)[number], base = 'https://example.com/blog') {
-    const h = await startContent(kind, { configure: (b) => b.publicBaseUrl(base).feed('Example blog', 'Notes & news').cacheSeconds(90) });
+    const h = await startContent(kind, { configure: (b) => b.publicBaseUrl(base).publicApiBaseUrl('https://api.example.com').feed('Example blog', 'Notes & news').cacheSeconds(90) });
     harnesses.push(h);
     const admin = (method: 'post' | 'put', path: string, body?: object) => request(h.cli.app)[method](`${ADMIN}${path}`).send(body);
     const pub = (path: string) => request(h.cli.app).get(`${PUBLIC}${path}`);
@@ -108,6 +108,8 @@ describe.each(STORES)('public API on %s', (kind) => {
         const channel = root.children[0];
         const text = (n: any, name: string) => n.children.find((c: any) => c.name === name)?.text;
         expect([text(channel, 'title'), text(channel, 'link'), text(channel, 'description')]).toEqual(['Example blog', 'https://example.com/blog', 'Notes & news']);
+        // the feed's own address is the API's, the channel link the site's
+        expect(channel.children.find((c: any) => c.name === 'link' && c.attrs.rel === 'self').attrs).toMatchObject({ rel: 'self', href: 'https://api.example.com/api/qcli/content/public/feed.xml' });
         const items = channel.children.filter((c: any) => c.name === 'item');
         expect(items.map((i: any) => text(i, 'title'))).toEqual(['A link', 'Al doilea', 'First post']);
         expect(items.map((i: any) => text(i, 'link'))).toEqual(['https://example.com/blog/a-link', 'https://example.com/blog/al-doilea', 'https://example.com/blog/first-post']);
@@ -142,6 +144,9 @@ describe.each(STORES)('public API on %s', (kind) => {
         const entries = feed.children.filter((c: any) => c.name === 'entry');
         expect(entries.map((e: any) => e.children.find((c: any) => c.name === 'title').text)).toEqual(['A link', 'Al doilea', 'First post']);
         expect(entries[1].children.find((c: any) => c.name === 'link').attrs.href).toBe('https://example.com/blog/al-doilea');
+        const links = feed.children.filter((c: any) => c.name === 'link').map((l: any) => [l.attrs.rel ?? 'alternate', l.attrs.href]);
+        expect(links).toEqual([['alternate', 'https://example.com/blog'], ['self', 'https://api.example.com/api/qcli/content/public/atom.xml']]);
+        expect(feed.children.find((c: any) => c.name === 'id').text).toBe('https://example.com/blog');
         expect(entries[1].children.find((c: any) => c.name === 'published').text).toBe(b.publishedAt);
         const sitemap = await pub('/sitemap.xml');
         expect(sitemap.headers['content-type']).toMatch(/^application\/xml/);
@@ -150,6 +155,28 @@ describe.each(STORES)('public API on %s', (kind) => {
         expect(sitemap.text).toContain('xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"');
         const urls = urlset.children.map((u: any) => [u.children.find((c: any) => c.name === 'loc').text, u.children.find((c: any) => c.name === 'lastmod').text.slice(0, 4)]);
         expect(urls).toEqual([['https://example.com/blog/a-link', '2026'], ['https://example.com/blog/al-doilea', '2026'], ['https://example.com/blog/first-post', '2026']]);
+    });
+
+    it('feeds: no description or summary elements for empty text, the channel description defaults to the title, invalid XML characters are dropped, self comes from the request without publicApiBaseUrl', async () => {
+        const h = await startContent(kind, { configure: (b) => b.publicBaseUrl('https://example.com/blog').feed('Only title') });
+        harnesses.push(h);
+        await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 'Bell\u0007 and \u0000null', status: 'published' });
+        const rss = (await request(h.cli.app).get(`${PUBLIC}/feed.xml`).set('Host', 'api.test')).text;
+        const root = parseXml(rss);
+        const channel = root.children[0];
+        const text = (n: any, name: string) => n.children.find((c: any) => c.name === name)?.text;
+        expect(text(channel, 'description')).toBe('Only title');
+        const item = channel.children.find((c: any) => c.name === 'item');
+        expect(text(item, 'title')).toBe('Bell and null');
+        expect(item.children.some((c: any) => c.name === 'description')).toBe(false);
+        expect(channel.children.find((c: any) => c.name === 'link' && c.attrs.rel === 'self').attrs.href).toBe('http://api.test/api/qcli/content/public/feed.xml');
+        const atom = (await request(h.cli.app).get(`${PUBLIC}/atom.xml`).set('Host', 'api.test')).text;
+        const feed = parseXml(atom);
+        expect(feed.children.some((c: any) => c.name === 'subtitle')).toBe(false);
+        expect(feed.children.find((c: any) => c.name === 'entry').children.some((c: any) => c.name === 'summary')).toBe(false);
+        expect(rss).not.toMatch(/[\u0000-\u0008]/);
+        // a NUL is dropped on the way in (PostgreSQL cannot store it)
+        expect((await request(h.cli.app).get(`${PUBLIC}/articles`)).body.items[0].title).toBe('Bell\u0007 and null');
     });
 
     it('without a public base URL the links use the request origin', async () => {

@@ -269,7 +269,7 @@ export class ContentService {
             const value = v.text(body, field, max, { keepWhitespace: keep });
             if (value !== undefined) next[field] = value as ArticleSnapshot[K];
         };
-        set('excerpt', 5000);
+        set('excerpt', 2000);
         set('body', 1_000_000, true);
         set('metaTitle', 300);
         set('metaDescription', 1000);
@@ -632,7 +632,7 @@ export class ContentService {
         next.enabled = v.boolean(body, 'enabled') ?? next.enabled;
         next.requireApproval = v.boolean(body, 'requireApproval') ?? next.requireApproval;
         next.allowImages = v.boolean(body, 'allowImages') ?? next.allowImages;
-        next.summaryLength = v.integer(body, 'summaryLength', 20, 5000) ?? next.summaryLength;
+        next.summaryLength = v.integer(body, 'summaryLength', 20, 2000) ?? next.summaryLength;
         next.intervalMinutes = v.integer(body, 'intervalMinutes', 1, 10_080) ?? next.intervalMinutes;
         if (body.language !== undefined) next.language = body.language === null ? null : (v.language(v.text(body, 'language', 35)) ?? null);
         const t = v.terms(body, 'terms');
@@ -740,7 +740,7 @@ export class ContentService {
     }
 
     private async recount(articleId: string): Promise<void> {
-        await this.store.setCommentCount(articleId, await this.store.countApproved(articleId));
+        await this.store.refreshCommentCount(articleId);
     }
 
     private async notifyPending(comment: CommentRecord, article: ArticleRecord): Promise<void> {
@@ -803,13 +803,15 @@ export class ContentService {
         const own = caller.userId;
         const page = await this.store.listComments({ articleId: article.id, statuses: ['approved'], order: 'asc', skip, take: size });
         let items = page.items;
-        // A signed-in author also sees their own comments that await moderation
+        let total = page.total;
+        // A signed-in author also sees their own comments that await moderation (and they count in the total)
         if (own) {
             const mine = await this.store.listComments({ articleId: article.id, status: 'pending', order: 'asc', skip: 0, take: 200 });
             const extra = mine.items.filter((c) => c.authorUserId === own);
+            total += extra.length;
             if (skip === 0) items = [...items, ...extra].sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1));
         }
-        return { items: items.map((c) => this.publicComment(c, c.status === 'approved' ? 'approved' : c.authorUserId === own ? c.status : undefined)), total: page.total };
+        return { items: items.map((c) => this.publicComment(c, c.status === 'approved' ? 'approved' : c.authorUserId === own ? c.status : undefined)), total };
     }
 
     async postComment(slug: string, body: unknown, caller: ContentCaller) {
@@ -926,8 +928,8 @@ export class ContentService {
         const reporterKey = caller.userId ? `u:${caller.userId}` : ip ? `ip:${ip}` : 'anonymous';
         const { added, count } = await this.store.addReport({ id: newId(this.now().getTime()), commentId: id, reason, reporterUserId: caller.userId ?? null, reporterKey, ip, createdAt: this.iso() });
         // One report per reporter: a repeat is accepted and changes nothing
-        if (added && count >= settings.reportThreshold) {
-            await this.store.setCommentStatus([id], 'pending');
+        // The move to moderation is one conditional update: only if the comment is still approved (a moderator may have acted meanwhile)
+        if (added && count >= settings.reportThreshold && (await this.store.setCommentStatus([id], 'pending', 'approved')).length > 0) {
             await this.recount(article.id);
             await this.notifyPending({ ...comment, status: 'pending' }, article);
             await this.audit('content.comment.reported', caller, `content:comment/${id}`, `Comment sent back to moderation after ${count} reports`, { id, articleId: article.id, reports: count });

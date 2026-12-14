@@ -36,7 +36,7 @@ describe.each(STORES)('case variants and limits on %s', (kind) => {
         const body = {
             kind: 'link',
             title: 'T'.repeat(500),
-            excerpt: 'e'.repeat(5000),
+            excerpt: "e".repeat(2000),
             sourceUrl: `https://example.org/${'s'.repeat(680)}`,
             coverUrl: `https://example.org/${'c'.repeat(680)}`,
             canonicalUrl: `https://example.org/${'k'.repeat(680)}`,

@@ -20,6 +20,7 @@ export const order = 60;
 export const settings: CliConfigSettingDefinition[] = [
     { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the content; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
     { key: 'publicBaseUrl', label: 'Public base URL', description: 'https://example.com/blog: an article link in the feeds and the sitemap is this + / + slug', type: 'string', default: '', validation: { max: 500 } },
+    { key: 'publicApiBaseUrl', label: 'Public API base URL', description: 'https://api.example.com: the feeds\' rel="self" link is this + the endpoint path; empty: built from the request', type: 'string', default: '', validation: { max: 500 } },
     { key: 'feedTitle', label: 'Feed title', description: 'Title of the RSS and Atom feeds', type: 'string', default: 'Articles', validation: { max: 200 } },
     { key: 'feedDescription', label: 'Feed description', type: 'string', default: '', validation: { max: 500 } },
     { key: 'cacheSeconds', label: 'Cache seconds', description: 'Cache-Control max-age of the public API', type: 'number', default: 60, validation: { min: 0, max: 86400 } },
@@ -37,6 +38,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     }
     const baseUrl = text('publicBaseUrl');
     if (baseUrl) builder.publicBaseUrl(baseUrl);
+    if (text('publicApiBaseUrl')) builder.publicApiBaseUrl(text('publicApiBaseUrl'));
     builder.feed(text('feedTitle') || 'Articles', text('feedDescription'));
     const cache = Number(provider.value('settings', 'cacheSeconds'));
     if (Number.isFinite(cache)) builder.cacheSeconds(cache);

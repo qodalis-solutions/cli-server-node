@@ -130,10 +130,10 @@ describe.each(STORES)('validation and concurrency (%s)', (kind) => {
         const article = await h.plugin.service.createArticle({ kind: 'article', title: 'Long actor' }, { name: long, signedIn: true, can: () => true });
         expect(article.createdBy).toHaveLength(200);
         // fields at their limits are stored whole
-        const full = await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 't'.repeat(500), metaDescription: 'd'.repeat(1000), metaTitle: 'm'.repeat(300), excerpt: 'e'.repeat(5000), coverUrl: `https://x.example/${'c'.repeat(682)}` });
+        const full = await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 't'.repeat(500), metaDescription: 'd'.repeat(1000), metaTitle: 'm'.repeat(300), excerpt: "e".repeat(2000), coverUrl: `https://x.example/${'c'.repeat(682)}` });
         expect(full.status).toBe(201);
         const back = (await request(h.cli.app).get(`${ADMIN}/articles/${full.body.id}`)).body;
-        expect([back.title.length, back.metaDescription.length, back.metaTitle.length, back.excerpt.length, back.coverUrl.length]).toEqual([500, 1000, 300, 5000, 700]);
+        expect([back.title.length, back.metaDescription.length, back.metaTitle.length, back.excerpt.length, back.coverUrl.length]).toEqual([500, 1000, 300, 2000, 700]);
         expect((await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 't', metaDescription: 'd'.repeat(1001) })).body.field).toBe('metaDescription');
         const source = await request(h.cli.app).post(`${ADMIN}/sources`).send({ id: 'long', name: 'L', feedUrl: `https://f.example/${'f'.repeat(1980)}` });
         expect(source.status).toBe(201);

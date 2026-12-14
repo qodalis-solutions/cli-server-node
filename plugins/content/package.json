@@ -78,6 +78,16 @@
                     }
                 },
                 {
+                    "key": "publicApiBaseUrl",
+                    "label": "Public API base URL",
+                    "description": "https://api.example.com: the feeds' rel=\"self\" link is this + the endpoint path; empty: built from the request",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
                     "key": "feedTitle",
                     "label": "Feed title",
                     "description": "Title of the RSS and Atom feeds",

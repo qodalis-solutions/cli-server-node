@@ -69,11 +69,10 @@ export interface ContentStore {
     listComments(query: CommentQuery): Promise<{ items: CommentRecord[]; total: number }>;
     /** Comments by the hashed address since `since` (any status), for the guest rate limit. */
     countCommentsByIp(ip: string, since: string): Promise<number>;
-    /** Sets the status of comments; returns the comments that changed. */
-    setCommentStatus(ids: string[], status: CommentStatus): Promise<CommentRecord[]>;
-    /** Approved comments of an article. */
-    countApproved(articleId: string): Promise<number>;
-    setCommentCount(articleId: string, count: number): Promise<void>;
+    /** Sets the status of comments, only of those now in `onlyFrom` when given (the change is one statement); returns the comments that changed. */
+    setCommentStatus(ids: string[], status: CommentStatus, onlyFrom?: CommentStatus): Promise<CommentRecord[]>;
+    /** Sets the article's comment count to its approved comments in one statement (no lost update between two moderators). */
+    refreshCommentCount(articleId: string): Promise<void>;
     /** Adds the report unless its reporter reported this comment already; `count` is the comment's distinct reporters. */
     addReport(report: ReportRecord): Promise<{ added: boolean; count: number }>;
     /** Reports from the hashed address since `since` (any comment), for the report rate limit. */

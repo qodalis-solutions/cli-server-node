@@ -232,24 +232,20 @@ export class MemoryContentStore implements ContentStore {
         return Array.from(this.comments.values()).filter((c) => c.ip === ip && c.createdAt >= since).length;
     }
 
-    async setCommentStatus(ids: string[], status: CommentStatus) {
+    async setCommentStatus(ids: string[], status: CommentStatus, onlyFrom?: CommentStatus) {
         const changed: CommentRecord[] = [];
         for (const id of ids) {
             const c = this.comments.get(id);
-            if (!c || c.status === status) continue;
+            if (!c || c.status === status || (onlyFrom && c.status !== onlyFrom)) continue;
             c.status = status;
             changed.push(clone(c));
         }
         return changed;
     }
 
-    async countApproved(articleId: string) {
-        return Array.from(this.comments.values()).filter((c) => c.articleId === articleId && c.status === 'approved').length;
-    }
-
-    async setCommentCount(articleId: string, count: number) {
+    async refreshCommentCount(articleId: string) {
         const a = this.articles.get(articleId);
-        if (a) a.commentCount = count;
+        if (a) a.commentCount = Array.from(this.comments.values()).filter((c) => c.articleId === articleId && c.status === 'approved').length;
     }
 
     async addReport(report: ReportRecord) {
