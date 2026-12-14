@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { slugify } from '../../plugins/content';
+import { slugify } from '../../plugins/content/index';
 import { ADMIN, PUBLIC, STORES, startContent, type Harness } from './content/content-test-helpers';
 
 const harnesses: Harness[] = [];
