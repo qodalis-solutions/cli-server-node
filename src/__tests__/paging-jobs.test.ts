@@ -1,0 +1,67 @@
+/** Paging of the jobs list (q, status, tag, group; by name) and of the log lines of a run (level; oldest first). */
+import { describe, it, expect, afterEach } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import type { ICliJob, ICliJobExecutionContext } from '@qodalis/cli-server-abstractions';
+import { CliJobsBuilder, type CliJobsPluginResult } from '../../plugins/jobs/cli-jobs-builder';
+import { expectPaged } from './paging-checks';
+
+let plugin: CliJobsPluginResult | undefined;
+afterEach(async () => {
+    await plugin?.scheduler.stop();
+    plugin = undefined;
+});
+
+class Noisy implements ICliJob {
+    async executeAsync(context: ICliJobExecutionContext): Promise<void> {
+        for (let i = 0; i < 6; i++) context.logger.info(`line ${i}`);
+        context.logger.warning('careful');
+        context.logger.error('broken');
+    }
+}
+
+function build() {
+    const b = new CliJobsBuilder();
+    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo'];
+    for (const [i, name] of names.entries()) b.addJob(new Noisy(), { name, interval: '999s', group: i < 2 ? 'Reports' : 'Sync', tags: i % 2 ? ['nightly'] : ['hourly'], description: `Job number ${i}` });
+    plugin = b.build();
+    const app = express();
+    app.use(express.json());
+    app.use(plugin.prefix, plugin.router);
+    return { app, url: plugin.prefix };
+}
+
+describe('jobs list pages', () => {
+    it('q, group, tag and status filters run before paging, by name; without page the array as before', async () => {
+        const { app, url } = build();
+        await expectPaged({ app, url, total: 5, idOf: (j) => j.id, compat: (body) => expect(Array.isArray(body) && body.length === 5).toBe(true) });
+        expect((await request(app).get(`${url}?page=1&size=100`)).body.items.map((j: any) => j.name)).toEqual(['alpha', 'bravo', 'charlie', 'delta', 'echo']);
+        await expectPaged({ app, url: `${url}?group=reports`, total: 2, idOf: (j) => j.id });
+        await expectPaged({ app, url: `${url}?tag=nightly`, total: 2, idOf: (j) => j.id });
+        await expectPaged({ app, url: `${url}?q=NUMBER`, total: 5, idOf: (j) => j.id });
+        await expectPaged({ app, url: `${url}?q=charl`, total: 1, idOf: (j) => j.id });
+        await expectPaged({ app, url: `${url}?status=active`, total: 5, idOf: (j) => j.id });
+        expect((await request(app).get(`${url}?page=1&status=nope`)).status).toBe(400);
+        expect((await request(app).get(`${url}?q=bravo`)).body).toHaveLength(5); // q alone does not change the compatibility answer
+    });
+});
+
+describe('run log lines page', () => {
+    it('pages the lines of a run oldest first, filtered by level; without page the execution as before', async () => {
+        const { app, url } = build();
+        const job = (await request(app).get(`${url}?page=1&size=1`)).body.items[0];
+        await request(app).post(`${url}/${job.id}/trigger`).expect(200);
+        let exec: any;
+        for (let i = 0; i < 200 && exec?.status !== 'completed'; i++) {
+            await new Promise((r) => setTimeout(r, 20));
+            exec = (await request(app).get(`${url}/${job.id}/history`)).body.items?.[0];
+        }
+        expect(exec).toBeTruthy();
+        const detail = `${url}/${job.id}/history/${exec.id}`;
+        await expectPaged({ app, url: detail, total: 8, idOf: (l) => JSON.stringify(l), compat: (body) => expect([body.id, Array.isArray(body.logs), body.logs.length]).toEqual([exec.id, true, 8]) });
+        const lines = (await request(app).get(`${detail}?page=1&size=100`)).body.items.map((l: any) => l.message);
+        expect(lines).toEqual(['line 0', 'line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'careful', 'broken']);
+        await expectPaged({ app, url: `${detail}?level=info`, total: 6, idOf: (l) => JSON.stringify(l) });
+        await expectPaged({ app, url: `${detail}?level=error`, total: 1, idOf: (l) => JSON.stringify(l) });
+    });
+});

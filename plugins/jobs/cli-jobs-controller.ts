@@ -1,6 +1,6 @@
 import { Request, Router } from 'express';
 import { CliJobScheduler, JobError, jobHasTags } from './cli-job-scheduler';
-import { ICliJobStorageProvider, JobExecution, JobExecutionStatus } from '@qodalis/cli-server-abstractions';
+import { ICliJobStorageProvider, JobExecution, JobExecutionStatus, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
 import { isJobStateFilter, JobStateFilter, resolveFilteredJobIds } from './job-filters';
 import { buildJobStats, collectRuns, resolveStatsRange, StatsRange } from './cli-jobs-stats';
 
@@ -35,8 +35,31 @@ export function createCliJobsController(
 
     router.get('/', (req, res) => {
         const tags = queryTags(req.query.tag);
-        const jobs = scheduler.getAll().filter((j) => jobHasTags(j, tags));
-        res.json(jobs);
+        let paging;
+        try {
+            paging = readPaging(req.query);
+        } catch (err) {
+            if (sendPagingError(err, res)) return;
+            throw err;
+        }
+        if (!paging) {
+            res.json(scheduler.getAll().filter((j) => jobHasTags(j, tags)));
+            return;
+        }
+        // Paged: the same filters as the executions (`q` or `search`, `status` as a job state, `tag`, `group`); by name
+        const rawStatus = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+        if (rawStatus !== undefined && !isJobStateFilter(rawStatus)) {
+            return res.status(400).json({ error: 'status must be one of: all, active, running, paused, stopped, failing', code: 'INVALID_QUERY' });
+        }
+        const q = typeof req.query.q === 'string' && req.query.q ? req.query.q : typeof req.query.search === 'string' ? req.query.search : undefined;
+        const group = typeof req.query.group === 'string' && req.query.group.trim() ? req.query.group.trim() : undefined;
+        const ids = resolveFilteredJobIds(scheduler.getAll(), { jobIds: [], search: q, state: rawStatus?.toLowerCase() as JobStateFilter | undefined, group, tags });
+        const set = ids ? new Set(ids) : undefined;
+        const found = scheduler
+            .getAll()
+            .filter((j) => !set || set.has(j.id))
+            .sort((a, b) => ((a.name ?? a.id).toLowerCase() < (b.name ?? b.id).toLowerCase() ? -1 : (a.name ?? a.id).toLowerCase() > (b.name ?? b.id).toLowerCase() ? 1 : 0));
+        res.json(pageOf(found, paging));
     });
 
     // Before /:id, which would take "executions" for a job id
@@ -208,7 +231,21 @@ export function createCliJobsController(
             return res.status(404).json({ error: 'Execution not found', code: 'EXECUTION_NOT_FOUND' });
         }
 
-        res.json({ ...execution, properties: execution.properties ?? {} });
+        let paging;
+        try {
+            paging = readPaging(req.query);
+        } catch (err) {
+            if (sendPagingError(err, res)) return;
+            throw err;
+        }
+        if (!paging) {
+            res.json({ ...execution, properties: execution.properties ?? {} });
+            return;
+        }
+        // Paged: the log lines of the run, oldest first, optionally of one `level`
+        const level = typeof req.query.level === 'string' && req.query.level ? req.query.level.toLowerCase() : undefined;
+        const lines = (execution.logs ?? []).filter((l: { level?: string }) => !level || String(l.level ?? '').toLowerCase() === level);
+        res.json(pageOf(lines, paging));
     });
 
     router.delete('/:id/history/:execId', async (req, res) => {
