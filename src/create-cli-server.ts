@@ -42,6 +42,7 @@ import {
     resolveMcpOptions,
 } from './mcp';
 import type { CliJobScheduler } from '@qodalis/cli-server-plugin-jobs';
+import { JOB_FILTERS } from '@qodalis/cli-server-plugin-jobs';
 import {
     CliConsoleExtension,
     CliConsoleModulePage,
@@ -562,6 +563,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         restart.attachServer(server);
         attachSockets(server);
     };
+    // Read per request: the jobs plugin is mounted after the routes are created
+    const extraCapabilities = (): Record<string, unknown> =>
+        builder.serverOptions.jobsEnabled ? { jobs: { filters: JOB_FILTERS } } : {};
     const shellCapabilities = (): ShellCapabilities => {
         const mode = eventSocketManager.shellAuthMode;
         return mode ? { shell: true, shellAuth: mode } : { shell: false };
@@ -688,7 +692,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // The CLI's own routes (none on a server without CLI routes)
     if (cliRoutes) {
         // Version discovery endpoint
-        app.use('/api/qcli', createCliVersionController({ shellCapabilities }));
+        app.use('/api/qcli', createCliVersionController({ shellCapabilities, extraCapabilities }));
 
         // Restart: GET the status (admin:access), POST restarts (server:restart)
         routePermissions.push({ path: '/api/v1/qcli/server/restart', read: 'admin:access', write: 'server:restart' });
@@ -699,11 +703,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
 
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
-        app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, eventBus, prompts }));
+        app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, extraCapabilities, eventBus, prompts }));
 
         // Custom basePath fallback (when user overrides the default)
         if (basePath !== '/api/v1/qcli') {
-            app.use(basePath, createCliController(registry, executor, { shellCapabilities, eventBus, prompts }));
+            app.use(basePath, createCliController(registry, executor, { shellCapabilities, extraCapabilities, eventBus, prompts }));
         }
 
         // Filesystem API — provider-based (also set by a plugin loaded at runtime: wired then)

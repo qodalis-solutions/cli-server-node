@@ -67,6 +67,7 @@ export function createCliController(
 
         res.json({
             ...resolveShellCapabilities(options),
+            ...(options?.extraCapabilities?.() ?? {}),
             os: detectedOs,
             shellPath,
             version: SERVER_VERSION,

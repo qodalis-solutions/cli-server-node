@@ -1,6 +1,7 @@
 import { Request, Router } from 'express';
 import { CliJobScheduler, JobError, jobHasTags } from './cli-job-scheduler';
 import { ICliJobStorageProvider, JobExecution, JobExecutionStatus } from '@qodalis/cli-server-abstractions';
+import { isJobStateFilter, JobStateFilter, resolveFilteredJobIds } from './job-filters';
 import { buildJobStats, collectRuns, resolveStatsRange, StatsRange } from './cli-jobs-stats';
 
 /**
@@ -8,8 +9,8 @@ import { buildJobStats, collectRuns, resolveStatsRange, StatsRange } from './cli
  *
  * Routes (relative to mount point):
  * - GET    /            - list the jobs (?tag=a&tag=b: those with every tag)
- * - GET    /executions  - executions across jobs (?job=a,b&group=&tag=&status=&since=&limit=&offset=)
- * - GET    /stats       - run statistics for charts (?since=&until=&buckets=&job=&group=&tag=)
+ * - GET    /executions  - executions across jobs (?job=a,b&search=&group=&tag=&status=&since=&limit=&offset=; status is a job state or a run status)
+ * - GET    /stats       - run statistics for charts (?since=&until=&buckets=&job=&search=&status=&group=&tag=)
  * - GET    /:id         - single job details
  * - POST   /:id/trigger - trigger a run ({ message, queued })
  * - POST   /:id/pause   - pause scheduled execution
@@ -40,7 +41,12 @@ export function createCliJobsController(
 
     // Before /:id, which would take "executions" for a job id
     router.get('/executions', async (req, res) => {
-        const jobIds = resolveJobIds(scheduler, req.query.job, req.query.group, req.query.tag);
+        // `status` is a job state (active, paused, stopped, failing) or a run status (completed, failed, ...)
+        const rawStatus = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+        const stateFilter = rawStatus !== undefined && rawStatus.toLowerCase() !== 'running' && isJobStateFilter(rawStatus)
+            ? (rawStatus.toLowerCase() as JobStateFilter)
+            : undefined;
+        const jobIds = resolveJobIds(scheduler, req.query, stateFilter);
 
         let since: Date | undefined;
         if (typeof req.query.since === 'string' && req.query.since) {
@@ -52,7 +58,7 @@ export function createCliJobsController(
         const parsedLimit = parseInt(req.query.limit as string, 10);
         const limit = Math.min(Math.max(Number.isNaN(parsedLimit) ? 20 : parsedLimit, 1), 100);
         const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
-        const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+        const status = stateFilter ? undefined : rawStatus;
 
         try {
             // A group (or a job filter) matching no job lists nothing, not every job
@@ -73,7 +79,11 @@ export function createCliJobsController(
         } catch (err) {
             return res.status(400).json({ error: (err as Error).message, code: 'INVALID_QUERY' });
         }
-        const jobIds = resolveJobIds(scheduler, req.query.job, req.query.group, req.query.tag);
+        const rawStatus = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+        if (rawStatus !== undefined && !isJobStateFilter(rawStatus)) {
+            return res.status(400).json({ error: 'status must be one of: all, active, running, paused, stopped, failing', code: 'INVALID_QUERY' });
+        }
+        const jobIds = resolveJobIds(scheduler, req.query, rawStatus?.toLowerCase() as JobStateFilter | undefined);
         try {
             // A group (or a job filter) matching no job gives empty stats, not every job
             const runs = jobIds && jobIds.length === 0
@@ -241,23 +251,15 @@ function toListItem(exec: JobExecution): Omit<JobExecution, 'logs'> & { logCount
 }
 
 /**
- * The jobs named by `job` (repeatable or comma-separated) within `group` (case-insensitive)
- * having every `tag` (repeatable or comma-separated, case-insensitive):
- * undefined for every job, an empty list when the filters match no job.
+ * The jobs named by `job` (repeatable or comma-separated) matching `search`, the job `state`, `group` (case-insensitive)
+ * and having every `tag` (repeatable or comma-separated, case-insensitive): undefined for every job, an empty list when
+ * the filters match no job.
  */
-function resolveJobIds(scheduler: CliJobScheduler, job: unknown, groupValue: unknown, tagValue?: unknown): string[] | undefined {
-    const jobIds = queryList(job).flatMap((j) => j.split(',').map((id) => id.trim()).filter(Boolean));
-    const group = typeof groupValue === 'string' && groupValue.trim() ? groupValue.trim() : undefined;
-    const tags = queryTags(tagValue);
-    if (group || tags.length > 0) {
-        const matching = scheduler
-            .getAll()
-            .filter((j) => !group || (j.group !== undefined && j.group.toLowerCase() === group.toLowerCase()))
-            .filter((j) => jobHasTags(j, tags))
-            .map((j) => j.id);
-        return jobIds.length > 0 ? jobIds.filter((id) => matching.includes(id)) : matching;
-    }
-    return jobIds.length === 0 ? undefined : jobIds;
+function resolveJobIds(scheduler: CliJobScheduler, query: Request['query'], state?: JobStateFilter): string[] | undefined {
+    const jobIds = queryList(query.job).flatMap((j) => j.split(',').map((id) => id.trim()).filter(Boolean));
+    const group = typeof query.group === 'string' && query.group.trim() ? query.group.trim() : undefined;
+    const search = typeof query.search === 'string' ? query.search : undefined;
+    return resolveFilteredJobIds(scheduler.getAll(), { jobIds, search, state, group, tags: queryTags(query.tag) });
 }
 
 /** The `tag` query parameter (repeatable or comma-separated) as a list of trimmed tags. */
