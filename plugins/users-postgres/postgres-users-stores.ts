@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { Pool, PoolConfig } from 'pg';
-import { qcliTableName, type AuditEntry, type AuditQueryOptions, type CliTableNameOptions, type ICliAuditStore } from '@qodalis/cli-server-abstractions';
+import { qcliTableName, type AuditEntry, type AuditStatistics, type AuditQueryOptions, type CliTableNameOptions, type ICliAuditStore } from '@qodalis/cli-server-abstractions';
 import {
     CliMigrationRunner,
     adoptLegacyTable,
@@ -669,6 +669,22 @@ export class PostgresAuditStore implements ICliAuditStore {
         const { where, values } = this.auditWhere(options);
         const { rows } = await this.pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${this.t.audit}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`, values);
         return Number(rows[0]?.n ?? 0);
+    }
+
+    async statistics(options: AuditQueryOptions & { from: Date }, bucketMs: number, buckets: number): Promise<AuditStatistics> {
+        const { where, values } = this.auditWhere(options);
+        const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+        const filterValues = [...values];
+        values.push(options.from.getTime(), bucketMs, buckets);
+        const n = values.length;
+        const byBucket = await this.pool.query<{ b: number; n: string }>(
+            `SELECT least($${n}::int - 1, greatest(0, floor(("Timestamp" - $${n - 2}::bigint) / $${n - 1}::bigint)))::int AS b, count(*) AS n FROM ${this.t.audit}${clause} GROUP BY 1`,
+            values,
+        );
+        const byEvent = await this.pool.query<{ event: string; n: string }>(`SELECT "Event" AS event, count(*) AS n FROM ${this.t.audit}${clause} GROUP BY 1 ORDER BY 2 DESC, 1`, filterValues);
+        const counts = new Array<number>(buckets).fill(0);
+        for (const r of byBucket.rows) counts[Number(r.b)] = Number(r.n);
+        return { total: counts.reduce((a, b) => a + b, 0), counts, byEvent: byEvent.rows.map((r) => ({ event: r.event, count: Number(r.n) })) };
     }
 
     async getEntries(options?: AuditQueryOptions): Promise<AuditEntry[]> {

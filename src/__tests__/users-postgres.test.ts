@@ -61,6 +61,19 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         expect(groups.find((g: any) => g.name === 'Moderators').memberCount).toBe(2);
     });
 
+    it('audit statistics and count are grouped in SQL', async () => {
+        const { stores } = await startServer();
+        const audit = stores.auditStore;
+        for (let i = 0; i < 7; i++) await audit.log({ timestamp: 1000 + i, event: i % 2 ? 'user_created' : 'login', username: `user${i}`, actor: 'root', details: `detail number ${i}` });
+        const from = new Date(1000);
+        const stats = await audit.statistics!({ from, to: new Date(1007) }, 1, 7);
+        expect(stats).toEqual({ total: 7, counts: [1, 1, 1, 1, 1, 1, 1], byEvent: [{ event: 'login', count: 4 }, { event: 'user_created', count: 3 }] });
+        expect((await audit.statistics!({ from, to: new Date(1007) }, 4, 2)).counts).toEqual([4, 3]);
+        const filtered = await audit.statistics!({ from, to: new Date(1007), event: 'LOGIN', q: 'NUMBER' }, 7, 1);
+        expect([filtered.total, filtered.counts, filtered.byEvent]).toEqual([4, [4], [{ event: 'login', count: 4 }]]);
+        expect(await audit.count!({ q: 'number 3' })).toBe(1);
+    });
+
     it('keeps users, groups, passwords, sessions and API tokens across a restart', async () => {
         const first = await startServer();
         const root = await request(first.app).post(`${BASE}/sessions`).send({ username: 'root', password: ROOT_PASS });

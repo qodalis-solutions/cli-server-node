@@ -5,6 +5,14 @@ import { AuditQueryOptions } from './audit-query-options';
  * Where the audit log is kept. The audit plugin (`@qodalis/cli-server-plugin-audit`)
  * keeps it in memory by default; implement this to keep it elsewhere.
  */
+/** What {@link ICliAuditStore.statistics} answers. */
+export interface AuditStatistics {
+    total: number;
+    /** Entries per bucket, `buckets` long. */
+    counts: number[];
+    byEvent: Array<{ event: string; count: number }>;
+}
+
 export interface ICliAuditStore {
     log(entry: AuditEntry): Promise<void>;
     /** Newest first. */
@@ -12,6 +20,11 @@ export interface ICliAuditStore {
     clear(): Promise<void>;
     /** How many entries match the filters (`limit` and `offset` ignored); without it the API counts by reading the log in chunks. */
     count?(options?: AuditQueryOptions): Promise<number>;
+    /**
+     * Counts over the whole range (no entry cap): the total, the entries per time bucket (`buckets` columns of `bucketMs`
+     * from `options.from`) and per event. Without it the API reads the log in chunks.
+     */
+    statistics?(options: AuditQueryOptions & { from: Date }, bucketMs: number, buckets: number): Promise<AuditStatistics>;
     /**
      * Deletes the entries recorded before `before`; returns how many. Run it on a
      * schedule to keep the log bounded. Optional: a store without it keeps everything
