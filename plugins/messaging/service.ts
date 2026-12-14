@@ -35,6 +35,7 @@ import {
 } from './model';
 import type { MessagingStore } from './store';
 import { guardedFetch } from './safe-http';
+import { DuplicateIdempotencyKeyError } from './store';
 import { TemplateSyntaxError, compileTemplate, renderTemplate } from './template';
 
 /** Who is calling: the signed-in user with their permissions, or (code, jobs, a server without sign-in) the system, which may do everything. */
@@ -623,14 +624,21 @@ export class MessagingService implements ICliMessaging {
         const ids: string[] = [];
         for (const [n, to] of groups.entries()) {
             const message: MessageRecord = { ...base, id: n === 0 ? base.id : newId(now.getTime()), to, idempotencyKey: base.idempotencyKey && n > 0 ? `${base.idempotencyKey}#${n + 1}` : base.idempotencyKey };
-            await this.store.insertMessage(message, { messageId: message.id, status: 'queued', at: createdAt, detail: n === 0 && dropped.length ? `dropped: ${dropped.join('; ')}` : null });
-            if (n === 0 && input.idempotencyKey) {
-                // Two sends with the same key at the same moment both got past the first lookup: the earliest message is the answer
-                const winner = await this.store.findByIdempotencyKey(input.idempotencyKey, this.iso(new Date(now.getTime() - DAY)));
-                if (winner && winner.id !== message.id) {
-                    await this.store.deleteMessage(message.id);
-                    return this.idempotentAnswer(input.idempotencyKey, winner, now);
+            try {
+                // A key older than the 24 h window is released first so it can be used again
+                if (message.idempotencyKey) await this.store.releaseIdempotencyKeys([message.idempotencyKey], this.iso(new Date(now.getTime() - DAY)));
+                await this.store.insertMessage(message, { messageId: message.id, status: 'queued', at: createdAt, detail: n === 0 && dropped.length ? `dropped: ${dropped.join('; ')}` : null });
+            } catch (err) {
+                // The unique index: a send with the same key got in first (another process, or this one a moment ago). Its message is the answer.
+                if (err instanceof DuplicateIdempotencyKeyError && input.idempotencyKey) {
+                    const first = await this.store.findByIdempotencyKey(input.idempotencyKey, this.iso(new Date(now.getTime() - DAY)));
+                    if (first) {
+                        // Messages already made for this send (push and chat) are removed: the first send owns the key
+                        for (const made of ids) await this.store.deleteMessage(made);
+                        return this.idempotentAnswer(input.idempotencyKey, first, now);
+                    }
                 }
+                throw err;
             }
             await this.audit('messaging.send', caller, `messaging:message/${message.id}`, 'Message queued', { id: message.id });
             this.publishStatus(message);

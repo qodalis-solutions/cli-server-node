@@ -58,6 +58,20 @@ const make = (port: number, extra: Record<string, unknown> = {}) =>
     smtpProviderType.create('smtp', { host: '127.0.0.1', port, from: 'Qodalis <noreply@example.com>', security: 'none', rejectUnauthorized: false, ...extra }, { fetch, now: () => new Date(), capture: async () => undefined });
 const msg = (extra: Partial<OutboundMessage> = {}): OutboundMessage => ({ id: 'M1', channel: 'email', to: ['ana@example.com'], subject: 'Hello Ünïcode', text: 'Plain body', category: 'transactional', tags: [], priority: 'normal', ...extra });
 
+describe('smtp Message-Id and partially accepted recipients', () => {
+    it('the Message-Id carries the domain of the From address', async () => {
+        const { port, received } = await fakeSmtp();
+        await make(port, { from: 'Acme <news@mail.acme.test>' }).send(msg());
+        expect(received[0].data).toMatch(/^Message-ID: <[^@>]+@mail\.acme\.test>$/im);
+    });
+
+    it('accepted plus 4xx-refused is sent and names the addresses not accepted; a 550 one is invalid', async () => {
+        const { port } = await fakeSmtp({}, { 'busy@example.com': 450, 'gone@example.com': 550 });
+        const result = await make(port).send(msg({ to: ['ana@example.com', 'busy@example.com', 'gone@example.com'] }));
+        expect([result.status, result.notAccepted, result.invalidAddresses]).toEqual(['sent', ['busy@example.com'], ['gone@example.com']]);
+    });
+});
+
 describe('smtp with STARTTLS required but not offered', () => {
     it('is a temporary error (configuration), so the next provider may work', async () => {
         const { port } = await fakeSmtp();

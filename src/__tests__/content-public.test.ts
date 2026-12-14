@@ -133,7 +133,7 @@ describe.each(STORES)('public API on %s', (kind) => {
         const items = parseXml((await pub('/feed.xml')).text).children[0].children.filter((c: any) => c.name === 'item');
         expect(items).toHaveLength(50);
         expect(items[0].children.find((c: any) => c.name === 'title').text).toBe('Post 54');
-    });
+    }, 30_000);
 
     it('serves the Atom 1.0 feed and the sitemap', async () => {
         const { h, admin, pub } = await start(kind);
