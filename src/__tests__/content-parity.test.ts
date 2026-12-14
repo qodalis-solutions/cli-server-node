@@ -134,6 +134,26 @@ describe.each(STORES)('parity rules (%s)', (kind) => {
     });
 });
 
+describe.each(STORES)('API limits (%s)', (kind) => {
+    it('title is at most 500, every URL field at most 700, validated on the API with the field named', async () => {
+        const h = await startContent(kind);
+        harnesses.push(h);
+        const post = (body: object) => request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 't', ...body });
+        const url = (n: number) => `https://example.org/${'u'.repeat(n - 20)}`;
+        expect((await post({ title: 't'.repeat(501) })).body.field).toBe('title');
+        expect((await post({ title: 't'.repeat(500) })).status).toBe(201);
+        for (const field of ['coverUrl', 'sourceUrl', 'canonicalUrl', 'ogImageUrl']) {
+            expect([field, (await post({ kind: 'link', [field]: url(701), sourceUrl: field === 'sourceUrl' ? url(701) : url(100) })).body.field]).toEqual([field, field]);
+        }
+        expect((await post({ coverUrl: url(700), canonicalUrl: url(700), ogImageUrl: url(700) })).status).toBe(201);
+        expect((await post({ kind: 'link', sourceUrl: url(700) })).status).toBe(201);
+        // an update is validated the same way
+        const id = (await post({})).body.id;
+        expect((await request(h.cli.app).put(`${ADMIN}/articles/${id}`).send({ coverUrl: url(701) })).body.field).toBe('coverUrl');
+        expect((await request(h.cli.app).put(`${ADMIN}/articles/${id}`).send({ title: 't'.repeat(501) })).body.field).toBe('title');
+    });
+});
+
 describe('database errors', () => {
     it('recognises the unique and primary key errors of every dialect', () => {
         expect(isUniqueViolation({ code: '23505' })).toBe(true);
