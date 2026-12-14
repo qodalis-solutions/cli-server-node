@@ -63,6 +63,12 @@ describe('commands', () => {
         const fruit = await request(cli.app).get(`${url}?page=1&q=fruit`);
         expect(fruit.body.items.map((c: any) => c.command)).toEqual(['apple', 'mango']);
         expect((await request(cli.app).get(`${url}?page=1&q=ZZ`)).body.items.map((c: any) => c.command)).toEqual(['zebra']);
+        // q also matches the module name and the required permissions
+        cli.builder.addProcessor({ command: 'secretcmd', description: 'x', version: '1.0.0', author: { name: 't', email: 't@example.com' }, requiredPermissions: ['vault:read'], module: 'Vault Tools', handleAsync: async () => 'ok' } as never);
+        expect((await request(cli.app).get(`${url}?page=1&q=VAULT:`)).body.items.map((c: any) => c.command)).toEqual(['secretcmd']);
+        const moduleOf = (await request(cli.app).get(`${url}?page=1&size=100`)).body.items.find((c: any) => c.command === 'secretcmd');
+        expect(moduleOf?.module).toBe('Vault Tools');
+        if (moduleOf) expect((await request(cli.app).get(`${url}?page=1&size=100&q=${encodeURIComponent(moduleOf.module.toUpperCase())}`)).body.items.map((c: any) => c.command)).toContain(moduleOf.command);
         expect((await request(cli.app).get(`${url}?q=kiwi`)).body.map((c: any) => c.command)).toEqual(['kiwi']);
     });
 });

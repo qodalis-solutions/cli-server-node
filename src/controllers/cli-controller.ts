@@ -94,7 +94,7 @@ export function createCliController(
         }
         const q = req.query.q;
         // Without `page` the answer is the array as before (the web CLI's plugins read it)
-        const filtered = typeof q === 'string' && q ? descriptors.filter((d) => matchesText(q, d.command, d.description, ...(d.aliases ?? []))) : descriptors;
+        const filtered = typeof q === 'string' && q ? descriptors.filter((d) => matchesText(q, d.command, d.description, d.module, ...(d.aliases ?? []), ...(d.requiredPermissions ?? []))) : descriptors;
         if (!paging) {
             res.json(filtered);
             return;
