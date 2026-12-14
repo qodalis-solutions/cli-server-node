@@ -493,7 +493,10 @@ export class ContentService {
         const snap = r.snapshot;
         // A deleted category no longer exists: the rest of the snapshot is restored
         const known = new Set((await this.store.listCategories()).map((c) => c.id));
-        const body: v.Json = { ...snap, categories: snap.categories.filter((c) => known.has(c)) };
+        // The content comes back; the article keeps its current status and schedule (a restore never publishes or unpublishes)
+        const { status: _status, publishAt: _publishAt, ...content } = snap;
+        void [_status, _publishAt];
+        const body: v.Json = { ...content, categories: snap.categories.filter((c) => known.has(c)) };
         // The slug may have been taken since: keep the current one then
         if (snap.slug !== current.slug && (await this.store.slugTaken(snap.slug, current.id))) body.slug = current.slug;
         return this.saveChanges(current, body, caller, 'restore');
@@ -652,7 +655,7 @@ export class ContentService {
             if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id)) throw new ContentError('id must be 1-64 characters of letters, digits, _, . and -', 400, 'id');
             if (await this.store.getSource(id)) throw new ContentError('a source with this id exists', 409, 'id');
         } else {
-            id = newId(this.now().getTime()).toLowerCase();
+            id = newId(this.now().getTime());
         }
         const source = this.parseSource(body, this.blankSource(id));
         await this.store.saveSource(source);
@@ -678,10 +681,13 @@ export class ContentService {
         if (!current) throw new ContentError('source not found', 404);
         await this.store.deleteSource(id);
         await this.audit('content.source.delete', caller, `content:source/${id}`, `Source deleted: ${current.name}`, { id });
+        this.sourceRemoved?.(id);
     }
 
     /** Called when a source is created or changed (the plugin keeps its job in step). */
     sourceChanged?: (source: SourceRecord) => void;
+    /** Called when a source is deleted (the plugin removes its job). */
+    sourceRemoved?: (id: string) => void;
 
     /** Fetches a source now (also when it is disabled); the source's `LastFetchedAt` and `LastError` are updated. */
     async fetchSource(id: string, caller: ContentCaller = SYSTEM_CALLER): Promise<ImportResult> {
@@ -934,8 +940,10 @@ export class ContentService {
         const status = typeof query.status === 'string' && query.status ? query.status : undefined;
         if (status !== undefined && !(COMMENT_STATUSES as readonly string[]).includes(status)) throw new ContentError(`status must be one of: ${COMMENT_STATUSES.join(', ')}`, 400, 'status');
         const articleId = typeof query.articleId === 'string' && query.articleId ? query.articleId : undefined;
+        const sort = typeof query.sort === 'string' && query.sort ? query.sort : 'newest';
+        if (sort !== 'newest' && sort !== 'reported') throw new ContentError('sort must be one of: newest, reported', 400, 'sort');
         const { skip, size } = v.pageParams(query);
-        const page = await this.store.listComments({ status: status as CommentStatus | undefined, articleId, order: 'desc', skip, take: size });
+        const page = await this.store.listComments({ status: status as CommentStatus | undefined, articleId, order: 'desc', ...(sort === 'reported' ? { sort: 'reported' as const } : {}), skip, take: size });
         const reports = await this.store.listReports(page.items.map((c) => c.id));
         const titles = new Map<string, string>();
         for (const c of page.items) {

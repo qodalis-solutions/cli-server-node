@@ -597,7 +597,7 @@ export class SqlContentStore implements ContentStore {
             const dir = query.order === 'asc' ? 'ASC' : 'DESC';
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('ContentComments')}${clause}`, params))[0]?.N);
             const page = SqlContentStore.page(db.dialect, query.skip, query.take);
-            const rows = await db.query<Row>(`SELECT * FROM ${t('ContentComments')}${clause} ORDER BY ${q('CreatedAt')} ${dir}, ${q('Id')} ${dir}${page.sql}`, [...params, ...page.params]);
+            const rows = await db.query<Row>(`SELECT * FROM ${t('ContentComments')}${clause} ORDER BY ${query.sort === 'reported' ? `${q('ReportCount')} DESC, ${q('CreatedAt')} ASC, ${q('Id')} ASC` : `${q('CreatedAt')} ${dir}, ${q('Id')} ${dir}`}${page.sql}`, [...params, ...page.params]);
             return { items: rows.map((r) => this.toComment(r)), total };
         });
     }

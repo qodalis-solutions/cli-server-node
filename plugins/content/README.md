@@ -63,12 +63,12 @@ and per-table names of the database follow the usual plugin table rule. Dates ar
   jobs plugin a timer does), `published` (`PublishedAt` is set to now when empty), `hidden` (a tombstone for the
   importers, never public), `archived`. Only `published` articles with `PublishedAt <= now` are public.
 - **Revisions**: every create and update stores a snapshot and bumps `revision` (50 kept); `PUT` with a stale `revision`
-  is `409`; restoring a revision is itself a new revision.
+  is `409`; restoring a revision is itself a new revision, brings back the content, categories, tags and terms, and keeps the article's current status and schedule. Every id is an uppercase ULID.
 - Deleting an article removes its rows (and its comments); an importer may then import it again. Prefer `hidden`.
 
 ## Importer
 
-A source is the job `content-import:<id>` (interval `intervalMinutes`, default 60) on the jobs plugin, and
+A source is the job `content-import:<id>` (paused while the source is disabled, resumed when it is enabled, removed with the source) (interval `intervalMinutes`, default 60) on the jobs plugin, and
 `POST /sources/{id}/fetch` runs it at once (inline, also without the jobs plugin or when the source is disabled) and
 answers `{ fetched, added, skipped, error? }`. It reads RSS 2.0, RSS 1.0 and Atom 1.0 with a small built-in XML parser
 (DOCTYPE entities are never expanded), fetches with a 20 s timeout and `User-Agent: QodalisCLI-Content/<version>` and
@@ -117,7 +117,7 @@ POST   /articles    GET|PUT|DELETE /articles/{id|slug}    POST /articles/bulk { 
 GET    /articles/{id}/revisions    GET /articles/{id}/revisions/{rev}    POST /articles/{id}/revisions/{rev}/restore
 GET|POST /categories    PUT|DELETE /categories/{id}    GET /taxonomies
 GET|POST /sources    GET|PUT|DELETE /sources/{id}    POST /sources/{id}/fetch
-GET    /comments?status=&articleId=&page=&size=    POST /comments/bulk { ids, action: approve|spam|delete|pending }
+GET    /comments?status=&articleId=&sort=newest|reported&page=&size=    POST /comments/bulk { ids, action: approve|spam|delete|pending }
 GET|PUT /settings    GET /stats
 ```
 

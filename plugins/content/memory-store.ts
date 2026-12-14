@@ -221,7 +221,8 @@ export class MemoryContentStore implements ContentStore {
             return true;
         });
         const dir = q.order === 'asc' ? 1 : -1;
-        items.sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -dir : dir) : a.createdAt < b.createdAt ? -dir : dir));
+        if (q.sort === 'reported') items.sort((a, b) => b.reportCount - a.reportCount || (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1));
+        else items.sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -dir : dir) : a.createdAt < b.createdAt ? -dir : dir));
         const total = items.length;
         items = items.slice(q.skip, q.skip + q.take);
         return { items: items.map(clone), total };

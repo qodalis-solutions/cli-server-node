@@ -21,6 +21,10 @@ export interface ContentJobScheduler {
     register(job: ICliJob, options: CliJobOptions): string;
     get?(id: string): unknown;
     updateOptionsAsync?(id: string, updates: { interval?: string }): Promise<void>;
+    pauseAsync?(id: string): Promise<void>;
+    resumeAsync?(id: string): Promise<void>;
+    /** Removes a job (the jobs plugin's scheduler has it). */
+    unregister?(id: string): boolean;
 }
 
 /** A source given in code: the fields it sets win over what is stored; `id` and `feedUrl` are required. */
@@ -213,19 +217,28 @@ export class CliContentBuilder {
             ...(notifications ? { notifications } : {}),
         });
         const scheduler = this.scheduler;
-        const registered = new Map<string, number>();
+        const registered = new Map<string, { minutes: number; enabled: boolean }>();
+        const warn = (what: string, err: unknown) => this.serviceOptions.logger?.warn(`content: ${what} failed: ${String(err)}`);
+        // A disabled source's job is paused (not scheduled), and resumed when the source is enabled again
+        const syncPause = (id: string, enabled: boolean) => {
+            const op = enabled ? scheduler?.resumeAsync : scheduler?.pauseAsync;
+            // Already in that state is not an error
+            op?.call(scheduler, id).catch((err: { code?: string }) => {
+                if (err?.code !== 'JOB_NOT_PAUSED' && err?.code !== 'JOB_ALREADY_PAUSED') warn(`${enabled ? 'resuming' : 'pausing'} job ${id}`, err);
+            });
+        };
         const registerImportJob = (source: SourceRecord) => {
             if (!scheduler) return;
             const id = importJobId(source.id);
             const interval = `${source.intervalMinutes}m`;
-            if (registered.has(id)) {
-                if (registered.get(id) !== source.intervalMinutes) {
-                    registered.set(id, source.intervalMinutes);
-                    scheduler.updateOptionsAsync?.(id, { interval }).catch((err) => this.serviceOptions.logger?.warn(`content: updating job ${id} failed: ${String(err)}`));
-                }
+            const known = registered.get(id);
+            if (known) {
+                if (known.minutes !== source.intervalMinutes) scheduler.updateOptionsAsync?.(id, { interval }).catch((err) => warn(`updating job ${id}`, err));
+                if (known.enabled !== source.enabled) syncPause(id, source.enabled);
+                registered.set(id, { minutes: source.intervalMinutes, enabled: source.enabled });
                 return;
             }
-            registered.set(id, source.intervalMinutes);
+            registered.set(id, { minutes: source.intervalMinutes, enabled: source.enabled });
             try {
                 scheduler.register(
                     {
@@ -238,10 +251,15 @@ export class CliContentBuilder {
                     },
                     { id, name: `Content import: ${source.name || source.id}`, description: `Imports the items of the feed of source ${source.id} as news links`, group: 'content', tags: ['content', 'import'], interval, maxRetries: 0 },
                 );
+                if (!source.enabled) syncPause(id, false);
             } catch (err) {
                 registered.delete(id);
-                this.serviceOptions.logger?.warn(`content: registering job ${id} failed: ${String(err)}`);
+                warn(`registering job ${id}`, err);
             }
+        };
+        service.sourceRemoved = (sourceId) => {
+            const id = importJobId(sourceId);
+            if (registered.delete(id)) scheduler?.unregister?.(id);
         };
         service.sourceChanged = registerImportJob;
 
