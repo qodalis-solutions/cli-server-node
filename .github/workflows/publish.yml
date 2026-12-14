@@ -44,6 +44,7 @@ jobs:
           cd ../filesystem && npx tsc
           cd ../weather && npx tsc
           cd ../docker && npx tsc
+          cd ../content && npx tsc
           cd ../filesystem-json && npx tsc
           cd ../filesystem-sqlite && npx tsc
           cd ../filesystem-s3 && npx tsc
@@ -111,7 +112,7 @@ jobs:
           }
 
           # Plugins embed their Console pages (prepublishOnly copies them): plugin dir and module package.
-          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker; do
+          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content; do
             dir="plugins/${page%%:*}"
             module="@qodalis/console-module-${page##*:}"
             npm install --no-save --no-package-lock --ignore-scripts --prefix "$dir" "$module"
@@ -132,6 +133,7 @@ jobs:
           publish_pkg plugins/audit
           publish_pkg plugins/users
           publish_pkg plugins/databases
+          publish_pkg plugins/content
           publish_pkg plugins/docker
           publish_pkg plugins/users-postgres
           publish_pkg plugins/config-redis

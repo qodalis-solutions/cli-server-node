@@ -18,6 +18,7 @@
         "@qodalis/cli-server-plugin-admin": "file:../plugins/admin",
         "@qodalis/cli-server-plugin-audit": "file:../plugins/audit",
         "@qodalis/cli-server-plugin-users": "file:../plugins/users",
+        "@qodalis/cli-server-plugin-content": "file:../plugins/content",
         "@qodalis/cli-server-plugin-databases": "file:../plugins/databases",
         "@qodalis/cli-server-plugin-docker": "file:../plugins/docker",
         "@qodalis/cli-server-plugin-data-explorer-mongo": "file:../plugins/data-explorer-mongo",
