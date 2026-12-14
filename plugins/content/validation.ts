@@ -66,7 +66,7 @@ export function stringList(body: Json, field: string, options: { maxItems: numbe
     return out;
 }
 
-const TAXONOMY_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const TAXONOMY_KEY = /^[A-Za-z0-9_-]{1,50}$/;
 
 /** `{ taxonomy: [values] }`: keys lowercase `[a-z0-9_-]`, values trimmed, unique, 1..200 characters. */
 export function terms(body: Json, field: string): Record<string, string[]> | undefined {

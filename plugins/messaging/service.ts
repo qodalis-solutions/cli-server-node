@@ -706,39 +706,78 @@ export class MessagingService implements ICliMessaging {
     private readonly inflight = new Set<Promise<void>>();
     private stopping = false;
 
-    /** One pass of the worker: delivers the queued messages that are due (a batch of 50, oldest first), up to `concurrency` at a time; the number handled. */
+    private filling = false;
+    private refill = false;
+    private claimed = 0;
+
+    /**
+     * One pass of the worker: delivers the queued messages that are due, up to `concurrency` at a time, and returns when nothing
+     * is left to do; the number handled. A slot that frees is filled at once (a fast message never waits behind a slow send).
+     */
     async tick(): Promise<number> {
         // Outside the delivery loop: a slow send never delays handing back the messages of a crashed worker
         await this.requeueStuckSometimes().catch((err) => this.options.logger?.warn(`messaging: requeueing stuck messages failed: ${String(err)}`));
+        const before = this.claimed;
+        // Another pass is already running: it only has to look again (it waits for the work, this call does not)
         if (this.ticking) {
-            this.again = true;
+            await this.fill();
             return 0;
         }
         this.ticking = true;
-        let handled = 0;
+        try {
+            await this.fill();
+            await this.settle();
+        } finally {
+            this.ticking = false;
+        }
+        return this.claimed - before;
+    }
+
+    /** Waits for what is in flight, and for the refills their completion triggers. */
+    private async settle(): Promise<void> {
+        while (this.inflight.size > 0 || this.filling) {
+            if (this.inflight.size > 0) await Promise.allSettled([...this.inflight]);
+            else await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+    }
+
+    /** Claims and starts due messages while there are free slots. Only one fill runs at a time; a call during one asks it to look again. */
+    private async fill(): Promise<void> {
+        if (this.filling) {
+            this.refill = true;
+            return;
+        }
+        this.filling = true;
         try {
             do {
-                this.again = false;
-                if (this.stopping) break;
-                const queue = await this.store.listDue(this.iso(), 50);
-                const lane = async () => {
-                    for (let listed = queue.shift(); listed && !this.stopping; listed = queue.shift()) {
+                this.refill = false;
+                const slots = () => Math.max(1, this.options.concurrency ?? 4) - this.inflight.size;
+                while (!this.stopping && slots() > 0) {
+                    const queue = await this.store.listDue(this.iso(), 50);
+                    let started = 0;
+                    for (const listed of queue) {
+                        if (this.stopping || slots() <= 0) break;
                         // One conditional statement: still queued and due now; the row delivered is the one claimed, never the listed snapshot
                         const now = this.now();
                         const message = await this.store.claim(listed.id, this.iso(now), { token: newId(now.getTime()), leaseUntil: this.iso(new Date(now.getTime() + (this.options.leaseMs ?? LEASE_MS))) });
                         if (!message) continue;
-                        handled++;
-                        const run = this.deliver(message).catch((err) => this.options.logger?.warn(`messaging: delivering ${message.id} failed: ${String(err)}`));
+                        this.claimed++;
+                        started++;
+                        const run: Promise<void> = this.deliver(message)
+                            .catch((err) => this.options.logger?.warn(`messaging: delivering ${message.id} failed: ${String(err)}`))
+                            .finally(() => {
+                                this.inflight.delete(run);
+                                // A slot is free: look for more at once
+                                this.fill().catch((err) => this.options.logger?.warn(`messaging: delivery tick failed: ${String(err)}`));
+                            });
                         this.inflight.add(run);
-                        await run.finally(() => this.inflight.delete(run));
                     }
-                };
-                await Promise.all(Array.from({ length: Math.max(1, Math.min(this.options.concurrency ?? 4, queue.length)) }, lane));
-            } while (this.again);
+                    if (started === 0) break;
+                }
+            } while (this.refill);
         } finally {
-            this.ticking = false;
+            this.filling = false;
         }
-        return handled;
     }
 
     private lastStuckCheck = 0;

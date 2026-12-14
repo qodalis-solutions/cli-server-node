@@ -317,3 +317,33 @@ describe('SMTP without STARTTLS (decision 42)', () => {
         expect(refused.permanent).toBe(false);
     });
 });
+
+describe.each(STORES)('a freed slot is filled at once (%s)', (kind) => {
+    it('with two slots, a message queued while one send is slow is delivered before the slow one finishes', async () => {
+        const hold = gate();
+        const done: string[] = [];
+        const provider = {
+            id: 'p',
+            type: 'fake',
+            channels: ['email'] as const,
+            async send(m: OutboundMessage): Promise<ProviderSendResult> {
+                if (m.subject === 'slow') await hold.promise;
+                done.push(m.subject!);
+                return { providerMessageId: m.id, status: 'sent' };
+            },
+        };
+        const h = await startMessaging(kind, { configure: (b) => b.addProvider(provider as never).concurrency(2) });
+        harnesses.push(h);
+        await request(h.cli.app).post(`${ADMIN}/send`).send(mail({ subject: 'slow', to: ['s@example.com'] }));
+        const first = h.plugin.service.tick();
+        await new Promise((r) => setTimeout(r, 150));
+        // the worker is busy with the slow send; a new message arrives and the worker is woken
+        await request(h.cli.app).post(`${ADMIN}/send`).send(mail({ subject: 'fast', to: ['f@example.com'] }));
+        void h.plugin.service.tick();
+        for (let i = 0; i < 200 && !done.includes('fast'); i++) await new Promise((r) => setTimeout(r, 25));
+        expect(done).toEqual(['fast']); // delivered while the slow one is still sending
+        hold.release();
+        await first;
+        expect(done).toEqual(['fast', 'slow']);
+    });
+});
