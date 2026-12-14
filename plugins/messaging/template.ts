@@ -26,6 +26,11 @@ export interface CompiledTemplate {
     nodes: Node[];
 }
 
+/** Limits of one template (all servers): nesting depth, loop iterations per render, output size. */
+export const MAX_DEPTH = 20;
+export const MAX_ITERATIONS = 10_000;
+export const MAX_OUTPUT = 1_048_576;
+
 const FILTERS = new Set(['number', 'date', 'upper', 'lower']);
 const PATH = /^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$|^this(\.[A-Za-z_][\w]*)*$/;
 
@@ -80,6 +85,7 @@ export function compileTemplate(source: string): CompiledTemplate {
             if (!m || (kind !== 'if' && kind !== 'each')) throw new TemplateSyntaxError(`unknown block "${inner}"`, open);
             const path = m[2].trim();
             if (!PATH.test(path)) throw new TemplateSyntaxError(`invalid expression "${path}"`, open);
+            if (stack.length >= MAX_DEPTH) throw new TemplateSyntaxError(`blocks are nested deeper than ${MAX_DEPTH}`, open);
             const node: Extract<Node, { t: 'if' | 'each' }> = kind === 'if' ? { t: 'if', path, yes: [], no: [] } : { t: 'each', path, body: [] };
             current.push(node);
             const list = node.t === 'if' ? node.yes : node.body;
@@ -109,6 +115,11 @@ const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;'
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
 type Scope = { item: unknown; hasItem: boolean };
+/** What one render has used: loop iterations and output characters. */
+interface Budget {
+    iterations: number;
+    size: number;
+}
 
 const own = (o: unknown, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -141,13 +152,33 @@ function stringify(v: unknown): string {
     return String(v);
 }
 
+/** Expands a JS number's shortest decimal text (`1e-7`, `1.5e21`) into plain digits. */
+function plainDecimal(n: number): string {
+    const text = String(n);
+    const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+    if (!m) return text;
+    const [, sign, int, frac = '', exp] = m;
+    const digits = int + frac;
+    const point = int.length + Number(exp);
+    if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+    if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}`;
+    return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+}
+
+/** Decimal rounding of the value's shortest decimal string, half away from zero, `.` separator, no grouping (1.005 → 1.01). */
 function formatNumber(v: unknown, decimals: number): string {
     const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
     if (!Number.isFinite(n)) return stringify(v);
-    // Half away from zero, '.' as the separator, no grouping
-    const f = 10 ** decimals;
-    const rounded = (Math.sign(n) * Math.round(Math.abs(n) * f)) / f;
-    return rounded.toFixed(decimals);
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(plainDecimal(n));
+    if (!m) return stringify(v);
+    const negative = m[1] === '-';
+    const int = m[2];
+    const frac = m[3] ?? '';
+    let scaled = BigInt(int + frac.slice(0, decimals).padEnd(decimals, '0'));
+    if (frac.length > decimals && frac[decimals] >= '5') scaled += 1n;
+    const digits = scaled.toString().padStart(decimals + 1, '0');
+    const out = decimals === 0 ? digits : `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
+    return negative && scaled !== 0n ? `-${out}` : out;
 }
 
 function formatDate(v: unknown, format: string): string {
@@ -171,18 +202,29 @@ function applyFilter(value: unknown, filter: { name: string; arg?: string | numb
     }
 }
 
-function run(nodes: Node[], root: unknown, scopes: Scope[], html: boolean, out: string[]): void {
+function run(nodes: Node[], root: unknown, scopes: Scope[], html: boolean, out: string[], budget: Budget): void {
     for (const node of nodes) {
-        if (node.t === 'text') out.push(node.value);
+        if (budget.size > MAX_OUTPUT) throw new TemplateSyntaxError('the rendered text is larger than 1 MB', 0);
+        if (node.t === 'text') {
+            out.push(node.value);
+            budget.size += node.value.length;
+        }
         else if (node.t === 'var') {
             const value = resolve(node.path, root, scopes);
             if (value === undefined || value === null) continue;
             const s = node.filter ? applyFilter(value, node.filter) : stringify(value);
-            out.push(html && !node.raw ? escapeHtml(s) : s);
-        } else if (node.t === 'if') run(truthy(resolve(node.path, root, scopes)) ? node.yes : node.no, root, scopes, html, out);
+            const piece = html && !node.raw ? escapeHtml(s) : s;
+            out.push(piece);
+            budget.size += piece.length;
+        } else if (node.t === 'if') run(truthy(resolve(node.path, root, scopes)) ? node.yes : node.no, root, scopes, html, out, budget);
         else {
             const list = resolve(node.path, root, scopes);
-            if (Array.isArray(list)) for (const item of list) run(node.body, root, [...scopes, { item, hasItem: true }], html, out);
+            if (Array.isArray(list)) {
+                for (const item of list) {
+                    if (++budget.iterations > MAX_ITERATIONS) throw new TemplateSyntaxError(`more than ${MAX_ITERATIONS} loop iterations`, 0);
+                    run(node.body, root, [...scopes, { item, hasItem: true }], html, out, budget);
+                }
+            }
         }
     }
 }
@@ -191,6 +233,9 @@ function run(nodes: Node[], root: unknown, scopes: Scope[], html: boolean, out: 
 export function renderTemplate(template: string | CompiledTemplate, data: unknown, mode: 'text' | 'html' = 'text'): string {
     const compiled = typeof template === 'string' ? compileTemplate(template) : template;
     const out: string[] = [];
-    run(compiled.nodes, data ?? {}, [], mode === 'html', out);
-    return out.join('');
+    const budget: Budget = { iterations: 0, size: 0 };
+    run(compiled.nodes, data ?? {}, [], mode === 'html', out, budget);
+    const result = out.join('');
+    if (result.length > MAX_OUTPUT) throw new TemplateSyntaxError('the rendered text is larger than 1 MB', 0);
+    return result;
 }

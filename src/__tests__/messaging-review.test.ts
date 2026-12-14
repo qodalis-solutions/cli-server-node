@@ -200,3 +200,68 @@ describe('SMTP rejects', () => {
         expect(toProviderError(Object.assign(new Error('mailbox full'), { responseCode: 452 }), ['a@example.com']).permanent).toBe(false);
     });
 });
+
+describe('renderer limits and number rounding', () => {
+    it('refuses nesting deeper than 20, more than 10,000 loop iterations and output over 1 MB', async () => {
+        const { renderTemplate, compileTemplate, TemplateSyntaxError } = await import('../../plugins/messaging/template');
+        const nest = (n: number) => '{{#if a}}'.repeat(n) + 'x' + '{{/if}}'.repeat(n);
+        expect(() => compileTemplate(nest(20))).not.toThrow();
+        expect(() => compileTemplate(nest(21))).toThrow(TemplateSyntaxError);
+        const rows = (n: number) => Array.from({ length: n }, () => 1);
+        expect(renderTemplate('{{#each xs}}.{{/each}}', { xs: rows(10_000) })).toHaveLength(10_000);
+        expect(() => renderTemplate('{{#each xs}}.{{/each}}', { xs: rows(10_001) })).toThrow(/iterations/);
+        // the budget is per render, across nested loops
+        expect(() => renderTemplate('{{#each xs}}{{#each xs}}.{{/each}}{{/each}}', { xs: rows(101) })).toThrow(/iterations/);
+        const big = 'x'.repeat(600_000);
+        expect(() => renderTemplate('{{ a }}{{ a }}', { a: big })).toThrow(/1 MB/);
+        expect(renderTemplate('{{ a }}', { a: big })).toHaveLength(600_000);
+    });
+
+    it('number:N rounds the shortest decimal string half away from zero', async () => {
+        const { renderTemplate } = await import('../../plugins/messaging/template');
+        const f = (v: unknown, n: number) => renderTemplate(`{{ v | number:${n} }}`, { v });
+        expect([f(1.005, 2), f(-2.25, 1), f(2.5, 0), f(-2.5, 0), f(0.000001234, 8), f(1e21, 2), f('1.005', 2), f(-0.001, 2), f(12, 2), f(0.1 + 0.2, 2), f(1.45, 1), f(99.995, 2)]).toEqual([
+            '1.01', '-2.3', '3', '-3', '0.00000123', '1000000000000000000000.00', '1.01', '0.00', '12.00', '0.30', '1.5', '100.00',
+        ]);
+    });
+});
+
+describe('webhook provider target guard', () => {
+    it('refuses loopback, private and link-local targets and does not follow redirects, unless allowPrivateWebhookHosts', async () => {
+        const http = await import('http');
+        let hits = 0;
+        const server = http.createServer((req, res) => {
+            hits++;
+            if (req.url === '/redirect') {
+                res.writeHead(302, { Location: 'http://127.0.0.1:1/elsewhere' });
+                res.end();
+            } else res.end('ok');
+        });
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        const port = (server.address() as { port: number }).port;
+        disposables.push(() => void server.close());
+        const status = async (h: Harness, url: string) => {
+            expect((await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'w', type: 'webhook', settings: { url } })).status).toBe(201);
+            const { id } = (await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'chat', to: ['1'], text: 'T' })).body;
+            await h.plugin.service.tick();
+            return (await request(h.cli.app).get(`${ADMIN}/messages/${id}`)).body;
+        };
+        // default: the loopback target is refused (a temporary error, never connected)
+        const strict = await startMessaging('memory', { configure: (b) => b.registerProviderType(webhookProviderType) });
+        harnesses.push(strict);
+        for (const url of [`http://127.0.0.1:${port}/hook`, `http://localhost:${port}/hook`, 'http://169.254.169.254/latest', 'http://[::1]/x', 'http://10.0.0.5/x']) {
+            const m = await status(strict, url);
+            expect([url, m.status, m.error]).toEqual([url, 'queued', expect.stringMatching(/private or special address|resolves to a private/)]);
+            await request(strict.cli.app).delete(`${ADMIN}/providers/w`);
+        }
+        expect(hits).toBe(0);
+        // allowed: reached; a redirect is the answer, not followed (a 302 is not a success)
+        const open = await startMessaging('memory', { configure: (b) => b.registerProviderType(webhookProviderType).allowPrivateWebhookHosts() });
+        harnesses.push(open);
+        expect((await status(open, `http://127.0.0.1:${port}/hook`)).status).toBe('sent');
+        await request(open.cli.app).delete(`${ADMIN}/providers/w`);
+        const redirected = await status(open, `http://127.0.0.1:${port}/redirect`);
+        expect(redirected.status).toBe('failed');
+        expect(redirected.error).toContain('HTTP 302');
+    });
+});

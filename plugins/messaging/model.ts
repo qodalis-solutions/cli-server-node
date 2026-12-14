@@ -233,6 +233,8 @@ export interface ProviderType {
 export interface ProviderDeps {
     /** The HTTP client of providers (tests replace it with recorded responses). */
     fetch: typeof fetch;
+    /** Requests whose target is checked (private, loopback and link-local addresses refused, no redirects): the webhook provider uses it when present, else `fetch`. */
+    guardedFetch?: (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number; headers: { get(name: string): string | null } }>;
     now(): Date;
     logger?: { info(message: string): void; warn(message: string): void };
     /** False for a provider made from stored settings (the API): it never reads files. True or absent in code. */

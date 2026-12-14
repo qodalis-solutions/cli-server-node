@@ -33,6 +33,7 @@ import {
     type TemplateRecord,
 } from './model';
 import type { MessagingStore } from './store';
+import { guardedFetch } from './safe-http';
 import { TemplateSyntaxError, compileTemplate, renderTemplate } from './template';
 
 /** Who is calling: the signed-in user with their permissions, or (code, jobs, a server without sign-in) the system, which may do everything. */
@@ -111,6 +112,8 @@ export interface MessagingServiceOptions {
     tickMs?: number;
     /** Time limit of every HTTP call of a provider in milliseconds (default 30000). */
     providerTimeoutMs?: number;
+    /** Lets the webhook provider call private, loopback and link-local addresses (default: refused). */
+    allowPrivateWebhookHosts?: boolean;
 }
 
 /** Settings that say where a provider connects: changing one of a stored provider needs its secrets again. */
@@ -156,6 +159,14 @@ export class MessagingService implements ICliMessaging {
             logger: options.logger,
             capture: (m) => this.capture(m),
         };
+        // The webhook provider's target is checked (same guard as the content importer); a fetch injected by a test is used as it is
+        const guardedDeps: Partial<ProviderDeps> = options.fetch
+            ? {}
+            : {
+                  guardedFetch: (url, init) =>
+                      guardedFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs), allowPrivate: options.allowPrivateWebhookHosts === true }),
+              };
+        Object.assign(this.deps, guardedDeps);
         this.storedDeps = { ...this.deps, allowFiles: false };
         if (!options.secret) options.logger?.warn('messaging: no secret is set: unsubscribe links stop working and stored provider secrets are not encrypted across a restart');
     }
