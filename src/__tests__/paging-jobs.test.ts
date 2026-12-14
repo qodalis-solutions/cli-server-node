@@ -46,6 +46,35 @@ describe('jobs list pages', () => {
     });
 });
 
+describe('jobs facets', () => {
+    it('counts total, states, tags and groups; each facet takes the filters except its own', async () => {
+        const { app, url } = build();
+        const f = async (qs = '') => (await request(app).get(`${url}/facets${qs}`)).body;
+        const all = await f();
+        expect(all.total).toBe(5);
+        expect(all.byStatus).toEqual({ active: 5, running: 0, paused: 0, stopped: 0, failing: 0 });
+        expect(all.tags).toEqual([{ tag: 'hourly', count: 3 }, { tag: 'nightly', count: 2 }]);
+        expect(all.groups).toEqual([{ group: 'Reports', count: 2 }, { group: 'Sync', count: 3 }]);
+        // group filter: total and tags follow it, the groups facet does not
+        const reports = await f('?group=reports');
+        expect(reports.total).toBe(2);
+        expect(reports.tags).toEqual([{ tag: 'hourly', count: 1 }, { tag: 'nightly', count: 1 }]);
+        expect(reports.groups).toEqual(all.groups);
+        // tag filter: total and groups follow it, the tags facet does not
+        const nightly = await f('?tag=nightly');
+        expect([nightly.total, nightly.groups, nightly.tags]).toEqual([2, [{ group: 'Reports', count: 1 }, { group: 'Sync', count: 1 }], all.tags]);
+        // q applies to every facet
+        const q = await f('?q=charl');
+        expect([q.total, q.byStatus.active, q.tags, q.groups]).toEqual([1, 1, [{ tag: 'hourly', count: 1 }], [{ group: 'Sync', count: 1 }]]);
+        // status: total follows it, byStatus does not
+        const paused = await f('?status=paused');
+        expect([paused.total, paused.byStatus.active]).toEqual([0, 5]);
+        expect((await request(app).get(`${url}/facets?status=nope`)).status).toBe(400);
+        // the facets route is not taken for a job id
+        expect((await request(app).get(`${url}/facets`)).body.total).toBe(5);
+    });
+});
+
 describe('run log lines page', () => {
     it('pages the lines of a run oldest first, filtered by level; without page the execution as before', async () => {
         const { app, url } = build();
