@@ -23,7 +23,7 @@ import {
     type RevisionRecord,
     type SourceRecord,
 } from './model';
-import { isUniqueViolation } from './db-errors';
+import { isDeadlock, isUniqueViolation } from './db-errors';
 import type { ContentStore } from './store';
 
 /** The migration source of the content tables (`qcli-content`). */
@@ -208,14 +208,18 @@ export class SqlContentStore implements ContentStore {
     private async tx<T>(fn: (db: CliSqlSession, t: (base: TableBase) => string, q: (name: string) => string) => Promise<T>): Promise<T> {
         return this.session(async (db, t, q) => {
             const tx = TX[db.dialect];
-            await db.exec(tx.begin);
-            try {
-                const result = await fn(db, t, q);
-                await db.exec(tx.commit);
-                return result;
-            } catch (err) {
-                await db.exec(tx.rollback).catch(() => undefined);
-                throw err;
+            // A deadlock rolls the transaction back before anything is committed: it is run once more, and only then is it a 409
+            for (let attempt = 1; ; attempt++) {
+                await db.exec(tx.begin);
+                try {
+                    const result = await fn(db, t, q);
+                    await db.exec(tx.commit);
+                    return result;
+                } catch (err) {
+                    await db.exec(tx.rollback).catch(() => undefined);
+                    if (attempt === 1 && isDeadlock(err)) continue;
+                    throw err;
+                }
             }
         });
     }
