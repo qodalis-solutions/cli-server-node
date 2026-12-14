@@ -937,6 +937,8 @@ export class MessagingService implements ICliMessaging {
             priority: entry?.priority ?? record?.priority ?? 100,
             enabled: record ? record.enabled : true,
             readOnly: entry?.readOnly ?? false,
+            // Present (false) only when a provider says it does not verify its server's certificate
+            ...((entry?.provider as { certificateVerified?: boolean } | undefined)?.certificateVerified === false ? { certificateVerified: false } : {}),
         };
     }
 

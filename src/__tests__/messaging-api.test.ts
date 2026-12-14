@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import { MessagingError, ProviderError, type MessagingService, type ProviderType } from '../../plugins/messaging/index';
 import { ADMIN, PUBLIC, STORES, FakeProvider, startMessaging, type Harness } from './messaging/messaging-test-helpers';
+import { smtpProviderType } from '../../plugins/messaging-smtp/index';
 import { protect, runCommand } from './command-test-helpers';
 
 const harnesses: Harness[] = [];
@@ -400,6 +401,12 @@ describe('permissions and masking', () => {
         expect((await run(`messaging show ${id}`, tokens.reader)).text).toContain('a***@example.com');
         expect((await run(`messaging retry ${id}`)).exitCode).toBe(1);
         expect((await run('messaging providers list', tokens.admin)).text).toContain('p1');
+        // an SMTP provider that does not verify the certificate is flagged in the list
+        service.registerProviderType(smtpProviderType);
+        await service.createProvider({ name: 'test', can: () => true } as any, { id: 'mail', type: 'smtp', settings: { host: '127.0.0.1', from: 'a@example.com', security: 'none', rejectUnauthorized: false } });
+        const listed = (await run('messaging providers list', tokens.admin)).text;
+        expect(listed).toContain('(certificate not verified)');
+        expect(listed.match(/certificate not verified/g)).toHaveLength(1);
         expect((await run('messaging providers test p1', tokens.admin)).status).toBe(200);
         expect((await run('messaging templates list')).text).toContain('content.comment.pending');
         const preview = await run("messaging templates preview content.comment.pending --channel email --data '{\"name\":\"Ana\",\"count\":1,\"title\":\"T\"}'");

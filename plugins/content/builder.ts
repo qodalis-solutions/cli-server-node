@@ -261,7 +261,7 @@ export class CliContentBuilder {
                             if (result.error) throw new Error(result.error);
                         },
                     },
-                    { id, name: `Content import: ${source.name || source.id}`, description: `Imports the items of the feed of source ${source.id} as news links`, group: 'content', tags: ['content', 'import'], interval, maxRetries: 0 },
+                    { id, name: `Content: import ${source.name || source.id}`, description: `Imports the items of the feed of source ${source.id} as news links`, group: 'content', tags: ['content', 'import'], interval, maxRetries: 0 },
                 );
                 if (!source.enabled) syncPause(id, false);
             } catch (err) {

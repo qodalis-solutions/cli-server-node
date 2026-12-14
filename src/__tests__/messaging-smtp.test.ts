@@ -58,6 +58,20 @@ const make = (port: number, extra: Record<string, unknown> = {}) =>
     smtpProviderType.create('smtp', { host: '127.0.0.1', port, from: 'Qodalis <noreply@example.com>', security: 'none', rejectUnauthorized: false, ...extra }, { fetch, now: () => new Date(), capture: async () => undefined });
 const msg = (extra: Partial<OutboundMessage> = {}): OutboundMessage => ({ id: 'M1', channel: 'email', to: ['ana@example.com'], subject: 'Hello Ünïcode', text: 'Plain body', category: 'transactional', tags: [], priority: 'normal', ...extra });
 
+describe('smtp certificate warning', () => {
+    it('logs a warning and reports certificateVerified=false when the certificate is not verified', () => {
+        const warnings: string[] = [];
+        const deps = { fetch, now: () => new Date(), capture: async () => undefined, logger: { info() {}, warn: (m: string) => warnings.push(m) } };
+        const loose = smtpProviderType.create('a', { host: 'mail.example.com', from: 'a@example.com', rejectUnauthorized: false }, deps) as unknown as { certificateVerified: boolean };
+        expect(loose.certificateVerified).toBe(false);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toMatch(/does not verify the server certificate/);
+        const strict = smtpProviderType.create('b', { host: 'mail.example.com', from: 'a@example.com' }, deps) as unknown as { certificateVerified: boolean };
+        expect(strict.certificateVerified).toBe(true);
+        expect(warnings).toHaveLength(1);
+    });
+});
+
 describe('smtp provider', () => {
     it('delivers the message: envelope, headers, subject, text and html parts, the unsubscribe headers', async () => {
         const { port, received } = await fakeSmtp();
