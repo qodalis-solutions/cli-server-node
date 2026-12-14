@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
 import { AuthService, toUserJson } from '../services/auth-service';
 import { DirectoryService, bodyOf, callerOf, optionalBoolean } from '../services/directory-service';
 import { can, getAuth, requirePermission, PASSWORD_CHANGE_REQUIRED } from '../middleware/auth-middleware';
@@ -50,6 +51,19 @@ export function createUsersController(
 
     // GET / — list users (?query=&skip=&take=)
     router.get('/', requirePermission(P.UsersRead), asyncHandler(async (req: Request, res: Response) => {
+        const paging = readPaging(req.query);
+        if (paging) {
+            // Paged: `q` over name and email, `group`, `disabled`; ordered by name
+            const disabledParam = req.query.disabled;
+            if (disabledParam !== undefined && disabledParam !== 'true' && disabledParam !== 'false') throw badRequest('disabled must be true or false');
+            const group = typeof req.query.group === 'string' && req.query.group ? req.query.group : undefined;
+            let all = await directory.listUsers();
+            all = all.filter((u) => matchesText(req.query.q, u.name, u.email) && (!group || u.groups.includes(group)) && (disabledParam === undefined || Boolean(u.disabled) === (disabledParam === 'true')));
+            all.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0));
+            const page = pageOf(all, paging);
+            res.json({ items: page.items.map(toUserJson), total: page.total });
+            return;
+        }
         const query = typeof req.query.query === 'string' ? req.query.query : undefined;
         const skip = parseNonNegativeInt(req.query.skip, 'skip') ?? 0;
         const take = parseNonNegativeInt(req.query.take, 'take');

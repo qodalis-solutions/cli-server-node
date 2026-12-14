@@ -1,3 +1,4 @@
+import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
 import { Router, Request, Response } from 'express';
 import { DirectoryService, bodyOf, callerOf } from '../services/directory-service';
 import { toUserJson } from '../services/auth-service';
@@ -10,8 +11,15 @@ export function createGroupsController(directory: DirectoryService): Router {
     const router = Router();
 
     // GET / — any authenticated user
-    router.get('/', asyncHandler(async (_req: Request, res: Response) => {
-        res.json(await directory.listGroups());
+    router.get('/', asyncHandler(async (req: Request, res: Response) => {
+        const paging = readPaging(req.query);
+        const groups = await directory.listGroups();
+        if (!paging) {
+            res.json(groups);
+            return;
+        }
+        // Paged: `q` over name and description; by name
+        res.json(pageOf(groups.filter((g) => matchesText(req.query.q, g.name, g.description)).sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0)), paging));
     }));
 
     // POST / — groups:create

@@ -1,3 +1,4 @@
+import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
 import { Router, Request, Response } from 'express';
 import { ICliUserStore } from '../stores/interfaces';
 import { AuthService } from '../services/auth-service';
@@ -33,8 +34,20 @@ export function createTokensController(authService: AuthService, userStore: ICli
                 names.set(t.userId, (await userStore.getUser(t.userId))?.name ?? t.userId);
             }
         }
-        // `usage` only when a usage provider is registered (the public-api plugin)
-        res.json(await authService.withTokenUsage(tokens.map((t) => authService.toApiTokenView(t, names.get(t.userId)!))));
+        const views = tokens.map((t) => authService.toApiTokenView(t, names.get(t.userId)!));
+        const paging = readPaging(req.query);
+        if (!paging) {
+            // `usage` only when a usage provider is registered (the public-api plugin)
+            res.json(await authService.withTokenUsage(views));
+            return;
+        }
+        // Paged: `q` over name and user, `user` (id or name); newest first; `usage` only for the page
+        const user = typeof req.query.user === 'string' && req.query.user ? req.query.user : undefined;
+        const found = views
+            .filter((v) => (!user || v.userId === user || v.userName.toLowerCase() === user.toLowerCase()) && matchesText(req.query.q, v.name, v.userName))
+            .sort((a, b) => b.createdAt - a.createdAt);
+        const page = pageOf(found, paging);
+        res.json({ items: await authService.withTokenUsage(page.items), total: page.total });
     }));
 
     router.post('/', asyncHandler(async (req: Request, res: Response) => {

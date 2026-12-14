@@ -1,3 +1,4 @@
+import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
 import { Router, Request, Response, RequestHandler } from 'express';
 import { ICliUserStore } from '../stores/interfaces';
 import { AuthService, toUserJson } from '../services/auth-service';
@@ -108,7 +109,18 @@ export function createSessionsController(
                 names.set(s.userId, (await userStore.getUser(s.userId))?.name ?? s.userId);
             }
         }
-        res.json(sessions.map((s) => authService.toSessionView(s, names.get(s.userId)!, auth.session?.id ?? '')));
+        const views = sessions.map((s) => authService.toSessionView(s, names.get(s.userId)!, auth.session?.id ?? ''));
+        const paging = readPaging(req.query);
+        if (!paging) {
+            res.json(views);
+            return;
+        }
+        // Paged: `user` (id or name) and `q` (user name, address, agent); newest first
+        const user = typeof req.query.user === 'string' && req.query.user ? req.query.user : undefined;
+        const found = views
+            .filter((v) => (!user || v.userId === user || v.userName.toLowerCase() === user.toLowerCase()) && matchesText(req.query.q, v.userName, v.metadata?.remoteAddress, v.metadata?.userAgent))
+            .sort((a, b) => b.createdAt - a.createdAt);
+        res.json(pageOf(found, paging));
     }));
 
     router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
