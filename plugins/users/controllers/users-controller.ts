@@ -53,12 +53,12 @@ export function createUsersController(
     router.get('/', requirePermission(P.UsersRead), asyncHandler(async (req: Request, res: Response) => {
         const paging = readPaging(req.query);
         if (paging) {
-            // Paged: `q` over name and email, `group`, `disabled`; ordered by name
+            // Paged: `q` over name, email and group names, `group`, `disabled`; ordered by name
             const disabledParam = req.query.disabled;
             if (disabledParam !== undefined && disabledParam !== 'true' && disabledParam !== 'false') throw badRequest('disabled must be true or false');
             const group = typeof req.query.group === 'string' && req.query.group ? req.query.group : undefined;
             let all = await directory.listUsers();
-            all = all.filter((u) => matchesText(req.query.q, u.name, u.email) && (!group || u.groups.includes(group)) && (disabledParam === undefined || Boolean(u.disabled) === (disabledParam === 'true')));
+            all = all.filter((u) => matchesText(req.query.q, u.name, u.email, ...u.groups) && (!group || u.groups.includes(group)) && (disabledParam === undefined || Boolean(u.disabled) === (disabledParam === 'true')));
             all.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0));
             const page = pageOf(all, paging);
             res.json({ items: page.items.map(toUserJson), total: page.total });
