@@ -58,7 +58,8 @@ export function stringList(body: Json, field: string, options: { maxItems: numbe
         if (!t) continue;
         if (t.length > options.maxLength) throw new ContentError(`${field} has an item longer than ${options.maxLength} characters`, 400, field);
         if (options.lower) t = t.toLowerCase();
-        if (!out.includes(t)) out.push(t);
+        // Duplicates ignoring case are dropped (the first spelling stays): a case-insensitive database would refuse them
+        if (!out.some((o) => o.toLowerCase() === t.toLowerCase())) out.push(t);
     }
     return out;
 }
@@ -78,7 +79,12 @@ export function terms(body: Json, field: string): Record<string, string[]> | und
         if (!TAXONOMY_KEY.test(key)) throw new ContentError(`${field}: invalid taxonomy name "${key}"`, 400, field);
         const list = stringList({ v: value[key] }, 'v', { maxItems: 200, maxLength: 200 });
         if (list === undefined) continue;
-        if (list.length > 0) out[key.toLowerCase()] = [...(out[key.toLowerCase()] ?? []), ...list.filter((v) => !(out[key.toLowerCase()] ?? []).includes(v))];
+        if (list.length > 0) {
+            const k = key.toLowerCase();
+            const merged = out[k] ?? [];
+            for (const item of list) if (!merged.some((m) => m.toLowerCase() === item.toLowerCase())) merged.push(item);
+            out[k] = merged;
+        }
     }
     return out;
 }

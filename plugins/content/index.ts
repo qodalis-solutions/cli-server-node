@@ -4,9 +4,11 @@ export type { ContentStore } from './store';
 export { MemoryContentStore } from './memory-store';
 export { SqlContentStore, SqlContentStoreOptions, ContentTableOptions, contentMigrations, CONTENT_MIGRATION_SOURCE, CONTENT_TABLES } from './sql-store';
 export { ContentImporter, ImportResult, FeedFetcher, ImporterOptions, isHttpUrl } from './importer';
+export { safeFetch, isPublicAddress, SafeFetchOptions, FeedResponse } from './safe-fetch';
 export { parseFeed, parseXml, stripHtml, cutAtWord, decodeEntities, FeedItem, XmlNode } from './feed-parser';
 export { slugify, uniqueSlug, SLUG_PATTERN } from './slug';
 export {
+    ArticleConflictError,
     ContentError,
     ContentPermissions,
     ContentSettings,
