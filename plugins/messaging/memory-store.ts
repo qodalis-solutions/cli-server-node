@@ -66,10 +66,10 @@ export class MemoryMessagingStore implements MessagingStore {
         let items = [...this.messages.values()];
         if (q.status) items = items.filter((m) => m.status === q.status);
         if (q.channel) items = items.filter((m) => m.channel === q.channel);
-        if (q.to) items = items.filter((m) => m.to.some((a) => a.toLowerCase() === q.to!.toLowerCase()));
+        if (q.to) items = items.filter((m) => m.to.some((a) => a.toLowerCase().includes(q.to!.toLowerCase())));
         if (q.template) items = items.filter((m) => m.template === q.template);
         if (q.tag) items = items.filter((m) => m.tags.includes(q.tag!));
-        if (q.from) items = items.filter((m) => m.createdAt >= q.from!);
+        if (q.since) items = items.filter((m) => m.createdAt >= q.since!);
         if (q.until) items = items.filter((m) => m.createdAt <= q.until!);
         items.sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1));
         return { items: items.slice(q.skip, q.skip + q.take).map(clone), total: items.length };

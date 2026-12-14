@@ -204,8 +204,8 @@ class ProvidersListProcessor extends MessagingProcessor {
                 return 0;
             }
             out.table(
-                items.map((p) => [p.id, p.type ?? '', (p.channels ?? []).join(', '), p.priority, p.enabled ? 'enabled' : 'disabled', p.readOnly ? 'code' : 'stored', p.error ?? '']),
-                [col.code('Id'), col.text('Type'), col.text('Channels'), col.number('Order'), col.text('State'), col.text('Source'), col.text('Error')],
+                items.map((p) => [p.id, p.type ?? '', (p.channels ?? []).join(', '), p.priority, p.enabled ? 'enabled' : 'disabled', p.readOnly ? 'code' : 'stored']),
+                [col.code('Id'), col.text('Type'), col.text('Channels'), col.number('Order'), col.text('State'), col.text('Source')],
             );
             return 0;
         } catch (err) {

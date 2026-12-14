@@ -55,7 +55,7 @@ async function fakeSmtp(options: Partial<SMTPServerOptions> = {}, reject: Record
 }
 
 const make = (port: number, extra: Record<string, unknown> = {}) =>
-    smtpProviderType.create('smtp', { host: '127.0.0.1', port, from: 'Qodalis <noreply@example.com>', rejectUnauthorized: false, ...extra }, { fetch, now: () => new Date(), capture: async () => undefined });
+    smtpProviderType.create('smtp', { host: '127.0.0.1', port, from: 'Qodalis <noreply@example.com>', security: 'none', rejectUnauthorized: false, ...extra }, { fetch, now: () => new Date(), capture: async () => undefined });
 const msg = (extra: Partial<OutboundMessage> = {}): OutboundMessage => ({ id: 'M1', channel: 'email', to: ['ana@example.com'], subject: 'Hello Ünïcode', text: 'Plain body', category: 'transactional', tags: [], priority: 'normal', ...extra });
 
 describe('smtp provider', () => {
@@ -110,6 +110,14 @@ describe('smtp provider', () => {
         expect(down).toMatchObject({ permanent: false });
     });
 
+    it('security: none sends in the clear, starttls refuses a server that does not offer it, an unknown value is refused', async () => {
+        const { port } = await fakeSmtp();
+        await make(port, { security: 'none' }).send(msg());
+        const refused = await make(port, { security: 'starttls' }).send(msg()).then(() => undefined, (e: ProviderError) => e);
+        expect(refused).toBeInstanceOf(ProviderError);
+        expect(() => smtpProviderType.create('s', { host: 'h', from: 'a@b.co', security: 'ssl' }, undefined as never)).toThrow(/security/);
+    });
+
     it('settings are validated; the password is a secret of the type', () => {
         expect(() => smtpProviderType.create('s', { from: 'a@b.co' }, undefined as never)).toThrow(/host is required/);
         expect(() => smtpProviderType.create('s', { host: 'h' }, undefined as never)).toThrow(/from is required/);
@@ -121,7 +129,7 @@ describe('smtp provider', () => {
         const { port, received } = await fakeSmtp();
         const h = await startMessaging('memory', { configure: (b) => b.registerProviderType(smtpProviderType) });
         harnesses.push(h);
-        const created = await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'mail', type: 'smtp', settings: { host: '127.0.0.1', port, from: 'noreply@example.com', password: 'pw-secret-9999', rejectUnauthorized: false } });
+        const created = await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'mail', type: 'smtp', settings: { host: '127.0.0.1', port, from: 'noreply@example.com', security: 'none', password: 'pw-secret-9999', rejectUnauthorized: false } });
         expect(created.body.settings).toMatchObject({ host: '127.0.0.1', password: '••••9999' });
         const sent = (await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'email', to: ['ana@example.com'], subject: 'Via SMTP', text: 'Body' })).body;
         await h.plugin.service.tick();

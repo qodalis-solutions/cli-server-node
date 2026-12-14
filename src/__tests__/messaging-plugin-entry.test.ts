@@ -67,10 +67,13 @@ describe('messaging plugin entry', () => {
         expect(migrations.migrations.find((m: any) => m.source === 'qcli-messaging')).toMatchObject({ id: '1', status: 'applied' });
         expect((await request(cli.app).get(`${V1}/jobs/messaging-cleanup`)).body).toMatchObject({ interval: '24h', group: 'messaging' });
         const providers = (await request(cli.app).get(`${V1}/messaging/providers`)).body;
-        expect(providers.types.map((t: any) => t.type)).toEqual(['console', 'capture', 'webhook', 'smtp', 'resend', 'fcm', 'telegram']);
+        const service = cli.builder.pluginServices.get('messaging') as MessagingService;
+        const types = service.listProviderTypes();
+        expect(types.map((t) => t.type)).toEqual(['console', 'capture', 'webhook', 'smtp', 'resend', 'fcm', 'telegram']);
         // the dev provider (setting devProvider) is a code provider at the end of the failover order
         expect(providers.items).toMatchObject([{ id: 'capture', type: 'capture', readOnly: true, priority: 1000 }]);
-        expect(providers.types.find((t: any) => t.type === 'resend').settings.filter((s: any) => s.secret).map((s: any) => s.key)).toEqual(['apiKey', 'webhookSecret']);
+        expect(types.find((t) => t.type === 'resend')!.settings.filter((s) => s.secret).map((s) => s.key)).toEqual(['apiKey', 'webhookSecret']);
+        expect(types.find((t) => t.type === 'smtp')!.settings.map((s) => s.key)).toEqual(['host', 'port', 'security', 'user', 'password', 'from', 'rejectUnauthorized']);
     });
 
     it('other plugins send through the shared service; the capture provider delivers; messages and stored providers survive a restart', async () => {
@@ -89,7 +92,7 @@ describe('messaging plugin entry', () => {
         const second = await start(dir);
         expect((await request(second.app).get(`${V1}/messaging/messages/${sent.id}`)).body.status).toBe('delivered');
         const providers = (await request(second.app).get(`${V1}/messaging/providers`)).body.items;
-        expect(providers.map((p: any) => [p.id, p.readOnly, p.error])).toEqual([['tg', false, null], ['capture', true, null]]);
+        expect(providers.map((p: any) => [p.id, p.readOnly])).toEqual([['tg', false], ['capture', true]]);
     });
 
     it('registers the permissions, commands and Console module info; without a database it is in memory; a missing databases plugin fails it with why', async () => {

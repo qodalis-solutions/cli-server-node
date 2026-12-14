@@ -111,8 +111,8 @@ invalidAddresses?)`.
 `{{#if name}}...{{else}}...{{/if}}`, `{{#each items}}...{{ this.x }}...{{/each}}` (`this` is the item; other names resolve
 on the item first, then the outer data), and filters `{{ amount | number:2 }}` (half away from zero, `.` separator),
 `{{ at | date:'yyyy-MM-dd HH:mm' }}` (UTC; tokens `yyyy MM dd HH mm ss`), `| upper`, `| lower`. Unknown variables render
-empty; only own properties are read; a syntax error fails the save with `400 { error, field, position }` (the position is
-the 0-based index of the `{{` of the offending tag).
+empty; only own properties are read; a syntax error fails the save with `400 { error, position, line, column }` (the position is
+the 0-based index of the `{{` of the offending tag; line and column are 1-based).
 
 A template is `(key, channel, language)` with a subject, text and html. Plugins register defaults in code (`addTemplate`,
 `service.registerTemplate`); an admin override (stored) wins; its `version` counts the saves; `DELETE` resets to the
@@ -130,7 +130,7 @@ with `{ "ok": true }`.
 
 ```
 POST /send                                     messaging:send    (202 { id, status })
-GET  /messages?status=&channel=&to=&template=&tag=&from=&until=&page=&size=   messaging:read   { items, total }
+GET  /messages?status=&channel=&to=&template=&tag=&since=&until=&page=&size=   messaging:read   { items, total }
 GET  /messages/{id}                            messaging:read    message + events
 POST /messages/{id}/retry   /cancel            messaging:manage
 GET  /stats?since=                             messaging:read    { since, byStatus, byProvider[] }
@@ -143,8 +143,8 @@ POST /api/qcli/messaging/webhooks/{providerId}      anonymous, signature-checked
 GET|POST /api/qcli/messaging/unsubscribe?t=         anonymous
 ```
 
-Without `messaging:manage` addresses are masked (`j***@example.com`) and subjects, bodies and data are left out; event
-details are hidden too. Errors are `{ error, field?, position? }`. The anonymous endpoints are the plugin's `assetRoutes`
+Without `messaging:manage` addresses are masked (`j***@example.com`) and subject, text, html, data and `rendered` are `null`; event
+details are hidden too. `to` filters by a recipient substring. A `PUT /providers/{id}` keeps a secret that is omitted, empty or masked. Errors are `{ error, field?, position? }`. The anonymous endpoints are the plugin's `assetRoutes`
 under `/api/qcli/messaging` (open on a protected server; the server keeps the raw body of JSON requests in `req.rawBody`
 for signatures). The event `messaging.message.status` `{ id, channel, status }` goes to holders of `messaging:read` (the
 Console's live updates). Audit events: `messaging.send` (the id only, never an address), `messaging.template.save|reset`,

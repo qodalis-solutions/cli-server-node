@@ -88,7 +88,8 @@ describe.each(STORES)('templates (%s)', (kind) => {
         expect(put.body).toMatchObject({ version: 2, isDefault: false, subject: 'New: {{ title }}' });
         expect((await api('put', '/templates/content.comment.pending/email/en', { subject: 'Again', text: 'x' })).body.version).toBe(3);
         const one = (await api('get', '/templates/content.comment.pending/email/en')).body;
-        expect(one).toMatchObject({ isDefault: false, hasDefault: true, defaultText: DEFAULTS[0].text });
+        expect(one).toMatchObject({ isDefault: false, version: 3 });
+        expect(Object.keys(one).sort()).toEqual(['channel', 'html', 'isDefault', 'key', 'language', 'subject', 'text', 'updatedAt', 'updatedBy', 'version']);
         await api('post', '/send', { channel: 'email', to: ['a@example.com'], template: 'content.comment.pending', data: {} });
         await service.tick();
         expect(p.sent[0].subject).toBe('Again');
@@ -97,7 +98,9 @@ describe.each(STORES)('templates (%s)', (kind) => {
         expect((await api('delete', '/templates/content.comment.pending/email/en')).status).toBe(404);
         expect((await api('get', '/templates/content.comment.pending/email/en')).body).toMatchObject({ isDefault: true, version: 1 });
         const bad = await api('put', '/templates/x.y/email/en', { text: 'Hi {{ name', subject: 'ok' });
-        expect([bad.status, bad.body.field, bad.body.position]).toEqual([400, 'text', 3]);
+        expect([bad.status, bad.body.position, bad.body.line, bad.body.column, bad.body.field]).toEqual([400, 3, 1, 4, undefined]);
+        const multi = await api('put', '/templates/x.y/email/en', { text: 'line one\nline {{#if a}}two' });
+        expect([multi.body.position, multi.body.line, multi.body.column]).toEqual([14, 2, 6]);
         expect((await api('put', '/templates/x.y/email/en', { text: '', subject: 's' })).body.field).toBe('text');
         expect((await api('put', '/templates/x.y/fax/en', { text: 't' })).body.field).toBe('channel');
         expect((await api('get', '/templates/none/email/en')).status).toBe(404);
@@ -111,10 +114,10 @@ describe.each(STORES)('templates (%s)', (kind) => {
         expect(byKey.body).toEqual({ subject: 'Comment waiting on T', text: 'Hi N, 4 comment(s).', html: '<p>Hi N</p>' });
         const bySource = await api('post', '/templates/preview', { source: { text: '{{#each xs}}{{ this }},{{/each}}' }, data: { xs: [1, 2] } });
         expect(bySource.body).toEqual({ subject: null, text: '1,2,', html: null });
-        expect((await api('post', '/templates/preview', { source: { text: '{{#if a}}' } })).body).toMatchObject({ field: 'text', position: 0 });
+        expect((await api('post', '/templates/preview', { source: { text: '{{#if a}}' } })).body).toMatchObject({ position: 0, line: 1, column: 1 });
         expect((await api('post', '/templates/preview', { key: 'nope', channel: 'email' })).status).toBe(404);
         const test = await api('post', '/templates/test', { key: 'content.comment.pending', channel: 'email', language: 'en', data: { name: 'N' }, to: 'me@example.com' });
-        expect(test.status).toBe(202);
+        expect([test.status, Object.keys(test.body)]).toEqual([202, ['id']]);
         await service.tick();
         expect(p.sent[0]).toMatchObject({ to: ['me@example.com'], tags: ['test'] });
     });
@@ -132,11 +135,16 @@ describe.each(STORES)('providers (%s)', (kind) => {
         expect(created.at(-1)).toMatchObject({ id: 'mine', settings: { token: 'secret-abcd1234' } });
         const list = (await api('get', '/providers')).body;
         expect(list.items.map((p: any) => [p.id, p.readOnly])).toEqual([['mine', false], ['p1', true]]);
-        expect(list.types.map((t: any) => t.type)).toEqual(expect.arrayContaining(['console', 'capture', 'webhook', 'echo']));
+        expect(Object.keys(list)).toEqual(['items']);
+        expect(Object.keys(list.items[0]).sort()).toEqual(['channels', 'enabled', 'id', 'priority', 'readOnly', 'settings', 'type']);
         expect(JSON.stringify(list)).not.toContain('secret-abcd1234');
         // updating with the masked value keeps the secret
         const upd = await api('put', '/providers/mine', { settings: { token: '••••1234', label: 'L' }, enabled: false });
         expect(upd.body).toMatchObject({ enabled: false, settings: { token: '••••1234', label: 'L' } });
+        expect(created.at(-1)!.settings.token).toBe('secret-abcd1234');
+        // an omitted or empty secret is kept (a reorder is PUT { priority })
+        expect((await api('put', '/providers/mine', { priority: 9 })).body).toMatchObject({ priority: 9, settings: { token: '••••1234' } });
+        expect((await api('put', '/providers/mine', { settings: { token: '' } })).body.settings.token).toBe('••••1234');
         expect(created.at(-1)!.settings.token).toBe('secret-abcd1234');
         await api('put', '/providers/mine', { settings: { token: 'bad-token-0000' } });
         expect((await api('post', '/providers/mine/test')).body).toEqual({ ok: false, error: 'credentials refused' });
@@ -154,7 +162,7 @@ describe.each(STORES)('providers (%s)', (kind) => {
         expect((await api('delete', '/providers/mine')).status).toBe(204);
         expect((await api('delete', '/providers/mine')).status).toBe(404);
         void service;
-        expect(h.audit.map((a) => a.event).filter((e) => e.startsWith('messaging.provider'))).toEqual(['messaging.provider.create', 'messaging.provider.update', 'messaging.provider.update', 'messaging.provider.update', 'messaging.provider.delete']);
+        expect(h.audit.map((a) => a.event).filter((e) => e.startsWith('messaging.provider'))).toEqual(['messaging.provider.create', ...Array(5).fill('messaging.provider.update'), 'messaging.provider.delete']);
         expect(JSON.stringify(h.audit)).not.toContain('secret-abcd1234');
     });
 
@@ -173,7 +181,7 @@ describe.each(STORES)('providers (%s)', (kind) => {
         // a restart: the provider is rebuilt from the store
         (service as any).providers.delete('first');
         await service.start();
-        expect((await api('get', '/providers')).body.items.find((x: any) => x.id === 'first')).toMatchObject({ enabled: false, error: null });
+        expect((await api('get', '/providers')).body.items.find((x: any) => x.id === 'first')).toMatchObject({ enabled: false });
         void h;
     });
 
@@ -182,7 +190,8 @@ describe.each(STORES)('providers (%s)', (kind) => {
         await h.plugin.store.saveProvider({ id: 'orphan', type: 'ghost', channels: ['email'], settings: {}, priority: 1, enabled: true });
         await service.start();
         const orphan = (await api('get', '/providers')).body.items.find((x: any) => x.id === 'orphan');
-        expect(orphan.error).toContain('unknown provider type: ghost');
+        expect(orphan).toMatchObject({ type: 'ghost', channels: ['email'] });
+        expect(service.providerErrors.get('orphan')).toContain('unknown provider type: ghost');
     });
 });
 
@@ -258,6 +267,7 @@ describe.each(STORES)('webhooks, unsubscribe and capture (%s)', (kind) => {
         const inbox = (await api('get', '/capture')).body.items;
         expect(inbox.map((c: any) => [c.channel, c.to, c.subject, c.text])).toEqual([['chat', ['42'], null, 'Hello chat'], ['email', ['a@example.com'], 'Inbox', 'Body']]);
         expect(inbox[1]).toMatchObject({ html: '<b>Body</b>', data: { n: 1 } });
+        expect(Object.keys(inbox[0]).sort()).toEqual(['channel', 'createdAt', 'data', 'html', 'id', 'subject', 'text', 'to']);
         expect((await api('get', '/messages')).body.items.map((m: any) => m.status)).toEqual(['delivered', 'delivered']);
         expect((await api('delete', '/capture')).status).toBe(204);
         expect((await api('get', '/capture')).body.items).toEqual([]);
@@ -349,13 +359,15 @@ describe('permissions and masking', () => {
         await service.tick();
         const masked = (await call('get', `/messages/${sent.id}`, tokens.reader)).body;
         expect(masked.to).toEqual(['j***@example.com']);
-        for (const field of ['subject', 'text', 'html', 'data']) expect(masked).not.toHaveProperty(field);
+        for (const field of ['subject', 'text', 'html', 'data']) expect(masked[field]).toBeNull();
+        expect(masked.rendered).toEqual({ subject: null, text: null, html: null });
         expect(masked.events.every((e: any) => e.detail === null)).toBe(true);
         const list = (await call('get', '/messages', tokens.reader)).body.items[0];
         expect(list.to).toEqual(['j***@example.com']);
         expect(JSON.stringify(masked)).not.toContain('Secret');
         const full = (await call('get', `/messages/${sent.id}`, tokens.manager)).body;
-        expect(full).toMatchObject({ to: ['jane@example.com'], subject: 'Secret subject', text: 'Secret body', html: '<p>x</p>', data: { k: 'v' } });
+        expect(full).toMatchObject({ to: ['jane@example.com'], subject: 'Secret subject', text: 'Secret body', html: '<p>x</p>', data: { k: 'v' }, rendered: { subject: 'Secret subject', text: 'Secret body', html: '<p>x</p>' } });
+        expect(Object.keys(full).sort()).toEqual(['attempts', 'category', 'channel', 'createdAt', 'createdBy', 'data', 'error', 'events', 'html', 'id', 'idempotencyKey', 'language', 'nextAttemptAt', 'priority', 'provider', 'providerMessageId', 'rendered', 'sendAt', 'status', 'subject', 'tags', 'template', 'text', 'to', 'updatedAt', 'userId']);
         expect((await call('get', '/messages?to=jane@example.com', tokens.reader)).body.total).toBe(1);
     });
 

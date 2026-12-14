@@ -19,7 +19,7 @@ export function callerOf(req: Request): MessagingCaller {
 /** Answers a {@link MessagingError} as `{ error, field?, position? }`; a bad JSON body as 400. */
 export function messagingErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
     if (err instanceof MessagingError) {
-        res.status(err.status).json({ error: err.message, ...(err.field ? { field: err.field } : {}), ...(err.position !== undefined ? { position: err.position } : {}) });
+        res.status(err.status).json({ error: err.message, ...(err.field ? { field: err.field } : {}), ...(err.position !== undefined ? { position: err.position, line: err.line, column: err.column } : {}) });
         return;
     }
     const type = err && typeof err === 'object' ? (err as { type?: string }).type : undefined;

@@ -15,8 +15,7 @@ new CliMessagingBuilder().registerProviderType(smtpProviderType); // then create
 | Setting | Meaning |
 |---|---|
 | `host`, `port` (587) | The SMTP server |
-| `secure` | Implicit TLS (port 465); otherwise STARTTLS is used when offered |
-| `requireTls` | Refuse to send without STARTTLS |
+| `security` | `none`, `starttls` (default: upgrade, refuse to send without it) or `tls` (implicit TLS, port 465) |
 | `user`, `password` (secret) | Login; empty: none |
 | `from` | `Ana <ana@example.com>` |
 | `rejectUnauthorized` (true) | Verify the server certificate |
