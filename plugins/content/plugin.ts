@@ -41,6 +41,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     const cache = Number(provider.value('settings', 'cacheSeconds'));
     if (Number.isFinite(cache)) builder.cacheSeconds(cache);
     for (const source of (context.options.sources as ContentSourceInput[] | undefined) ?? []) builder.addSource(source);
+    if (context.options.allowPrivateFeedHosts === true) builder.allowPrivateFeedHosts();
     builder
         .setAudit((entry) => context.audit(entry))
         .setNotifications(() => context.notifications)
