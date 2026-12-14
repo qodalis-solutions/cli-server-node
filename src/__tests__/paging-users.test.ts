@@ -32,6 +32,7 @@ describe('users plugin lists page', () => {
         await expectPaged({ app: cli.app, url, total, headers: h, idOf: (u) => u.id, compat: (body) => expect(Array.isArray(body) && body.length === total).toBe(true) });
         expect((await request(cli.app).get(`${url}?page=1&size=100`).set(h)).body.items.map((u: any) => u.name)).toEqual(['ana', 'bob', 'cleo', 'dan', 'eve', 'root']);
         await expectPaged({ app: cli.app, url: `${url}?q=ACME`, total: 1, headers: h, idOf: (u) => u.id });
+        await expectPaged({ app: cli.app, url: `${url}?q=BOBS`, total: 1, headers: h, idOf: (u) => u.id }); // group name
         await expectPaged({ app: cli.app, url: `${url}?group=anas`, total: 1, headers: h, idOf: (u) => u.id });
         await expectPaged({ app: cli.app, url: `${url}?disabled=true`, total: 1, headers: h, idOf: (u) => u.id });
         expect((await request(cli.app).get(`${url}?page=1&disabled=maybe`).set(h)).status).toBe(400);
