@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction, RequestHandler, ErrorRequestHandler } from 'express';
-import { ICliAuditStore, PagingError, readPaging } from '@qodalis/cli-server-abstractions';
+import { AuditQueryOptions, AuditStatistics, ICliAuditStore, PagingError, readPaging } from '@qodalis/cli-server-abstractions';
 
 /** Entries returned when the request names no limit. */
 export const DEFAULT_AUDIT_LIMIT = 100;
@@ -84,6 +84,23 @@ export function parseAuditTime(value: unknown, name: string): Date | undefined {
     return date;
 }
 
+/** {@link ICliAuditStore.statistics} for a store without it: reads the filtered log in chunks. */
+async function readStatistics(store: ICliAuditStore, filters: AuditQueryOptions & { from: Date }, bucketMs: number, buckets: number): Promise<AuditStatistics> {
+    const counts = new Array<number>(buckets).fill(0);
+    const events = new Map<string, number>();
+    let total = 0;
+    for (let offset = 0; ; offset += MAX_AUDIT_LIMIT) {
+        const chunk = await store.getEntries({ ...filters, limit: MAX_AUDIT_LIMIT, offset });
+        for (const e of chunk) {
+            total++;
+            counts[Math.min(buckets - 1, Math.max(0, Math.floor((e.timestamp - filters.from.getTime()) / bucketMs)))]++;
+            events.set(e.event, (events.get(e.event) ?? 0) + 1);
+        }
+        if (chunk.length < MAX_AUDIT_LIMIT) break;
+    }
+    return { total, counts, byEvent: [...events].map(([event, count]) => ({ event, count })).sort((a, b) => b.count - a.count || a.event.localeCompare(b.event)) };
+}
+
 /** Answers every error as `{ error }`: 4xx with its message, anything else a generic 500. */
 const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     if (res.headersSent) return;
@@ -120,6 +137,32 @@ export function createAuditController(store: ICliAuditStore, getGuard: () => Cli
     const route = (fn: (req: Request, res: Response) => Promise<void>): RequestHandler => (req, res, next) => {
         fn(req, res).catch(next);
     };
+
+    // Counted in the store over the whole range
+    router.get('/stats', guarded(AuditPermissions.Read, getGuard), route(async (req, res) => {
+        const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+        const to = parseAuditTime(req.query.to, 'to') ?? new Date();
+        const from = parseAuditTime(req.query.from, 'from') ?? new Date(to.getTime() - 86_400_000);
+        if (from.getTime() >= to.getTime()) throw new BadRequest('from must be before to');
+        let buckets = 24;
+        if (req.query.buckets !== undefined && req.query.buckets !== '') {
+            const n = typeof req.query.buckets === 'string' && /^\d+$/.test(req.query.buckets) ? Number(req.query.buckets) : NaN;
+            if (!Number.isInteger(n) || n < 1 || n > 200) throw new BadRequest('buckets must be a whole number from 1 to 200');
+            buckets = n;
+        }
+        const bucketMs = Math.max(1, Math.floor((to.getTime() - from.getTime()) / buckets));
+        const filters = { event: text(req.query.event), username: text(req.query.username), actor: text(req.query.actor), q: text(req.query.q), from, to };
+        const stats = store.statistics ? await store.statistics(filters, bucketMs, buckets) : await readStatistics(store, filters, bucketMs, buckets);
+        res.json({
+            total: stats.total,
+            buckets: stats.counts.map((count, i) => ({
+                start: new Date(from.getTime() + i * bucketMs).toISOString(),
+                end: new Date(i === buckets - 1 ? to.getTime() : from.getTime() + (i + 1) * bucketMs).toISOString(),
+                count,
+            })),
+            byEvent: stats.byEvent,
+        });
+    }));
 
     router.get('/', guarded(AuditPermissions.Read, getGuard), route(async (req, res) => {
         const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);

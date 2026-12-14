@@ -69,7 +69,7 @@ export {
     readInstalledPlugin,
     installedPluginOf,
 } from './installed-plugin';
-export { AuditEntry, AuditMetadata, AuditQueryOptions, ICliAuditStore, pruneAudit } from './audit';
+export { AuditEntry, AuditMetadata, AuditQueryOptions, AuditStatistics, ICliAuditStore, pruneAudit } from './audit';
 export {
     CliEvent,
     CliEventAudience,

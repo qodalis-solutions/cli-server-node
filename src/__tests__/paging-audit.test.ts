@@ -28,4 +28,27 @@ describe('audit pages', () => {
         // limit/offset keep working without page
         expect((await request(a).get('/audit?limit=2&offset=1')).body.map((e: any) => e.timestamp)).toEqual([1005, 1004]);
     });
+
+    it.each([true, false])('GET /audit/stats counts the whole range by bucket and by event (store statistics: %s)', async (withStats) => {
+        const a = await app(withStats);
+        const res = (await request(a).get('/audit/stats?from=1000&to=1007&buckets=7')).body;
+        expect(res.total).toBe(7);
+        expect(res.buckets.map((b: any) => b.count)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        expect(res.buckets[0].start).toBe(new Date(1000).toISOString());
+        expect(res.buckets[6].end).toBe(new Date(1007).toISOString());
+        expect(res.byEvent).toEqual([{ event: 'login', count: 4 }, { event: 'user_created', count: 3 }]);
+        const two = (await request(a).get('/audit/stats?from=1000&to=1007&buckets=2')).body;
+        expect(two.buckets.map((b: any) => b.count)).toEqual([3, 4]);
+        const filtered = (await request(a).get('/audit/stats?from=1000&to=1007&buckets=1&event=login&q=number')).body;
+        expect([filtered.total, filtered.buckets[0].count, filtered.byEvent]).toEqual([4, 4, [{ event: 'login', count: 4 }]]);
+        expect((await request(a).get('/audit/stats?from=1002&to=1004&buckets=2')).body.total).toBe(2);
+        expect((await request(a).get('/audit/stats?buckets=201')).status).toBe(400);
+        expect((await request(a).get('/audit/stats?from=1007&to=1000')).status).toBe(400);
+        // no cap of 1000 entries: more than a chunk
+        const big = new InMemoryAuditStore(5000);
+        for (let i = 0; i < 2500; i++) await big.log({ timestamp: 5000 + (i % 10), event: 'e', username: 'u' });
+        const b = express();
+        b.use('/audit', createAuditController(big));
+        expect((await request(b).get('/audit/stats?from=5000&to=5010&buckets=10')).body.total).toBe(2500);
+    });
 });
