@@ -148,7 +148,7 @@ export function createDockerController(service: DockerService): Router {
     router.get('/stacks/:name/logs', wrap(async (req, res) => void res.json(await service.stackLogs(host(req), req.params.name, { tail: whole(req.query.tail, 'tail'), since: str(req.query.since) }))));
     router.get('/volumes', list('volumes', (req) => service.volumes(host(req)), (v: any, req) => matchesText(req.query.q, v.name, v.driver, v.stack)));
     router.get('/volumes/:name', wrap(async (req, res) => void res.json(await service.volume(host(req), req.params.name))));
-    router.get('/networks', list('networks', (req) => service.networks(host(req)), (n: any, req) => matchesText(req.query.q, n.name, n.id, n.driver)));
+    router.get('/networks', list('networks', (req) => service.networks(host(req)), (n: any, req) => matchesText(req.query.q, n.name, n.id, n.driver, n.stack, ...(n.subnets ?? []))));
     router.get('/networks/:id', wrap(async (req, res) => void res.json(await service.network(host(req), req.params.id))));
     router.get('/operations', wrap((req, res) => void res.json(service.operations(callerOf(req)))));
     router.get('/operations/:id', wrap((req, res) => void res.json(service.operation(req.params.id, callerOf(req)))));

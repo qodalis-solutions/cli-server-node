@@ -63,6 +63,23 @@ describe('docker lists page', () => {
         expect((await request(h.cli.app).get(`${url}?page=1&q=no-such-thing-xyz`)).body).toMatchObject({ items: [], total: 0 });
     });
 
+    it('networks q also matches the subnets and the stack; volumes the stack; stacks the services', async () => {
+        const h = await startDocker();
+        harnesses.push(h);
+        const get = async (path: string, q: string) => (await request(h.cli.app).get(`${DOCKER}/${path}?page=1&size=100&q=${encodeURIComponent(q)}`)).body;
+        const nets = (await request(h.cli.app).get(`${DOCKER}/networks`)).body.networks;
+        const withSubnet = nets.find((n: any) => n.subnets.length);
+        expect((await get('networks', withSubnet.subnets[0])).items.map((n: any) => n.id)).toContain(withSubnet.id);
+        const withStack = nets.find((n: any) => n.stack);
+        if (withStack) expect((await get('networks', withStack.stack)).items.map((n: any) => n.id)).toContain(withStack.id);
+        const vols = (await request(h.cli.app).get(`${DOCKER}/volumes`)).body.volumes;
+        const volStack = vols.find((v: any) => v.stack);
+        if (volStack) expect((await get('volumes', volStack.stack)).items.map((v: any) => v.name)).toContain(volStack.name);
+        const stacks = (await request(h.cli.app).get(`${DOCKER}/stacks`)).body.stacks;
+        const withService = stacks.find((s: any) => s.services.length);
+        expect((await get('stacks', withService.services[0])).items.map((s: any) => s.name)).toContain(withService.name);
+    });
+
     it('events: newest first, filtered by type, paged; without page the events as before', async () => {
         const h = await startDocker();
         harnesses.push(h);
