@@ -609,7 +609,7 @@ export class ContentService {
     /** The taxonomies by key, a page at a time; each carries its value count and the first page of its values (`taxonomyValues` pages the rest). */
     async taxonomies(query: Record<string, unknown> = {}) {
         const { skip, size } = v.pageParams(query);
-        const all = await this.store.taxonomies();
+        const all = suggest(await this.store.taxonomies(), query.q, (t) => t.key);
         return { items: all.slice(skip, skip + size).map((t) => ({ key: t.key, valueCount: t.values.length, values: t.values.slice(0, 100) })), total: all.length };
     }
 
@@ -618,7 +618,8 @@ export class ContentService {
         const { skip, size } = v.pageParams(query);
         const found = (await this.store.taxonomies()).find((t) => t.key === key.toLowerCase());
         if (!found) throw new ContentError('taxonomy not found', 404);
-        return { key: found.key, items: found.values.slice(skip, skip + size), total: found.values.length };
+        const values = suggest(found.values, query.q, (x) => String((x as { value?: unknown }).value ?? x));
+        return { key: found.key, items: values.slice(skip, skip + size), total: values.length };
     }
 
     // -------------------------------------------------------------- sources
@@ -1079,4 +1080,18 @@ function bulkIds(body: v.Json): string[] {
     if (!Array.isArray(ids) || ids.length === 0 || ids.some((i) => typeof i !== 'string' || !i)) throw new ContentError('ids must be a non-empty list of ids', 400, 'ids');
     if (ids.length > MAX_BULK) throw new ContentError(`at most ${MAX_BULK} ids at a time`, 400, 'ids');
     return Array.from(new Set(ids as string[]));
+}
+
+/** Case-insensitive `q` filter for suggestions: prefix matches first, then the others that contain it; the given order within each. */
+function suggest<T>(rows: T[], q: unknown, text: (row: T) => string): T[] {
+    const needle = typeof q === 'string' ? q.trim().toLowerCase() : '';
+    if (!needle) return rows;
+    const starts: T[] = [];
+    const contains: T[] = [];
+    for (const r of rows) {
+        const t = text(r).toLowerCase();
+        if (t.startsWith(needle)) starts.push(r);
+        else if (t.includes(needle)) contains.push(r);
+    }
+    return [...starts, ...contains];
 }

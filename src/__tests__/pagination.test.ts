@@ -53,6 +53,12 @@ describe.each(CONTENT_STORES)('content lists page (%s)', (kind) => {
         for (let i = 0; i < 5; i++) await post('/articles', { kind: 'article', title: `V${i}`, terms: { shared: [`value-${i}`] } });
         await checkPaging(h.cli.app, `${CONTENT_ADMIN}/taxonomies/shared/values`, 5);
         expect((await request(h.cli.app).get(`${CONTENT_ADMIN}/taxonomies/nope/values`)).status).toBe(404);
+        // q: prefix matches first, then contains, case-insensitive
+        await post('/articles', { kind: 'article', title: 'Q article', terms: { qtax: ['alpha', 'zalpha', 'beta', 'ALPHABET'] } });
+        const qv = await request(h.cli.app).get(`${CONTENT_ADMIN}/taxonomies/qtax/values?q=ALPHA`);
+        expect([qv.body.total, qv.body.items.length, qv.body.items[qv.body.items.length - 1].value]).toEqual([3, 3, 'zalpha']);
+        expect((await request(h.cli.app).get(`${CONTENT_ADMIN}/taxonomies?q=QTA`)).body.items.map((t: any) => t.key)).toEqual(['qtax']);
+        expect((await request(h.cli.app).get(`${CONTENT_ADMIN}/taxonomies?q=zzz`)).body).toEqual({ items: [], total: 0 });
         // comments: public and admin
         await request(h.cli.app).put(`${CONTENT_ADMIN}/settings`).send({ allowGuests: true, guestRateLimitPerHour: 1000, autoApproveUsers: true });
         for (let i = 0; i < 5; i++) {
