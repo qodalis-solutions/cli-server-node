@@ -1,0 +1,311 @@
+import { randomBytes } from 'crypto';
+
+/** Permissions of the content plugin (the API, the terminal commands and the MCP tools check them). */
+export const ContentPermissions = {
+    Read: 'content:read',
+    Write: 'content:write',
+    Publish: 'content:publish',
+    Sources: 'content:sources',
+    ModerateComments: 'comments:moderate',
+    Admin: 'content:admin',
+} as const;
+
+export const ARTICLE_KINDS = ['article', 'link'] as const;
+export type ArticleKind = (typeof ARTICLE_KINDS)[number];
+export const ARTICLE_STATUSES = ['draft', 'scheduled', 'published', 'hidden', 'archived'] as const;
+export type ArticleStatus = (typeof ARTICLE_STATUSES)[number];
+export const COMMENTS_MODES = ['open', 'closed', 'hidden'] as const;
+export type CommentsMode = (typeof COMMENTS_MODES)[number];
+export const COMMENT_STATUSES = ['pending', 'approved', 'spam', 'deleted'] as const;
+export type CommentStatus = (typeof COMMENT_STATUSES)[number];
+
+/** Revisions kept per article. */
+export const MAX_REVISIONS = 50;
+
+/** An error the API answers with `status` and `{ error, field? }`. */
+export class ContentError extends Error {
+    constructor(
+        message: string,
+        readonly status: number = 400,
+        readonly field?: string,
+    ) {
+        super(message);
+        this.name = 'ContentError';
+    }
+}
+
+/** An article as stored: dates are ISO 8601 UTC strings (`2026-12-14T10:00:00.000Z`). */
+export interface ArticleRecord {
+    id: string;
+    kind: ArticleKind;
+    slug: string;
+    title: string;
+    excerpt: string | null;
+    body: string | null;
+    sourceUrl: string | null;
+    sourceId: string | null;
+    coverUrl: string | null;
+    language: string;
+    authors: string[];
+    status: ArticleStatus;
+    publishAt: string | null;
+    publishedAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+    createdBy: string | null;
+    updatedBy: string | null;
+    metaTitle: string | null;
+    metaDescription: string | null;
+    canonicalUrl: string | null;
+    ogImageUrl: string | null;
+    commentsMode: CommentsMode;
+    commentCount: number;
+    revision: number;
+    /** Category ids. */
+    categories: string[];
+    /** Lowercased, trimmed. */
+    tags: string[];
+    /** `{ taxonomy: [values] }`. */
+    terms: Record<string, string[]>;
+}
+
+/** The editable fields of an article, as a revision snapshot keeps them. */
+export interface ArticleSnapshot {
+    kind: ArticleKind;
+    slug: string;
+    title: string;
+    excerpt: string | null;
+    body: string | null;
+    sourceUrl: string | null;
+    coverUrl: string | null;
+    language: string;
+    authors: string[];
+    status: ArticleStatus;
+    publishAt: string | null;
+    metaTitle: string | null;
+    metaDescription: string | null;
+    canonicalUrl: string | null;
+    ogImageUrl: string | null;
+    commentsMode: CommentsMode;
+    categories: string[];
+    tags: string[];
+    terms: Record<string, string[]>;
+}
+
+export interface RevisionRecord {
+    articleId: string;
+    revision: number;
+    snapshot: ArticleSnapshot;
+    createdAt: string;
+    createdBy: string | null;
+}
+
+export interface CategoryRecord {
+    id: string;
+    parentId: string | null;
+    slug: string;
+    name: string;
+    position: number;
+}
+
+export interface SourceRecord {
+    id: string;
+    name: string;
+    feedUrl: string;
+    enabled: boolean;
+    requireApproval: boolean;
+    summaryLength: number;
+    allowImages: boolean;
+    language: string | null;
+    terms: Record<string, string[]>;
+    /** Category ids (or slugs, resolved when importing). */
+    categories: string[];
+    intervalMinutes: number;
+    lastFetchedAt: string | null;
+    lastError: string | null;
+}
+
+export interface CommentRecord {
+    id: string;
+    articleId: string;
+    parentId: string | null;
+    authorUserId: string | null;
+    authorName: string;
+    authorEmail: string | null;
+    body: string;
+    status: CommentStatus;
+    createdAt: string;
+    editedAt: string | null;
+    /** Hashed address, for the guest rate limit; never returned. */
+    ip: string | null;
+    reportCount: number;
+}
+
+export interface ReportRecord {
+    id: string;
+    commentId: string;
+    reason: string;
+    reporterUserId: string | null;
+    createdAt: string;
+}
+
+/** The moderation settings (`GET/PUT /settings`). */
+export interface ContentSettings {
+    allowGuests: boolean;
+    autoApproveUsers: boolean;
+    wordFilter: string[];
+    maxLinks: number;
+    guestRateLimitPerHour: number;
+    editWindowMinutes: number;
+    reportThreshold: number;
+    defaultCommentsMode: CommentsMode;
+}
+
+export const DEFAULT_SETTINGS: ContentSettings = {
+    allowGuests: false,
+    autoApproveUsers: false,
+    wordFilter: [],
+    maxLinks: 2,
+    guestRateLimitPerHour: 5,
+    editWindowMinutes: 15,
+    reportThreshold: 3,
+    defaultCommentsMode: 'open',
+};
+
+export type ArticleSort = 'publishedAt' | '-publishedAt' | 'updatedAt' | '-updatedAt' | 'title';
+
+/** A filtered, sorted page of articles. */
+export interface ArticleQuery {
+    status?: ArticleStatus;
+    kind?: ArticleKind;
+    language?: string;
+    /** A category id or slug. */
+    category?: string;
+    tag?: string;
+    sourceId?: string;
+    /** Case-insensitive substring of title, excerpt and body. */
+    q?: string;
+    taxonomy?: Record<string, string>;
+    /** `PublishedAt` range (inclusive from, exclusive to). */
+    from?: string;
+    to?: string;
+    /** Only published articles with `PublishedAt <= now` (the public API). */
+    publicAt?: string;
+    sort?: ArticleSort;
+    skip: number;
+    take: number;
+}
+
+export interface CommentQuery {
+    status?: CommentStatus;
+    statuses?: CommentStatus[];
+    articleId?: string;
+    parentId?: string | null;
+    /** Newest first (admin) or oldest first (public). */
+    order?: 'asc' | 'desc';
+    skip: number;
+    take: number;
+}
+
+const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** A ULID: 10 characters of time, 16 of randomness; sortable by creation time. */
+export function newId(now: number = Date.now()): string {
+    let time = '';
+    let t = now;
+    for (let i = 0; i < 10; i++) {
+        time = ENCODING[t % 32] + time;
+        t = Math.floor(t / 32);
+    }
+    const bytes = randomBytes(16);
+    let rand = '';
+    for (let i = 0; i < 16; i++) rand += ENCODING[bytes[i] % 32];
+    return time + rand;
+}
+
+export const isoNow = (): string => new Date().toISOString();
+
+/** Normalizes a date value of a database (Date or text) to `2026-12-14T10:00:00.000Z`, or null. */
+export function toIso(value: unknown): string | null {
+    if (value === null || value === undefined || value === '') return null;
+    if (value instanceof Date) return value.toISOString();
+    const text = String(value);
+    // `2026-12-14 10:00:00` (a database's text) is UTC
+    const withZone = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text) ? `${text.replace(' ', 'T')}Z` : text;
+    const date = new Date(withZone);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** `2026-12-14T10:00:00Z` or a date: an ISO string, or null when invalid. */
+export function parseDate(value: unknown): string | null {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    const date = new Date(value.trim());
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** Article summary fields the lists return (JSON shape of `ArticleSummary`). */
+export function toSummary(a: ArticleRecord) {
+    return {
+        id: a.id,
+        kind: a.kind,
+        slug: a.slug,
+        title: a.title,
+        excerpt: a.excerpt,
+        status: a.status,
+        language: a.language,
+        publishedAt: a.publishedAt,
+        publishAt: a.publishAt,
+        updatedAt: a.updatedAt,
+        sourceId: a.sourceId,
+        sourceUrl: a.sourceUrl,
+        coverUrl: a.coverUrl,
+        commentCount: a.commentCount,
+        categories: a.categories,
+        tags: a.tags,
+        terms: a.terms,
+    };
+}
+
+/** JSON shape of `Article`. */
+export function toArticle(a: ArticleRecord, oldSlugs: string[], redirectedFrom?: string) {
+    return {
+        ...toSummary(a),
+        body: a.body,
+        authors: a.authors,
+        metaTitle: a.metaTitle,
+        metaDescription: a.metaDescription,
+        canonicalUrl: a.canonicalUrl,
+        ogImageUrl: a.ogImageUrl,
+        commentsMode: a.commentsMode,
+        revision: a.revision,
+        createdAt: a.createdAt,
+        createdBy: a.createdBy,
+        updatedBy: a.updatedBy,
+        oldSlugs,
+        ...(redirectedFrom ? { redirectedFrom } : {}),
+    };
+}
+
+export function snapshotOf(a: ArticleRecord): ArticleSnapshot {
+    return {
+        kind: a.kind,
+        slug: a.slug,
+        title: a.title,
+        excerpt: a.excerpt,
+        body: a.body,
+        sourceUrl: a.sourceUrl,
+        coverUrl: a.coverUrl,
+        language: a.language,
+        authors: [...a.authors],
+        status: a.status,
+        publishAt: a.publishAt,
+        metaTitle: a.metaTitle,
+        metaDescription: a.metaDescription,
+        canonicalUrl: a.canonicalUrl,
+        ogImageUrl: a.ogImageUrl,
+        commentsMode: a.commentsMode,
+        categories: [...a.categories],
+        tags: [...a.tags],
+        terms: Object.fromEntries(Object.entries(a.terms).map(([k, v]) => [k, [...v]])),
+    };
+}
