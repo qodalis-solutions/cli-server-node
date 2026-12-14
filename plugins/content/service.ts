@@ -675,7 +675,9 @@ export class ContentService {
     async upsertCodeSources(sources: Array<Partial<SourceRecord> & { id: string }>): Promise<void> {
         for (const given of sources) {
             const existing = await this.store.getSource(given.id);
-            const defined = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
+            const defined: Record<string, unknown> = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
+            // The same normal form as a source saved from the Console
+            if (given.terms !== undefined) defined.terms = v.terms({ terms: given.terms }, 'terms');
             const merged: SourceRecord = { ...(existing ?? this.blankSource(given.id)), ...defined, lastFetchedAt: existing?.lastFetchedAt ?? null, lastError: existing?.lastError ?? null } as SourceRecord;
             if (!merged.name) merged.name = merged.id;
             if (!merged.feedUrl || !isHttpUrl(merged.feedUrl)) throw new Error(`content source ${merged.id}: feedUrl must be an http or https URL`);
@@ -771,7 +773,7 @@ export class ContentService {
         if (own) {
             const mine = await this.store.listComments({ articleId: article.id, status: 'pending', order: 'asc', skip: 0, take: 200 });
             const extra = mine.items.filter((c) => c.authorUserId === own);
-            if (skip === 0) items = [...items, ...extra].sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+            if (skip === 0) items = [...items, ...extra].sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1));
         }
         return { items: items.map((c) => this.publicComment(c, c.status === 'approved' ? 'approved' : c.authorUserId === own ? c.status : undefined)), total: page.total };
     }

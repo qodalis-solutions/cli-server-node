@@ -209,18 +209,38 @@ export interface CommentQuery {
 
 const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
-/** A ULID: 10 characters of time, 16 of randomness; sortable by creation time. */
+let lastTime = 0;
+let lastRandom: number[] = [];
+
+/**
+ * A ULID: 10 characters of time, 16 of randomness; sortable by creation time and, within a process, strictly increasing
+ * (an id made in the same millisecond as the previous one increments its random part).
+ */
 export function newId(now: number = Date.now()): string {
-    let time = '';
-    let t = now;
-    for (let i = 0; i < 10; i++) {
-        time = ENCODING[t % 32] + time;
-        t = Math.floor(t / 32);
+    let time = Math.max(now, lastTime);
+    if (time === lastTime && lastRandom.length === 16) {
+        // Same millisecond (or the clock went back): the next value of the random part
+        const next = [...lastRandom];
+        for (let i = 15; i >= 0; i--) {
+            if (next[i] < 31) {
+                next[i]++;
+                break;
+            }
+            next[i] = 0;
+        }
+        lastRandom = next;
+    } else {
+        const bytes = randomBytes(16);
+        // Leave room to increment within a millisecond
+        lastRandom = Array.from(bytes, (b, i) => (i === 0 ? b % 16 : b % 32));
+        lastTime = time;
     }
-    const bytes = randomBytes(16);
-    let rand = '';
-    for (let i = 0; i < 16; i++) rand += ENCODING[bytes[i] % 32];
-    return time + rand;
+    let out = '';
+    for (let i = 0; i < 10; i++) {
+        out = ENCODING[time % 32] + out;
+        time = Math.floor(time / 32);
+    }
+    return out + lastRandom.map((n) => ENCODING[n]).join('');
 }
 
 export const isoNow = (): string => new Date().toISOString();
