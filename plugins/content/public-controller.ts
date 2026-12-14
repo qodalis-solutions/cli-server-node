@@ -1,0 +1,148 @@
+import { createHash } from 'crypto';
+import { Router, json, type Request, type Response } from 'express';
+import { callerOf, contentErrorHandler, wrap } from './controller';
+import { ContentError, type ArticleRecord } from './model';
+import type { ContentService } from './service';
+
+const xml = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+
+export interface PublicApiOptions {
+    publicBaseUrl?: string;
+    feedTitle: string;
+    feedDescription: string;
+    cacheSeconds: number;
+}
+
+/**
+ * The public read API (`/api/qcli/content/public`): published articles, their approved comments, comment posting
+ * (signed in, or guests when the setting allows), the RSS and Atom feeds and the sitemap. Responses carry an `ETag`
+ * and `Cache-Control: public, max-age=<cacheSeconds>`; `If-None-Match` answers 304.
+ */
+export function createPublicContentController(service: ContentService, options: PublicApiOptions): Router {
+    const router = Router();
+    router.use(json({ limit: '64kb' }));
+    const maxAge = options.cacheSeconds;
+
+    const send = (req: Request, res: Response, contentType: string, body: string): void => {
+        const etag = `"${createHash('sha1').update(body).digest('base64url')}"`;
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', `public, max-age=${maxAge}`);
+        const given = req.headers['if-none-match'];
+        if (typeof given === 'string' && given.split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
+            res.status(304).end();
+            return;
+        }
+        res.status(200).type(contentType).send(body);
+    };
+    const sendJson = (req: Request, res: Response, value: unknown) => send(req, res, 'application/json; charset=utf-8', JSON.stringify(value));
+    // Anything else than a cached read is never cached
+    router.use((req, res, next) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') res.setHeader('Cache-Control', 'no-store');
+        next();
+    });
+
+    const base = (req: Request): string => {
+        const configured = options.publicBaseUrl?.replace(/\/+$/, '');
+        return configured ?? `${req.protocol}://${req.get('host') ?? 'localhost'}`;
+    };
+    const linkOf = (req: Request, a: ArticleRecord) => `${base(req)}/${a.slug}`;
+
+    router.get('/articles', wrap(async (req, res) => {
+        const query = service.parseArticleQuery(req.query, { pub: true, maxSize: 100 });
+        const { items, total } = await service.listArticles(query);
+        sendJson(req, res, { items: items.map((a) => service.publicSummary(a)), total });
+    }));
+
+    router.get('/articles/:slug', wrap(async (req, res) => {
+        const found = await service.publicArticleBySlug(req.params.slug);
+        if ('redirect' in found) {
+            res.setHeader('Cache-Control', `public, max-age=${maxAge}`);
+            res.redirect(301, `${req.baseUrl}/articles/${encodeURIComponent(found.redirect)}`);
+            return;
+        }
+        sendJson(req, res, service.publicArticleJson(found.article));
+    }));
+
+    router.get('/articles/:slug/comments', wrap(async (req, res) => {
+        const result = await service.publicComments(req.params.slug, req.query, callerOf(req));
+        // The own pending comments of a signed-in reader differ per reader: not shared
+        const caller = callerOf(req);
+        if (caller.userId) {
+            res.setHeader('Cache-Control', 'private, no-store');
+            res.json(result);
+            return;
+        }
+        sendJson(req, res, result);
+    }));
+
+    router.post('/articles/:slug/comments', wrap(async (req, res) => {
+        res.status(201).json(await service.postComment(req.params.slug, req.body, callerOf(req)));
+    }));
+    router.patch('/comments/:id', wrap(async (req, res) => {
+        res.json(await service.editComment(req.params.id, req.body, callerOf(req)));
+    }));
+    router.delete('/comments/:id', wrap(async (req, res) => {
+        await service.deleteOwnComment(req.params.id, callerOf(req));
+        res.status(204).end();
+    }));
+    router.post('/comments/:id/report', wrap(async (req, res) => {
+        await service.reportComment(req.params.id, req.body, callerOf(req));
+        res.status(204).end();
+    }));
+
+    router.get('/feed.xml', wrap(async (req, res) => {
+        const articles = await service.feedArticles(req.query);
+        const self = `${base(req)}${req.baseUrl}${req.path}`;
+        const items = articles
+            .map(
+                (a) =>
+                    `<item><title>${xml(a.title)}</title><link>${xml(linkOf(req, a))}</link><guid isPermaLink="true">${xml(linkOf(req, a))}</guid>` +
+                    `${a.publishedAt ? `<pubDate>${new Date(a.publishedAt).toUTCString()}</pubDate>` : ''}` +
+                    `<description>${xml(a.excerpt ?? '')}</description>${a.tags.map((t) => `<category>${xml(t)}</category>`).join('')}</item>`,
+            )
+            .join('');
+        const latest = articles[0]?.publishedAt;
+        send(
+            req,
+            res,
+            'application/rss+xml; charset=utf-8',
+            `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>${xml(options.feedTitle)}</title><link>${xml(base(req))}</link>` +
+                `<description>${xml(options.feedDescription)}</description>${latest ? `<lastBuildDate>${new Date(latest).toUTCString()}</lastBuildDate>` : ''}` +
+                `<atom:link href="${xml(self)}" rel="self" type="application/rss+xml"/>${items}</channel></rss>\n`,
+        );
+    }));
+
+    router.get('/atom.xml', wrap(async (req, res) => {
+        const articles = await service.feedArticles(req.query);
+        const self = `${base(req)}${req.baseUrl}${req.path}`;
+        const updated = articles.map((a) => a.updatedAt).sort().pop() ?? new Date(0).toISOString();
+        const entries = articles
+            .map(
+                (a) =>
+                    `<entry><title>${xml(a.title)}</title><link href="${xml(linkOf(req, a))}"/><id>${xml(linkOf(req, a))}</id><updated>${a.updatedAt}</updated>` +
+                    `${a.publishedAt ? `<published>${a.publishedAt}</published>` : ''}<summary>${xml(a.excerpt ?? '')}</summary>${a.tags.map((t) => `<category term="${xml(t)}"/>`).join('')}</entry>`,
+            )
+            .join('');
+        send(
+            req,
+            res,
+            'application/atom+xml; charset=utf-8',
+            `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom"><title>${xml(options.feedTitle)}</title><subtitle>${xml(options.feedDescription)}</subtitle>` +
+                `<link href="${xml(base(req))}"/><link rel="self" href="${xml(self)}"/><id>${xml(base(req))}</id><updated>${updated}</updated>${entries}</feed>\n`,
+        );
+    }));
+
+    router.get('/sitemap.xml', wrap(async (req, res) => {
+        const articles = await service.sitemapArticles();
+        const urls = articles.map((a) => `<url><loc>${xml(linkOf(req, a))}</loc><lastmod>${a.updatedAt}</lastmod></url>`).join('');
+        send(req, res, 'application/xml; charset=utf-8', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>\n`);
+    }));
+
+    router.use((_req, res) => {
+        res.status(404).json({ error: 'not found' });
+    });
+    router.use(contentErrorHandler);
+    return router;
+}
+
+export { ContentError };

@@ -32,6 +32,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/databases/index.ts',
             ),
+            '@qodalis/cli-server-plugin-content': path.resolve(
+                __dirname,
+                'plugins/content/index.ts',
+            ),
             '@qodalis/cli-server-plugin-config-redis': path.resolve(
                 __dirname,
                 'plugins/config-redis/index.ts',

@@ -1,0 +1,116 @@
+{
+    "name": "@qodalis/cli-server-plugin-content",
+    "version": "1.0.0-beta.42",
+    "description": "Content for the Qodalis CLI server: articles and news links, categories, tags and taxonomies, feed importers (RSS, Atom), comments with moderation, a public read API with feeds and a sitemap, managed from the Console, the terminal and MCP",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "console",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
+        "build": "tsc",
+        "prepublishOnly": "npm run copy-console"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "content",
+        "articles",
+        "blog",
+        "news",
+        "rss",
+        "atom",
+        "comments",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/content"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29"
+    },
+    "peerDependencies": {
+        "express": "^4.18.0"
+    },
+    "devDependencies": {
+        "@types/express": "^4.17.21",
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "content",
+        "entry": "./dist/plugin.js",
+        "optional": {
+            "databases": "*",
+            "jobs": "*"
+        },
+        "title": "Content",
+        "icon": "📰",
+        "config": {
+            "entries": [
+                {
+                    "key": "database",
+                    "label": "Database",
+                    "description": "The name of a database of the databases plugin that keeps the content; empty: in memory (lost on a restart)",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 64
+                    },
+                    "requiresRestart": true
+                },
+                {
+                    "key": "publicBaseUrl",
+                    "label": "Public base URL",
+                    "description": "https://example.com/blog: an article link in the feeds and the sitemap is this + / + slug",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "feedTitle",
+                    "label": "Feed title",
+                    "description": "Title of the RSS and Atom feeds",
+                    "type": "string",
+                    "default": "Articles",
+                    "validation": {
+                        "max": 200
+                    }
+                },
+                {
+                    "key": "feedDescription",
+                    "label": "Feed description",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "cacheSeconds",
+                    "label": "Cache seconds",
+                    "description": "Cache-Control max-age of the public API",
+                    "type": "number",
+                    "default": 60,
+                    "validation": {
+                        "min": 0,
+                        "max": 86400
+                    }
+                }
+            ]
+        }
+    }
+}
