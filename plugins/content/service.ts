@@ -659,7 +659,7 @@ export class ContentService {
             id = newId(this.now().getTime());
         }
         const source = this.parseSource(body, this.blankSource(id));
-        await this.store.saveSource(source);
+        await this.store.saveSource(source, { create: true });
         await this.audit('content.source.create', caller, `content:source/${id}`, `Source created: ${source.name}`, { id, feedUrl: source.feedUrl });
         this.sourceChanged?.(source);
         return this.sourceJson(source);

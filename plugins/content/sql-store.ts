@@ -544,14 +544,15 @@ export class SqlContentStore implements ContentStore {
         });
     }
 
-    async saveSource(s: SourceRecord) {
+    async saveSource(s: SourceRecord, options: { create?: boolean } = {}) {
         await this.tx(async (db, t, q) => {
             const fields: Array<[string, unknown]> = [
                 ['Name', s.name], ['FeedUrl', s.feedUrl], ['Enabled', s.enabled ? 1 : 0], ['RequireApproval', s.requireApproval ? 1 : 0], ['SummaryLength', s.summaryLength],
                 ['AllowImages', s.allowImages ? 1 : 0], ['Language', s.language], ['Terms', JSON.stringify(s.terms)], ['Categories', JSON.stringify(s.categories)],
                 ['IntervalMinutes', s.intervalMinutes], ['LastFetchedAt', s.lastFetchedAt], ['LastError', s.lastError],
             ];
-            const exists = (await db.query(`SELECT ${q('Id')} FROM ${t('ContentSources')} WHERE ${q('Id')} = ?`, [s.id])).length > 0;
+            // A create only inserts: the primary key decides between two creators at once (the loser is a 409)
+            const exists = !options.create && (await db.query(`SELECT ${q('Id')} FROM ${t('ContentSources')} WHERE ${q('Id')} = ?`, [s.id])).length > 0;
             if (exists) await db.query(`UPDATE ${t('ContentSources')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), s.id]);
             else await db.query(`INSERT INTO ${t('ContentSources')} (${q('Id')}, ${fields.map(([n]) => q(n)).join(', ')}) VALUES (${marks(fields.length + 1)})`, [s.id, ...fields.map(([, v]) => v)]);
         });

@@ -135,12 +135,16 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const DAY = 86_400_000;
 const STUCK_CHECK_MS = 60_000;
+const PROVIDER_RELOAD_MS = 60_000;
 const LEASE_MS = 5 * 60_000;
 const SEND_DEADLINE_MS = 2 * 60_000;
 const PROVIDER_TIMEOUT_MS = 30_000;
 
 /** The per-call timeout combined with the signal of the send in progress (the deadline's). */
 const sendSignal = (timeoutMs: number): AbortSignal => AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(currentSendSignal() ? [currentSendSignal()!] : [])]);
+
+/** JSON with sorted keys: two records with the same content compare equal whatever the order the database gave. */
+const canonical = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -717,6 +721,7 @@ export class MessagingService implements ICliMessaging {
     async tick(): Promise<number> {
         // Outside the delivery loop: a slow send never delays handing back the messages of a crashed worker
         await this.requeueStuckSometimes().catch((err) => this.options.logger?.warn(`messaging: requeueing stuck messages failed: ${String(err)}`));
+        await this.reloadProvidersSometimes().catch((err) => this.options.logger?.warn(`messaging: reloading the providers failed: ${String(err)}`));
         const before = this.claimed;
         // Another pass is already running: it only has to look again (it waits for the work, this call does not)
         if (this.ticking) {
@@ -781,6 +786,45 @@ export class MessagingService implements ICliMessaging {
     }
 
     private lastStuckCheck = 0;
+    private lastProviderReload = 0;
+
+    /**
+     * Stored providers are shared by every process on the database: one added, changed or removed through the API of another
+     * process is picked up here, every minute. (The process that made the change applies it at once.)
+     */
+    private async reloadProvidersSometimes(): Promise<void> {
+        const now = this.now().getTime();
+        if (now - this.lastProviderReload < PROVIDER_RELOAD_MS) return;
+        this.lastProviderReload = now;
+        await this.reloadProviders();
+    }
+
+    /** Brings the stored providers in line with the database: new and changed ones are (re)started, removed ones are dropped. */
+    async reloadProviders(): Promise<void> {
+        const stored = await this.store.listProviders();
+        const ids = new Set(stored.map((r) => r.id));
+        for (const [id, entry] of [...this.providers]) {
+            if (!entry.readOnly && !ids.has(id)) {
+                this.providers.delete(id);
+                this.providerErrors.delete(id);
+            }
+        }
+        for (const record of stored) {
+            const known = this.providers.get(record.id);
+            if (known?.readOnly) continue;
+            if (known?.record && canonical(known.record) === canonical(record)) continue;
+            try {
+                this.instantiate(record);
+                this.providerErrors.delete(record.id);
+            } catch (err) {
+                const text = err instanceof ProviderSettingsError || (err instanceof MessagingError && err.message === UNDECRYPTABLE) ? err.message : err instanceof Error && /^unknown provider type/.test(err.message) ? err.message : 'invalid settings';
+                this.providers.delete(record.id);
+                this.providerErrors.set(record.id, text);
+                this.options.logger?.warn(`messaging: provider ${record.id} did not start: ${text}`);
+            }
+        }
+    }
+
 
     /** Puts messages whose lease ended (a crashed worker) back in the queue; every process, once a minute. */
     private async requeueStuckSometimes(): Promise<void> {
