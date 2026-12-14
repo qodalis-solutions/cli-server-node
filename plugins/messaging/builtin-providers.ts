@@ -43,9 +43,9 @@ class WebhookProvider implements ICliMessageProvider {
         const body = JSON.stringify({ id: m.id, channel: m.channel, to: m.to, subject: m.subject ?? null, text: m.text ?? null, html: m.html ?? null, data: m.data ?? null });
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (this.secret) headers['X-Qcli-Signature'] = `sha256=${createHmac('sha256', this.secret).update(body).digest('hex')}`;
-        let res: Response;
+        let res: { ok: boolean; status: number; headers: { get(name: string): string | null } };
         try {
-            res = await this.deps.fetch(this.url, { method: 'POST', headers, body });
+            res = this.deps.guardedFetch ? await this.deps.guardedFetch(this.url, { method: 'POST', headers, body }) : await this.deps.fetch(this.url, { method: 'POST', headers, body });
         } catch (err) {
             throw new ProviderError(`the webhook is unreachable: ${err instanceof Error ? err.message : String(err)}`, false, 'network');
         }

@@ -143,6 +143,12 @@ export class CliMessagingBuilder {
     }
 
     /** The time limit of every HTTP call of a provider in milliseconds (default 30000); a timeout is a temporary error. */
+    /** Lets the webhook provider call private, loopback and link-local addresses (default: refused, DNS checked, no redirects). */
+    allowPrivateWebhookHosts(allow = true): this {
+        this.options.allowPrivateWebhookHosts = allow;
+        return this;
+    }
+
     providerTimeoutMs(ms: number): this {
         this.options.providerTimeoutMs = ms;
         return this;
