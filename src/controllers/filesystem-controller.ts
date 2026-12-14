@@ -8,6 +8,7 @@ import {
     IsADirectoryError,
     FileExistsError,
 } from '@qodalis/cli-server-plugin-filesystem';
+import { matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
 import { createLogger } from '../utils/logger';
 import { DEFAULT_MAX_UPLOAD_BYTES, FileSystemApiOptions } from '../filesystem/filesystem-options';
 
@@ -25,6 +26,7 @@ function isFsError<T extends Error>(err: unknown, type: new (...args: never[]) =
  * Maps provider errors to appropriate HTTP status codes and sends a JSON error response.
  */
 function handleError(err: unknown, res: Response): void {
+    if (sendPagingError(err, res)) return;
     if (isFsError(err, FileNotFoundError)) {
         res.status(404).json({ error: err.message });
     } else if (isFsError(err, PermissionDeniedError)) {
@@ -112,8 +114,17 @@ export function createFilesystemRouter(provider: IFileStorageProvider, options: 
                 return;
             }
 
-            const entries = await provider.list(dirPath);
-            res.json({ entries });
+            const paging = readPaging(req.query);
+            let entries = await provider.list(dirPath);
+            // A text filter on the name applies with or without paging
+            if (typeof req.query.q === 'string' && req.query.q) entries = entries.filter((e) => matchesText(req.query.q, e.name));
+            if (!paging) {
+                res.json({ entries });
+                return;
+            }
+            // Directories first, then by name
+            entries = [...entries].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
+            res.json(pageOf(entries, paging));
         } catch (err) {
             if (isFsError(err, PermissionDeniedError)) {
                 logger.warn('Failed to ls: %s', (err as Error).message ?? err);
