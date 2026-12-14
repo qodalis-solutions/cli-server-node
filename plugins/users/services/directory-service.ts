@@ -1,5 +1,5 @@
 import { ICliUserStore, ICliGroupStore } from '../stores/interfaces';
-import { Group, User, UpdateUserDto } from '../models';
+import { Group, User, UpdateUserDto, UserCounts, UsersStats } from '../models';
 import { AuthService } from './auth-service';
 import { badRequest, conflict, forbidden, notFound } from '../errors';
 import { ADMIN_GROUP, BUILT_IN_GROUPS, USERS_GROUP, UsersPermissions, inGroup, mergePermissions, sameName } from '../permissions';
@@ -111,6 +111,38 @@ export class DirectoryService {
         private readonly groupStore: ICliGroupStore,
         private readonly authService: AuthService,
     ) {}
+
+    /** The counts of the users page: users, groups and the live sessions. */
+    async stats(): Promise<UsersStats> {
+        const now = Date.now();
+        const day = 86_400_000;
+        const counts: UserCounts = this.userStore.counts
+            ? await this.userStore.counts(now)
+            : ((users) => ({
+                  users: users.length,
+                  disabled: users.filter((u) => u.disabled).length,
+                  activeLast7Days: users.filter((u) => u.lastLoginAt !== undefined && u.lastLoginAt !== null && u.lastLoginAt >= now - 7 * day).length,
+                  neverSignedIn: users.filter((u) => u.lastLoginAt === undefined || u.lastLoginAt === null).length,
+                  newLast30Days: users.filter((u) => u.createdAt >= now - 30 * day).length,
+                  mustChangePassword: users.filter((u) => u.mustChangePassword).length,
+              }))(await this.userStore.getUsers());
+        const groups = await this.groupStore.getGroups();
+        const sessions = await this.authService.listSessions();
+        return { ...counts, groups: groups.length, customGroups: groups.filter((g) => !g.builtIn).length, sessions: sessions.length, usersWithSessions: new Set(sessions.map((s) => s.userId)).size };
+    }
+
+    /** The groups with the number of users in each. */
+    async listGroupsWithCounts(): Promise<Array<Group & { memberCount: number }>> {
+        const groups = await this.groupStore.getGroups();
+        let counts: Record<string, number>;
+        if (this.userStore.memberCounts) {
+            counts = await this.userStore.memberCounts();
+        } else {
+            counts = {};
+            for (const u of await this.userStore.getUsers()) for (const g of new Set(u.groups.map((x) => x.toLowerCase()))) counts[g] = (counts[g] ?? 0) + 1;
+        }
+        return groups.map((g) => ({ ...g, memberCount: counts[g.name.toLowerCase()] ?? 0 }));
+    }
 
     // -------------------------------------------------------------- lookups
 

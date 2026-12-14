@@ -9,6 +9,7 @@ import {
     CreateGroupDto,
     UpdateGroupDto,
     ApiToken,
+    UserCounts,
 } from '../models';
 
 export interface ICliUserStore {
@@ -18,6 +19,10 @@ export interface ICliUserStore {
     createUser(data: CreateUserDto): Promise<User>;
     updateUser(id: string, data: UpdateUserDto): Promise<User>;
     deleteUser(id: string): Promise<void>;
+    /** The counts of the users page; without it they are computed from `getUsers()`. A SQL store counts in the database. */
+    counts?(now: number): Promise<UserCounts>;
+    /** Members per group, keyed by lower-case group name; without it computed from `getUsers()`. */
+    memberCounts?(): Promise<Record<string, number>>;
 }
 
 /**

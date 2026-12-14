@@ -21,6 +21,8 @@ export type {
     AuditEntry,
     AuditQueryOptions,
     Group,
+    UserCounts,
+    UsersStats,
     CreateGroupDto,
     UpdateGroupDto,
     ApiToken,

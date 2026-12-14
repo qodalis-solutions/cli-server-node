@@ -49,6 +49,12 @@ export function createUsersController(
         return { target, privileged, isSelf: true };
     };
 
+    // GET /stats — the counts of the users page (before /:idOrName)
+    router.get('/stats', requirePermission(P.UsersRead), asyncHandler(async (_req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(await directory.stats());
+    }));
+
     // GET / — list users (?query=&skip=&take=)
     router.get('/', requirePermission(P.UsersRead), asyncHandler(async (req: Request, res: Response) => {
         const paging = readPaging(req.query);

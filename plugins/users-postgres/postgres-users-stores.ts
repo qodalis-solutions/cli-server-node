@@ -28,6 +28,7 @@ import type {
     UpdateGroupDto,
     UpdateUserDto,
     User,
+    UserCounts,
 } from '@qodalis/cli-server-plugin-users';
 
 /**
@@ -266,6 +267,27 @@ export class PostgresUserStore implements ICliUserStore {
         private readonly pool: Pool,
         private readonly t: Tables,
     ) {}
+
+    async counts(now: number): Promise<UserCounts> {
+        const day = 86_400_000;
+        const { rows } = await this.pool.query(
+            `SELECT count(*) AS users,
+                    count(*) FILTER (WHERE "Disabled") AS disabled,
+                    count(*) FILTER (WHERE "LastLoginAt" >= $1) AS active,
+                    count(*) FILTER (WHERE "LastLoginAt" IS NULL) AS never,
+                    count(*) FILTER (WHERE "CreatedAt" >= $2) AS fresh,
+                    count(*) FILTER (WHERE "MustChangePassword") AS must
+             FROM ${this.t.users}`,
+            [now - 7 * day, now - 30 * day],
+        );
+        const r = rows[0];
+        return { users: Number(r.users), disabled: Number(r.disabled), activeLast7Days: Number(r.active), neverSignedIn: Number(r.never), newLast30Days: Number(r.fresh), mustChangePassword: Number(r.must) };
+    }
+
+    async memberCounts(): Promise<Record<string, number>> {
+        const { rows } = await this.pool.query(`SELECT lower(g) AS name, count(DISTINCT u."Id") AS n FROM ${this.t.users} u, jsonb_array_elements_text(u."Groups") g GROUP BY 1`);
+        return Object.fromEntries(rows.map((r: { name: string; n: string }) => [r.name, Number(r.n)]));
+    }
 
     async getUsers(): Promise<User[]> {
         const { rows } = await this.pool.query(`SELECT "Id" AS id, "Name" AS name, "Email" AS email, "Groups" AS groups, "Disabled" AS disabled, "MustChangePassword" AS must_change_password, "HomeDir" AS home_dir, "Data" AS data, "LastLoginAt" AS last_login_at, "CreatedAt" AS created_at, "UpdatedAt" AS updated_at FROM ${this.t.users} ORDER BY "CreatedAt", "Name"`);

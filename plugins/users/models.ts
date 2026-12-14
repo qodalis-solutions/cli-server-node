@@ -246,6 +246,26 @@ export interface UsersPermissionCatalog {
 /** The audit log contract lives in `@qodalis/cli-server-abstractions` (re-exported by the audit plugin). */
 export type { AuditEntry, AuditQueryOptions } from '@qodalis/cli-server-plugin-audit';
 
+/** The counts of the users page (`GET /users/stats`). */
+export interface UserCounts {
+    users: number;
+    disabled: number;
+    /** Signed in during the last 7 days. */
+    activeLast7Days: number;
+    neverSignedIn: number;
+    newLast30Days: number;
+    mustChangePassword: number;
+}
+
+export interface UsersStats extends UserCounts {
+    groups: number;
+    /** Groups that are not built in. */
+    customGroups: number;
+    /** Live, unexpired sessions. */
+    sessions: number;
+    usersWithSessions: number;
+}
+
 export interface Group {
     id: string;
     name: string;
