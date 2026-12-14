@@ -11,13 +11,10 @@ import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { CliContentBuilder, type ContentJobScheduler, type ContentSourceInput } from './builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
-export const plugin: CliPluginEntryInfo = {
-    id: 'content',
-    package: '@qodalis/cli-server-plugin-content',
-    title: 'Content',
-    icon: '📰',
-    optional: { databases: '*', jobs: '*' },
-};
+export const plugin: CliPluginEntryInfo = { id: 'content', package: '@qodalis/cli-server-plugin-content', title: 'Content', icon: '📰' };
+
+/** After the databases plugin (`CLI_PLUGIN_LOAD_ORDER.CORE`) and the jobs plugin (default order) whose database and scheduler it uses. */
+export const order = 60;
 
 /** Its settings (code options of the same keys are their defaults; `configure` and `sources` are read from code only). */
 export const settings: CliConfigSettingDefinition[] = [

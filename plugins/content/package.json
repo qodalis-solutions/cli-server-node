@@ -51,10 +51,7 @@
         "kind": "server",
         "plugin": "content",
         "entry": "./dist/plugin.js",
-        "optional": {
-            "databases": "*",
-            "jobs": "*"
-        },
+        "order": 60,
         "title": "Content",
         "icon": "📰",
         "config": {

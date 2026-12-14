@@ -97,8 +97,9 @@ export class CliContentBuilder {
         const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: CliDatabases }).databases : (databases as CliDatabases);
         const runner = set.database(name);
         if (!runner) throw new Error(`unknown database: ${name}`);
-        const merged = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables, ...options };
-        const store = new SqlContentStore({ connection: runner.connection, ...merged });
+        // The content tables follow the database's naming unless told otherwise; the migration history is the database's own
+        const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
+        const store = new SqlContentStore({ connection: runner.connection, ...history, ...options, history });
         // Shown in the databases plugin as the migration source qcli-content (applied already by the store)
         try {
             runner.addSource(store.migrationSource);

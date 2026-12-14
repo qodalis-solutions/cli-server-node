@@ -158,6 +158,8 @@ const CHUNK = 400;
 
 export interface SqlContentStoreOptions extends ContentTableOptions {
     connection: CliSqlConnection;
+    /** The migration history tables (`QcliMigrations`) when they are not named like the content tables: the databases plugin's. */
+    history?: ContentTableOptions;
 }
 
 /**
@@ -178,7 +180,8 @@ export class SqlContentStore implements ContentStore {
         this.schema = options.schema;
         this.names = tableNames(options);
         this.migrationSource = contentMigrations(options);
-        const runner = new CliMigrationRunner('content', { connection: options.connection, tablePrefix: options.tablePrefix, schema: options.schema, tables: options.tables }).addSource(this.migrationSource);
+        const history = options.history ?? options;
+        const runner = new CliMigrationRunner('content', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
         this.ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
             if ('status' in run && run.status === 'failed') throw new Error(`content schema: ${run.error}`);
         });
