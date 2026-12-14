@@ -56,7 +56,8 @@ describe.each(STORES)('public API on %s', (kind) => {
         expect(await ids(`to=${encodeURIComponent(b.publishedAt)}`)).toEqual(['First post']);
         expect(await ids(`from=${encodeURIComponent(a.publishedAt)}&to=${encodeURIComponent(c.publishedAt)}`)).toEqual(['Al doilea', 'First post']);
         expect(await ids('size=2&page=2')).toEqual(['First post']);
-        expect((await pub('/articles?size=500')).body.items).toHaveLength(3); // capped at 100, not refused
+        expect((await pub('/articles?size=101')).status).toBe(400); // over the limit is refused, not clamped
+        expect((await pub('/articles?size=100')).status).toBe(200);
         expect((await pub('/articles?from=yesterday')).status).toBe(400);
         // the admin-only filters do nothing here
         expect(await ids('status=draft&source=x')).toHaveLength(3);

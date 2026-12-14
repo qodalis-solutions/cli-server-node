@@ -1,6 +1,6 @@
 import { hasCliPermission } from '@qodalis/cli-server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
-import { isUniqueViolation } from './db-errors';
+import { isDeadlock, isUniqueViolation } from './db-errors';
 import { ContentError, ContentPermissions } from './model';
 import { SYSTEM_CALLER, type ContentCaller, type ContentService } from './service';
 
@@ -30,6 +30,11 @@ export function contentErrorHandler(err: unknown, _req: Request, res: Response, 
         return;
     }
     // Two writers at once: the loser's unique or primary key fails; that is a conflict, never a server error
+    // A deadlock was retried once inside the store; the write was rolled back, not committed
+    if (isDeadlock(err)) {
+        res.status(409).json({ error: 'the database was busy with another change; nothing was saved, try again' });
+        return;
+    }
     if (isUniqueViolation(err)) {
         res.status(409).json({ error: 'the same record was created at the same moment; try again' });
         return;

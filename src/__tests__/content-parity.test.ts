@@ -4,7 +4,7 @@ import * as http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { decodeXml, isPublicAddress, parseFeed, safeFetch } from '../../plugins/content/index';
-import { isUniqueViolation } from '../../plugins/content/db-errors';
+import { isDeadlock, isUniqueViolation } from '../../plugins/content/db-errors';
 import { ADMIN, PUBLIC, STORES, startContent, type Harness } from './content/content-test-helpers';
 import { protect } from './command-test-helpers';
 
@@ -184,7 +184,23 @@ describe.each(STORES)('parity with the Python server (%s)', (kind) => {
     });
 });
 
+describe.each(STORES)('page size (%s)', (kind) => {
+    it('size outside 1..100 is a 400 on admin and public lists, comments included; page is not capped', async () => {
+        const h = await startContent(kind);
+        harnesses.push(h);
+        for (const base of [`${ADMIN}/articles`, `${PUBLIC}/articles`, `${ADMIN}/comments`]) {
+            for (const size of ['101', '200', '0', 'x']) expect([base, size, (await request(h.cli.app).get(`${base}?size=${size}`)).status]).toEqual([base, size, 400]);
+            expect((await request(h.cli.app).get(`${base}?size=100`)).status).toBe(200);
+        }
+    });
+});
+
 describe('database errors', () => {
+    it('recognises deadlocks and serialization failures of every dialect', () => {
+        expect([{ code: '40P01' }, { code: '40001' }, { code: 'ER_LOCK_DEADLOCK' }, { errno: 1213 }, { number: 1205 }, { originalError: { number: 1205 } }].every(isDeadlock)).toBe(true);
+        expect([{ code: '23505' }, new Error('x'), null].some(isDeadlock)).toBe(false);
+    });
+
     it('recognises the unique and primary key errors of every dialect', () => {
         expect(isUniqueViolation({ code: '23505' })).toBe(true);
         expect(isUniqueViolation({ code: 'ER_DUP_ENTRY', errno: 1062 })).toBe(true);
