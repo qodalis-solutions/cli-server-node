@@ -816,6 +816,18 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         setAuth(options.auth);
     }
 
+    // The mounts of the plugins (their API prefix and asset routes), so a public prefix cannot cover another plugin's routes
+    const claimedMounts: Array<{ owner: MountablePlugin; path: string }> = [];
+    // The CLI's own routes, which no plugin may open: the versioned API, the file system, the data explorer, MCP and the core routes
+    const CORE_AREAS = ['fs', 'data-explorer', 'mcp', 'versions', 'version', 'capabilities', 'commands', 'execute', 'cli'];
+    const reservedPublicPrefix = (prefix: string): boolean => {
+        if (prefix === '/api' || isUnderPrefix(prefix, '/api/v1/qcli') || isUnderPrefix('/api/v1/qcli', prefix)) return true;
+        for (const base of new Set(['/api/qcli', normalizePath(basePath)])) {
+            if (prefix === base || isUnderPrefix(base, prefix)) return true;
+            if (CORE_AREAS.some((area) => isUnderPrefix(prefix, `${base}/${area}`))) return true;
+        }
+        return isUnderPrefix(prefix, mcpPath) || isUnderPrefix(prefix, '/ws');
+    };
     const mountInto = (plugin: MountablePlugin, use: (path: string, handler: RequestHandler) => void) => {
         // Validated in full before anything is registered: a bad entry fails startup
         const hostRoutes = plugin.cliRoutes === false;
@@ -838,6 +850,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 if (method !== 'GET' || prefix === '/' || (hostRoutes ? !underMount(prefix) : !ownRoute)) {
                     throw new Error(`invalid public route: ${route}`);
                 }
+                if (!hostRoutes && reservedPublicPrefix(prefix)) throw new Error(`invalid public route: ${route}`);
+                if (!hostRoutes) {
+                    // Never over another plugin's mount (or one that lies over it)
+                    for (const claim of claimedMounts) {
+                        if (claim.owner !== plugin && (isUnderPrefix(prefix, claim.path) || isUnderPrefix(claim.path, prefix))) throw new Error(`invalid public route: ${route}`);
+                    }
+                }
                 if (hostRoutes) prefixes.push(prefix);
                 else publicPrefixes.push(prefix);
                 continue;
@@ -858,6 +877,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             return { path, read: r.read, ...(r.write !== undefined ? { write: r.write } : {}) };
         });
         routePermissions.push(...declared);
+        claimedMounts.push({ owner: plugin, path: mount }, ...(plugin.assetRoutes ?? []).map((r) => ({ owner: plugin, path: normalizePath(r.prefix) })));
         if (plugin.permissions?.length) {
             // A name already in the catalog (the host's, or a plugin mounted twice) stays as registered, as on Python
             const known = new Set(builder.permissions.all().map((p) => p.name.toLowerCase()));

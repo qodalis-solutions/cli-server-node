@@ -51,8 +51,9 @@ export interface ServerAuthGateOptions {
     /** Extra public routes as `"METHOD /path"` (e.g. a plugin's own login). */
     publicRoutes: Set<string>;
     /**
-     * Prefixes (normalized) whose GET and HEAD routes are public: a CLI-route plugin's `GET /prefix/*` entry (the content
-     * plugin's public read API). Only the plugin's own routes are public, never a CLI route of another plugin.
+     * Prefixes (normalized) whose routes pass without sign-in, whatever the method: a CLI-route plugin's `GET /prefix/*` entry
+     * under its asset routes (the content plugin's public API). Authentication is optional there: a request that carries a
+     * valid session or token gets `req.qcliServerAuth` (the plugin knows the user), any other is anonymous and the plugin decides.
      */
     publicPrefixes?: string[];
     /**
@@ -177,8 +178,21 @@ export function createServerAuthGate(
     getAuth: () => ICliServerAuth | undefined,
     options: ServerAuthGateOptions,
 ): RequestHandler {
-    const isPublicPrefix = (method: string, path: string): boolean =>
-        (method === 'GET' || method === 'HEAD') && !!options.publicPrefixes?.some((prefix) => isUnderPrefix(path, prefix));
+    const isPublicPrefix = (path: string): boolean => !!options.publicPrefixes?.some((prefix) => isUnderPrefix(path, prefix));
+    /** Passes the request on, identified when it carries a valid session or token (an invalid one is anonymous). */
+    const optionalAuth = (gateAuth: ICliServerAuth, req: Request, next: NextFunction): void => {
+        if (!req.headers.authorization && !req.headers.cookie) {
+            next();
+            return;
+        }
+        gateAuth.authenticateRequest(req).then(
+            (ctx) => {
+                req.qcliServerAuth = ctx;
+                runAsCliCaller(ctx, next);
+            },
+            () => next(),
+        );
+    };
     return (req: Request, res: Response, next: NextFunction) => {
         const auth = getAuth();
         if (!auth) {
@@ -196,10 +210,13 @@ export function createServerAuthGate(
                 !isCliRoute(p, options) ||
                 ((m === 'GET' || m === 'HEAD') && PUBLIC_GET.has(p)) ||
                 options.publicRoutes.has(`${m} ${p}`) ||
-                isPublicPrefix(m, p) ||
                 auth.handlesPath(p, m)
             ) {
                 next();
+                return;
+            }
+            if (isPublicPrefix(p)) {
+                optionalAuth(auth, req, next);
                 return;
             }
             hostTokenRefusal(auth, req).then(
@@ -228,8 +245,12 @@ export function createServerAuthGate(
             next();
             return;
         }
-        if (options.publicRoutes.has(`${method} ${path}`) || isPublicPrefix(method, path) || auth.handlesPath(path, method)) {
+        if (options.publicRoutes.has(`${method} ${path}`) || auth.handlesPath(path, method)) {
             next();
+            return;
+        }
+        if (isPublicPrefix(path)) {
+            optionalAuth(auth, req, next);
             return;
         }
         const gateAuth = auth;
