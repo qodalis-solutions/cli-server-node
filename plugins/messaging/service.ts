@@ -674,7 +674,7 @@ export class MessagingService implements ICliMessaging {
     }
 
     private publishStatus(message: MessageRecord): void {
-        this.eventBus?.publish('messaging.message.status', { id: message.id, channel: message.channel, status: message.status }, { permission: MessagingPermissions.Read }).catch(() => undefined);
+        this.eventBus?.publish('messaging:status', { id: message.id, channel: message.channel, status: message.status }, { permission: MessagingPermissions.Read }).catch(() => undefined);
     }
 
     // ------------------------------------------------------------ messages
