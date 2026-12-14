@@ -1,7 +1,7 @@
 import { Request, Router } from 'express';
 import { CliJobScheduler, JobError, jobHasTags } from './cli-job-scheduler';
 import { ICliJobStorageProvider, JobExecution, JobExecutionStatus, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
-import { isJobStateFilter, JobStateFilter, resolveFilteredJobIds } from './job-filters';
+import { isJobStateFilter, JobStateFilter, jobMatchesSearch, matchesJobState, resolveFilteredJobIds } from './job-filters';
 import { buildJobStats, collectRuns, resolveStatsRange, StatsRange } from './cli-jobs-stats';
 
 /**
@@ -60,6 +60,45 @@ export function createCliJobsController(
             .filter((j) => !set || set.has(j.id))
             .sort((a, b) => ((a.name ?? a.id).toLowerCase() < (b.name ?? b.id).toLowerCase() ? -1 : (a.name ?? a.id).toLowerCase() > (b.name ?? b.id).toLowerCase() ? 1 : 0));
         res.json(pageOf(found, paging));
+    });
+
+    // Counts for the jobs page's pickers: each facet takes the list's filters except the one it counts. Before /:id
+    router.get('/facets', (req, res) => {
+        const rawStatus = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+        if (rawStatus !== undefined && !isJobStateFilter(rawStatus)) {
+            return res.status(400).json({ error: 'status must be one of: all, active, running, paused, stopped, failing', code: 'INVALID_QUERY' });
+        }
+        const state = rawStatus?.toLowerCase() as JobStateFilter | undefined;
+        const q = typeof req.query.q === 'string' && req.query.q ? req.query.q : typeof req.query.search === 'string' ? req.query.search : undefined;
+        const group = typeof req.query.group === 'string' && req.query.group.trim() ? req.query.group.trim().toLowerCase() : undefined;
+        const tags = queryTags(req.query.tag);
+        const jobs = scheduler.getAll();
+        const pick = (use: { state?: boolean; group?: boolean; tags?: boolean }) =>
+            jobs.filter(
+                (j) =>
+                    (!q || jobMatchesSearch(j, q)) &&
+                    (!use.state || !state || matchesJobState(j, state)) &&
+                    (!use.group || !group || (j.group !== undefined && j.group.toLowerCase() === group)) &&
+                    (!use.tags || jobHasTags(j, tags)),
+            );
+        const tally = (names: Array<string | undefined>): Array<[string, number]> => {
+            const seen = new Map<string, { name: string; count: number }>();
+            for (const n of names) {
+                if (!n) continue;
+                const k = n.toLowerCase();
+                const e = seen.get(k) ?? { name: n, count: 0 };
+                e.count++;
+                seen.set(k, e);
+            }
+            return [...seen.values()].sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase())).map((e) => [e.name, e.count]);
+        };
+        const forStatus = pick({ group: true, tags: true });
+        res.json({
+            total: pick({ state: true, group: true, tags: true }).length,
+            byStatus: Object.fromEntries((['active', 'running', 'paused', 'stopped', 'failing'] as const).map((st) => [st, forStatus.filter((j) => matchesJobState(j, st)).length])),
+            tags: tally(pick({ state: true, group: true }).flatMap((j) => j.tags ?? [])).map(([tag, count]) => ({ tag, count })),
+            groups: tally(pick({ state: true, tags: true }).map((j) => j.group)).map(([g, count]) => ({ group: g, count })),
+        });
     });
 
     // Before /:id, which would take "executions" for a job id
