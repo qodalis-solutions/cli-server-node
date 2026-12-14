@@ -2,6 +2,8 @@ import { createHash } from 'crypto';
 import type { AuditEntry, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { ContentImporter, isHttpUrl, type FeedFetcher, type ImportResult } from './importer';
 import {
+    ArticleConflictError,
+    MAX_ACTOR_LENGTH,
     ARTICLE_KINDS,
     ARTICLE_STATUSES,
     COMMENTS_MODES,
@@ -61,6 +63,10 @@ export interface ContentServiceOptions {
     notifications?: () => ICliNotifications | undefined;
     fetcher?: FeedFetcher;
     importTimeoutMs?: number;
+    /** Fetch feeds from loopback, private and other special addresses too (default false). */
+    allowPrivateFeedHosts?: boolean;
+    /** Largest feed in bytes (default 8 MB). */
+    maxFeedBytes?: number;
     now?: () => Date;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
@@ -75,7 +81,10 @@ export interface ArticleLookup {
 const SORTS: readonly ArticleSort[] = ['publishedAt', '-publishedAt', 'updatedAt', '-updatedAt', 'title'];
 const BULK_ARTICLE_ACTIONS = ['publish', 'hide', 'archive', 'draft', 'delete'] as const;
 const BULK_COMMENT_ACTIONS: Record<string, CommentStatus> = { approve: 'approved', spam: 'spam', delete: 'deleted', pending: 'pending' };
-const COMMENT_AUDIT: Record<string, string> = { approved: 'content.comment.approve', spam: 'content.comment.spam', deleted: 'content.comment.delete' };
+const COMMENT_AUDIT: Record<string, string> = { approved: 'content.comment.approve', spam: 'content.comment.spam', deleted: 'content.comment.delete', pending: 'content.comment.pending' };
+
+/** The caller's name as the `CreatedBy` / `UpdatedBy` columns keep it. */
+const actorName = (caller: ContentCaller): string | null => (caller.name ? caller.name.slice(0, MAX_ACTOR_LENGTH) : null);
 const MAX_BULK = 500;
 const LINK_PATTERN = /(?:https?:\/\/|www\.)/gi;
 
@@ -94,6 +103,8 @@ export class ContentService {
             version: options.version,
             fetcher: options.fetcher,
             timeoutMs: options.importTimeoutMs,
+            allowPrivateFeedHosts: options.allowPrivateFeedHosts,
+            maxFeedBytes: options.maxFeedBytes,
             commentsMode: async () => (await this.settings()).defaultCommentsMode,
             keepRevisions: MAX_REVISIONS,
             now: this.now,
@@ -348,15 +359,15 @@ export class ContentService {
             publishedAt: next.status === 'published' ? now : null,
             createdAt: now,
             updatedAt: now,
-            createdBy: caller.name ?? null,
-            updatedBy: caller.name ?? null,
+            createdBy: actorName(caller),
+            updatedBy: actorName(caller),
             commentCount: 0,
             revision: 1,
         };
         await this.store.saveArticle(article, {
             create: true,
             keepRevisions: MAX_REVISIONS,
-            revision: { articleId: article.id, revision: 1, snapshot: snapshotOf(article), createdAt: now, createdBy: caller.name ?? null },
+            revision: { articleId: article.id, revision: 1, snapshot: snapshotOf(article), createdAt: now, createdBy: actorName(caller) },
         });
         await this.audit(article.status === 'published' ? 'content.article.publish' : 'content.article.create', caller, `content:article/${article.id}`, `Article created: ${article.title}`, { id: article.id, slug, status: article.status });
         return toArticle(article, []);
@@ -399,16 +410,22 @@ export class ContentService {
             createdAt: current.createdAt,
             updatedAt: now,
             createdBy: current.createdBy,
-            updatedBy: caller.name ?? null,
+            updatedBy: actorName(caller),
             commentCount: current.commentCount,
             revision: current.revision + 1,
         };
-        await this.store.saveArticle(article, {
-            create: false,
-            oldSlug,
-            keepRevisions: MAX_REVISIONS,
-            revision: { articleId: article.id, revision: article.revision, snapshot: snapshotOf(article), createdAt: now, createdBy: caller.name ?? null },
-        });
+        try {
+            await this.store.saveArticle(article, {
+                create: false,
+                oldSlug,
+                keepRevisions: MAX_REVISIONS,
+                expectedRevision: current.revision,
+                revision: { articleId: article.id, revision: article.revision, snapshot: snapshotOf(article), createdAt: now, createdBy: actorName(caller) },
+            });
+        } catch (err) {
+            if (err instanceof ArticleConflictError) throw new ContentError(err.message, 409, 'revision');
+            throw err;
+        }
         const event =
             action === 'restore'
                 ? 'content.article.restore'
@@ -493,11 +510,18 @@ export class ContentService {
             if (!article || article.status !== 'scheduled' || !article.publishAt) continue;
             const now = this.iso();
             const next: ArticleRecord = { ...article, status: 'published', publishedAt: article.publishAt, updatedAt: now, updatedBy: 'system:scheduler', revision: article.revision + 1 };
-            await this.store.saveArticle(next, {
-                create: false,
-                keepRevisions: MAX_REVISIONS,
-                revision: { articleId: id, revision: next.revision, snapshot: snapshotOf(next), createdAt: now, createdBy: 'system:scheduler' },
-            });
+            try {
+                await this.store.saveArticle(next, {
+                    create: false,
+                    keepRevisions: MAX_REVISIONS,
+                    expectedRevision: article.revision,
+                    revision: { articleId: id, revision: next.revision, snapshot: snapshotOf(next), createdAt: now, createdBy: 'system:scheduler' },
+                });
+            } catch (err) {
+                // Changed meanwhile (edited, or published by another server): the next run looks again
+                if (err instanceof ArticleConflictError) continue;
+                throw err;
+            }
             await this.audit('content.article.publish', SYSTEM_CALLER, `content:article/${id}`, `Scheduled article published: ${article.title}`, { id, slug: article.slug, scheduled: true });
             published++;
         }
@@ -515,7 +539,7 @@ export class ContentService {
         return { ...c, articleCount: (await this.store.categoryCounts())[c.id] ?? 0 };
     }
 
-    async createCategory(body: unknown) {
+    async createCategory(body: unknown, caller: ContentCaller = SYSTEM_CALLER) {
         if (!v.isObject(body)) throw new ContentError('the body must be a JSON object');
         const name = v.text(body, 'name', 200, { required: true }) as string;
         const given = v.text(body, 'slug', 200);
@@ -528,6 +552,7 @@ export class ContentService {
         const position = v.integer(body, 'position', 0, 1_000_000) ?? all.length;
         const category: CategoryRecord = { id: newId(this.now().getTime()), parentId, slug, name, position };
         await this.store.saveCategory(category);
+        await this.audit('content.category.create', caller, `content:category/${category.id}`, `Category created: ${category.name}`, { id: category.id, slug: category.slug });
         return this.categoryJson(category);
     }
 
@@ -544,7 +569,7 @@ export class ContentService {
         return parent.id;
     }
 
-    async updateCategory(id: string, body: unknown) {
+    async updateCategory(id: string, body: unknown, caller: ContentCaller = SYSTEM_CALLER) {
         if (!v.isObject(body)) throw new ContentError('the body must be a JSON object');
         const all = await this.store.listCategories();
         const current = all.find((c) => c.id === id);
@@ -562,12 +587,15 @@ export class ContentService {
             position: v.integer(body, 'position', 0, 1_000_000) ?? current.position,
         };
         await this.store.saveCategory(updated);
+        await this.audit('content.category.update', caller, `content:category/${id}`, `Category updated: ${updated.name}`, { id, slug: updated.slug });
         return this.categoryJson(updated);
     }
 
-    async deleteCategory(id: string): Promise<void> {
-        if (!(await this.store.getCategory(id))) throw new ContentError('category not found', 404);
+    async deleteCategory(id: string, caller: ContentCaller = SYSTEM_CALLER): Promise<void> {
+        const category = await this.store.getCategory(id);
+        if (!category) throw new ContentError('category not found', 404);
         await this.store.deleteCategory(id);
+        await this.audit('content.category.delete', caller, `content:category/${id}`, `Category deleted: ${category.name}`, { id, slug: category.slug });
     }
 
     taxonomies() {
@@ -843,7 +871,9 @@ export class ContentService {
         if (!comment || comment.status === 'deleted' || comment.status === 'spam') throw new ContentError('comment not found', 404);
         const article = await this.store.getArticle(comment.articleId);
         if (!article) throw new ContentError('comment not found', 404);
-        if (!caller.userId || comment.authorUserId !== caller.userId) throw new ContentError('only the author can change a comment', 403);
+        // Guests have no identity to prove they are the author: only signed-in authors change a comment
+        if (!caller.userId) throw new ContentError('sign in to change a comment', 401);
+        if (comment.authorUserId !== caller.userId) throw new ContentError('only the author can change a comment', 403);
         const settings = await this.settings();
         const age = this.now().getTime() - new Date(comment.createdAt).getTime();
         if (age > settings.editWindowMinutes * 60_000) throw new ContentError('the edit window of this comment has passed', 403);
@@ -871,6 +901,7 @@ export class ContentService {
         await this.store.setCommentStatus([comment.id], 'deleted');
         this.resolveNotification(comment.id);
         await this.recount(article.id);
+        await this.audit('content.comment.delete', caller, `content:comment/${comment.id}`, `Comment deleted by its author: ${comment.authorName}`, { id: comment.id, articleId: comment.articleId, byAuthor: true });
     }
 
     async reportComment(id: string, body: unknown, caller: ContentCaller): Promise<void> {
@@ -880,12 +911,20 @@ export class ContentService {
         const article = await this.store.getArticle(comment.articleId);
         if (!article || !this.isPublic(article) || article.commentsMode === 'hidden') throw new ContentError('comment not found', 404);
         const reason = v.text(body, 'reason', 500, { required: true }) as string;
-        const count = await this.store.addReport({ id: newId(this.now().getTime()), commentId: id, reason, reporterUserId: caller.userId ?? null, createdAt: this.iso() });
+        const ip = this.hashIp(caller.ip);
         const settings = await this.settings();
-        if (count >= settings.reportThreshold) {
+        if (ip) {
+            const since = new Date(this.now().getTime() - 3_600_000).toISOString();
+            if ((await this.store.countReportsByIp(ip, since)) >= settings.guestRateLimitPerHour) throw new ContentError('too many reports: try again later', 429);
+        }
+        const reporterKey = caller.userId ? `u:${caller.userId}` : ip ? `ip:${ip}` : 'anonymous';
+        const { added, count } = await this.store.addReport({ id: newId(this.now().getTime()), commentId: id, reason, reporterUserId: caller.userId ?? null, reporterKey, ip, createdAt: this.iso() });
+        // One report per reporter: a repeat is accepted and changes nothing
+        if (added && count >= settings.reportThreshold) {
             await this.store.setCommentStatus([id], 'pending');
             await this.recount(article.id);
             await this.notifyPending({ ...comment, status: 'pending' }, article);
+            await this.audit('content.comment.reported', caller, `content:comment/${id}`, `Comment sent back to moderation after ${count} reports`, { id, articleId: article.id, reports: count });
         }
     }
 

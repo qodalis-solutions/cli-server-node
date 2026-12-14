@@ -95,13 +95,13 @@ export function createContentController(service: ContentService): Router {
         res.json(await service.listCategories());
     }));
     router.post('/categories', wrap(async (req, res) => {
-        res.status(201).json(await service.createCategory(req.body));
+        res.status(201).json(await service.createCategory(req.body, caller(req)));
     }));
     router.put('/categories/:id', wrap(async (req, res) => {
-        res.json(await service.updateCategory(req.params.id, req.body));
+        res.json(await service.updateCategory(req.params.id, req.body, caller(req)));
     }));
     router.delete('/categories/:id', wrap(async (req, res) => {
-        await service.deleteCategory(req.params.id);
+        await service.deleteCategory(req.params.id, caller(req));
         res.status(204).end();
     }));
     router.get('/taxonomies', wrap(async (_req, res) => {

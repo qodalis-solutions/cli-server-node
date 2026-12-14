@@ -146,8 +146,23 @@ export interface ReportRecord {
     commentId: string;
     reason: string;
     reporterUserId: string | null;
+    /** Who reported, for one report per reporter: `u:<user id>` or `ip:<hashed address>`. */
+    reporterKey: string;
+    /** The hashed address, for the report rate limit; never returned. */
+    ip: string | null;
     createdAt: string;
 }
+
+/** Thrown by a store when the article was changed since it was read (its revision is not the one expected). */
+export class ArticleConflictError extends Error {
+    constructor() {
+        super('the article changed since it was read (stale revision)');
+        this.name = 'ArticleConflictError';
+    }
+}
+
+/** Longest text of the `CreatedBy` / `UpdatedBy` columns. */
+export const MAX_ACTOR_LENGTH = 200;
 
 /** The moderation settings (`GET/PUT /settings`). */
 export interface ContentSettings {

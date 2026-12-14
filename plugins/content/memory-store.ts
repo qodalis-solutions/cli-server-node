@@ -1,4 +1,4 @@
-import { type ArticleQuery, type ArticleRecord, type CategoryRecord, type CommentQuery, type CommentRecord, type CommentStatus, type ReportRecord, type RevisionRecord, type SourceRecord } from './model';
+import { ArticleConflictError, type ArticleQuery, type ArticleRecord, type CategoryRecord, type CommentQuery, type CommentRecord, type CommentStatus, type ReportRecord, type RevisionRecord, type SourceRecord } from './model';
 import type { ContentStore } from './store';
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -53,7 +53,8 @@ export class MemoryContentStore implements ContentStore {
         return Array.from(this.slugs.entries()).filter(([, id]) => id === articleId).map(([s]) => s);
     }
 
-    async saveArticle(article: ArticleRecord, options: { create: boolean; oldSlug?: string; revision?: RevisionRecord; keepRevisions: number }) {
+    async saveArticle(article: ArticleRecord, options: { create: boolean; oldSlug?: string; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }) {
+        if (!options.create && options.expectedRevision !== undefined && this.articles.get(article.id)?.revision !== options.expectedRevision) throw new ArticleConflictError();
         if (options.create) {
             for (const a of this.articles.values()) {
                 if (a.slug === article.slug) throw new Error('duplicate slug');
@@ -251,10 +252,15 @@ export class MemoryContentStore implements ContentStore {
     }
 
     async addReport(report: ReportRecord) {
-        this.reports.push(clone(report));
         const c = this.comments.get(report.commentId);
+        if (this.reports.some((r) => r.commentId === report.commentId && r.reporterKey === report.reporterKey)) return { added: false, count: c?.reportCount ?? 0 };
+        this.reports.push(clone(report));
         if (c) c.reportCount += 1;
-        return c?.reportCount ?? 0;
+        return { added: true, count: c?.reportCount ?? 0 };
+    }
+
+    async countReportsByIp(ip: string, since: string) {
+        return this.reports.filter((r) => r.ip === ip && r.createdAt >= since).length;
     }
 
     async listReports(commentIds: string[]) {

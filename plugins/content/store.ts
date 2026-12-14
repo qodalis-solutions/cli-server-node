@@ -1,4 +1,5 @@
 import type {
+    ArticleConflictError,
     ArticleQuery,
     ArticleRecord,
     CategoryRecord,
@@ -29,9 +30,10 @@ export interface ContentStore {
     oldSlugs(articleId: string): Promise<string[]>;
     /**
      * Writes the article with its categories, tags and terms, the old slug it replaced and its revision (older ones
-     * beyond `keepRevisions` dropped), together.
+     * beyond `keepRevisions` dropped), together. With `expectedRevision` the update only happens when the stored revision
+     * is that one, else it throws {@link ArticleConflictError} and changes nothing.
      */
-    saveArticle(article: ArticleRecord, options: { create: boolean; oldSlug?: string; revision?: RevisionRecord; keepRevisions: number }): Promise<void>;
+    saveArticle(article: ArticleRecord, options: { create: boolean; oldSlug?: string; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }): Promise<void>;
     /** Removes the article and its rows (slugs, categories, tags, terms, revisions, comments and their reports). */
     deleteArticle(id: string): Promise<void>;
     listArticles(query: ArticleQuery): Promise<{ items: ArticleRecord[]; total: number }>;
@@ -72,7 +74,10 @@ export interface ContentStore {
     /** Approved comments of an article. */
     countApproved(articleId: string): Promise<number>;
     setCommentCount(articleId: string, count: number): Promise<void>;
-    addReport(report: ReportRecord): Promise<number>;
+    /** Adds the report unless its reporter reported this comment already; `count` is the comment's distinct reporters. */
+    addReport(report: ReportRecord): Promise<{ added: boolean; count: number }>;
+    /** Reports from the hashed address since `since` (any comment), for the report rate limit. */
+    countReportsByIp(ip: string, since: string): Promise<number>;
     listReports(commentIds: string[]): Promise<ReportRecord[]>;
     pendingCommentCount(): Promise<number>;
 

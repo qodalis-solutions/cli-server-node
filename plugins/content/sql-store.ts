@@ -11,6 +11,7 @@ import {
     type CliSqlSession,
 } from '@qodalis/cli-server-plugin-databases';
 import {
+    ArticleConflictError,
     toIso,
     type ArticleQuery,
     type ArticleRecord,
@@ -33,12 +34,19 @@ type TableBase = (typeof CONTENT_TABLES)[number];
 
 export interface ContentTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
 
-const TYPES: Record<CliSqlDialect, { key: string; short: string; url: string; title: string; long: string; time: string; int: string }> = {
-    postgres: { key: 'varchar(64)', short: 'varchar(200)', url: 'varchar(700)', title: 'varchar(500)', long: 'text', time: 'varchar(30)', int: 'integer' },
-    mysql: { key: 'varchar(64)', short: 'varchar(200)', url: 'varchar(700)', title: 'varchar(500)', long: 'longtext', time: 'varchar(30)', int: 'int' },
-    mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', url: 'nvarchar(700)', title: 'nvarchar(500)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
-    sqlite: { key: 'TEXT', short: 'TEXT', url: 'TEXT', title: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
+const TYPES: Record<CliSqlDialect, { key: string; short: string; url: string; desc: string; feed: string; email: string; title: string; long: string; time: string; int: string }> = {
+    postgres: { key: 'varchar(64)', short: 'varchar(200)', url: 'varchar(700)', desc: 'varchar(1000)', feed: 'varchar(2000)', email: 'varchar(320)', title: 'varchar(500)', long: 'text', time: 'varchar(30)', int: 'integer' },
+    mysql: { key: 'varchar(64)', short: 'varchar(200)', url: 'varchar(700)', desc: 'varchar(1000)', feed: 'varchar(2000)', email: 'varchar(320)', title: 'varchar(500)', long: 'longtext', time: 'varchar(30)', int: 'int' },
+    mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', url: 'nvarchar(700)', desc: 'nvarchar(1000)', feed: 'nvarchar(2000)', email: 'nvarchar(320)', title: 'nvarchar(500)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
+    sqlite: { key: 'TEXT', short: 'TEXT', url: 'TEXT', desc: 'TEXT', feed: 'TEXT', email: 'TEXT', title: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
 };
+
+/**
+ * The type with a case-sensitive comparison where the database's default is not (MySQL and SQL Server): slugs, links, tags
+ * and taxonomy terms differing only in case are different values, as in PostgreSQL and SQLite.
+ */
+const caseSensitive = (dialect: CliSqlDialect, type: string): string =>
+    dialect === 'mysql' ? `${type} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` : dialect === 'mssql' ? `${type} COLLATE Latin1_General_100_CS_AS` : type;
 
 function tableNames(options: ContentTableOptions): Record<TableBase, string> {
     return Object.fromEntries(CONTENT_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
@@ -66,14 +74,15 @@ export function contentMigrations(options: ContentTableOptions = {}): CliMigrati
                 const index = (base: TableBase, name: string, columns: string[], unique = false, filter?: string) =>
                     `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(`${unique ? 'UX' : 'IX'}_${names[base]}_${name}`)} ON ${qt(base)} (${columns.map(q).join(', ')})${filter && d !== 'mysql' ? ` WHERE ${filter}` : ''}`;
                 const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
+                const cs = (type: string) => caseSensitive(d, type);
 
                 await create(
                     'ContentArticles',
                     [
-                        col('Id', t.key), col('Kind', t.key), col('Slug', t.short), col('Title', t.title), col('Excerpt', t.long, true), col('Body', t.long, true),
-                        col('SourceUrl', t.url, true), col('SourceId', t.key, true), col('CoverUrl', t.url, true), col('Language', t.key), col('Authors', t.long),
+                        col('Id', t.key), col('Kind', t.key), col('Slug', cs(t.short)), col('Title', t.title), col('Excerpt', t.long, true), col('Body', t.long, true),
+                        col('SourceUrl', cs(t.url), true), col('SourceId', t.key, true), col('CoverUrl', t.url, true), col('Language', t.key), col('Authors', t.long),
                         col('Status', t.key), col('PublishAt', t.time, true), col('PublishedAt', t.time, true), col('CreatedAt', t.time), col('UpdatedAt', t.time),
-                        col('CreatedBy', t.short, true), col('UpdatedBy', t.short, true), col('MetaTitle', t.title, true), col('MetaDescription', t.url, true),
+                        col('CreatedBy', t.short, true), col('UpdatedBy', t.short, true), col('MetaTitle', t.title, true), col('MetaDescription', t.desc, true),
                         col('CanonicalUrl', t.url, true), col('OgImageUrl', t.url, true), col('CommentsMode', t.key), col('CommentCount', t.int), col('Revision', t.int),
                     ],
                     ['Id'],
@@ -85,18 +94,18 @@ export function contentMigrations(options: ContentTableOptions = {}): CliMigrati
                         index('ContentArticles', 'SourceId', ['SourceId']),
                     ],
                 );
-                await create('ContentSlugs', [col('Slug', t.short), col('ArticleId', t.key)], ['Slug'], [index('ContentSlugs', 'ArticleId', ['ArticleId'])]);
+                await create('ContentSlugs', [col('Slug', cs(t.short)), col('ArticleId', t.key)], ['Slug'], [index('ContentSlugs', 'ArticleId', ['ArticleId'])]);
                 await create(
                     'ContentCategories',
-                    [col('Id', t.key), col('ParentId', t.key, true), col('Slug', t.short), col('Name', t.short), col('Position', t.int)],
+                    [col('Id', t.key), col('ParentId', t.key, true), col('Slug', cs(t.short)), col('Name', t.short), col('Position', t.int)],
                     ['Id'],
                     [index('ContentCategories', 'Slug', ['Slug'], true)],
                 );
                 await create('ContentArticleCategories', [col('ArticleId', t.key), col('CategoryId', t.key)], ['ArticleId', 'CategoryId'], [index('ContentArticleCategories', 'CategoryId', ['CategoryId'])]);
-                await create('ContentTags', [col('ArticleId', t.key), col('Tag', t.key)], ['ArticleId', 'Tag'], [index('ContentTags', 'Tag', ['Tag'])]);
+                await create('ContentTags', [col('ArticleId', t.key), col('Tag', cs(t.key))], ['ArticleId', 'Tag'], [index('ContentTags', 'Tag', ['Tag'])]);
                 await create(
                     'ContentTerms',
-                    [col('ArticleId', t.key), col('Taxonomy', t.key), col('Value', t.short)],
+                    [col('ArticleId', t.key), col('Taxonomy', cs(t.key)), col('Value', cs(t.short))],
                     ['ArticleId', 'Taxonomy', 'Value'],
                     [index('ContentTerms', 'Taxonomy_Value', ['Taxonomy', 'Value'])],
                 );
@@ -106,13 +115,13 @@ export function contentMigrations(options: ContentTableOptions = {}): CliMigrati
                     ['ArticleId', 'Revision'],
                 );
                 await create('ContentSources', [
-                    col('Id', t.key), col('Name', t.short), col('FeedUrl', t.url), col('Enabled', t.int), col('RequireApproval', t.int), col('SummaryLength', t.int), col('AllowImages', t.int),
+                    col('Id', t.key), col('Name', t.short), col('FeedUrl', t.feed), col('Enabled', t.int), col('RequireApproval', t.int), col('SummaryLength', t.int), col('AllowImages', t.int),
                     col('Language', t.key, true), col('Terms', t.long), col('Categories', t.long), col('IntervalMinutes', t.int), col('LastFetchedAt', t.time, true), col('LastError', t.long, true),
                 ], ['Id']);
                 await create(
                     'ContentComments',
                     [
-                        col('Id', t.key), col('ArticleId', t.key), col('ParentId', t.key, true), col('AuthorUserId', t.short, true), col('AuthorName', t.short), col('AuthorEmail', t.short, true),
+                        col('Id', t.key), col('ArticleId', t.key), col('ParentId', t.key, true), col('AuthorUserId', t.short, true), col('AuthorName', t.short), col('AuthorEmail', t.email, true),
                         col('Body', t.long), col('Status', t.key), col('CreatedAt', t.time), col('EditedAt', t.time, true), col('Ip', t.key, true), col('ReportCount', t.int),
                     ],
                     ['Id'],
@@ -120,9 +129,9 @@ export function contentMigrations(options: ContentTableOptions = {}): CliMigrati
                 );
                 await create(
                     'ContentReports',
-                    [col('Id', t.key), col('CommentId', t.key), col('Reason', t.title), col('ReporterUserId', t.short, true), col('CreatedAt', t.time)],
+                    [col('Id', t.key), col('CommentId', t.key), col('Reason', t.title), col('ReporterUserId', t.short, true), col('ReporterKey', t.short), col('Ip', t.key, true), col('CreatedAt', t.time)],
                     ['Id'],
-                    [index('ContentReports', 'CommentId', ['CommentId'])],
+                    [index('ContentReports', 'CommentId_ReporterKey', ['CommentId', 'ReporterKey'], true), index('ContentReports', 'Ip_CreatedAt', ['Ip', 'CreatedAt'])],
                 );
                 await create('ContentSettings', [col('Key', t.key), col('Value', t.long)], ['Key']);
             },
@@ -310,7 +319,7 @@ export class SqlContentStore implements ContentStore {
         return this.session(async (db, t, q) => (await db.query<Row>(`SELECT ${q('Slug')} FROM ${t('ContentSlugs')} WHERE ${q('ArticleId')} = ? ORDER BY ${q('Slug')}`, [articleId])).map((r) => String(r.Slug)));
     }
 
-    async saveArticle(article: ArticleRecord, options: { create: boolean; oldSlug?: string; revision?: RevisionRecord; keepRevisions: number }) {
+    async saveArticle(article: ArticleRecord, options: { create: boolean; oldSlug?: string; revision?: RevisionRecord; keepRevisions: number; expectedRevision?: number }) {
         await this.tx(async (db, t, q) => {
             const fields: Array<[string, unknown]> = [
                 ['Kind', article.kind], ['Slug', article.slug], ['Title', article.title], ['Excerpt', article.excerpt], ['Body', article.body], ['SourceUrl', article.sourceUrl],
@@ -322,7 +331,17 @@ export class SqlContentStore implements ContentStore {
             if (options.create) {
                 await db.query(`INSERT INTO ${t('ContentArticles')} (${q('Id')}, ${fields.map(([n]) => q(n)).join(', ')}) VALUES (${marks(fields.length + 1)})`, [article.id, ...fields.map(([, v]) => v)]);
             } else {
-                await db.query(`UPDATE ${t('ContentArticles')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), article.id]);
+                if (options.expectedRevision !== undefined) {
+                    // The row is locked (SQLite: the transaction is exclusive) while its revision is compared and the update guarded by it
+                    const lock = db.dialect === 'postgres' || db.dialect === 'mysql' ? ' FOR UPDATE' : '';
+                    const hint = db.dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
+                    const rows = await db.query<Row>(`SELECT ${q('Revision')} FROM ${t('ContentArticles')}${hint} WHERE ${q('Id')} = ?${lock}`, [article.id]);
+                    if (num(rows[0]?.Revision) !== options.expectedRevision) throw new ArticleConflictError();
+                }
+                await db.query(
+                    `UPDATE ${t('ContentArticles')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?${options.expectedRevision !== undefined ? ` AND ${q('Revision')} = ?` : ''}`,
+                    [...fields.map(([, v]) => v), article.id, ...(options.expectedRevision !== undefined ? [options.expectedRevision] : [])],
+                );
             }
             for (const table of ['ContentArticleCategories', 'ContentTags', 'ContentTerms'] as const) {
                 await db.query(`DELETE FROM ${t(table)} WHERE ${q('ArticleId')} = ?`, [article.id]);
@@ -611,10 +630,20 @@ export class SqlContentStore implements ContentStore {
 
     async addReport(r: ReportRecord) {
         return this.tx(async (db, t, q) => {
-            await db.query(`INSERT INTO ${t('ContentReports')} (${q('Id')}, ${q('CommentId')}, ${q('Reason')}, ${q('ReporterUserId')}, ${q('CreatedAt')}) VALUES (?, ?, ?, ?, ?)`, [r.id, r.commentId, r.reason, r.reporterUserId, r.createdAt]);
+            const count = async () => num((await db.query<Row>(`SELECT ${q('ReportCount')} FROM ${t('ContentComments')} WHERE ${q('Id')} = ?`, [r.commentId]))[0]?.ReportCount);
+            // One report per reporter (the unique index is the backstop for two servers at once)
+            if ((await db.query(`SELECT ${q('Id')} FROM ${t('ContentReports')} WHERE ${q('CommentId')} = ? AND ${q('ReporterKey')} = ?`, [r.commentId, r.reporterKey])).length > 0) return { added: false, count: await count() };
+            await db.query(
+                `INSERT INTO ${t('ContentReports')} (${q('Id')}, ${q('CommentId')}, ${q('Reason')}, ${q('ReporterUserId')}, ${q('ReporterKey')}, ${q('Ip')}, ${q('CreatedAt')}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                [r.id, r.commentId, r.reason, r.reporterUserId, r.reporterKey, r.ip, r.createdAt],
+            );
             await db.query(`UPDATE ${t('ContentComments')} SET ${q('ReportCount')} = ${q('ReportCount')} + 1 WHERE ${q('Id')} = ?`, [r.commentId]);
-            return num((await db.query<Row>(`SELECT ${q('ReportCount')} FROM ${t('ContentComments')} WHERE ${q('Id')} = ?`, [r.commentId]))[0]?.ReportCount);
+            return { added: true, count: await count() };
         });
+    }
+
+    async countReportsByIp(ip: string, since: string) {
+        return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('ContentReports')} WHERE ${q('Ip')} = ? AND ${q('CreatedAt')} >= ?`, [ip, since]))[0]?.N));
     }
 
     async listReports(commentIds: string[]) {
@@ -623,8 +652,8 @@ export class SqlContentStore implements ContentStore {
             const out: ReportRecord[] = [];
             for (let i = 0; i < commentIds.length; i += CHUNK) {
                 const part = commentIds.slice(i, i + CHUNK);
-                for (const r of await db.query<Row>(`SELECT * FROM ${t('ContentReports')} WHERE ${q('CommentId')} IN (${marks(part.length)}) ORDER BY ${q('CreatedAt')}`, part)) {
-                    out.push({ id: String(r.Id), commentId: String(r.CommentId), reason: String(r.Reason), reporterUserId: str(r.ReporterUserId), createdAt: toIso(r.CreatedAt) ?? '' });
+                for (const r of await db.query<Row>(`SELECT * FROM ${t('ContentReports')} WHERE ${q('CommentId')} IN (${marks(part.length)}) ORDER BY ${q('CreatedAt')}, ${q('Id')}`, part)) {
+                    out.push({ id: String(r.Id), commentId: String(r.CommentId), reason: String(r.Reason), reporterUserId: str(r.ReporterUserId), reporterKey: String(r.ReporterKey), ip: str(r.Ip), createdAt: toIso(r.CreatedAt) ?? '' });
                 }
             }
             return out;

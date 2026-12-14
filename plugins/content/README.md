@@ -52,7 +52,7 @@ error are kept); sources made in the Console live only in the database.
 Tables `QcliContentArticles`, `QcliContentSlugs` (old slugs), `QcliContentCategories`, `QcliContentArticleCategories`,
 `QcliContentTags`, `QcliContentTerms`, `QcliContentRevisions`, `QcliContentSources`, `QcliContentComments`,
 `QcliContentReports` and `QcliContentSettings`, created by the migration source `qcli-content` (a `code` source of the
-databases plugin, applied when the plugin starts and listed with that database's migrations). The `tablePrefix`, `schema`
+databases plugin, applied when the plugin starts and listed with that database's migrations). `MetaDescription` holds 1000 characters, a source's `FeedUrl` 2000, `AuthorEmail` 320, `CreatedBy`/`UpdatedBy` 200 (a longer name is cut). Slugs, links, tags and taxonomy terms compare case-sensitively in every dialect (`utf8mb4_bin` on MySQL, `Latin1_General_100_CS_AS` on SQL Server); tags and terms that differ only in case are one value (the first spelling stays). Updates are guarded by the article's revision in the database, so two writers never both win. `QcliContentReports` also has `ReporterKey` and `Ip` (the hashed address). The `tablePrefix`, `schema`
 and per-table names of the database follow the usual plugin table rule. Dates are ISO 8601 UTC text (`varchar(30)` /
 `TEXT`), which sorts and compares like dates in every dialect. PostgreSQL, MySQL, SQL Server and SQLite are supported.
 
@@ -72,7 +72,7 @@ A source is the job `content-import:<id>` (interval `intervalMinutes`, default 6
 `POST /sources/{id}/fetch` runs it at once (inline, also without the jobs plugin or when the source is disabled) and
 answers `{ fetched, added, skipped, error? }`. It reads RSS 2.0, RSS 1.0 and Atom 1.0 with a small built-in XML parser
 (DOCTYPE entities are never expanded), fetches with a 20 s timeout and `User-Agent: QodalisCLI-Content/<version>` and
-refuses non-http(s) URLs. Each item is skipped when an article with its link exists (any status, so hidden articles stay
+refuses non-http(s) URLs. A feed host is checked against server-side request forgery: the name is resolved and every address must be public (loopback, private, link-local, carrier-grade NAT, unique-local, multicast, unspecified and documentation addresses are refused, in IPv4 and IPv6, also IPv4-mapped), redirects are followed by hand (at most 5) and checked at every hop, and the body is read as a stream with an 8 MB cap. `new CliContentBuilder().allowPrivateFeedHosts()` (plugin option `allowPrivateFeedHosts`) lifts the address check for development. A response that is not a feed is reported as `not a valid RSS/Atom feed (HTTP <status>, content-type <type>)`, never echoed. Each item is skipped when an article with its link exists (any status, so hidden articles stay
 away). A new item becomes a `link` article: `excerpt` is the summary without HTML, cut to `summaryLength` (default 300) at
 a word boundary with `…`, `coverUrl` only with `allowImages`, `language`, `terms` and `categories` from the source,
 `PublishedAt` the item's date (or now), status `draft` with `requireApproval` (the default for a source made without it),
@@ -84,8 +84,8 @@ Signed-in users comment when the article's `commentsMode` is `open`; guests only
 `authorName` is required). A comment is approved at once when its author has `comments:moderate`, or is signed in with
 `autoApproveUsers`; otherwise it waits (`pending`). A word of `wordFilter` or more than `maxLinks` links (`http://`,
 `https://`, `www.`) always holds a comment. A filled honeypot field `website` answers 201 but stores spam. Guests are
-limited to `guestRateLimitPerHour` comments per hashed address (429 beyond it). The author edits or deletes within
-`editWindowMinutes`; deleting keeps the row. Anyone can report a visible comment; `reportThreshold` reports send it back to
+limited to `guestRateLimitPerHour` comments per hashed address (429 beyond it). **Behind a proxy set `trustProxy`** on the server (`createCliServer({ trustProxy: n })`, the number of proxies): the limits use `req.ip`, which without it is the proxy's address, so every guest would share one limit. The author edits or deletes within
+`editWindowMinutes`; deleting keeps the row. Anyone can report a visible comment, once: a report counts per reporter (the user, or the hashed address of an anonymous one), a repeat is accepted and changes nothing, and reports are limited per address like guest comments (429); `reportThreshold` distinct reporters send it back to
 moderation. One level of replies. `commentCount` of an article counts approved comments. Each new pending comment notifies
 the holders of `comments:moderate` (notification kind `content.comment.pending`, when the server has notifications).
 
@@ -107,7 +107,7 @@ Settings (`GET/PUT /api/v1/qcli/content/settings`, `content:admin`): `allowGuest
 The plugin declares route permissions (`content:read` GET and `content:write` changes under `/api/v1/qcli/content`,
 `/sources` `content:sources`, `/comments` `comments:moderate`, `/settings` `content:admin`); publishing, restoring and
 deleting are checked again inside. Every change is audited: `content.article.create|update|publish|hide|restore|delete`,
-`content.source.create|update|delete|fetch`, `content.comment.approve|spam|delete`, `content.settings.update`.
+`content.source.create|update|delete|fetch`, `content.comment.approve|spam|delete|pending|reported`, `content.category.create|update|delete`, `content.settings.update`.
 
 ## Admin API (`/api/v1/qcli/content`)
 
@@ -126,9 +126,14 @@ Errors are `{ "error": "...", "field": "slug" }`: 400 invalid input, 401/403 per
 
 ## Public API (`/api/qcli/content/public`)
 
-Served without sign-in, also on a protected server (`GET` and `HEAD` only: it is the plugin's `publicRoutes` entry
-`GET /api/qcli/content/public/*`, which the server accepts for a plugin's own asset routes). Writes of comments need a
-signed-in user on a protected server; on a server without sign-in only guests exist, so `allowGuests` is needed.
+Served without sign-in, also on a protected server, for every method: it is the plugin's `publicRoutes` entry
+`GET /api/qcli/content/public/*` under its asset routes, which the server accepts and treats as **optional sign-in**. A
+request with a valid session or API token is identified (the comment's author is that user, `GET .../comments` then also
+lists the reader's own pending comments and answers `Cache-Control: private, no-store`); any other request, also one with
+an invalid token, is a guest. Guests comment and report only with the setting `allowGuests` (reports are open to
+everyone); only a signed-in author edits or deletes their comment (a guest gets 401). The server refuses to mount a public
+prefix that lies in the CLI's own routes (`/api/v1/qcli`, `/api/qcli/fs`, `/api/qcli/data-explorer`, MCP, ...) or covers
+another plugin's mount.
 
 ```
 GET  /articles?category=&tag=&taxonomy.<key>=&language=&kind=&q=&from=&to=&page=1&size=20 (max 100)
