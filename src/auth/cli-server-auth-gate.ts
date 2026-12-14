@@ -51,6 +51,11 @@ export interface ServerAuthGateOptions {
     /** Extra public routes as `"METHOD /path"` (e.g. a plugin's own login). */
     publicRoutes: Set<string>;
     /**
+     * Prefixes (normalized) whose GET and HEAD routes are public: a CLI-route plugin's `GET /prefix/*` entry (the content
+     * plugin's public read API). Only the plugin's own routes are public, never a CLI route of another plugin.
+     */
+    publicPrefixes?: string[];
+    /**
      * Public routes of host-route plugins (`cliRoutes: false`: the portal, docs, public-api):
      * returns the plugin's own router (mounted at its prefix) when `method path` is one of its
      * public entries (an exact route, or a GET/HEAD under one of its `/*` prefixes) and not a
@@ -172,6 +177,8 @@ export function createServerAuthGate(
     getAuth: () => ICliServerAuth | undefined,
     options: ServerAuthGateOptions,
 ): RequestHandler {
+    const isPublicPrefix = (method: string, path: string): boolean =>
+        (method === 'GET' || method === 'HEAD') && !!options.publicPrefixes?.some((prefix) => isUnderPrefix(path, prefix));
     return (req: Request, res: Response, next: NextFunction) => {
         const auth = getAuth();
         if (!auth) {
@@ -189,6 +196,7 @@ export function createServerAuthGate(
                 !isCliRoute(p, options) ||
                 ((m === 'GET' || m === 'HEAD') && PUBLIC_GET.has(p)) ||
                 options.publicRoutes.has(`${m} ${p}`) ||
+                isPublicPrefix(m, p) ||
                 auth.handlesPath(p, m)
             ) {
                 next();
@@ -220,7 +228,7 @@ export function createServerAuthGate(
             next();
             return;
         }
-        if (options.publicRoutes.has(`${method} ${path}`) || auth.handlesPath(path, method)) {
+        if (options.publicRoutes.has(`${method} ${path}`) || isPublicPrefix(method, path) || auth.handlesPath(path, method)) {
             next();
             return;
         }

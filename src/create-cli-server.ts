@@ -466,6 +466,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // Server-wide auth gate (no-op until an auth provider is installed)
     let serverAuth: ICliServerAuth | undefined;
     const publicRoutes = new Set<string>();
+    // `GET <prefix>/*` entries of CLI-route plugins (their own public read routes)
+    const publicPrefixes: string[] = [];
     // Route permissions the mounted plugins declare
     const routePermissions: CliRoutePermission[] = [];
     // Public routes of host-route plugins (exact entries and `GET /prefix/*` entries): the gate
@@ -493,6 +495,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             registry,
             cliPrefixes: Array.from(new Set(['/api/v1/qcli', normalizePath(basePath)])),
             publicRoutes,
+            publicPrefixes,
             hostPublicHandler,
             mcpPaths: mcpOptions ? [mcpPath] : [],
             cliRoutePrefixes,
@@ -827,10 +830,16 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             if (path.endsWith('/*')) {
                 // `GET <prefix>/*`: every GET and HEAD under a prefix of a host-route plugin's own mount
                 const prefix = normalizePath(path.slice(0, -2) || '/');
-                if (!hostRoutes || method !== 'GET' || prefix === '/' || !underMount(prefix)) {
+                // A CLI-route plugin may open a GET prefix only under one of its asset routes (never its API mount, never a bare `/*`)
+                const ownRoute = (plugin.assetRoutes ?? []).some((r) => {
+                    const m = normalizePath(r.prefix);
+                    return prefix === m || prefix.startsWith(`${m}/`);
+                });
+                if (method !== 'GET' || prefix === '/' || (hostRoutes ? !underMount(prefix) : !ownRoute)) {
                     throw new Error(`invalid public route: ${route}`);
                 }
-                prefixes.push(prefix);
+                if (hostRoutes) prefixes.push(prefix);
+                else publicPrefixes.push(prefix);
                 continue;
             }
             const exactPath = normalizePath(path);
