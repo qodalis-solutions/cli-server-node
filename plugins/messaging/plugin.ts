@@ -49,6 +49,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     await result.ready;
     if (dev === 'console' || dev === 'capture') result.service.addBuiltinProvider(dev, dev, 1000);
     context.services.set('messaging', result.service);
-    (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('messaging', () => result.dispose());
+    // Waits for the sends in flight (up to 30 s) on every stop: a restart, SIGTERM, SIGINT or the server closing
+    (context.restart as { onShutdown?(name: string, fn: () => unknown, timeoutMs?: number): void }).onShutdown?.('messaging', () => result.dispose(), 35_000);
     return result;
 }

@@ -60,7 +60,8 @@ export interface ContentStore {
     // Sources
     listSources(): Promise<SourceRecord[]>;
     getSource(id: string): Promise<SourceRecord | undefined>;
-    saveSource(source: SourceRecord): Promise<void>;
+    /** Saves a source; with `create` it only inserts (an existing id is a conflict: two creators at once cannot both win). */
+    saveSource(source: SourceRecord, options?: { create?: boolean }): Promise<void>;
     deleteSource(id: string): Promise<void>;
 
     // Comments

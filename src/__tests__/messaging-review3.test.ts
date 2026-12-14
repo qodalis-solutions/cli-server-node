@@ -158,3 +158,114 @@ describe.each(STORES)('split sends and settings (%s)', (kind) => {
         expect((await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'n', type: 'smtp', settings: { host: 'h', port: 'abc', from: 'a@example.com' } })).body.field).toBe('port');
     });
 });
+
+describe('stored providers are shared by every process on the database', () => {
+    it.each(STORES.filter((k) => k !== 'memory'))('a provider added, changed and removed in one process reaches the other within a minute (%s)', async (kind) => {
+        const { webhookProviderType } = await import('../../plugins/messaging/index');
+        const prefix = `M${Math.random().toString(36).slice(2, 10)}`;
+        const clock = { now: new Date('2026-12-14T10:00:00Z') };
+        let cleanup = async () => undefined as unknown;
+        const shared: { databases?: ReturnType<CliDatabasesBuilder['build']>; connection?: ReturnType<typeof postgresConnection> } = {};
+        if (kind === 'sqlite') {
+            const db = new Database(':memory:');
+            shared.databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+            cleanup = async () => db.close();
+        } else {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const driver = kind === 'postgres' ? require('pg') : require('mysql2/promise');
+            const pool = kind === 'postgres' ? new driver.Pool({ connectionString: process.env.MESSAGING_TEST_PG, max: 6 }) : driver.createPool({ uri: process.env.MESSAGING_TEST_MYSQL, connectionLimit: 6 });
+            shared.connection = kind === 'postgres' ? postgresConnection(pool) : mysqlConnection(pool);
+            cleanup = async () => {
+                const quote = (n: string) => (kind === 'postgres' ? `"${n}"` : `\`${n}\``);
+                for (const base of [...MESSAGING_TABLES].reverse().concat(['Migrations', 'MigrationRuns'] as never)) await pool.query(`DROP TABLE IF EXISTS ${quote(`${prefix}${base}`)}`);
+                await pool.end();
+            };
+        }
+        const build = () => {
+            const b = new CliMessagingBuilder().tickMs(0).setClock(() => clock.now).secret('s').setConsoleDir(false).registerProviderType(webhookProviderType);
+            return (kind === 'sqlite' ? b.useDatabase(shared.databases!, 'main') : b.useConnection(shared.connection!, { tablePrefix: prefix })).build();
+        };
+        const a = build();
+        await a.ready;
+        const b = build();
+        await b.ready;
+        const caller = { signedIn: false, can: () => true };
+        try {
+            await a.service.createProvider(caller, { id: 'hook', type: 'webhook', settings: { url: 'https://example.org/h' } });
+            const ids = async () => (await b.service.listProviders(caller)).items.map((p: any) => p.id);
+            // listed from the database at once; used (started) by the other process only after its next reload
+            const started = () => (b.service as unknown as { providers: Map<string, unknown> }).providers.has('hook');
+            expect(started()).toBe(false);
+            await b.service.tick();
+            expect(started()).toBe(true); // the first pass loads it
+            await a.service.updateProvider(caller, 'hook', { enabled: false });
+            await b.service.tick();
+            expect(((b.service as unknown as { providers: Map<string, { record: { enabled: boolean } }> }).providers.get('hook')!.record.enabled)).toBe(true); // within the minute: unchanged
+            clock.now = new Date(clock.now.getTime() + 61_000);
+            await b.service.tick();
+            expect(((b.service as unknown as { providers: Map<string, { record: { enabled: boolean } }> }).providers.get('hook')!.record.enabled)).toBe(false);
+            await a.service.deleteProvider(caller, 'hook');
+            clock.now = new Date(clock.now.getTime() + 61_000);
+            await b.service.tick();
+            expect(started()).toBe(false);
+            expect(await ids()).toEqual([]);
+        } finally {
+            await a.dispose();
+            await b.dispose();
+            await cleanup();
+        }
+    });
+});
+
+describe('shutdown on every normal stop', () => {
+    const slowProvider = () => {
+        let release!: () => void;
+        const held = new Promise<void>((r) => (release = r));
+        const provider = { id: 'p', type: 'fake', channels: ['email'] as const, async send(): Promise<{ providerMessageId: string; status: 'sent' }> { await held; return { providerMessageId: 'x', status: 'sent' }; } };
+        return { provider, release };
+    };
+
+    it('closing the HTTP server waits for the sends in flight and stops claiming', async () => {
+        const http = await import('http');
+        const { provider, release } = slowProvider();
+        const h = await startMessaging('memory', { configure: (b) => b.addProvider(provider as never) });
+        harnesses.push(h);
+        const server = http.createServer(h.cli.app);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        h.cli.eventSocketManager.attach(server);
+        const { id } = (await request(h.cli.app).post(`${ADMIN}/send`).send(mail())).body;
+        const tick = h.plugin.service.tick();
+        await new Promise((r) => setTimeout(r, 100));
+        await new Promise<void>((r) => server.close(() => r()));
+        // the hooks are running: the send is still held, so the message is not finished yet
+        await new Promise((r) => setTimeout(r, 100));
+        expect((await h.plugin.store.getMessage(id))!.status).toBe('sending');
+        release();
+        await tick;
+        expect((await h.plugin.store.getMessage(id))!.status).toBe('sent');
+        // no more claims after the stop began
+        const later = (await request(h.cli.app).post(`${ADMIN}/send`).send(mail({ to: ['z@example.com'] }))).body.id;
+        await h.plugin.service.tick();
+        expect((await h.plugin.store.getMessage(later))!.status).toBe('queued');
+    });
+
+    it('SIGTERM runs the shutdown hooks before the process ends (once)', async () => {
+        const { provider, release } = slowProvider();
+        const h = await startMessaging('memory', { configure: (b) => b.addProvider(provider as never) });
+        harnesses.push(h);
+        let ran = 0;
+        h.cli.builder.restart.onShutdown('probe', () => void ran++);
+        // another listener exists, so the handler does not re-raise the signal and end the test process
+        const other = () => undefined;
+        process.on('SIGTERM', other);
+        try {
+            process.emit('SIGTERM');
+            process.emit('SIGTERM');
+            await new Promise((r) => setTimeout(r, 50));
+            expect(ran).toBe(1);
+        } finally {
+            process.off('SIGTERM', other);
+            release();
+        }
+    });
+});

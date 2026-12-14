@@ -30,6 +30,25 @@ export const DEFAULT_RESTART_DRAIN_TIMEOUT_MS = 10_000;
 const MAX_REASON_LENGTH = 500;
 /** How long one shutdown hook may take. */
 const HOOK_TIMEOUT_MS = 10_000;
+
+/** The servers in this process that have shutdown hooks: a SIGTERM or SIGINT runs them before the process ends. */
+const watchedForSignals = new Set<CliServerRestart>();
+let signalsInstalled = false;
+
+function installSignalHandlers(): void {
+    if (signalsInstalled) return;
+    signalsInstalled = true;
+    for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+        const handler = (): void => {
+            void Promise.allSettled([...watchedForSignals].map((r) => r.runHooks())).then(() => {
+                process.off(signal, handler);
+                // Only the default action (end the process) is restored: a host with its own handler decides itself
+                if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+            });
+        };
+        process.on(signal, handler);
+    }
+}
 export const RESTART_NOT_SUPPORTED = 'restart not supported: no supervisor detected; set restart.mode';
 
 /** What the `handler` mode's function receives. */
@@ -137,7 +156,7 @@ export class CliServerRestart implements ICliServerRestart {
     readonly startedAt = new Date().toISOString();
     private readonly items = new Map<string, CliRestartRequirement>();
     private readonly servers = new Set<Server>();
-    private readonly hooks: Array<{ name: string; fn: () => unknown }> = [];
+    private readonly hooks: Array<{ name: string; fn: () => unknown; timeoutMs?: number }> = [];
     private options: CliServerRestartOptions = {};
     private services: CliServerRestartServices = {};
     private runtime: CliServerRestartRuntime = defaultRuntime;
@@ -170,12 +189,40 @@ export class CliServerRestart implements ICliServerRestart {
 
     /** The HTTP server(s) the graceful shutdown closes (`eventSocketManager.attach(server)` adds it). */
     attachServer(server: Server): void {
+        this.watchServer(server);
         this.servers.add(server);
     }
 
+    /** A server the host attached (`eventSocketManager.attach(server)`) that closes by itself (`server.close()`, a normal stop) runs the shutdown hooks too, once. */
+    private watchServer(server: Server): void {
+        if (this.servers.has(server) || typeof server.once !== 'function') return;
+        server.once('close', () => void this.runHooks());
+    }
+
+    private hooksRan: Promise<void> | undefined;
+
+    /** Runs the shutdown hooks once, whatever stops the server (a restart, `server.close()`, SIGTERM, SIGINT). */
+    runHooks(): Promise<void> {
+        this.hooksRan ??= (async () => {
+            for (const hook of this.hooks) {
+                try {
+                    await Promise.race([
+                        Promise.resolve().then(hook.fn),
+                        new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), hook.timeoutMs ?? HOOK_TIMEOUT_MS).unref()),
+                    ]);
+                } catch (err) {
+                    logger.error('Shutdown step %s failed: %s', hook.name, (err as Error)?.message ?? err);
+                }
+            }
+        })();
+        return this.hooksRan;
+    }
+
     /** Runs `fn` during the graceful shutdown, after the sockets closed, in registration order (errors are logged). */
-    onShutdown(name: string, fn: () => unknown): void {
-        this.hooks.push({ name, fn });
+    onShutdown(name: string, fn: () => unknown, timeoutMs?: number): void {
+        this.hooks.push({ name, fn, timeoutMs });
+        watchedForSignals.add(this);
+        installSignalHandlers();
     }
 
     /** Counts in-flight requests (installed first by `createCliServer`); also learns the HTTP server. */
@@ -378,15 +425,6 @@ export class CliServerRestart implements ICliServerRestart {
         }
         for (const server of this.servers) server.closeAllConnections?.();
         await Promise.race([Promise.all(closed), new Promise((r) => setTimeout(r, 2000).unref())]);
-        for (const hook of this.hooks) {
-            try {
-                await Promise.race([
-                    Promise.resolve().then(hook.fn),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), HOOK_TIMEOUT_MS).unref()),
-                ]);
-            } catch (err) {
-                logger.error('Shutdown step %s failed: %s', hook.name, (err as Error)?.message ?? err);
-            }
-        }
+        await this.runHooks();
     }
 }

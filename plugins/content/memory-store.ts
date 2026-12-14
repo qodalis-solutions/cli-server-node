@@ -1,4 +1,4 @@
-import { ArticleConflictError, type ArticleQuery, type ArticleRecord, type CategoryRecord, type CommentQuery, type CommentRecord, type CommentStatus, type ReportRecord, type RevisionRecord, type SourceRecord } from './model';
+import { ArticleConflictError, ContentError, type ArticleQuery, type ArticleRecord, type CategoryRecord, type CommentQuery, type CommentRecord, type CommentStatus, type ReportRecord, type RevisionRecord, type SourceRecord } from './model';
 import type { ContentStore } from './store';
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -195,7 +195,8 @@ export class MemoryContentStore implements ContentStore {
         return s ? clone(s) : undefined;
     }
 
-    async saveSource(source: SourceRecord) {
+    async saveSource(source: SourceRecord, options: { create?: boolean } = {}) {
+        if (options.create && this.sources.has(source.id)) throw new ContentError('a source with this id exists', 409, 'id');
         this.sources.set(source.id, clone(source));
     }
 
