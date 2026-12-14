@@ -16,6 +16,8 @@ export {
     MessagingError,
     MessagingPermissions,
     ProviderError,
+    currentSendSignal,
+    runWithSendSignal,
     ProviderSettingsError,
     maskAddress,
     maskSecret,

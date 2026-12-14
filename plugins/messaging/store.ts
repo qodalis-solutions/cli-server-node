@@ -25,6 +25,8 @@ export interface MessagingStore {
     insertMessage(message: MessageRecord, event: MessageEvent): Promise<void>;
     /** Removes a message with its events and recipients (the loser of a concurrent duplicate send). */
     deleteMessage(id: string): Promise<void>;
+    /** Saves several new messages (the split recipients of one push or chat send) together, or none; a duplicate idempotency key refuses all. */
+    insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent }>): Promise<void>;
     /** Frees idempotency keys held by messages created before `before` (older than the 24 h window), so the key can be used again. */
     releaseIdempotencyKeys(keys: string[], before: string): Promise<void>;
     getMessage(id: string): Promise<MessageRecord | undefined>;

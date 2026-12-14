@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { randomBytes } from 'crypto';
 
 /** Permissions of the messaging plugin. */
@@ -200,6 +201,18 @@ export interface ProviderWebhookEvent {
 export interface ProviderWebhookRequest {
     headers: Record<string, string | undefined>;
     body: string;
+}
+
+const sendContext = new AsyncLocalStorage<AbortSignal>();
+
+/** Runs a provider's send with the signal the deadline aborts; everything it awaits can read it with {@link currentSendSignal}. */
+export function runWithSendSignal<T>(signal: AbortSignal, fn: () => T): T {
+    return sendContext.run(signal, fn);
+}
+
+/** The signal of the send in progress (aborted when its deadline passes), if any: providers pass it to their network calls. */
+export function currentSendSignal(): AbortSignal | undefined {
+    return sendContext.getStore();
 }
 
 export interface ICliMessageProvider {

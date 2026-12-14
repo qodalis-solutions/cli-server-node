@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
-import { createTransport, type Transporter } from 'nodemailer';
-import { ProviderError, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderSendResult, type ProviderType } from '@qodalis/cli-server-plugin-messaging';
+import { connect as netConnect, type Socket } from 'net';
+import { createTransport } from 'nodemailer';
+import { ProviderError, currentSendSignal, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderSendResult, type ProviderType } from '@qodalis/cli-server-plugin-messaging';
 
 export interface SmtpSettings {
     host: string;
@@ -37,8 +38,6 @@ export function smtpSettingsOf(settings: Record<string, unknown>): SmtpSettings 
 export class SmtpProvider implements ICliMessageProvider {
     readonly type = 'smtp';
     readonly channels = ['email'] as const;
-    private readonly transport: Transporter;
-
     /** False when the server's certificate is not verified (`rejectUnauthorized` off): shown in the provider list. */
     readonly certificateVerified: boolean;
 
@@ -49,23 +48,44 @@ export class SmtpProvider implements ICliMessageProvider {
     ) {
         this.certificateVerified = settings.rejectUnauthorized;
         if (!settings.rejectUnauthorized) logger?.warn(`messaging: SMTP provider ${id} does not verify the server certificate (rejectUnauthorized is off); mail to ${settings.host} can be intercepted`);
-        this.transport = createTransport({
-            host: settings.host,
-            port: settings.port,
-            secure: settings.security === 'tls',
-            requireTLS: settings.security === 'starttls',
-            ignoreTLS: settings.security === 'none',
-            auth: settings.user ? { user: settings.user, pass: settings.password ?? '' } : undefined,
-            tls: { rejectUnauthorized: settings.rejectUnauthorized },
+    }
+
+    /**
+     * One transport per send (no pool), whose connection is made here so the send's deadline can destroy it: a slow server must not
+     * be able to accept the message after the deadline passed and the message was handed to another attempt.
+     */
+    private transportFor(sockets: Set<Socket>) {
+        const { host, port, security, user, password, rejectUnauthorized } = this.settings;
+        return createTransport({
+            host,
+            port,
+            secure: security === 'tls',
+            requireTLS: security === 'starttls',
+            ignoreTLS: security === 'none',
+            auth: user ? { user, pass: password ?? '' } : undefined,
+            tls: { rejectUnauthorized },
             connectionTimeout: 15_000,
             greetingTimeout: 15_000,
             socketTimeout: 30_000,
-        });
+            // The TCP connection is ours (TLS is layered over it by the library as usual)
+            getSocket: (_options: unknown, callback: (err: Error | null, result?: { connection: Socket }) => void) => {
+                const socket = netConnect({ host, port });
+                sockets.add(socket);
+                socket.once('connect', () => callback(null, { connection: socket }));
+                socket.once('error', (err) => callback(err));
+            },
+        } as never);
     }
 
     async send(m: OutboundMessage): Promise<ProviderSendResult> {
+        const sockets = new Set<Socket>();
+        const transport = this.transportFor(sockets);
+        const signal = currentSendSignal();
+        const abort = () => sockets.forEach((socket) => socket.destroy(new Error('the send was aborted (its deadline passed)')));
+        if (signal?.aborted) abort();
+        else signal?.addEventListener('abort', abort, { once: true });
         try {
-            const info = await this.transport.sendMail({
+            const info = await transport.sendMail({
                 from: this.settings.from,
                 to: m.to,
                 subject: m.subject,
@@ -85,11 +105,22 @@ export class SmtpProvider implements ICliMessageProvider {
             return { providerMessageId: String(info.messageId ?? `smtp-${m.id}`), status: 'sent', ...(invalid.length ? { invalidAddresses: invalid } : {}), ...(notAccepted.length ? { notAccepted } : {}) };
         } catch (err) {
             throw toProviderError(err, m.to);
+        } finally {
+            signal?.removeEventListener('abort', abort);
+            sockets.forEach((socket) => socket.destroy());
+            transport.close();
         }
     }
 
     async test(): Promise<void> {
-        await this.transport.verify();
+        const sockets = new Set<Socket>();
+        const transport = this.transportFor(sockets);
+        try {
+            await transport.verify();
+        } finally {
+            sockets.forEach((socket) => socket.destroy());
+            transport.close();
+        }
     }
 }
 

@@ -264,15 +264,29 @@ export class SqlMessagingStore implements MessagingStore {
         }
     }
 
+    async insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent }>) {
+        try {
+            await this.tx(async (db, t, q) => {
+                for (const { message, event } of items) await this.insertInto(db, t, q, message, event);
+            });
+        } catch (err) {
+            const key = items.find((i) => i.message.idempotencyKey)?.message.idempotencyKey;
+            if (key && isUniqueViolation(err)) throw new DuplicateIdempotencyKeyError(key);
+            throw err;
+        }
+    }
+
     private async insertMessageOnce(m: MessageRecord, event: MessageEvent) {
-        await this.tx(async (db, t, q) => {
-            const fields = SqlMessagingStore.fields(m);
-            await db.query(`INSERT INTO ${t('Messages')} (${q('Id')}, ${fields.map(([n]) => q(n)).join(', ')}) VALUES (?, ${marks(fields.length)})`, [m.id, ...fields.map(([, v]) => v)]);
-            for (const address of new Set(m.to.map((a) => a.toLowerCase()))) {
-                await db.query(`INSERT INTO ${t('MessageRecipients')} (${q('MessageId')}, ${q('Address')}, ${q('Channel')}, ${q('CreatedAt')}) VALUES (?, ?, ?, ?)`, [m.id, address, m.channel, m.createdAt]);
-            }
-            await SqlMessagingStore.event(db, t, q, event, this.nextEventId(event.at));
-        });
+        await this.tx(async (db, t, q) => this.insertInto(db, t, q, m, event));
+    }
+
+    private async insertInto(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, m: MessageRecord, event: MessageEvent) {
+        const fields = SqlMessagingStore.fields(m);
+        await db.query(`INSERT INTO ${t('Messages')} (${q('Id')}, ${fields.map(([n]) => q(n)).join(', ')}) VALUES (?, ${marks(fields.length)})`, [m.id, ...fields.map(([, v]) => v)]);
+        for (const address of new Set(m.to.map((a) => a.toLowerCase()))) {
+            await db.query(`INSERT INTO ${t('MessageRecipients')} (${q('MessageId')}, ${q('Address')}, ${q('Channel')}, ${q('CreatedAt')}) VALUES (?, ?, ?, ?)`, [m.id, address, m.channel, m.createdAt]);
+        }
+        await SqlMessagingStore.event(db, t, q, event, this.nextEventId(event.at));
     }
 
     async getMessage(id: string) {
