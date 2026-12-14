@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { DataExplorerCaller, DataExplorerExecuteRequest } from '@qodalis/cli-server-abstractions';
+import { DataExplorerCaller, DataExplorerExecuteRequest, matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
 import { DataExplorerRegistry } from './data-explorer-registry';
 import { DataExplorerExecutor } from './data-explorer-executor';
 import { filterSchema, missingPermissions } from './data-explorer-policy';
@@ -61,9 +61,17 @@ export function createDataExplorerController(
         }
 
         try {
-            const schema = await provider.getSchemaAsync(sourceOptions);
-            res.json(filterSchema(schema, sourceOptions));
+            const paging = readPaging(req.query);
+            const schema = filterSchema(await provider.getSchemaAsync(sourceOptions), sourceOptions);
+            if (!paging) {
+                res.json(schema);
+                return;
+            }
+            // Paged: the tables (each with its columns), `q` over the table name, by name
+            const tables = schema.tables.filter((t) => matchesText(req.query.q, t.name)).sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0));
+            res.json({ source: schema.source, ...pageOf(tables, paging) });
         } catch (err: any) {
+            if (sendPagingError(err, res)) return;
             res.status(500).json({ error: err.message ?? String(err) });
         }
     });

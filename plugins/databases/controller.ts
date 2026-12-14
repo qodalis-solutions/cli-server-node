@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction, json } from 'express';
+import { matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
 import { CliMigrationError, type CliMigrationRunOptions } from './runner';
 import type { CliDatabases } from './databases';
 
@@ -46,7 +47,19 @@ export function createDatabasesController(databases: CliDatabases): Router {
 
     router.get('/:db/migrations', wrap(async (req, res) => {
         const db = runner(req);
-        res.json({ name: db.name, dialect: db.dialect, sources: db.sourceNames, migrations: await db.status() });
+        const paging = readPaging(req.query);
+        const migrations = await db.status();
+        if (!paging) {
+            res.json({ name: db.name, dialect: db.dialect, sources: db.sourceNames, migrations });
+            return;
+        }
+        // Paged: `status` (applied, pending, changed, missing, failed) and `q` over id and name, by migration id
+        const status = text(req.query.status, 'status');
+        if (status && !['applied', 'pending', 'changed', 'missing', 'failed'].includes(status)) throw new CliMigrationError('status must be applied, pending, changed, missing or failed', 400);
+        const found = migrations
+            .filter((m) => (!status || m.status === status) && matchesText(req.query.q, m.id, m.name))
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        res.json({ name: db.name, dialect: db.dialect, sources: db.sourceNames, ...pageOf(found, paging) });
     }));
 
     router.get('/:db/migrations/runs', wrap(async (req, res) => {
@@ -80,6 +93,7 @@ export function createDatabasesController(databases: CliDatabases): Router {
     router.post('/:db/migrations/down', run('down'));
 
     router.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+        if (sendPagingError(err, res)) return;
         if (err instanceof CliMigrationError) {
             res.status(err.status).json({ error: err.message });
             return;
