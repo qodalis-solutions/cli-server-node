@@ -16,6 +16,7 @@ import { ElasticsearchDataExplorerProvider } from '@qodalis/cli-server-plugin-da
 import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
 import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
 import { CliAdminBuilder } from '@qodalis/cli-server-plugin-admin';
+import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
 import { AwsModule } from '@qodalis/cli-server-plugin-aws';
 import { CliUsersBuilder } from '@qodalis/cli-server-plugin-users';
 import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
@@ -429,6 +430,31 @@ const databasesPlugin = databasesBuilder.build();
 mountPlugin(databasesPlugin);
 
 // -----------------------------------------------------------
+// Content: articles, news links, feed importers and comments in the demo SQLite database (tables QcliContent*, migration
+// source qcli-content); the Console's Content page, `content` commands, MCP tools and the public read API at
+// /api/qcli/content/public (JSON, feed.xml, atom.xml, sitemap.xml). The jobs plugin publishes the scheduled articles and
+// runs the importers; the example source is off (no network in the demo): enable it in the Console.
+// -----------------------------------------------------------
+const contentPlugin = new CliContentBuilder()
+    .useDatabase(databasesPlugin, 'demo')
+    .publicBaseUrl(`http://localhost:${port}/blog`)
+    .feed('Qodalis demo blog', 'Articles and news links of the demo server')
+    .addSource({
+        id: 'ecb-press',
+        name: 'ECB press releases',
+        feedUrl: 'https://www.ecb.europa.eu/rss/press.html',
+        enabled: false,
+        requireApproval: true,
+        language: 'en',
+        terms: { currencies: ['EUR'] },
+    })
+    .useJobs(jobsPlugin.scheduler)
+    .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
+    .setNotifications(() => builder.notifications)
+    .build();
+mountPlugin(contentPlugin);
+
+// -----------------------------------------------------------
 // Public API (host tokens, quotas, OpenAPI + Swagger UI), guides and the portal
 // -----------------------------------------------------------
 addPublicApi({ app, builder, mountPlugin }, usersPlugin);
@@ -450,6 +476,7 @@ const server = app.listen(port, () => {
     console.log(`  Users API: http://localhost:${port}/api/v1/qcli/users`);
     console.log(`  MCP:       http://localhost:${port}/api/qcli/mcp`);
     console.log(`  Databases: http://localhost:${port}/api/v1/qcli/databases`);
+    console.log(`  Content:   http://localhost:${port}/api/qcli/content/public/articles (admin API: /api/v1/qcli/content)`);
     console.log(`  Portal:    http://localhost:${port}/qcli/portal/`);
     console.log(`  Swagger:   http://localhost:${port}/qcli/api/swagger`);
     console.log(`  Public:    http://localhost:${port}/v1/demo/time (host token, demo:read)`);
