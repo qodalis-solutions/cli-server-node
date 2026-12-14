@@ -10,6 +10,8 @@ import {
     type CliSqlDialect,
     type CliSqlSession,
 } from '@qodalis/cli-server-plugin-databases';
+import { isUniqueViolation } from './db-errors';
+import { DuplicateIdempotencyKeyError } from './store';
 import { newId, toIso, type CaptureRecord, type Channel, type MessageEvent, type MessageQuery, type MessageRecord, type MessageStatus, type ProviderRecord, type SuppressionRecord, type TemplateRecord } from './model';
 import type { MessageStats, MessagingStore } from './store';
 
@@ -56,6 +58,8 @@ export function messagingMigrations(options: MessagingTableOptions = {}): CliMig
                     await db.exec(`CREATE TABLE ${qt(base)} (${[...columns, `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${primaryKey.map(q).join(', ')})`].join(', ')})`);
                     for (const statement of indexes) await db.exec(statement);
                 };
+                // Unique where not null (a filtered index; MySQL allows many NULLs in a unique index)
+                const uniqueWhereNotNull = (base: TableBase, name: string, column: string) => `CREATE UNIQUE INDEX ${q(`UX_${names[base]}_${name}`)} ON ${qt(base)} (${q(column)})${d === 'mysql' ? '' : ` WHERE ${q(column)} IS NOT NULL`}`;
                 const index = (base: TableBase, name: string, columns: string[]) => `CREATE INDEX ${q(`IX_${names[base]}_${name}`)} ON ${qt(base)} (${columns.map(q).join(', ')})`;
                 const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
                 const cs = (type: string) => caseSensitive(d, type);
@@ -72,7 +76,7 @@ export function messagingMigrations(options: MessagingTableOptions = {}): CliMig
                     ['Id'],
                     [
                         index('Messages', 'Status_CreatedAt', ['Status', 'CreatedAt']),
-                        index('Messages', 'IdempotencyKey', ['IdempotencyKey']),
+                        uniqueWhereNotNull('Messages', 'IdempotencyKey', 'IdempotencyKey'),
                         index('Messages', 'Provider_ProviderMessageId', ['Provider', 'ProviderMessageId']),
                         index('Messages', 'CreatedAt', ['CreatedAt']),
                         index('Messages', 'Template', ['Template']),
@@ -244,7 +248,23 @@ export class SqlMessagingStore implements MessagingStore {
         return newId();
     }
 
+    async releaseIdempotencyKeys(keys: string[], before: string) {
+        await this.tx(async (db, t, q) => {
+            for (const key of keys) await db.query(`UPDATE ${t('Messages')} SET ${q('IdempotencyKey')} = NULL WHERE ${q('IdempotencyKey')} = ? AND ${q('CreatedAt')} < ?`, [key, before]);
+        });
+    }
+
     async insertMessage(m: MessageRecord, event: MessageEvent) {
+        try {
+            await this.insertMessageOnce(m, event);
+        } catch (err) {
+            // The unique index on the idempotency key: another send with the same key got there first
+            if (m.idempotencyKey && isUniqueViolation(err)) throw new DuplicateIdempotencyKeyError(m.idempotencyKey);
+            throw err;
+        }
+    }
+
+    private async insertMessageOnce(m: MessageRecord, event: MessageEvent) {
         await this.tx(async (db, t, q) => {
             const fields = SqlMessagingStore.fields(m);
             await db.query(`INSERT INTO ${t('Messages')} (${q('Id')}, ${fields.map(([n]) => q(n)).join(', ')}) VALUES (?, ${marks(fields.length)})`, [m.id, ...fields.map(([, v]) => v)]);

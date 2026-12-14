@@ -25,6 +25,8 @@ export interface MessagingStore {
     insertMessage(message: MessageRecord, event: MessageEvent): Promise<void>;
     /** Removes a message with its events and recipients (the loser of a concurrent duplicate send). */
     deleteMessage(id: string): Promise<void>;
+    /** Frees idempotency keys held by messages created before `before` (older than the 24 h window), so the key can be used again. */
+    releaseIdempotencyKeys(keys: string[], before: string): Promise<void>;
     getMessage(id: string): Promise<MessageRecord | undefined>;
     /** The message with this idempotency key created at or after `since`. */
     findByIdempotencyKey(key: string, since: string): Promise<MessageRecord | undefined>;
@@ -73,6 +75,14 @@ export interface MessagingStore {
     clearCapture(): Promise<void>;
     /** Deletes capture items created before `before`; the count. */
     deleteCaptureOlderThan(before: string): Promise<number>;
+}
+
+/** `insertMessage` found another message with the same idempotency key (the unique index): the send is a duplicate. */
+export class DuplicateIdempotencyKeyError extends Error {
+    constructor(readonly key: string) {
+        super('a message with this idempotency key exists');
+        this.name = 'DuplicateIdempotencyKeyError';
+    }
 }
 
 export const COUNTS_FOR_RATE_LIMIT = (status: MessageStatus): boolean => status !== 'suppressed' && status !== 'rate_limited' && status !== 'cancelled';

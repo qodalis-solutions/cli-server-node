@@ -1,5 +1,5 @@
 import type { CaptureRecord, Channel, MessageEvent, MessageQuery, MessageRecord, MessageStatus, ProviderRecord, SuppressionRecord, TemplateRecord } from './model';
-import { COUNTS_FOR_RATE_LIMIT, type MessageStats, type MessagingStore } from './store';
+import { COUNTS_FOR_RATE_LIMIT, DuplicateIdempotencyKeyError, type MessageStats, type MessagingStore } from './store';
 
 const clone = <T>(v: T): T => structuredClone(v);
 
@@ -15,6 +15,7 @@ export class MemoryMessagingStore implements MessagingStore {
     private capture: CaptureRecord[] = [];
 
     async insertMessage(message: MessageRecord, event: MessageEvent) {
+        if (message.idempotencyKey) for (const m of this.messages.values()) if (m.idempotencyKey === message.idempotencyKey) throw new DuplicateIdempotencyKeyError(message.idempotencyKey);
         this.messages.set(message.id, clone(message));
         this.events.push(clone(event));
     }
@@ -113,6 +114,10 @@ export class MemoryMessagingStore implements MessagingStore {
             else if (m.status === 'bounced' || m.status === 'complained') p.bounced++;
         }
         return { byStatus, byProvider: [...providers.values()].sort((a, b) => (a.provider < b.provider ? -1 : 1)) };
+    }
+
+    async releaseIdempotencyKeys(keys: string[], before: string) {
+        for (const m of this.messages.values()) if (m.idempotencyKey && keys.includes(m.idempotencyKey) && m.createdAt < before) m.idempotencyKey = null;
     }
 
     async deleteMessage(id: string) {
