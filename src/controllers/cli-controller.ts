@@ -13,7 +13,7 @@ import { requestOutputVersion } from '../services/cli-command-executor-service';
 import { CliServerCommandDescriptor, CliServerCommandParameterDescriptorDto } from '../models';
 import { ICliCommandRegistry, ICliCommandExecutorService, CliOutputLimits, DEFAULT_MAX_TABLE_ROWS, CliCommandUsageStats } from '../services';
 import { publishCommandExecuted } from '../services/cli-command-events';
-import type { ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { matchesText, pageOf, readPaging, sendPagingError, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { createLogger } from '../utils/logger';
 import { CapabilitiesOptions, resolveShellCapabilities } from './cli-version-controller';
 
@@ -78,14 +78,28 @@ export function createCliController(
         });
     });
 
-    router.get('/commands', (_req, res) => {
+    router.get('/commands', (req, res) => {
         // A command added by a module is listed under the module's name unless it names a module itself
         const descriptors = registry.processors.map((p) => {
             const descriptor = mapToDescriptor(p);
             const module = descriptor.module ?? registry.moduleOf?.(p);
             return module ? { ...descriptor, module } : descriptor;
         });
-        res.json(descriptors);
+        let paging;
+        try {
+            paging = readPaging(req.query);
+        } catch (err) {
+            if (sendPagingError(err, res)) return;
+            throw err;
+        }
+        const q = req.query.q;
+        // Without `page` the answer is the array as before (the web CLI's plugins read it)
+        const filtered = typeof q === 'string' && q ? descriptors.filter((d) => matchesText(q, d.command, d.description, ...(d.aliases ?? []))) : descriptors;
+        if (!paging) {
+            res.json(filtered);
+            return;
+        }
+        res.json(pageOf([...filtered].sort((a, b) => (a.command < b.command ? -1 : a.command > b.command ? 1 : 0)), paging));
     });
 
     // An exact path: never taken for a command named "stats"

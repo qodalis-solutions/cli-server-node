@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { CLI_NOTIFICATIONS_MANAGE_PERMISSION, CLI_NOTIFICATION_SEVERITIES } from '@qodalis/cli-server-abstractions';
+import { CLI_NOTIFICATIONS_MANAGE_PERMISSION, CLI_NOTIFICATION_SEVERITIES, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
 import type { CliNotificationService, CliNotificationViewer } from './cli-notification-service';
 
 const MAX_LIMIT = 500;
@@ -30,7 +30,20 @@ export function createNotificationsController(service: CliNotificationService, v
             }
         }
         res.setHeader('Cache-Control', 'no-store');
-        res.json(service.list(viewerOf(req), { unread, severity, limit }));
+        let paging;
+        try {
+            paging = readPaging(req.query);
+        } catch (err) {
+            if (sendPagingError(err, res)) return;
+            throw err;
+        }
+        if (!paging) {
+            res.json(service.list(viewerOf(req), { unread, severity, limit }));
+            return;
+        }
+        // Newest first, a page at a time; `unreadCount` is of everything the viewer can see
+        const all = service.list(viewerOf(req), { unread, severity });
+        res.json({ ...pageOf(all.items, paging), unreadCount: all.unreadCount });
     });
 
     router.post('/read-all', (req: Request, res: Response) => {
