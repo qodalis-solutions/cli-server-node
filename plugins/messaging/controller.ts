@@ -45,7 +45,8 @@ export const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req
  */
 export function createMessagingController(service: MessagingService): Router {
     const router = Router();
-    router.use(json({ limit: '2mb' }));
+    // Bodies are read by the server's JSON parser (1 MB); this one only covers a router mounted alone
+    router.use(json({ limit: '1mb' }));
     const caller = callerOf;
 
     router.post('/send', wrap(async (req, res) => {

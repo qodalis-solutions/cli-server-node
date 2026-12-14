@@ -24,22 +24,33 @@ export function createPublicMessagingController(service: MessagingService): Rout
             res.status(200).json({ ok: true });
         }),
     );
+    const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+    // GET only asks: a mail scanner that follows the link must not unsubscribe anyone
     router.get(
         '/unsubscribe',
         wrap(async (req, res) => {
-            await service.unsubscribe(String(req.query.t ?? ''));
-            res.status(200).type('html').send(page('Unsubscribed', 'You will not receive these messages any more.'));
+            const token = String(req.query.t ?? '');
+            const { channel, address } = service.verifyUnsubscribe(token);
+            const shown = channel === 'email' ? `${address[0]}***${address.slice(address.indexOf('@'))}` : channel;
+            res.status(200).type('html').send(
+                page(
+                    'Unsubscribe',
+                    `Stop receiving these messages at ${esc(shown)}?</p><form method="post" action="?t=${encodeURIComponent(token)}"><button type="submit" style="font:inherit;padding:.5rem 1rem">Unsubscribe</button></form><p>`,
+                ),
+            );
         }),
     );
+    // The button's POST, and the one-click POST of mail clients (RFC 8058)
     router.post(
         '/unsubscribe',
         wrap(async (req, res) => {
             await service.unsubscribe(String(req.query.t ?? ''));
-            res.status(200).json({ ok: true });
+            if (String(req.headers.accept ?? '').includes('text/html')) res.status(200).type('html').send(page('Unsubscribed', 'You will not receive these messages any more.'));
+            else res.status(200).json({ ok: true });
         }),
     );
     router.use((err: unknown, req: Request, res: import('express').Response, next: import('express').NextFunction) => {
-        if (err instanceof MessagingError && req.method === 'GET' && req.path === '/unsubscribe') {
+        if (err instanceof MessagingError && req.path === '/unsubscribe' && String(req.headers.accept ?? '').includes('text/html')) {
             res.status(err.status).type('html').send(page('Not valid', err.message));
             return;
         }

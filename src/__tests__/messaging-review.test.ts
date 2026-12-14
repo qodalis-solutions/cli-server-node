@@ -1,0 +1,202 @@
+/** Review findings (messaging spec decisions 18-28): claiming, stuck rows, secrets, per-recipient messages, masking, timeouts. */
+import { describe, it, expect, afterEach } from 'vitest';
+import request from 'supertest';
+import { ProviderError, maskSecret, webhookProviderType } from '../../plugins/messaging/index';
+import { fcmProviderType } from '../../plugins/messaging-fcm/index';
+import { toProviderError } from '../../plugins/messaging-smtp/provider';
+import { ADMIN, STORES, FakeProvider, startMessaging, type Harness } from './messaging/messaging-test-helpers';
+import { protect } from './command-test-helpers';
+
+const harnesses: Harness[] = [];
+const disposables: Array<() => void> = [];
+afterEach(async () => {
+    while (disposables.length) disposables.pop()!();
+    while (harnesses.length) await harnesses.pop()!.dispose();
+});
+
+describe.each(STORES)('claiming (%s)', (kind) => {
+    async function start(provider = new FakeProvider('p')) {
+        const h = await startMessaging(kind, { configure: (b) => b.addProvider(provider) });
+        harnesses.push(h);
+        const send = async (body: object = {}) => (await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'email', to: ['a@example.com'], subject: 'S', text: 'T', ...body })).body;
+        return { h, send, service: h.plugin.service, store: h.plugin.service.store, provider };
+    }
+
+    it('claims only a queued message that is due, and returns the row it claimed', async () => {
+        const { h, send, store } = await start();
+        const future = await send({ sendAt: '2026-12-14T11:00:00Z' });
+        const now = h.clock.now.toISOString();
+        expect(await store.claim(future.id, now)).toBeUndefined();
+        const claimed = await store.claim(future.id, '2026-12-14T11:00:01Z');
+        expect(claimed).toMatchObject({ id: future.id, status: 'sending' });
+        // a second claim of the same row loses
+        expect(await store.claim(future.id, '2026-12-14T11:00:01Z')).toBeUndefined();
+        const due = await send();
+        const [a, b] = await Promise.all([store.claim(due.id, now), store.claim(due.id, now)]);
+        expect([a, b].filter(Boolean)).toHaveLength(1);
+    });
+
+    it('a stale snapshot never delivers a message another worker requeued with a backoff', async () => {
+        const p = new FakeProvider('p', ['email'], [new ProviderError('down', false, 'x')]);
+        const { h, send, service, store } = await start(p);
+        const { id } = await send();
+        const snapshot = await store.listDue(h.clock.now.toISOString(), 50);
+        expect(snapshot.map((m) => m.id)).toEqual([id]);
+        await service.tick(); // delivers once: temporary error, requeued for +30 s
+        expect(p.sent).toHaveLength(1);
+        // the first worker still holds the snapshot and claims from it
+        expect(await store.claim(id, h.clock.now.toISOString())).toBeUndefined();
+        expect(p.sent).toHaveLength(1);
+    });
+
+    it('rows stuck in sending for 10 minutes are requeued by the worker once a minute, not only at startup', async () => {
+        const { h, send, service, store } = await start();
+        const { id } = await send();
+        expect(await store.claim(id, h.clock.now.toISOString())).toBeDefined();
+        h.advance(9 * 60);
+        await service.tick();
+        expect((await store.getMessage(id))!.status).toBe('sending');
+        h.advance(2 * 60);
+        await service.tick(); // 11 minutes: requeued, then delivered in the same tick
+        expect((await store.getMessage(id))!.status).toBe('sent');
+    });
+
+    it('cancel claims a message that is not due yet', async () => {
+        const { h, send } = await start();
+        const { id } = await send({ sendAt: '2026-12-15T00:00:00Z' });
+        expect((await request(h.cli.app).post(`${ADMIN}/messages/${id}/cancel`)).status).toBe(200);
+    });
+
+    it('failover follows the provider id: reordering the providers does not move a message in flight', async () => {
+        const a = new FakeProvider('a', ['email'], [new ProviderError('down', false, 'x')]);
+        const b = new FakeProvider('b', ['email'], [{ providerMessageId: 'b', status: 'sent' }]);
+        const h = await startMessaging(kind, { configure: (bld) => bld.addProvider(a, 1).addProvider(b, 2) });
+        harnesses.push(h);
+        const { id } = (await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'email', to: ['a@example.com'], subject: 'S', text: 'T' })).body;
+        await h.plugin.service.tick();
+        expect(a.sent).toHaveLength(1);
+        // a is retried later; meanwhile the admin puts b first: the message still belongs to a until it fails over
+        await request(h.cli.app).put(`${ADMIN}/providers/b`).send({});
+        expect((await h.plugin.service.store.getMessage(id))!.provider).toBe('a');
+    });
+});
+
+describe('providers from the API', () => {
+    it('FCM: a file path is refused with a generic error; JSON text works; code may still use a path', async () => {
+        const h = await startMessaging('memory', { configure: (b) => b.registerProviderType(fcmProviderType) });
+        harnesses.push(h);
+        const create = (serviceAccount: string) => request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'f', type: 'fcm', settings: { serviceAccount } });
+        for (const path of ['/etc/passwd', '/no/such/file.json', 'package.json']) {
+            const res = await create(path);
+            expect([res.status, res.body.field, res.body.error]).toEqual([400, 'serviceAccount', 'invalid settings: serviceAccount']);
+        }
+        expect((await create('{"project_id":"x","client_email":"a@b.c","private_key":"k"}')).status).toBe(201);
+    });
+
+    it('changing an endpoint setting of a stored provider needs its secrets again', async () => {
+        const h = await startMessaging('memory', { configure: (b) => b.registerProviderType(webhookProviderType) });
+        harnesses.push(h);
+        const api = (method: 'post' | 'put', path: string, body: object) => request(h.cli.app)[method](`${ADMIN}${path}`).send(body);
+        expect((await api('post', '/providers', { id: 'w', type: 'webhook', settings: { url: 'https://good.example/hook', secret: 'super-secret-value' } })).status).toBe(201);
+        // same endpoint, masked secret: fine
+        expect((await api('put', '/providers/w', { settings: { url: 'https://good.example/hook', secret: '••••alue' } })).status).toBe(200);
+        // another endpoint without the secret (or with its mask): refused, nothing changes
+        for (const secret of [undefined, '', '••••alue']) {
+            const res = await api('put', '/providers/w', { settings: { url: 'https://evil.example/hook', ...(secret === undefined ? {} : { secret }) } });
+            expect([res.status, res.body.field]).toEqual([400, 'secret']);
+        }
+        expect((await h.plugin.service.store.listProviders())[0].settings.url).toBe('https://good.example/hook');
+        // the secret sent again: allowed, and the old one is gone
+        expect((await api('put', '/providers/w', { settings: { url: 'https://other.example/hook', secret: 'another-secret-value' } })).status).toBe(200);
+    });
+
+    it('the secret mask shows the last four characters only of secrets of 12 or more', () => {
+        expect(maskSecret('abcd')).toBe('••••');
+        expect(maskSecret('abcdefghijk')).toBe('••••');
+        expect(maskSecret('abcdefghijkl')).toBe('••••ijkl');
+        expect(maskSecret('')).toBe('');
+    });
+});
+
+describe.each(STORES)('push and chat, per recipient (%s)', (kind) => {
+    it('one message per recipient: a failing token does not repeat the delivery to the others; email keeps one', async () => {
+        const tokens = new FakeProvider('chat', ['chat'], [{ providerMessageId: 'ok', status: 'sent' }, new ProviderError('down', false, 'x'), { providerMessageId: 'ok', status: 'sent' }]);
+        const mail = new FakeProvider('mail');
+        const h = await startMessaging(kind, { configure: (b) => b.addProvider(tokens).addProvider(mail) });
+        harnesses.push(h);
+        const post = async (body: object) => (await request(h.cli.app).post(`${ADMIN}/send`).send({ text: 'T', ...body })).body;
+        const res = await post({ channel: 'chat', to: ['1', '2', '3'], idempotencyKey: 'k1' });
+        expect(res.ids).toHaveLength(3);
+        expect(res.id).toBe(res.ids[0]);
+        await h.plugin.service.tick();
+        const statuses = await Promise.all(res.ids.map(async (id: string) => (await request(h.cli.app).get(`${ADMIN}/messages/${id}`)).body));
+        expect(statuses.map((m: any) => [m.to, m.status])).toEqual([[['1'], 'sent'], [['2'], 'queued'], [['3'], 'sent']]);
+        // the same key answers with every message
+        const again = await post({ channel: 'chat', to: ['1', '2', '3'], idempotencyKey: 'k1' });
+        expect(again.ids).toEqual(res.ids);
+        const email = await post({ channel: 'email', to: ['a@example.com', 'b@example.com'], subject: 'S' });
+        expect(email.ids).toEqual([email.id]);
+    });
+});
+
+describe('masking and timeouts', () => {
+    it('error and event detail are null without messaging:manage', async () => {
+        const p = new FakeProvider('p', ['email'], [new ProviderError('secret provider words', true, 'x')]);
+        const h = await startMessaging('memory', { configure: (b) => b.addProvider(p) });
+        harnesses.push(h);
+        const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'messaging:read'], manager: ['commands:execute', 'messaging:read', 'messaging:manage'], sender: ['commands:execute', 'messaging:send'] });
+        disposables.push(() => plugin.dispose());
+        const sent = (await request(h.cli.app).post(`${ADMIN}/send`).set('Authorization', `Bearer ${tokens.sender}`).send({ channel: 'email', to: ['a@example.com'], subject: 'S', text: 'T' })).body;
+        await h.plugin.service.tick();
+        const get = async (token: string) => (await request(h.cli.app).get(`${ADMIN}/messages/${sent.id}`).set('Authorization', `Bearer ${token}`)).body;
+        const manager = await get(tokens.manager);
+        expect(manager.error).toContain('secret provider words');
+        const reader = await get(tokens.reader);
+        expect(reader.error).toBeNull();
+        expect(JSON.stringify(reader)).not.toContain('secret provider words');
+        expect(reader.events.every((e: any) => e.detail === null)).toBe(true);
+    });
+
+    it('every provider HTTP call is cut after the timeout, and a timeout is a temporary error', async () => {
+        let aborted = false;
+        const slow: typeof fetch = (_input, init) =>
+            new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                    aborted = true;
+                    reject(init.signal!.reason);
+                });
+            });
+        const h = await startMessaging('memory', { configure: (b) => b.registerProviderType(webhookProviderType).setFetch(slow).providerTimeoutMs(50) });
+        harnesses.push(h);
+        expect((await request(h.cli.app).post(`${ADMIN}/providers`).send({ id: 'w', type: 'webhook', settings: { url: 'https://slow.example/hook' } })).status).toBe(201);
+        const { id } = (await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'chat', to: ['42'], text: 'T' })).body;
+        await h.plugin.service.tick();
+        const m = (await request(h.cli.app).get(`${ADMIN}/messages/${id}`)).body;
+        expect([aborted, m.status, m.error]).toEqual([true, 'queued', expect.anything()]);
+        expect(m.status).toBe('queued'); // temporary: it will be retried
+    });
+
+    it('the capture inbox is pruned by the cleanup job', async () => {
+        const h = await startMessaging('memory', { configure: (b) => b.retentionDays(7) });
+        harnesses.push(h);
+        h.plugin.service.addBuiltinProvider('capture', 'capture', 1);
+        await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'email', to: ['a@example.com'], subject: 'S', text: 'T' });
+        await h.plugin.service.tick();
+        h.advance(8 * 86400);
+        await h.plugin.service.cleanup();
+        expect((await request(h.cli.app).get(`${ADMIN}/capture`)).body.items).toEqual([]);
+    });
+});
+
+describe('SMTP rejects', () => {
+    it('only 5xx mailbox rejects are invalid addresses; a 4xx reject is temporary for that address', () => {
+        const rejected = (code: number) => Object.assign(new Error('rejected'), { rejected: ['a@example.com'], rejectedErrors: [{ responseCode: code }], responseCode: code });
+        const permanent = toProviderError(rejected(550), ['a@example.com']);
+        expect([permanent.permanent, permanent.invalidAddresses]).toEqual([true, ['a@example.com']]);
+        const tempReject = toProviderError(rejected(451), ['a@example.com']);
+        expect([tempReject.permanent, tempReject.invalidAddresses ?? []]).toEqual([false, []]);
+        const policy = toProviderError(rejected(554), ['a@example.com']);
+        expect([policy.permanent, policy.invalidAddresses ?? []]).toEqual([true, []]);
+        expect(toProviderError(Object.assign(new Error('mailbox full'), { responseCode: 452 }), ['a@example.com']).permanent).toBe(false);
+    });
+});

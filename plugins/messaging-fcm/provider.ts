@@ -2,6 +2,7 @@ import { createSign } from 'crypto';
 import { readFileSync } from 'fs';
 import {
     ProviderError,
+    ProviderSettingsError,
     type ICliMessageProvider,
     type OutboundMessage,
     type ProviderDeps,
@@ -20,11 +21,22 @@ const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 
 const b64url = (v: Buffer | string) => Buffer.from(v).toString('base64url');
 
-/** Parses the service account: its JSON, or the path of the file. */
-export function readServiceAccount(value: string): ServiceAccount {
-    const text = value.trim().startsWith('{') ? value : readFileSync(value.trim(), 'utf8');
-    const sa = JSON.parse(text) as Partial<ServiceAccount>;
-    if (!sa.project_id || !sa.client_email || !sa.private_key) throw new Error('the service account needs project_id, client_email and private_key');
+/**
+ * Parses the service account: its JSON text, or (only from code, `allowFiles`) the path of the file. Any problem is a
+ * `ProviderSettingsError`: never a message that could carry a file's content or path.
+ */
+export function readServiceAccount(value: string, allowFiles = true): ServiceAccount {
+    let sa: Partial<ServiceAccount>;
+    try {
+        const trimmed = value.trim();
+        const text = trimmed.startsWith('{') ? trimmed : allowFiles ? readFileSync(trimmed, 'utf8') : '';
+        sa = JSON.parse(text) as Partial<ServiceAccount>;
+    } catch {
+        throw new ProviderSettingsError('serviceAccount');
+    }
+    if (!sa || typeof sa !== 'object' || typeof sa.project_id !== 'string' || typeof sa.client_email !== 'string' || typeof sa.private_key !== 'string' || !sa.project_id || !sa.client_email || !sa.private_key) {
+        throw new ProviderSettingsError('serviceAccount');
+    }
     return sa as ServiceAccount;
 }
 
@@ -126,8 +138,8 @@ export const fcmProviderType: ProviderType = {
     type: 'fcm',
     title: 'Firebase Cloud Messaging (push)',
     channels: ['push'],
-    settings: [{ key: 'serviceAccount', label: 'Service account', type: 'text', required: true, secret: true, description: 'The JSON of the service account key, or the path of its file' }],
+    settings: [{ key: 'serviceAccount', label: 'Service account', type: 'text', required: true, secret: true, description: 'The JSON text of the service account key (a file path only works for a provider made in code)' }],
     create(id, settings, deps) {
-        return new FcmProvider(id, readServiceAccount(String(settings.serviceAccount ?? '')), deps);
+        return new FcmProvider(id, readServiceAccount(String(settings.serviceAccount ?? ''), deps.allowFiles !== false), deps);
     },
 };

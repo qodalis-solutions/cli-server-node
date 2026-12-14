@@ -1,5 +1,5 @@
 import { createHmac } from 'crypto';
-import { CHANNELS, MessagingError, ProviderError, type ICliMessageProvider, type OutboundMessage, type ProviderDeps, type ProviderSendResult, type ProviderType } from './model';
+import { CHANNELS, ProviderError, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderDeps, type ProviderSendResult, type ProviderType } from './model';
 
 /** Logs the message and counts it delivered (development). */
 class ConsoleProvider implements ICliMessageProvider {
@@ -85,7 +85,7 @@ export const webhookProviderType: ProviderType = {
     ],
     create(id, settings, deps) {
         const url = String(settings.url ?? '').trim();
-        if (!/^https?:\/\//i.test(url)) throw new MessagingError('the url setting must be an http or https URL', 400, 'url');
+        if (!/^https?:\/\//i.test(url)) throw new ProviderSettingsError('url');
         return new WebhookProvider(id, url, String(settings.secret ?? ''), deps);
     },
 };

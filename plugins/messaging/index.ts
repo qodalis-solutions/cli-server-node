@@ -16,6 +16,7 @@ export {
     MessagingError,
     MessagingPermissions,
     ProviderError,
+    ProviderSettingsError,
     maskAddress,
     maskSecret,
     newId,

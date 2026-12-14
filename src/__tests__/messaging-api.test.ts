@@ -98,7 +98,7 @@ describe.each(STORES)('templates (%s)', (kind) => {
         expect((await api('delete', '/templates/content.comment.pending/email/en')).status).toBe(404);
         expect((await api('get', '/templates/content.comment.pending/email/en')).body).toMatchObject({ isDefault: true, version: 1 });
         const bad = await api('put', '/templates/x.y/email/en', { text: 'Hi {{ name', subject: 'ok' });
-        expect([bad.status, bad.body.position, bad.body.line, bad.body.column, bad.body.field]).toEqual([400, 3, 1, 4, undefined]);
+        expect([bad.status, bad.body.position, bad.body.line, bad.body.column, bad.body.field]).toEqual([400, 3, 1, 4, 'text']);
         const multi = await api('put', '/templates/x.y/email/en', { text: 'line one\nline {{#if a}}two' });
         expect([multi.body.position, multi.body.line, multi.body.column]).toEqual([14, 2, 6]);
         expect((await api('put', '/templates/x.y/email/en', { text: '', subject: 's' })).body.field).toBe('text');
@@ -211,18 +211,26 @@ describe.each(STORES)('webhooks, unsubscribe and capture (%s)', (kind) => {
         await hook();
         expect((await status()).events.at(-1)).toMatchObject({ status: 'delivered', detail: 'p1: delayed' });
         expect((await api('get', '/suppressions')).body.total).toBe(0);
+        // two recipients: a bounce for one of them is only recorded (the other was delivered)
         p.webhookEvents = [{ providerMessageId: 'ok-1', status: 'bounced', hard: true, address: 'a@example.com', detail: 'no mailbox' }];
         await hook();
-        expect((await status()).status).toBe('bounced');
-        expect((await api('get', '/suppressions')).body.items).toMatchObject([{ channel: 'email', address: 'a@example.com', reason: 'bounce', detail: 'no mailbox' }]);
-        // a late "delivered" does not move a bounced message back
-        p.webhookEvents = [{ providerMessageId: 'ok-1', status: 'delivered' }];
+        expect((await status()).status).toBe('delivered');
+        expect((await api('get', '/suppressions')).body.total).toBe(0);
+        // one recipient named by the event: the message is bounced and the address suppressed
+        const single = (await api('post', '/send', { channel: 'email', to: ['s@example.com'], subject: 'S', text: 'T' })).body;
+        await service.tick();
+        p.webhookEvents = [{ providerMessageId: 'ok-2', status: 'bounced', hard: true, address: 's@example.com', detail: 'no mailbox' }];
         await hook();
-        expect((await status()).status).toBe('bounced');
+        expect((await api('get', `/messages/${single.id}`)).body.status).toBe('bounced');
+        expect((await api('get', '/suppressions')).body.items).toMatchObject([{ channel: 'email', address: 's@example.com', reason: 'bounce', detail: 'no mailbox' }]);
+        // a late "delivered" does not move a bounced message back
+        p.webhookEvents = [{ providerMessageId: 'ok-2', status: 'delivered' }];
+        await hook();
+        expect((await api('get', `/messages/${single.id}`)).body.status).toBe('bounced');
         // a complaint
         const second = (await api('post', '/send', { channel: 'email', to: ['c@example.com'], subject: 'S', text: 'T' })).body;
         await service.tick();
-        p.webhookEvents = [{ providerMessageId: 'ok-2', status: 'complained', address: 'c@example.com' }];
+        p.webhookEvents = [{ providerMessageId: 'ok-3', status: 'complained', address: 'c@example.com' }];
         await hook();
         expect((await api('get', `/messages/${second.id}`)).body.status).toBe('complained');
         expect((await api('get', '/suppressions?q=c%40')).body.items.map((s: any) => [s.address, s.reason])).toEqual([['c@example.com', 'complaint']]);
@@ -252,8 +260,13 @@ describe.each(STORES)('webhooks, unsubscribe and capture (%s)', (kind) => {
         expect((await request(h.cli.app).get(`${PUBLIC}/unsubscribe`)).status).toBe(400);
         const ok = await request(h.cli.app).get(link[2]);
         expect([ok.status, ok.headers['content-type']]).toEqual([200, expect.stringContaining('text/html')]);
-        expect((await api('get', '/suppressions')).body.items).toMatchObject([{ address: 'm@example.com', reason: 'unsubscribe' }]);
+        // GET only asks for confirmation (a mail scanner following the link must not unsubscribe anyone)
+        expect(ok.text).toContain('<form method="post"');
+        expect((await api('get', '/suppressions')).body.total).toBe(0);
+        // a multibyte tampered token is a 400, never a 500
+        expect((await request(h.cli.app).post(`${PUBLIC}/unsubscribe?t=${encodeURIComponent('é.é')}`)).status).toBe(400);
         expect((await request(h.cli.app).post(link[2])).body).toEqual({ ok: true });
+        expect((await api('get', '/suppressions')).body.items).toMatchObject([{ address: 'm@example.com', reason: 'unsubscribe' }]);
         expect((await api('post', '/send', { channel: 'email', to: ['m@example.com'], subject: 'Sale', text: 'T', category: 'marketing' })).body.status).toBe('suppressed');
         expect((await api('post', '/send', { channel: 'email', to: ['m@example.com'], subject: 'Receipt', text: 'T' })).body.status).toBe('queued');
     });

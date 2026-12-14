@@ -142,6 +142,12 @@ export class CliMessagingBuilder {
         return this;
     }
 
+    /** The time limit of every HTTP call of a provider in milliseconds (default 30000); a timeout is a temporary error. */
+    providerTimeoutMs(ms: number): this {
+        this.options.providerTimeoutMs = ms;
+        return this;
+    }
+
     /** The server's public base URL, for the unsubscribe links of marketing email. */
     publicUrl(url: string): this {
         this.options.publicUrl = url;
