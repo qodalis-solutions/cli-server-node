@@ -10,6 +10,7 @@ import {
     MessagingPermissions,
     PRIORITIES,
     ProviderError,
+    type ProviderSendResult,
     ProviderSettingsError,
     SUPPRESSION_REASONS,
     SECRET_MASK_PREFIX,
@@ -114,15 +115,25 @@ export interface MessagingServiceOptions {
     providerTimeoutMs?: number;
     /** Lets the webhook provider call private, loopback and link-local addresses (default: refused). */
     allowPrivateWebhookHosts?: boolean;
+    /** Sends in parallel per process (default 4). */
+    concurrency?: number;
+    /** The lease of a claim in milliseconds (default 300000): until then no other worker takes the message. */
+    leaseMs?: number;
+    /** The overall time limit of one send, every protocol step included (default 120000, below the lease); past it the send is a temporary error. */
+    sendDeadlineMs?: number;
+    /** How long shutdown waits for sends in flight (default 30000). */
+    drainMs?: number;
 }
 
 /** Settings that say where a provider connects: changing one of a stored provider needs its secrets again. */
-const ENDPOINT_SETTINGS = new Set(['host', 'port', 'security', 'baseUrl', 'url']);
+const ENDPOINT_SETTINGS = new Set(['host', 'port', 'security', 'baseUrl', 'url', 'rejectUnauthorized']);
+const UNDECRYPTABLE = 'secret cannot be decrypted; enter it again';
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const DAY = 86_400_000;
-const STUCK_MS = 10 * 60_000;
 const STUCK_CHECK_MS = 60_000;
+const LEASE_MS = 5 * 60_000;
+const SEND_DEADLINE_MS = 2 * 60_000;
 const PROVIDER_TIMEOUT_MS = 30_000;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -223,9 +234,28 @@ export class MessagingService implements ICliMessaging {
         return Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, secrets.has(k) && typeof v === 'string' && v && !v.startsWith('enc1:') ? this.encrypt(v) : v]));
     }
 
-    private openSettings(type: string, settings: Record<string, unknown>): Record<string, unknown> {
+    /**
+     * The settings with the secrets decrypted. A secret that cannot be decrypted (the `secret` option changed or was removed)
+     * counts as missing: it is left out and named in `undecryptable`; nothing throws.
+     */
+    private openSettingsSafe(type: string, settings: Record<string, unknown>): { settings: Record<string, unknown>; undecryptable: string[] } {
         const secrets = this.secretKeys(type);
-        return Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, secrets.has(k) && typeof v === 'string' ? this.decrypt(v) : v]));
+        const undecryptable: string[] = [];
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(settings)) {
+            if (secrets.has(k) && typeof v === 'string') {
+                try {
+                    out[k] = this.decrypt(v);
+                } catch {
+                    undecryptable.push(k);
+                }
+            } else out[k] = v;
+        }
+        return { settings: out, undecryptable };
+    }
+
+    private openSettings(type: string, settings: Record<string, unknown>): Record<string, unknown> {
+        return this.openSettingsSafe(type, settings).settings;
     }
 
     // ------------------------------------------------------ provider types
@@ -253,7 +283,7 @@ export class MessagingService implements ICliMessaging {
     async start(): Promise<void> {
         await this.store.ready;
         await this.startStored();
-        await this.store.requeueStuck(this.iso(new Date(this.now().getTime() - STUCK_MS)), this.iso());
+        await this.store.requeueStuck(this.iso());
     }
 
     private async startStored(): Promise<void> {
@@ -264,7 +294,9 @@ export class MessagingService implements ICliMessaging {
                 this.instantiate(record);
                 this.providerErrors.delete(record.id);
             } catch (err) {
-                const text = err instanceof ProviderSettingsError ? err.message : err instanceof Error && /^unknown provider type/.test(err.message) ? err.message : 'invalid settings';
+                const text = err instanceof ProviderSettingsError || (err instanceof MessagingError && err.message === UNDECRYPTABLE) ? err.message : err instanceof Error && /^unknown provider type/.test(err.message) ? err.message : 'invalid settings';
+                // A provider that does not start is not used (an instance from before the change must not keep sending)
+                this.providers.delete(record.id);
                 this.providerErrors.set(record.id, text);
                 this.options.logger?.warn(`messaging: provider ${record.id} did not start: ${text}`);
             }
@@ -274,7 +306,9 @@ export class MessagingService implements ICliMessaging {
     private instantiate(record: ProviderRecord): void {
         const type = this.providerTypes.get(record.type);
         if (!type) throw new Error(`unknown provider type: ${record.type} (is its package installed?)`);
-        const provider = type.create(record.id, this.openSettings(record.type, record.settings), this.storedDeps);
+        const { settings, undecryptable } = this.openSettingsSafe(record.type, record.settings);
+        if (undecryptable.length > 0) throw new MessagingError(UNDECRYPTABLE, 400, undecryptable[0]);
+        const provider = type.create(record.id, settings, this.storedDeps);
         this.providers.set(record.id, { provider, priority: record.priority, readOnly: false, record });
     }
 
@@ -293,7 +327,7 @@ export class MessagingService implements ICliMessaging {
     }
 
     private defaultRecord(t: TemplateDefault & { language: string; version: number }): TemplateRecord {
-        return { key: t.key, language: t.language, channel: t.channel, subject: t.subject ?? null, text: t.text, html: t.html ?? null, version: t.version, updatedAt: '', updatedBy: null, isDefault: true };
+        return { key: t.key, language: t.language, channel: t.channel, subject: t.subject ?? null, text: t.text, html: t.html ?? null, version: t.version, updatedAt: null, updatedBy: null, isDefault: true };
     }
 
     /** (key, channel, language), then the language's base (`pt-BR` to `pt`), then `en`; an override wins over a default at each step. */
@@ -423,12 +457,13 @@ export class MessagingService implements ICliMessaging {
         return this.renderParts(t, data);
     }
 
-    async testSend(caller: MessagingCaller, body: unknown): Promise<{ id: string }> {
+    async testSend(caller: MessagingCaller, body: unknown): Promise<{ id: string; ids?: string[] }> {
         this.require(caller, MessagingPermissions.Manage);
         const b = isObject(body) ? body : {};
         const to = typeof b.to === 'string' ? [b.to] : Array.isArray(b.to) ? b.to : [];
-        const { id } = await this.enqueue({ channel: this.checkChannel(b.channel), to: to as string[], template: String(b.key ?? ''), language: typeof b.language === 'string' ? b.language : undefined, data: isObject(b.data) ? b.data : {}, tags: ['test'], priority: 'high' }, caller);
-        return { id };
+        // Audited (`messaging.send`) and recorded as created by the real caller
+        const { id, ids } = await this.enqueue({ channel: this.checkChannel(b.channel), to: to as string[], template: String(b.key ?? ''), language: typeof b.language === 'string' ? b.language : undefined, data: isObject(b.data) ? b.data : {}, tags: ['test'], priority: 'high' }, caller);
+        return ids.length > 1 ? { id, ids } : { id };
     }
 
     // ---------------------------------------------------------------- send
@@ -449,7 +484,23 @@ export class MessagingService implements ICliMessaging {
         return this.enqueue(input, caller);
     }
 
+    /** Sends in progress per idempotency key in this process: a concurrent duplicate waits for the first and gets its answer. */
+    private readonly keyLocks = new Map<string, Promise<unknown>>();
+
     private async enqueue(input: SendInput, caller: MessagingCaller): Promise<SendResult> {
+        const key = isObject(input as unknown) && typeof input.idempotencyKey === 'string' ? input.idempotencyKey : undefined;
+        if (!key) return this.enqueueNow(input, caller);
+        const previous = this.keyLocks.get(key) ?? Promise.resolve();
+        const run = previous.catch(() => undefined).then(() => this.enqueueNow(input, caller));
+        this.keyLocks.set(key, run);
+        try {
+            return await run;
+        } finally {
+            if (this.keyLocks.get(key) === run) this.keyLocks.delete(key);
+        }
+    }
+
+    private async enqueueNow(input: SendInput, caller: MessagingCaller): Promise<SendResult> {
         const raw = input as unknown;
         if (!isObject(raw)) throw new MessagingError('the message must be an object', 400);
         const channel = this.checkChannel(input.channel);
@@ -460,7 +511,7 @@ export class MessagingService implements ICliMessaging {
         const tagsIn = input.tags === undefined ? [] : input.tags;
         if (!Array.isArray(tagsIn) || tagsIn.length > 20 || tagsIn.some((t) => typeof t !== 'string' || !t || t.length > 64)) throw new MessagingError('tags: up to 20 texts of up to 64 characters', 400, 'tags');
         const tags = [...new Set(tagsIn)];
-        if (input.idempotencyKey !== undefined && (typeof input.idempotencyKey !== 'string' || !input.idempotencyKey || input.idempotencyKey.length > 190)) throw new MessagingError('idempotencyKey: a text of up to 190 characters', 400, 'idempotencyKey');
+        if (input.idempotencyKey !== undefined && (typeof input.idempotencyKey !== 'string' || !input.idempotencyKey || input.idempotencyKey.length > 190 || input.idempotencyKey.includes('#'))) throw new MessagingError('idempotencyKey: a text of up to 190 characters without #', 400, 'idempotencyKey');
         if (input.provider !== undefined && (typeof input.provider !== 'string' || input.provider.length > 64)) throw new MessagingError('provider: a provider id', 400, 'provider');
         const language = this.checkLanguage(input.language);
         let sendAt: string | null = null;
@@ -475,16 +526,7 @@ export class MessagingService implements ICliMessaging {
         if (input.idempotencyKey) {
             const since = this.iso(new Date(now.getTime() - DAY));
             const first = await this.store.findByIdempotencyKey(input.idempotencyKey, since);
-            if (first) {
-                // Push and chat made one message per recipient: the others carry the key with `#2`, `#3`, ...
-                const ids = [first.id];
-                for (let n = 2; ; n++) {
-                    const next = await this.store.findByIdempotencyKey(`${input.idempotencyKey}#${n}`, since);
-                    if (!next) break;
-                    ids.push(next.id);
-                }
-                return { id: first.id, status: first.status, ids };
-            }
+            if (first) return this.idempotentAnswer(input.idempotencyKey, first, now);
         }
 
         // Recipients: the given ones, else what the host resolves for the user
@@ -557,6 +599,8 @@ export class MessagingService implements ICliMessaging {
             attempts: 0,
             providerAttempts: 0,
             nextAttemptAt: null,
+            claimToken: null,
+            leaseUntil: null,
             error: null,
             createdAt,
             updatedAt: createdAt,
@@ -578,12 +622,32 @@ export class MessagingService implements ICliMessaging {
         for (const [n, to] of groups.entries()) {
             const message: MessageRecord = { ...base, id: n === 0 ? base.id : newId(now.getTime()), to, idempotencyKey: base.idempotencyKey && n > 0 ? `${base.idempotencyKey}#${n + 1}` : base.idempotencyKey };
             await this.store.insertMessage(message, { messageId: message.id, status: 'queued', at: createdAt, detail: n === 0 && dropped.length ? `dropped: ${dropped.join('; ')}` : null });
+            if (n === 0 && input.idempotencyKey) {
+                // Two sends with the same key at the same moment both got past the first lookup: the earliest message is the answer
+                const winner = await this.store.findByIdempotencyKey(input.idempotencyKey, this.iso(new Date(now.getTime() - DAY)));
+                if (winner && winner.id !== message.id) {
+                    await this.store.deleteMessage(message.id);
+                    return this.idempotentAnswer(input.idempotencyKey, winner, now);
+                }
+            }
             await this.audit('messaging.send', caller, `messaging:message/${message.id}`, 'Message queued', { id: message.id });
             this.publishStatus(message);
             ids.push(message.id);
         }
         this.wake();
         return { id: ids[0], status: 'queued', ids };
+    }
+
+    /** The answer for a repeated key: the first message (and, for push and chat, the others made from it: `<key>#2`, `#3`, ...). */
+    private async idempotentAnswer(key: string, first: MessageRecord, now: Date): Promise<SendResult> {
+        const since = this.iso(new Date(now.getTime() - DAY));
+        const ids = [first.id];
+        for (let n = 2; ; n++) {
+            const next = await this.store.findByIdempotencyKey(`${key}#${n}`, since);
+            if (!next) break;
+            ids.push(next.id);
+        }
+        return { id: first.id, status: first.status, ids };
     }
 
     // -------------------------------------------------------------- worker
@@ -598,9 +662,20 @@ export class MessagingService implements ICliMessaging {
         this.timer.unref();
     }
 
+    /** Stops claiming; the sends in flight are not cancelled (see `drain`). */
     stopWorker(): void {
+        this.stopping = true;
         if (this.timer) clearInterval(this.timer);
         this.timer = undefined;
+    }
+
+    /** Stops the worker and waits for the sends in flight to finish, up to `drainMs` (default 30 s). */
+    async drain(): Promise<void> {
+        this.stopWorker();
+        if (this.inflight.size === 0) return;
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([Promise.allSettled([...this.inflight]), new Promise((resolve) => (timer = setTimeout(resolve, this.options.drainMs ?? 30_000)))]);
+        clearTimeout(timer);
     }
 
     /** Wakes the worker after a send. */
@@ -611,8 +686,14 @@ export class MessagingService implements ICliMessaging {
         });
     }
 
-    /** One pass of the worker: delivers the queued messages that are due (a batch of 50, oldest first); the number handled. */
+    /** Sends in flight; shutdown waits for them. */
+    private readonly inflight = new Set<Promise<void>>();
+    private stopping = false;
+
+    /** One pass of the worker: delivers the queued messages that are due (a batch of 50, oldest first), up to `concurrency` at a time; the number handled. */
     async tick(): Promise<number> {
+        // Outside the delivery loop: a slow send never delays handing back the messages of a crashed worker
+        await this.requeueStuckSometimes().catch((err) => this.options.logger?.warn(`messaging: requeueing stuck messages failed: ${String(err)}`));
         if (this.ticking) {
             this.again = true;
             return 0;
@@ -622,15 +703,21 @@ export class MessagingService implements ICliMessaging {
         try {
             do {
                 this.again = false;
-                await this.requeueStuckSometimes();
-                const due = await this.store.listDue(this.iso(), 50);
-                for (const listed of due) {
-                    // One conditional statement: still queued and due now; the row delivered is the one claimed, never the listed snapshot
-                    const message = await this.store.claim(listed.id, this.iso());
-                    if (!message) continue;
-                    handled++;
-                    await this.deliver(message).catch((err) => this.options.logger?.warn(`messaging: delivering ${message.id} failed: ${String(err)}`));
-                }
+                if (this.stopping) break;
+                const queue = await this.store.listDue(this.iso(), 50);
+                const lane = async () => {
+                    for (let listed = queue.shift(); listed && !this.stopping; listed = queue.shift()) {
+                        // One conditional statement: still queued and due now; the row delivered is the one claimed, never the listed snapshot
+                        const now = this.now();
+                        const message = await this.store.claim(listed.id, this.iso(now), { token: newId(now.getTime()), leaseUntil: this.iso(new Date(now.getTime() + (this.options.leaseMs ?? LEASE_MS))) });
+                        if (!message) continue;
+                        handled++;
+                        const run = this.deliver(message).catch((err) => this.options.logger?.warn(`messaging: delivering ${message.id} failed: ${String(err)}`));
+                        this.inflight.add(run);
+                        await run.finally(() => this.inflight.delete(run));
+                    }
+                };
+                await Promise.all(Array.from({ length: Math.max(1, Math.min(this.options.concurrency ?? 4, queue.length)) }, lane));
             } while (this.again);
         } finally {
             this.ticking = false;
@@ -640,12 +727,12 @@ export class MessagingService implements ICliMessaging {
 
     private lastStuckCheck = 0;
 
-    /** Puts messages that stayed `sending` for 10 minutes (a crashed worker) back in the queue; every process, once a minute. */
+    /** Puts messages whose lease ended (a crashed worker) back in the queue; every process, once a minute. */
     private async requeueStuckSometimes(): Promise<void> {
         const now = this.now().getTime();
         if (now - this.lastStuckCheck < STUCK_CHECK_MS) return;
         this.lastStuckCheck = now;
-        await this.store.requeueStuck(this.iso(new Date(now - STUCK_MS)), this.iso());
+        await this.store.requeueStuck(this.iso());
     }
 
     private chainFor(message: MessageRecord): Array<{ provider: ICliMessageProvider; priority: number }> {
@@ -654,12 +741,24 @@ export class MessagingService implements ICliMessaging {
         return enabled.sort((a, b) => a.priority - b.priority || (a.provider.id < b.provider.id ? -1 : 1));
     }
 
-    private async move(message: MessageRecord, status: MessageStatus, detail: string | null): Promise<void> {
+    /**
+     * Writes a status change guarded by the claim (while the message is ours) or by the statuses it may leave (a webhook, a
+     * cancel, a retry); false when the guard no longer holds, in which case nothing was written.
+     */
+    private async move(message: MessageRecord, status: MessageStatus, detail: string | null, onlyFrom?: MessageStatus[]): Promise<boolean> {
         const at = this.iso();
+        const guard = onlyFrom ? { onlyFrom } : message.claimToken ? { claimToken: message.claimToken } : { onlyFrom: [message.status] };
         message.status = status;
         message.updatedAt = at;
-        await this.store.updateMessage(message, { messageId: message.id, status, at, detail });
-        this.publishStatus(message);
+        // Leaving `sending` ends the claim
+        if (status !== 'sending') {
+            message.claimToken = null;
+            message.leaseUntil = null;
+        }
+        const written = await this.store.updateMessage(message, { messageId: message.id, status, at, detail }, guard);
+        if (written) this.publishStatus(message);
+        else this.options.logger?.warn(`messaging: message ${message.id} changed while it was being handled (${status} discarded)`);
+        return written;
     }
 
     private async deliver(message: MessageRecord): Promise<void> {
@@ -694,14 +793,35 @@ export class MessagingService implements ICliMessaging {
             ...(this.headersFor(message) ? { headers: this.headersFor(message) } : {}),
         };
         try {
-            const result = await provider.send(outbound);
+            const result = await this.sendWithDeadline(provider, outbound);
             for (const address of result.invalidAddresses ?? []) await this.suppress(message.channel, address, 'invalid', 'the provider refused the address');
             message.providerMessageId = result.providerMessageId.slice(0, 200);
             message.error = null;
             message.nextAttemptAt = null;
-            await this.move(message, result.status, `${provider.id} accepted it (attempt ${message.providerAttempts})`);
+            const written = await this.move(message, result.status, `${provider.id} accepted it (attempt ${message.providerAttempts})`);
+            // Some recipients were accepted and others temporarily refused: sent, with an event naming the addresses not accepted
+            if (written && result.notAccepted?.length) {
+                const note = { messageId: message.id, status: message.status, at: this.iso(), detail: `${provider.id}: not accepted (temporary): ${result.notAccepted.map(maskAddress).join(', ')}` };
+                await this.store.updateMessage(message, note, { onlyFrom: [message.status] });
+            }
         } catch (err) {
             await this.onFailure(message, chain, index, err);
+        }
+    }
+
+    /** The provider's send with an overall deadline (every protocol step included); past it the send is a temporary error. */
+    private async sendWithDeadline(provider: ICliMessageProvider, outbound: OutboundMessage): Promise<ProviderSendResult> {
+        const ms = this.options.sendDeadlineMs ?? SEND_DEADLINE_MS;
+        let timer: NodeJS.Timeout | undefined;
+        try {
+            return await Promise.race([
+                provider.send(outbound),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new ProviderError(`the send did not finish within ${Math.round(ms / 1000)} s`, false, 'deadline')), ms);
+                }),
+            ]);
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -815,7 +935,7 @@ export class MessagingService implements ICliMessaging {
         return { ...v, rendered: { subject: v.subject, text: v.text, html: v.html }, events: events.map((e) => ({ status: e.status, at: e.at, detail: caller.can(MessagingPermissions.Manage) ? e.detail : null })) };
     }
 
-    async retry(caller: MessagingCaller, id: string): Promise<{ id: string; status: MessageStatus }> {
+    async retry(caller: MessagingCaller, id: string) {
         this.require(caller, MessagingPermissions.Manage);
         const m = await this.store.getMessage(id);
         if (!m) throw new MessagingError('message not found', 404);
@@ -824,23 +944,22 @@ export class MessagingService implements ICliMessaging {
         m.providerAttempts = 0;
         m.nextAttemptAt = null;
         m.error = null;
-        await this.move(m, 'queued', `retried by ${caller.name ?? 'system'}`);
+        // Conditional: only while it is still failed (another retry, or nothing else, changed it)
+        if (!(await this.move(m, 'queued', `retried by ${caller.name ?? 'system'}`, ['failed']))) throw new MessagingError('only a failed message can be retried', 409);
         await this.audit('messaging.retry', caller, `messaging:message/${id}`, 'Message retried', { id });
         this.wake();
-        return { id, status: 'queued' };
+        return this.getMessage(caller, id);
     }
 
-    async cancel(caller: MessagingCaller, id: string): Promise<{ id: string; status: MessageStatus }> {
+    async cancel(caller: MessagingCaller, id: string) {
         this.require(caller, MessagingPermissions.Manage);
         const m = await this.store.getMessage(id);
         if (!m) throw new MessagingError('message not found', 404);
         if (m.status !== 'queued') throw new MessagingError('only a queued message can be cancelled', 409);
-        // Claim it (due or not) so the worker cannot take it meanwhile
-        const claimed = await this.store.claim(id, this.iso(), { ignoreDue: true });
-        if (!claimed) throw new MessagingError('only a queued message can be cancelled', 409);
-        await this.move(claimed, 'cancelled', `cancelled by ${caller.name ?? 'system'}`);
+        // Conditional on `queued`: a worker that claimed it first wins and the cancel is a 409
+        if (!(await this.move(m, 'cancelled', `cancelled by ${caller.name ?? 'system'}`, ['queued']))) throw new MessagingError('only a queued message can be cancelled', 409);
         await this.audit('messaging.cancel', caller, `messaging:message/${id}`, 'Message cancelled', { id });
-        return { id, status: 'cancelled' };
+        return this.getMessage(caller, id);
     }
 
     async stats(caller: MessagingCaller, sinceRaw?: unknown) {
@@ -939,7 +1058,9 @@ export class MessagingService implements ICliMessaging {
         const entry = this.providers.get(id);
         const record = entry?.record;
         const secrets = this.secretKeys(record?.type ?? entry?.provider.type ?? '');
-        const settings = Object.fromEntries(Object.entries(record ? this.openSettings(record.type, record.settings) : {}).map(([k, v]) => [k, secrets.has(k) ? maskSecret(v) : v]));
+        const opened = record ? this.openSettingsSafe(record.type, record.settings) : { settings: {}, undecryptable: [] as string[] };
+        const settings = Object.fromEntries(Object.entries(opened.settings).map(([k, v]) => [k, secrets.has(k) ? maskSecret(v) : v]));
+        const error = opened.undecryptable.length > 0 ? UNDECRYPTABLE : (this.providerErrors.get(id) ?? undefined);
         return {
             id,
             type: entry?.provider.type ?? record?.type,
@@ -948,6 +1069,7 @@ export class MessagingService implements ICliMessaging {
             priority: entry?.priority ?? record?.priority ?? 100,
             enabled: record ? record.enabled : true,
             readOnly: entry?.readOnly ?? false,
+            ...(error ? { error } : {}),
             // Present (false) only when a provider says it does not verify its server's certificate
             ...((entry?.provider as { certificateVerified?: boolean } | undefined)?.certificateVerified === false ? { certificateVerified: false } : {}),
         };
@@ -984,6 +1106,11 @@ export class MessagingService implements ICliMessaging {
         const incoming = isObject(b.settings) ? b.settings : {};
         const secrets = this.secretKeys(type.type);
         const previous = stored ? this.openSettings(stored.type, stored.settings) : {};
+        // A value the server itself produced (`enc1:`) is never accepted back
+        for (const def of type.settings) {
+            const v = incoming[def.key];
+            if (secrets.has(def.key) && typeof v === 'string' && v.startsWith('enc1:')) throw new MessagingError(`${def.key}: not a valid value`, 400, def.key);
+        }
         const merged: Record<string, unknown> = { ...(stored && stored.type === type.type ? previous : {}) };
         // Pointing a stored provider at another endpoint would hand its secrets to whoever runs it: the secrets must be sent again
         if (stored && stored.type === type.type) {
@@ -1084,7 +1211,7 @@ export class MessagingService implements ICliMessaging {
             if (!message) continue; // not ours (or deleted): ignored
             const detail = event.detail ?? null;
             if (event.status === 'event') {
-                await this.store.updateMessage(message, { messageId: message.id, status: message.status, at: this.iso(), detail: `${providerId}: ${detail ?? 'event'}` });
+                await this.store.updateMessage(message, { messageId: message.id, status: message.status, at: this.iso(), detail: `${providerId}: ${detail ?? 'event'}` }, { onlyFrom: [message.status] });
                 continue;
             }
             const from = message.status;
@@ -1099,11 +1226,12 @@ export class MessagingService implements ICliMessaging {
                 // One address of several: the message was delivered to the others, so only the event is recorded
                 const single = message.to.length === 1 && !!event.address && event.address.toLowerCase() === message.to[0].toLowerCase();
                 if (!single) {
-                    await this.store.updateMessage(message, { messageId: message.id, status: message.status, at: this.iso(), detail: `${providerId}: ${event.status} for ${event.address ? maskAddress(event.address) : 'a recipient'} (one of ${message.to.length})` });
+                    await this.store.updateMessage(message, { messageId: message.id, status: message.status, at: this.iso(), detail: `${providerId}: ${event.status} for ${event.address ? maskAddress(event.address) : 'a recipient'} (one of ${message.to.length})` }, { onlyFrom: [message.status] });
                     continue;
                 }
             }
-            await this.move(message, event.status, `${providerId}: ${detail ?? event.status}`);
+            // Conditional on the status it was read in: a retry, a cancel or the worker's own result may have changed it meanwhile
+            if (!(await this.move(message, event.status, `${providerId}: ${detail ?? event.status}`, allowed[event.status]))) continue;
             applied++;
             if (event.status === 'complained' || (event.status === 'bounced' && event.hard)) {
                 await this.suppress(message.channel, message.to[0], event.status === 'complained' ? 'complaint' : 'bounce', detail);
@@ -1129,6 +1257,7 @@ export class MessagingService implements ICliMessaging {
     async clearCapture(caller: MessagingCaller): Promise<void> {
         this.require(caller, MessagingPermissions.Manage);
         await this.store.clearCapture();
+        await this.audit('messaging.capture.clear', caller, 'messaging:capture', 'Capture inbox emptied');
     }
 }
 

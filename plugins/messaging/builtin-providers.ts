@@ -1,5 +1,5 @@
 import { createHmac } from 'crypto';
-import { CHANNELS, ProviderError, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderDeps, type ProviderSendResult, type ProviderType } from './model';
+import { CHANNELS, maskAddress, ProviderError, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderDeps, type ProviderSendResult, type ProviderType } from './model';
 
 /** Logs the message and counts it delivered (development). */
 class ConsoleProvider implements ICliMessageProvider {
@@ -10,7 +10,7 @@ class ConsoleProvider implements ICliMessageProvider {
         private readonly deps: ProviderDeps,
     ) {}
     async send(m: OutboundMessage): Promise<ProviderSendResult> {
-        this.deps.logger?.info(`messaging[${this.id}]: ${m.channel} to ${m.to.join(', ')}: ${m.subject ?? ''} ${(m.text ?? '').slice(0, 200)}`.trim());
+        this.deps.logger?.info(`messaging[${this.id}]: ${m.channel} to ${m.to.map(maskAddress).join(', ')}: ${m.subject ?? ''} ${(m.text ?? '').slice(0, 200)}`.trim());
         return { providerMessageId: `console-${m.id}`, status: 'delivered' };
     }
 }

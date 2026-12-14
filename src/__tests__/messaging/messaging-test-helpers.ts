@@ -69,6 +69,8 @@ export async function startMessaging(kind: StoreKind, options: HarnessOptions = 
     const events: Harness['events'] = [];
     const builder = new CliMessagingBuilder()
         .tickMs(0)
+        // One at a time unless a test says otherwise: scripted providers answer by call order
+        .concurrency(1)
         .setClock(() => clock.now)
         .setAudit(async (entry) => {
             audit.push(entry);
@@ -113,7 +115,7 @@ export async function startMessaging(kind: StoreKind, options: HarnessOptions = 
             clock.now = new Date(clock.now.getTime() + seconds * 1000);
         },
         async dispose() {
-            plugin.dispose();
+            await plugin.dispose();
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
             db?.close();

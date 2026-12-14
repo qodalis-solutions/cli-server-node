@@ -64,6 +64,10 @@ export class ProviderError extends Error {
 
 export interface MessageRecord {
     id: string;
+    /** Set by a claim (a ULID) while the message is `sending`: only its holder may write the result. */
+    claimToken: string | null;
+    /** The claim's lease: until then no other worker takes the message. */
+    leaseUntil: string | null;
     channel: Channel;
     to: string[];
     userId: string | null;
@@ -111,7 +115,7 @@ export interface TemplateRecord {
     text: string;
     html: string | null;
     version: number;
-    updatedAt: string;
+    updatedAt: string | null;
     updatedBy: string | null;
     isDefault: boolean;
 }
@@ -174,6 +178,8 @@ export interface OutboundMessage {
 }
 
 export interface ProviderSendResult {
+    /** Recipients a provider could not take now (a 4xx refusal) while it took the others: recorded as an event. */
+    notAccepted?: string[];
     providerMessageId: string;
     status: 'sent' | 'delivered';
     /** Recipients the provider refused as invalid while it sent to the others: suppressed with the reason `invalid`. */

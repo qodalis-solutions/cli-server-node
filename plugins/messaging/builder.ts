@@ -41,8 +41,8 @@ export interface CliMessagingPluginResult {
     /** Resolves once the store is ready and the providers are started; rejects when the schema fails. */
     ready: Promise<void>;
     setEventBus(eventBus: ICliEventBus): void;
-    /** Stops the delivery worker and the cleanup timer. */
-    dispose(): void;
+    /** Stops claiming, waits for the sends in flight (up to 30 s; they are not cancelled) and stops the cleanup timer. */
+    dispose(): Promise<void>;
 }
 
 /**
@@ -146,6 +146,18 @@ export class CliMessagingBuilder {
     /** Lets the webhook provider call private, loopback and link-local addresses (default: refused, DNS checked, no redirects). */
     allowPrivateWebhookHosts(allow = true): this {
         this.options.allowPrivateWebhookHosts = allow;
+        return this;
+    }
+
+    /** Sends in parallel per process (default 4). */
+    concurrency(n: number): this {
+        this.options.concurrency = n;
+        return this;
+    }
+
+    /** The lease of a claim (default 5 minutes) and the overall time limit of one send (default 2 minutes, below the lease). */
+    sendTimeouts(options: { leaseMs?: number; sendDeadlineMs?: number; drainMs?: number }): this {
+        Object.assign(this.options, options);
         return this;
     }
 
@@ -258,9 +270,9 @@ export class CliMessagingBuilder {
             setEventBus: (bus) => {
                 service.eventBus = bus;
             },
-            dispose: () => {
-                service.stopWorker();
+            dispose: async () => {
                 if (timer) clearInterval(timer);
+                await service.drain();
             },
         };
     }
