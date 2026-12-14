@@ -154,10 +154,13 @@ describe.each(STORES)('validation and concurrency (%s)', (kind) => {
         expect((await h.plugin.store.getArticle(a.id))!.title).toBe('Race');
         const caller = { signedIn: false, can: () => true };
         const results = await Promise.allSettled([1, 2, 3].map((n) => h.plugin.service.updateArticle(a.id, { body: `v${n}` }, caller)));
-        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        // A call that starts after another one committed reads the new revision and may legitimately win too: what must hold is that
+        // nobody is lost (revision = 1 + winners) and every loser is a 409 on the revision
+        const won = results.filter((r) => r.status === 'fulfilled').length;
+        expect(won).toBeGreaterThanOrEqual(1);
         const refused = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-        expect(refused.map((r) => [r.reason.status, r.reason.field])).toEqual([[409, 'revision'], [409, 'revision']]);
-        expect((await h.plugin.store.getArticle(a.id))!.revision).toBe(2);
+        expect(refused.map((r) => [r.reason.status, r.reason.field])).toEqual(Array.from({ length: 3 - won }, () => [409, 'revision']));
+        expect((await h.plugin.store.getArticle(a.id))!.revision).toBe(1 + won);
         // a due scheduled article edited between the read and the write is left for the next run
         const at = new Date(h.clock.now.getTime() + 1000).toISOString();
         const s = (await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title: 'Sched', status: 'scheduled', publishAt: at })).body;
