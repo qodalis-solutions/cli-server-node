@@ -35,6 +35,12 @@ const arg = (command: CliProcessCommand, name: string): string | undefined => {
 };
 const positional = (command: CliProcessCommand) => getPositionals(command);
 
+/** `--skip`/`--take` as the `page`/`size` of the lists: the size is the take (at most 100) and the page the one the skip falls in. */
+function pageQuery(page: { skip: number; take: number }): { page: number; size: number } {
+    const size = Math.min(Math.max(page.take, 1), 100);
+    return { page: Math.floor(page.skip / size) + 1, size };
+}
+
 abstract class MessagingProcessor extends CliCommandProcessor {
     constructor(protected readonly service: MessagingService) {
         super();
@@ -109,7 +115,7 @@ class LogProcessor extends MessagingProcessor {
         try {
             const page = CliPaging.from(command);
             const query = this.service.parseQuery({ status: arg(command, 'status'), channel: arg(command, 'channel'), to: arg(command, 'to'), template: arg(command, 'template') });
-            const { items, total } = await this.service.listMessages(terminalCaller(), { ...query, skip: page.skip, take: page.take });
+            const { items, total } = await this.service.listMessages(terminalCaller(), { ...query, skip: page.skip, take: Math.min(page.take, 100) });
             if (command.args?.json) {
                 out.text(JSON.stringify({ items, total }, null, 2));
                 return 0;
@@ -190,13 +196,14 @@ class ProvidersListProcessor extends MessagingProcessor {
     command = 'list';
     description = 'Lists the providers: type, channels, order, state';
     requiredPermissions = [MessagingPermissions.Admin];
-    parameters = [jsonParam];
+    parameters = [jsonParam, ...CliPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const { items } = await this.service.listProviders(terminalCaller());
+            const page = CliPaging.from(command);
+            const { items, total } = await this.service.listProviders(terminalCaller(), pageQuery(page));
             if (command.args?.json) {
-                out.text(JSON.stringify({ items }, null, 2));
+                out.text(JSON.stringify({ items, total }, null, 2));
                 return 0;
             }
             if (items.length === 0) {
@@ -206,6 +213,7 @@ class ProvidersListProcessor extends MessagingProcessor {
             out.table(
                 items.map((p) => [p.id, p.type ?? '', (p.channels ?? []).join(', '), p.priority, `${p.enabled ? 'enabled' : 'disabled'}${(p as { certificateVerified?: boolean }).certificateVerified === false ? ' (certificate not verified)' : ''}`, p.readOnly ? 'code' : 'stored']),
                 [col.code('Id'), col.text('Type'), col.text('Channels'), col.number('Order'), col.text('State'), col.text('Source')],
+                { page, total },
             );
             return 0;
         } catch (err) {
@@ -256,18 +264,20 @@ class TemplatesListProcessor extends MessagingProcessor {
     command = 'list';
     description = 'Lists the templates (defaults and overrides)';
     requiredPermissions = [MessagingPermissions.Manage];
-    parameters = [jsonParam];
+    parameters = [jsonParam, ...CliPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const { items } = await this.service.listTemplates(terminalCaller());
+            const page = CliPaging.from(command);
+            const { items, total } = await this.service.listTemplates(terminalCaller(), pageQuery(page));
             if (command.args?.json) {
-                out.text(JSON.stringify({ items }, null, 2));
+                out.text(JSON.stringify({ items, total }, null, 2));
                 return 0;
             }
             out.table(
                 items.map((t) => [t.key, t.channel, t.language, t.version, t.isDefault ? 'default' : 'override']),
                 [col.code('Key'), col.text('Channel'), col.text('Language'), col.number('Version'), col.text('Source')],
+                { page, total },
             );
             return 0;
         } catch (err) {
@@ -335,8 +345,8 @@ class SuppressListProcessor extends MessagingProcessor {
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const page = CliPaging.from(command);
-            const size = Math.min(page.take, 200);
-            const result = await this.service.listSuppressions(terminalCaller(), { channel: arg(command, 'channel'), q: arg(command, 'q'), size, page: Math.floor(page.skip / size) + 1 });
+            const size = Math.min(page.take, 100);
+            const result = await this.service.listSuppressions(terminalCaller(), { channel: arg(command, 'channel'), q: arg(command, 'q'), ...pageQuery(page) });
             if (command.args?.json) {
                 out.text(JSON.stringify(result, null, 2));
                 return 0;

@@ -69,7 +69,7 @@ export function createMessagingController(service: MessagingService): Router {
     }));
 
     router.get('/templates', wrap(async (req, res) => {
-        res.json(await service.listTemplates(caller(req)));
+        res.json(await service.listTemplates(caller(req), req.query));
     }));
     router.post('/templates/preview', wrap(async (req, res) => {
         res.json(await service.preview(caller(req), req.body));
@@ -89,7 +89,7 @@ export function createMessagingController(service: MessagingService): Router {
     }));
 
     router.get('/providers', wrap(async (req, res) => {
-        res.json(await service.listProviders(caller(req)));
+        res.json(await service.listProviders(caller(req), req.query));
     }));
     router.post('/providers', wrap(async (req, res) => {
         res.status(201).json(await service.createProvider(caller(req), req.body));
@@ -117,7 +117,7 @@ export function createMessagingController(service: MessagingService): Router {
     }));
 
     router.get('/capture', wrap(async (req, res) => {
-        res.json(await service.listCapture(caller(req)));
+        res.json(await service.listCapture(caller(req), req.query));
     }));
     router.delete('/capture', wrap(async (req, res) => {
         await service.clearCapture(caller(req));

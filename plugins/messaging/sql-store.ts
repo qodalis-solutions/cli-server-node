@@ -586,10 +586,11 @@ export class SqlMessagingStore implements MessagingStore {
         });
     }
 
-    async listCapture(limit: number) {
+    async listCapture(skip: number, take: number) {
         return this.session(async (db, t, q) => {
-            const page = SqlMessagingStore.page(db.dialect, 0, limit);
-            return (await db.query<Row>(`SELECT * FROM ${t('MessageCapture')} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${page.sql}`, page.params)).map((r) => ({
+            const page = SqlMessagingStore.page(db.dialect, skip, take);
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('MessageCapture')}`))[0]?.N);
+            const items = (await db.query<Row>(`SELECT * FROM ${t('MessageCapture')} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${page.sql}`, page.params)).map((r) => ({
                 id: String(r.Id),
                 messageId: String(r.MessageId),
                 channel: String(r.Channel) as Channel,
@@ -600,6 +601,7 @@ export class SqlMessagingStore implements MessagingStore {
                 data: json<Record<string, unknown> | null>(r.Data, null),
                 createdAt: toIso(r.CreatedAt) ?? '',
             }));
+            return { items, total };
         });
     }
 

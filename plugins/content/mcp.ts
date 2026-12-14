@@ -1,5 +1,6 @@
 import { hasCliPermission } from '@qodalis/cli-server-abstractions';
 import { ARTICLE_STATUSES, ContentError, ContentPermissions } from './model';
+import * as v from './validation';
 import { SYSTEM_CALLER, type ContentCaller, type ContentService } from './service';
 
 // The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
@@ -50,8 +51,6 @@ export class ContentMcpToolProvider {
                 }
             };
         const ids = (args: Record<string, unknown>): string[] => (Array.isArray(args.ids) ? args.ids.filter((i): i is string => typeof i === 'string') : []);
-        const limit = (args: Record<string, unknown>, fallback: number) => Math.min(Math.max(Number(args.limit ?? fallback) || fallback, 1), 100);
-
         return [
             {
                 name: 'content_articles_list',
@@ -61,7 +60,8 @@ export class ContentMcpToolProvider {
                     kind: { type: 'string', description: 'article or link' },
                     source: { type: 'string', description: 'The importer source id' },
                     q: { type: 'string', description: 'Text to search' },
-                    limit: { type: 'integer', description: 'Maximum articles (1-100)', default: 20 },
+                    page: { type: 'integer', description: 'Page, from 1', default: 1 },
+                    size: { type: 'integer', description: 'Articles per page (1-100)', default: 20 },
                 }),
                 requiredPermissions: [ContentPermissions.Read],
                 annotations: { readOnlyHint: true },
@@ -70,7 +70,8 @@ export class ContentMcpToolProvider {
                         Object.fromEntries(['status', 'kind', 'source', 'q'].filter((k) => typeof args[k] === 'string' && args[k]).map((k) => [k, args[k]])),
                         { pub: false },
                     );
-                    const { items, total } = await s.listArticles({ ...query, skip: 0, take: limit(args, 20) });
+                    const { skip, size } = v.pageParams({ page: args.page, size: args.size });
+                    const { items, total } = await s.listArticles({ ...query, skip, take: size });
                     const text = items.map((a) => `${a.id} ${a.status.padEnd(9)} ${a.slug}: ${a.title}`).join('\n');
                     return json({ items: items.map((a) => s.summaryJson(a)), total }, text || 'No articles');
                 }),
@@ -102,11 +103,11 @@ export class ContentMcpToolProvider {
             {
                 name: 'content_comments_queue',
                 description: 'The comments awaiting moderation, newest first: article, author, text, reports',
-                inputSchema: schema({ limit: { type: 'integer', description: 'Maximum comments (1-100)', default: 20 } }),
+                inputSchema: schema({ page: { type: 'integer', default: 1 }, size: { type: 'integer', description: 'Comments per page (1-100)', default: 20 } }),
                 requiredPermissions: [ContentPermissions.ModerateComments],
                 annotations: { readOnlyHint: true },
                 call: guarded(async (args) => {
-                    const result = await s.listAdminComments({ status: 'pending', size: String(limit(args, 20)) });
+                    const result = await s.listAdminComments({ status: 'pending', page: args.page, size: args.size });
                     const text = result.items.map((c) => `${c.id} [${c.articleTitle}] ${c.authorName}: ${c.body.slice(0, 120)}`).join('\n');
                     return json({ ...result }, text || 'No comments awaiting moderation');
                 }),

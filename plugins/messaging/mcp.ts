@@ -78,13 +78,13 @@ export class MessagingMcpToolProvider {
                     channel: { type: 'string' },
                     to: { type: 'string' },
                     template: { type: 'string' },
-                    limit: { type: 'integer', description: 'Maximum messages (1-100)', default: 20 },
+                    page: { type: 'integer', description: 'Page, from 1', default: 1 },
+                    size: { type: 'integer', description: 'Messages per page (1-100)', default: 20 },
                 }),
                 requiredPermissions: [MessagingPermissions.Read],
                 annotations: { readOnlyHint: true },
                 call: guarded(async (args, caller) => {
-                    const size = Math.min(Math.max(Number(args.limit ?? 20) || 20, 1), 100);
-                    const query = s.parseQuery({ status: args.status, channel: args.channel, to: args.to, template: args.template, size: String(size) });
+                    const query = s.parseQuery({ status: args.status, channel: args.channel, to: args.to, template: args.template, page: args.page, size: args.size });
                     const result = await s.listMessages(caller, query);
                     const text = result.items.map((m) => `${m.id} ${m.status.padEnd(10)} ${m.channel} ${m.to.join(',')}`).join('\n');
                     return json({ ...result }, text || 'No messages');
@@ -101,10 +101,10 @@ export class MessagingMcpToolProvider {
             {
                 name: 'messaging_providers',
                 description: 'The providers: type, channels, failover order, state (secrets masked)',
-                inputSchema: schema({}),
+                inputSchema: schema({ page: { type: 'integer', default: 1 }, size: { type: 'integer', description: 'Providers per page (1-100)', default: 20 } }),
                 requiredPermissions: [MessagingPermissions.Admin],
                 annotations: { readOnlyHint: true },
-                call: guarded(async (_args, caller) => json({ ...(await s.listProviders(caller)) })),
+                call: guarded(async (args, caller) => json({ ...(await s.listProviders(caller, { page: args.page, size: args.size })) })),
             },
         ];
     }

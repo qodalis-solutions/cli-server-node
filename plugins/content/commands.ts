@@ -169,13 +169,15 @@ class SourcesListProcessor extends ContentProcessor {
     command = 'list';
     description = 'Lists the feed importer sources: interval, last fetch and last error';
     requiredPermissions = [ContentPermissions.Sources];
-    parameters = [jsonParam];
+    parameters = [jsonParam, ...CliPaging.parameters()];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const { items } = await this.service.listSources();
+            const page = CliPaging.from(command);
+            const size = Math.min(Math.max(page.take, 1), 100);
+            const { items, total } = await this.service.listSources({ page: Math.floor(page.skip / size) + 1, size });
             if (command.args?.json) {
-                out.text(JSON.stringify({ items }, null, 2));
+                out.text(JSON.stringify({ items, total }, null, 2));
                 return 0;
             }
             if (items.length === 0) {
@@ -185,7 +187,7 @@ class SourcesListProcessor extends ContentProcessor {
             out.table(
                 items.map((s) => [s.id, s.name, s.enabled ? 'enabled' : 'disabled', s.intervalMinutes, s.requireApproval ? 'yes' : 'no', s.lastFetchedAt, s.lastError ?? '']),
                 [col.code('Id'), col.text('Name'), col.text('State'), col.number('Every (min)'), col.text('Approval'), col.datetime('Last fetched'), col.text('Last error')],
-                { rowCommand: items.map((s) => `content sources fetch ${s.id}`) },
+                { page: { skip: page.skip, take: size }, total, rowCommand: items.map((s) => `content sources fetch ${s.id}`) },
             );
             return 0;
         } catch (err) {

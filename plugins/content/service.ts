@@ -474,9 +474,11 @@ export class ContentService {
 
     // ------------------------------------------------------------ revisions
 
-    async listRevisions(articleId: string) {
+    async listRevisions(articleId: string, query: Record<string, unknown> = {}) {
+        const { skip, size } = v.pageParams(query);
         await this.requireArticle(articleId);
-        return { items: await this.store.listRevisions(articleId) };
+        const all = await this.store.listRevisions(articleId);
+        return { items: all.slice(skip, skip + size), total: all.length };
     }
 
     async getRevision(articleId: string, revision: number) {
@@ -534,9 +536,11 @@ export class ContentService {
 
     // ----------------------------------------------------------- categories
 
-    async listCategories() {
-        const [items, counts] = await Promise.all([this.store.listCategories(), this.store.categoryCounts()]);
-        return { items: items.map((c) => ({ ...c, articleCount: counts[c.id] ?? 0 })) };
+    /** Categories by position, then name, one page at a time. */
+    async listCategories(query: Record<string, unknown> = {}) {
+        const { skip, size } = v.pageParams(query);
+        const [all, counts] = await Promise.all([this.store.listCategories(), this.store.categoryCounts()]);
+        return { items: all.slice(skip, skip + size).map((c) => ({ ...c, articleCount: counts[c.id] ?? 0 })), total: all.length };
     }
 
     private async categoryJson(c: CategoryRecord) {
@@ -602,8 +606,19 @@ export class ContentService {
         await this.audit('content.category.delete', caller, `content:category/${id}`, `Category deleted: ${category.name}`, { id, slug: category.slug });
     }
 
-    taxonomies() {
-        return this.store.taxonomies().then((items) => ({ items }));
+    /** The taxonomies by key, a page at a time; each carries its value count and the first page of its values (`taxonomyValues` pages the rest). */
+    async taxonomies(query: Record<string, unknown> = {}) {
+        const { skip, size } = v.pageParams(query);
+        const all = await this.store.taxonomies();
+        return { items: all.slice(skip, skip + size).map((t) => ({ key: t.key, valueCount: t.values.length, values: t.values.slice(0, 100) })), total: all.length };
+    }
+
+    /** The values of one taxonomy (most used first is not promised: alphabetical), a page at a time. */
+    async taxonomyValues(key: string, query: Record<string, unknown> = {}) {
+        const { skip, size } = v.pageParams(query);
+        const found = (await this.store.taxonomies()).find((t) => t.key === key.toLowerCase());
+        if (!found) throw new ContentError('taxonomy not found', 404);
+        return { key: found.key, items: found.values.slice(skip, skip + size), total: found.values.length };
     }
 
     // -------------------------------------------------------------- sources
@@ -612,8 +627,10 @@ export class ContentService {
         return { ...s };
     }
 
-    async listSources() {
-        return { items: (await this.store.listSources()).map((s) => this.sourceJson(s)) };
+    async listSources(query: Record<string, unknown> = {}) {
+        const { skip, size } = v.pageParams(query);
+        const all = await this.store.listSources();
+        return { items: all.slice(skip, skip + size).map((s) => this.sourceJson(s)), total: all.length };
     }
 
     async getSource(id: string) {
