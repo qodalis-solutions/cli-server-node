@@ -1,0 +1,283 @@
+import { randomBytes } from 'crypto';
+
+/** Permissions of the messaging plugin. */
+export const MessagingPermissions = {
+    Send: 'messaging:send',
+    Read: 'messaging:read',
+    Manage: 'messaging:manage',
+    Admin: 'messaging:admin',
+} as const;
+
+export const CHANNELS = ['email', 'sms', 'push', 'chat'] as const;
+export type Channel = (typeof CHANNELS)[number];
+export const CATEGORIES = ['transactional', 'marketing'] as const;
+export type MessageCategory = (typeof CATEGORIES)[number];
+export const PRIORITIES = ['normal', 'high'] as const;
+export type MessagePriority = (typeof PRIORITIES)[number];
+export const MESSAGE_STATUSES = ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'failed', 'suppressed', 'rate_limited', 'cancelled'] as const;
+export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
+/** Statuses after which nothing more is sent. */
+export const FINAL_STATUSES: readonly MessageStatus[] = ['delivered', 'bounced', 'complained', 'failed', 'suppressed', 'rate_limited', 'cancelled'];
+export const SUPPRESSION_REASONS = ['bounce', 'complaint', 'invalid', 'manual', 'unsubscribe'] as const;
+export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
+
+/** Delays before the retries on one provider; after the last one the next provider is tried. */
+export const BACKOFF_SECONDS = [30, 120, 600, 1800, 7200] as const;
+
+/** An error the API answers with `status` and `{ error, field? }`. */
+export class MessagingError extends Error {
+    constructor(
+        message: string,
+        readonly status: number = 400,
+        readonly field?: string,
+        readonly position?: number,
+    ) {
+        super(message);
+        this.name = 'MessagingError';
+    }
+}
+
+/** Thrown by a provider: `permanent` errors are not retried; `retryAfterSeconds` overrides the backoff (HTTP 429). */
+export class ProviderError extends Error {
+    constructor(
+        message: string,
+        readonly permanent: boolean,
+        readonly code: string = permanent ? 'permanent' : 'temporary',
+        readonly retryAfterSeconds?: number,
+        /** The addresses (device tokens, chat ids) the provider says are not valid: suppressed with the reason `invalid`. */
+        readonly invalidAddresses?: string[],
+    ) {
+        super(message);
+        this.name = 'ProviderError';
+    }
+}
+
+export interface MessageRecord {
+    id: string;
+    channel: Channel;
+    to: string[];
+    userId: string | null;
+    /** The rendered content (the template's output when a template was used). */
+    subject: string | null;
+    text: string | null;
+    html: string | null;
+    template: string | null;
+    data: Record<string, unknown> | null;
+    language: string | null;
+    category: MessageCategory;
+    tags: string[];
+    priority: MessagePriority;
+    sendAt: string | null;
+    idempotencyKey: string | null;
+    /** The provider the sender forced. */
+    providerForced: string | null;
+    /** The provider that took or last tried the message. */
+    provider: string | null;
+    providerMessageId: string | null;
+    status: MessageStatus;
+    /** Attempts in all. */
+    attempts: number;
+    /** Where in the failover chain the delivery is, and the attempts on that provider. */
+    providerIndex: number;
+    providerAttempts: number;
+    nextAttemptAt: string | null;
+    error: string | null;
+    createdAt: string;
+    updatedAt: string;
+    createdBy: string | null;
+}
+
+export interface MessageEvent {
+    messageId: string;
+    status: MessageStatus;
+    at: string;
+    detail: string | null;
+}
+
+export interface TemplateRecord {
+    key: string;
+    language: string;
+    channel: Channel;
+    subject: string | null;
+    text: string;
+    html: string | null;
+    version: number;
+    updatedAt: string;
+    updatedBy: string | null;
+    isDefault: boolean;
+}
+
+export interface SuppressionRecord {
+    channel: Channel;
+    address: string;
+    reason: SuppressionReason;
+    createdAt: string;
+    detail: string | null;
+}
+
+export interface ProviderRecord {
+    id: string;
+    type: string;
+    channels: Channel[];
+    settings: Record<string, unknown>;
+    priority: number;
+    enabled: boolean;
+}
+
+export interface CaptureRecord {
+    id: string;
+    messageId: string;
+    channel: Channel;
+    to: string[];
+    subject: string | null;
+    text: string | null;
+    html: string | null;
+    data: Record<string, unknown> | null;
+    createdAt: string;
+}
+
+export interface MessageQuery {
+    status?: MessageStatus;
+    channel?: Channel;
+    to?: string;
+    template?: string;
+    tag?: string;
+    from?: string;
+    until?: string;
+    skip: number;
+    take: number;
+}
+
+/** What a provider gets to send. */
+export interface OutboundMessage {
+    id: string;
+    channel: Channel;
+    to: string[];
+    subject?: string;
+    text?: string;
+    html?: string;
+    data?: Record<string, unknown>;
+    category: MessageCategory;
+    tags: string[];
+    priority: MessagePriority;
+    /** Headers a provider that sends mail should add (`List-Unsubscribe`, ...). */
+    headers?: Record<string, string>;
+}
+
+export interface ProviderSendResult {
+    providerMessageId: string;
+    status: 'sent' | 'delivered';
+    /** Recipients the provider refused as invalid while it sent to the others: suppressed with the reason `invalid`. */
+    invalidAddresses?: string[];
+}
+
+/** An event a provider's webhook reports. */
+export interface ProviderWebhookEvent {
+    providerMessageId: string;
+    status: 'delivered' | 'bounced' | 'complained' | 'failed' | 'event';
+    detail?: string;
+    address?: string;
+    /** A hard bounce: the address is suppressed. */
+    hard?: boolean;
+}
+
+/** A webhook request as the plugin hands it to a provider (the body is the raw text, for the signature). */
+export interface ProviderWebhookRequest {
+    headers: Record<string, string | undefined>;
+    body: string;
+}
+
+export interface ICliMessageProvider {
+    /** The instance name (`resend`, `resend-eu`). */
+    readonly id: string;
+    /** The kind (`resend`, `smtp`, `console`). */
+    readonly type: string;
+    readonly channels: readonly Channel[];
+    send(message: OutboundMessage): Promise<ProviderSendResult>;
+    /** Verifies the signature and returns the events; throws {@link MessagingError} 401 for a bad signature. */
+    parseWebhook?(request: ProviderWebhookRequest): ProviderWebhookEvent[];
+    /** Checks the credentials; throws with the reason. */
+    test?(): Promise<void>;
+}
+
+/** A setting of a provider type (the Console renders the form from these). */
+export interface ProviderSettingDefinition {
+    key: string;
+    label: string;
+    type: 'string' | 'number' | 'boolean' | 'text';
+    required?: boolean;
+    secret?: boolean;
+    default?: string | number | boolean;
+    description?: string;
+}
+
+/** A kind of provider the server can create from stored settings (`smtp`, `resend`, ...). */
+export interface ProviderType {
+    type: string;
+    title: string;
+    channels: readonly Channel[];
+    settings: ProviderSettingDefinition[];
+    /** Builds the provider; throws a plain Error naming the missing or bad setting. */
+    create(id: string, settings: Record<string, unknown>, deps: ProviderDeps): ICliMessageProvider;
+}
+
+export interface ProviderDeps {
+    /** The HTTP client of providers (tests replace it with recorded responses). */
+    fetch: typeof fetch;
+    now(): Date;
+    logger?: { info(message: string): void; warn(message: string): void };
+    /** Keeps a message in the capture inbox. */
+    capture(message: OutboundMessage): Promise<void>;
+}
+
+/** `20261214T...`-sortable ULID, monotonic within a millisecond (uppercase Crockford base32). */
+const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+let lastTime = -1;
+let lastRandom: number[] = [];
+export function newId(time: number = Date.now()): string {
+    // Never goes back (a test's clock, a clock set back): the ids of one process stay in order
+    if (time < lastTime) time = lastTime;
+    if (time === lastTime) {
+        for (let i = 15; i >= 0; i--) {
+            if (lastRandom[i] < 31) {
+                lastRandom[i]++;
+                break;
+            }
+            lastRandom[i] = 0;
+        }
+    } else {
+        lastTime = time;
+        lastRandom = [...randomBytes(16)].map((b) => b & 31);
+    }
+    let t = '';
+    let n = time;
+    for (let i = 0; i < 10; i++) {
+        t = ENCODING[n % 32] + t;
+        n = Math.floor(n / 32);
+    }
+    return t + lastRandom.map((r) => ENCODING[r]).join('');
+}
+
+/** Masks an address for callers without `messaging:manage`: `j***@example.com`, `+4***89`, `12***89`. */
+export function maskAddress(address: string): string {
+    const at = address.indexOf('@');
+    if (at > 0) return `${address[0]}***${address.slice(at)}`;
+    if (address.length <= 4) return '***';
+    return `${address.slice(0, 2)}***${address.slice(-2)}`;
+}
+
+/** `••••` + the last 4 characters of a secret. */
+export function maskSecret(value: unknown): string {
+    const s = String(value ?? '');
+    return s ? `••••${s.slice(-4)}` : '';
+}
+
+export const SECRET_MASK_PREFIX = '••••';
+
+export const toIso = (v: unknown): string | null => {
+    if (v === null || v === undefined || v === '') return null;
+    if (v instanceof Date) return v.toISOString();
+    const s = String(v);
+    const d = new Date(/(?:Z|[+-]\d\d:?\d\d)$/.test(s) ? s : `${s.replace(' ', 'T')}Z`);
+    return Number.isNaN(d.getTime()) ? s : d.toISOString();
+};

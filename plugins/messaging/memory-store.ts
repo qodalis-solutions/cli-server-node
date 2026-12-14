@@ -1,0 +1,187 @@
+import type { CaptureRecord, Channel, MessageEvent, MessageQuery, MessageRecord, ProviderRecord, SuppressionRecord, TemplateRecord } from './model';
+import { COUNTS_FOR_RATE_LIMIT, type MessageStats, type MessagingStore } from './store';
+
+const clone = <T>(v: T): T => structuredClone(v);
+
+/** The plugin's data in memory (lost on a restart): the default without a database, and the store of most tests. */
+export class MemoryMessagingStore implements MessagingStore {
+    readonly kind = 'memory' as const;
+    readonly ready = Promise.resolve();
+    private messages = new Map<string, MessageRecord>();
+    private events: MessageEvent[] = [];
+    private templates = new Map<string, TemplateRecord>();
+    private suppressions = new Map<string, SuppressionRecord>();
+    private providers = new Map<string, ProviderRecord>();
+    private capture: CaptureRecord[] = [];
+
+    async insertMessage(message: MessageRecord, event: MessageEvent) {
+        this.messages.set(message.id, clone(message));
+        this.events.push(clone(event));
+    }
+
+    async getMessage(id: string) {
+        const m = this.messages.get(id);
+        return m ? clone(m) : undefined;
+    }
+
+    async findByIdempotencyKey(key: string, since: string) {
+        for (const m of this.messages.values()) if (m.idempotencyKey === key && m.createdAt >= since) return clone(m);
+        return undefined;
+    }
+
+    async listDue(now: string, limit: number) {
+        return [...this.messages.values()]
+            .filter((m) => m.status === 'queued' && (m.sendAt ?? '') <= now && (m.nextAttemptAt ?? '') <= now)
+            .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1))
+            .slice(0, limit)
+            .map(clone);
+    }
+
+    async claim(id: string, now: string) {
+        const m = this.messages.get(id);
+        if (!m || m.status !== 'queued') return false;
+        m.status = 'sending';
+        m.updatedAt = now;
+        return true;
+    }
+
+    async updateMessage(message: MessageRecord, event?: MessageEvent) {
+        this.messages.set(message.id, clone(message));
+        if (event) this.events.push(clone(event));
+    }
+
+    async requeueStuck(before: string, now: string) {
+        let n = 0;
+        for (const m of this.messages.values()) {
+            if (m.status === 'sending' && m.updatedAt < before) {
+                m.status = 'queued';
+                m.updatedAt = now;
+                n++;
+            }
+        }
+        return n;
+    }
+
+    async listMessages(q: MessageQuery) {
+        let items = [...this.messages.values()];
+        if (q.status) items = items.filter((m) => m.status === q.status);
+        if (q.channel) items = items.filter((m) => m.channel === q.channel);
+        if (q.to) items = items.filter((m) => m.to.some((a) => a.toLowerCase() === q.to!.toLowerCase()));
+        if (q.template) items = items.filter((m) => m.template === q.template);
+        if (q.tag) items = items.filter((m) => m.tags.includes(q.tag!));
+        if (q.from) items = items.filter((m) => m.createdAt >= q.from!);
+        if (q.until) items = items.filter((m) => m.createdAt <= q.until!);
+        items.sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1));
+        return { items: items.slice(q.skip, q.skip + q.take).map(clone), total: items.length };
+    }
+
+    async listEvents(messageId: string) {
+        return this.events.filter((e) => e.messageId === messageId).map(clone);
+    }
+
+    async countRecent(channel: Channel, address: string, since: string) {
+        const a = address.toLowerCase();
+        return [...this.messages.values()].filter((m) => m.channel === channel && m.createdAt >= since && COUNTS_FOR_RATE_LIMIT(m.status) && m.to.some((t) => t.toLowerCase() === a)).length;
+    }
+
+    async findByProviderMessageId(provider: string, providerMessageId: string) {
+        for (const m of this.messages.values()) if (m.provider === provider && m.providerMessageId === providerMessageId) return clone(m);
+        return undefined;
+    }
+
+    async stats(since: string): Promise<MessageStats> {
+        const byStatus: Record<string, number> = {};
+        const providers = new Map<string, { provider: string; sent: number; delivered: number; failed: number; bounced: number }>();
+        for (const m of this.messages.values()) {
+            if (m.createdAt < since) continue;
+            byStatus[m.status] = (byStatus[m.status] ?? 0) + 1;
+            if (!m.provider) continue;
+            const p = providers.get(m.provider) ?? providers.set(m.provider, { provider: m.provider, sent: 0, delivered: 0, failed: 0, bounced: 0 }).get(m.provider)!;
+            if (m.status === 'sent') p.sent++;
+            else if (m.status === 'delivered') p.delivered++;
+            else if (m.status === 'failed') p.failed++;
+            else if (m.status === 'bounced' || m.status === 'complained') p.bounced++;
+        }
+        return { byStatus, byProvider: [...providers.values()].sort((a, b) => (a.provider < b.provider ? -1 : 1)) };
+    }
+
+    async deleteOlderThan(before: string) {
+        let n = 0;
+        for (const [id, m] of this.messages) {
+            if (m.updatedAt < before && m.status !== 'queued' && m.status !== 'sending') {
+                this.messages.delete(id);
+                n++;
+            }
+        }
+        this.events = this.events.filter((e) => this.messages.has(e.messageId));
+        return n;
+    }
+
+    private static tkey = (key: string, channel: string, language: string) => `${key}\u0000${channel}\u0000${language}`;
+
+    async getTemplate(key: string, channel: Channel, language: string) {
+        const t = this.templates.get(MemoryMessagingStore.tkey(key, channel, language));
+        return t ? clone(t) : undefined;
+    }
+
+    async listTemplates() {
+        return [...this.templates.values()].map(clone);
+    }
+
+    async saveTemplate(t: TemplateRecord) {
+        this.templates.set(MemoryMessagingStore.tkey(t.key, t.channel, t.language), clone(t));
+    }
+
+    async deleteTemplate(key: string, channel: Channel, language: string) {
+        return this.templates.delete(MemoryMessagingStore.tkey(key, channel, language));
+    }
+
+    async getSuppression(channel: Channel, address: string) {
+        const s = this.suppressions.get(`${channel}\u0000${address}`);
+        return s ? clone(s) : undefined;
+    }
+
+    async listSuppressions(f: { channel?: Channel; q?: string; skip: number; take: number }) {
+        let items = [...this.suppressions.values()];
+        if (f.channel) items = items.filter((s) => s.channel === f.channel);
+        if (f.q) items = items.filter((s) => s.address.includes(f.q!.toLowerCase()));
+        items.sort((a, b) => (a.createdAt === b.createdAt ? (a.address < b.address ? -1 : 1) : a.createdAt < b.createdAt ? 1 : -1));
+        return { items: items.slice(f.skip, f.skip + f.take).map(clone), total: items.length };
+    }
+
+    async addSuppression(r: SuppressionRecord) {
+        const key = `${r.channel}\u0000${r.address}`;
+        if (this.suppressions.has(key)) return false;
+        this.suppressions.set(key, clone(r));
+        return true;
+    }
+
+    async removeSuppression(channel: Channel, address: string) {
+        return this.suppressions.delete(`${channel}\u0000${address}`);
+    }
+
+    async listProviders() {
+        return [...this.providers.values()].map(clone);
+    }
+
+    async saveProvider(p: ProviderRecord) {
+        this.providers.set(p.id, clone(p));
+    }
+
+    async deleteProvider(id: string) {
+        return this.providers.delete(id);
+    }
+
+    async addCapture(r: CaptureRecord) {
+        this.capture.push(clone(r));
+        if (this.capture.length > 500) this.capture.splice(0, this.capture.length - 500);
+    }
+
+    async listCapture(limit: number) {
+        return this.capture.slice(-limit).reverse().map(clone);
+    }
+
+    async clearCapture() {
+        this.capture = [];
+    }
+}

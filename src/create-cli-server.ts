@@ -430,7 +430,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     }
 
     // The MCP endpoint reads its own body (JSON-RPC parse errors are JSON-RPC responses)
-    const jsonParser = express.json({ limit: '1mb' });
+    // The raw bytes stay on `req.rawBody` for what verifies a signature of the body (a plugin's provider webhooks)
+    const jsonParser = express.json({
+        limit: '1mb',
+        verify: (req, _res, buf) => {
+            (req as { rawBody?: Buffer }).rawBody = buf;
+        },
+    });
     app.use((req, res, next) => {
         if (mcpOptions && normalizePath(req.path) === mcpPath) {
             next();
