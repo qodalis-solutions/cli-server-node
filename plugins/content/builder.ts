@@ -1,0 +1,302 @@
+import type { Router } from 'express';
+import type { AuditEntry, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliModule, ICliNotifications, ICliJob, CliJobOptions } from '@qodalis/cli-server-abstractions';
+import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import { CliContentCommandProcessor } from './commands';
+import { CONTENT_PERMISSION_ENTRIES, CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, createContentController } from './controller';
+import { contentConsolePage } from './console-page';
+import type { FeedFetcher } from './importer';
+import { ContentMcpToolProvider } from './mcp';
+import { MemoryContentStore } from './memory-store';
+import type { SourceRecord } from './model';
+import { contentInstalledPlugin } from './package-info';
+import { createPublicContentController } from './public-controller';
+import { ContentService, type ContentServiceOptions } from './service';
+import { SqlContentStore, type ContentTableOptions } from './sql-store';
+import type { ContentStore } from './store';
+
+export { CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, CONTENT_PERMISSION_ENTRIES };
+
+/** The job scheduler the plugin registers its jobs on (the jobs plugin's `CliJobScheduler`, structurally). */
+export interface ContentJobScheduler {
+    register(job: ICliJob, options: CliJobOptions): string;
+    get?(id: string): unknown;
+    updateOptionsAsync?(id: string, updates: { interval?: string }): Promise<void>;
+}
+
+/** A source given in code: the fields it sets win over what is stored; `id` and `feedUrl` are required. */
+export type ContentSourceInput = Partial<Omit<SourceRecord, 'lastFetchedAt' | 'lastError' | 'name'>> & { id: string; feedUrl: string; name?: string };
+
+export const PUBLISH_JOB_ID = 'content-publish-scheduled';
+export const importJobId = (sourceId: string) => `content-import:${sourceId}`;
+
+export interface CliContentPluginResult {
+    /** The admin API (`/api/v1/qcli/content`). */
+    prefix: typeof CONTENT_PREFIX;
+    router: Router;
+    /** `content:read` GET and `content:write` changes; narrower paths for sources, comments and settings. */
+    routePermissions: Array<{ path: string; read: string; write: string }>;
+    /** The public read API (`/api/qcli/content/public`), served without sign-in (comment writes need a user or `allowGuests`). */
+    assetRoutes: Array<{ prefix: string; handler: Router }>;
+    /** `GET /api/qcli/content/public/*` is open on a protected server. */
+    publicRoutes: string[];
+    /** The `content` terminal commands. */
+    module: ICliModule;
+    permissions: Array<{ name: string; description: string; group: string }>;
+    installedPlugin: CliInstalledPlugin;
+    /** The Content page of the Qodalis Console (`/qcli/content`), when its build is there. */
+    consolePages: CliConsoleModulePage[];
+    /** The `content_*` MCP tools. */
+    mcpProviders: ContentMcpToolProvider[];
+    service: ContentService;
+    store: ContentStore;
+    /** Resolves once the store is ready, the code sources are saved and the jobs are registered; rejects when the schema fails. */
+    ready: Promise<void>;
+    setEventBus(eventBus: ICliEventBus): void;
+    /** Stops the timers (the scheduled-publish fallback). */
+    dispose(): void;
+}
+
+/**
+ * The content plugin: articles and news links, categories, tags and custom taxonomies, feed importer sources, comments
+ * with moderation, a public read API (JSON, RSS and Atom feeds, sitemap), the `content` terminal commands, MCP tools
+ * and the Console's Content page. In memory by default; `useDatabase` keeps it in the tables of a database of the
+ * databases plugin.
+ *
+ * @example
+ * ```ts
+ * mountPlugin(
+ *     new CliContentBuilder()
+ *         .useDatabase(databases, 'main')
+ *         .publicBaseUrl('https://example.com/blog')
+ *         .addSource({ id: 'ecb', name: 'ECB', feedUrl: 'https://...', requireApproval: true, terms: { currencies: ['EUR'] } })
+ *         .build(),
+ * );
+ * ```
+ */
+export class CliContentBuilder {
+    private store?: ContentStore;
+    private readonly sources: ContentSourceInput[] = [];
+    private serviceOptions: Partial<ContentServiceOptions> = {};
+    private scheduler?: ContentJobScheduler;
+    private consoleDir?: string | false;
+    private notificationsFn?: () => ICliNotifications | undefined;
+    private publicOptions: { feedTitle?: string; feedDescription?: string; cacheSeconds?: number } = {};
+    private migrationTargets: Array<{ add(source: CliMigrationSource): void }> = [];
+
+    /** Keeps the content in an in-memory store (the default; lost on a restart). */
+    useMemory(): this {
+        this.store = new MemoryContentStore();
+        return this;
+    }
+
+    /**
+     * Keeps the content in the tables of a database of the databases plugin (`QcliContent*`, migration source
+     * `qcli-content`, created when the plugin starts). `databases` is the plugin's result or its `CliDatabases`.
+     */
+    useDatabase(databases: CliDatabases | { databases: CliDatabases }, name = 'main', options: ContentTableOptions = {}): this {
+        const set = 'databases' in databases && typeof (databases as { database?: unknown }).database !== 'function' ? (databases as { databases: CliDatabases }).databases : (databases as CliDatabases);
+        const runner = set.database(name);
+        if (!runner) throw new Error(`unknown database: ${name}`);
+        const merged = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables, ...options };
+        const store = new SqlContentStore({ connection: runner.connection, ...merged });
+        // Shown in the databases plugin as the migration source qcli-content (applied already by the store)
+        try {
+            runner.addSource(store.migrationSource);
+        } catch {
+            // already added (the plugin built twice)
+        }
+        this.store = store;
+        return this;
+    }
+
+    /** Keeps the content in a database connection directly (`postgresConnection(pool)`, `sqliteConnection(db)`, ...). */
+    useConnection(connection: CliSqlConnection, options: ContentTableOptions = {}): this {
+        this.store = new SqlContentStore({ connection, ...options });
+        return this;
+    }
+
+    /** Uses a store of your own. */
+    useStore(store: ContentStore): this {
+        this.store = store;
+        return this;
+    }
+
+    /** `https://example.com/blog`: an article's link in the feeds and the sitemap is this + `/` + slug. */
+    publicBaseUrl(url: string): this {
+        this.serviceOptions.publicBaseUrl = url;
+        return this;
+    }
+
+    /** Title and description of the RSS and Atom feeds. */
+    feed(title: string, description = ''): this {
+        this.publicOptions.feedTitle = title;
+        this.publicOptions.feedDescription = description;
+        return this;
+    }
+
+    /** `Cache-Control: public, max-age=` of the public API (default 60 seconds). */
+    cacheSeconds(seconds: number): this {
+        this.publicOptions.cacheSeconds = seconds;
+        return this;
+    }
+
+    /** A feed importer source; saved at startup (the fields set here win over the stored ones). */
+    addSource(source: ContentSourceInput): this {
+        this.sources.push(source);
+        return this;
+    }
+
+    /** The job scheduler (the jobs plugin's `plugin.scheduler`): jobs `content-publish-scheduled` and `content-import:<id>`. */
+    useJobs(scheduler: ContentJobScheduler | undefined): this {
+        this.scheduler = scheduler;
+        return this;
+    }
+
+    /** Writes the changes to the audit log (`content.article.*`, `content.source.*`, `content.comment.*`, `content.settings.update`). */
+    setAudit(audit: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>): this {
+        this.serviceOptions.audit = audit;
+        return this;
+    }
+
+    /** The server's notifications: a comment awaiting moderation notifies the holders of `comments:moderate`. */
+    setNotifications(notifications: ICliNotifications | (() => ICliNotifications | undefined) | undefined): this {
+        this.notificationsFn = typeof notifications === 'function' ? notifications : () => notifications;
+        return this;
+    }
+
+    setLogger(logger: ContentServiceOptions['logger']): this {
+        this.serviceOptions.logger = logger;
+        return this;
+    }
+
+    /** How feeds are fetched (default `fetch`): a test's recorded feed. */
+    setFetcher(fetcher: FeedFetcher): this {
+        this.serviceOptions.fetcher = fetcher;
+        return this;
+    }
+
+    /** The clock (tests). */
+    setClock(now: () => Date): this {
+        this.serviceOptions.now = now;
+        return this;
+    }
+
+    /** Where the Console's content page is; by default the copy next to the plugin, else the installed package. `false` leaves it out. */
+    setConsoleDir(dir: string | false): this {
+        this.consoleDir = dir;
+        return this;
+    }
+
+    build(): CliContentPluginResult {
+        const store = this.store ?? new MemoryContentStore();
+        const notifications = this.notificationsFn;
+        const service = new ContentService({
+            version: contentInstalledPlugin.version ?? '1.0.0',
+            ...this.serviceOptions,
+            store,
+            ...(notifications ? { notifications } : {}),
+        });
+        const scheduler = this.scheduler;
+        const registered = new Map<string, number>();
+        const registerImportJob = (source: SourceRecord) => {
+            if (!scheduler) return;
+            const id = importJobId(source.id);
+            const interval = `${source.intervalMinutes}m`;
+            if (registered.has(id)) {
+                if (registered.get(id) !== source.intervalMinutes) {
+                    registered.set(id, source.intervalMinutes);
+                    scheduler.updateOptionsAsync?.(id, { interval }).catch((err) => this.serviceOptions.logger?.warn(`content: updating job ${id} failed: ${String(err)}`));
+                }
+                return;
+            }
+            registered.set(id, source.intervalMinutes);
+            try {
+                scheduler.register(
+                    {
+                        async executeAsync(context) {
+                            const result = await service.runScheduledImport(source.id);
+                            Object.assign(context.properties, { fetched: result.fetched, added: result.added, skipped: result.skipped });
+                            context.logger.info(`Fetched ${result.fetched} item(s): ${result.added} added, ${result.skipped} skipped`);
+                            if (result.error) throw new Error(result.error);
+                        },
+                    },
+                    { id, name: `Content import: ${source.name || source.id}`, description: `Imports the items of the feed of source ${source.id} as news links`, group: 'content', tags: ['content', 'import'], interval, maxRetries: 0 },
+                );
+            } catch (err) {
+                registered.delete(id);
+                this.serviceOptions.logger?.warn(`content: registering job ${id} failed: ${String(err)}`);
+            }
+        };
+        service.sourceChanged = registerImportJob;
+
+        let timer: NodeJS.Timeout | undefined;
+        if (scheduler) {
+            try {
+                scheduler.register(
+                    {
+                        async executeAsync(context) {
+                            const published = await service.publishDue();
+                            context.properties.published = published;
+                            if (published === 0) context.discard();
+                        },
+                    },
+                    { id: PUBLISH_JOB_ID, name: 'Content: publish scheduled articles', description: 'Publishes the scheduled articles whose time has come', group: 'content', tags: ['content'], interval: '1m', maxRetries: 0 },
+                );
+            } catch (err) {
+                this.serviceOptions.logger?.warn(`content: registering job ${PUBLISH_JOB_ID} failed: ${String(err)}`);
+            }
+        } else {
+            // Without the jobs plugin a timer publishes the scheduled articles
+            timer = setInterval(() => {
+                service.publishDue().catch((err) => this.serviceOptions.logger?.warn(`content: publishing scheduled articles failed: ${String(err)}`));
+            }, 60_000);
+            timer.unref();
+        }
+
+        const ready = (async () => {
+            await store.ready;
+            await service.upsertCodeSources(this.sources);
+            for (const source of await store.listSources()) registerImportJob(source);
+        })();
+        ready.catch((err) => this.serviceOptions.logger?.warn(`content: startup failed: ${String(err)}`));
+
+        const page = contentConsolePage(this.consoleDir);
+        const publicRouter = createPublicContentController(service, {
+            publicBaseUrl: this.serviceOptions.publicBaseUrl,
+            feedTitle: this.publicOptions.feedTitle ?? 'Articles',
+            feedDescription: this.publicOptions.feedDescription ?? '',
+            cacheSeconds: this.publicOptions.cacheSeconds ?? 60,
+        });
+        return {
+            prefix: CONTENT_PREFIX,
+            router: createContentController(service),
+            routePermissions: [
+                { path: CONTENT_PREFIX, read: 'content:read', write: 'content:write' },
+                { path: `${CONTENT_PREFIX}/sources`, read: 'content:sources', write: 'content:sources' },
+                { path: `${CONTENT_PREFIX}/comments`, read: 'comments:moderate', write: 'comments:moderate' },
+                { path: `${CONTENT_PREFIX}/settings`, read: 'content:admin', write: 'content:admin' },
+            ],
+            assetRoutes: [{ prefix: CONTENT_PUBLIC_PREFIX, handler: publicRouter }],
+            publicRoutes: [`GET ${CONTENT_PUBLIC_PREFIX}/*`],
+            module: {
+                name: 'content',
+                version: contentInstalledPlugin.version ?? '1.0.0',
+                description: 'Content: articles, news links, feed sources and comment moderation',
+                author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
+                icon: '📰',
+                processors: [new CliContentCommandProcessor(service)],
+            },
+            permissions: CONTENT_PERMISSION_ENTRIES,
+            installedPlugin: contentInstalledPlugin,
+            consolePages: page ? [page] : [],
+            mcpProviders: [new ContentMcpToolProvider(service)],
+            service,
+            store,
+            ready,
+            setEventBus: () => undefined,
+            dispose: () => {
+                if (timer) clearInterval(timer);
+            },
+        };
+    }
+}
