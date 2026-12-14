@@ -207,7 +207,8 @@ export class ContentService {
             from: fromIso ?? undefined,
             to: toIso ?? undefined,
             publicAt: options.pub ? this.iso() : undefined,
-            sort: sort as ArticleSort | undefined,
+            // The Console's list shows what changed last; the public one what was published last
+            sort: (sort ?? (options.pub ? '-publishedAt' : '-updatedAt')) as ArticleSort,
             skip,
             take: size,
             page,

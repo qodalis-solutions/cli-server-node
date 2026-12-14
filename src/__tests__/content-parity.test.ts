@@ -195,6 +195,25 @@ describe.each(STORES)('page size (%s)', (kind) => {
     });
 });
 
+describe.each(STORES)('default list order (%s)', (kind) => {
+    it('the admin article list is newest-updated first; the public one newest-published first', async () => {
+        const h = await startContent(kind);
+        harnesses.push(h);
+        const make = async (title: string) => {
+            h.clock.now = new Date(h.clock.now.getTime() + 1000);
+            return (await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', title, status: 'published' })).body;
+        };
+        const a = await make('A');
+        await make('B');
+        await make('C');
+        h.clock.now = new Date(h.clock.now.getTime() + 1000);
+        await request(h.cli.app).put(`${ADMIN}/articles/${a.id}`).send({ body: 'edited' });
+        const titles = async (base: string) => (await request(h.cli.app).get(`${base}/articles`)).body.items.map((x: any) => x.title);
+        expect(await titles(ADMIN)).toEqual(['A', 'C', 'B']);
+        expect(await titles(PUBLIC)).toEqual(['C', 'B', 'A']);
+    });
+});
+
 describe('database errors', () => {
     it('recognises deadlocks and serialization failures of every dialect', () => {
         expect([{ code: '40P01' }, { code: '40001' }, { code: 'ER_LOCK_DEADLOCK' }, { errno: 1213 }, { number: 1205 }, { originalError: { number: 1205 } }].every(isDeadlock)).toBe(true);

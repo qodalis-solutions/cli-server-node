@@ -218,7 +218,7 @@ describe('schema', () => {
         const mssql = await ddl('mssql');
         for (const [table, name] of cased) {
             expect([table, name, column(mysql, table, name)].join(' ')).toContain('COLLATE utf8mb4_bin');
-            expect([table, name, column(mssql, table, name)].join(' ')).toContain('COLLATE Latin1_General_100_CS_AS');
+            expect([table, name, column(mssql, table, name)].join(' ')).toContain('COLLATE Latin1_General_100_BIN2_UTF8');
         }
         expect(column(mysql, 'ContentArticles', 'Title')).not.toContain('COLLATE');
         for (const d of ['postgres', 'sqlite'] as const) expect(await ddl(d)).not.toContain('COLLATE');
@@ -344,6 +344,22 @@ describe('mountPlugin: public prefixes', () => {
         expect(() => cli.mountPlugin(bad as any)).toThrow(`invalid public route: GET ${publicPrefix}/*`);
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
+    });
+
+    it('is independent of the mount order: a mount that lies under, or over, a public prefix opened earlier is refused too', () => {
+        for (const mounted of ['/api/qcli/one/public/deeper', '/api/qcli/one/public', '/api/qcli/one']) {
+            const cli = createCliServer();
+            cli.mountPlugin(plugin('/api/v1/qcli/one', '/api/qcli/one/public') as any);
+            expect(() => cli.mountPlugin({ prefix: '/api/v1/qcli/two', router: Router(), assetRoutes: [{ prefix: mounted, handler: Router() }] } as any), mounted).toThrow(/overlaps the public route prefix/);
+            // the same two plugins in the other order fail the same way
+            const other = createCliServer();
+            other.mountPlugin({ prefix: '/api/v1/qcli/two', router: Router(), assetRoutes: [{ prefix: mounted, handler: Router() }] } as any);
+            expect(() => other.mountPlugin(plugin('/api/v1/qcli/one', '/api/qcli/one/public') as any), mounted).toThrow(/invalid public route/);
+            for (const c of [cli, other]) {
+                c.eventSocketManager.dispose();
+                c.logSocketManager.dispose();
+            }
+        }
     });
 
     it("refuses another plugin's mount, or one that covers it; accepts its own and a free one", () => {

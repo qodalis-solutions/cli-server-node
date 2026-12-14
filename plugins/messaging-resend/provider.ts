@@ -58,7 +58,7 @@ export class ResendProvider implements ICliMessageProvider {
         const message = `Resend answered HTTP ${res.status}${payload.message ? `: ${payload.message}` : ''}`;
         const retryAfter = Number(res.headers.get('retry-after'));
         if (res.status === 429 || res.status >= 500 || res.status === 408) {
-            return Promise.reject(new ProviderError(message, false, `http_${res.status}`, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined));
+            return Promise.reject(new ProviderError(message, false, `http_${res.status}`, Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 7200) : undefined));
         }
         // 401/403 are the key or the sender domain: the next provider may work, so it is not an invalid address
         if (res.status === 401 || res.status === 403) return Promise.reject(new ProviderError(message, false, `http_${res.status}`));

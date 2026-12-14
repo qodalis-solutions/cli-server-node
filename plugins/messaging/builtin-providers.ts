@@ -52,7 +52,7 @@ class WebhookProvider implements ICliMessageProvider {
         if (res.ok) return { providerMessageId: res.headers.get('x-message-id') ?? `webhook-${m.id}`, status: 'sent' };
         const retryable = res.status >= 500 || res.status === 429 || res.status === 408;
         const retryAfter = Number(res.headers.get('retry-after'));
-        throw new ProviderError(`the webhook answered HTTP ${res.status}`, !retryable, `http_${res.status}`, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
+        throw new ProviderError(`the webhook answered HTTP ${res.status}`, !retryable, `http_${res.status}`, Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 7200) : undefined);
     }
     async test(): Promise<void> {
         if (!/^https?:\/\//i.test(this.url)) throw new Error('the URL must be http or https');

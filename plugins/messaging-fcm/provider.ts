@@ -108,7 +108,7 @@ export class FcmProvider implements ICliMessageProvider {
         // Another 404 or 403 (wrong project, sender mismatch) is the configuration's fault, not the token's: temporary
         if (res.status === 404 || res.status === 403) return Promise.reject(new ProviderError(message, false, code || `http_${res.status}`));
         if (res.status === 429 || res.status >= 500 || res.status === 401 || res.status === 408) {
-            return Promise.reject(new ProviderError(message, false, code || `http_${res.status}`, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined));
+            return Promise.reject(new ProviderError(message, false, code || `http_${res.status}`, Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 7200) : undefined));
         }
         return Promise.reject(new ProviderError(message, true, code || `http_${res.status}`));
     }

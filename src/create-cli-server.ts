@@ -825,6 +825,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
 
     // The mounts of the plugins (their API prefix and asset routes), so a public prefix cannot cover another plugin's routes
     const claimedMounts: Array<{ owner: MountablePlugin; path: string }> = [];
+    // The public GET prefixes of CLI-route plugins, with their owners: checked against mounts that come later too, so the result does not depend on the mount order
+    const claimedPublicPrefixes: Array<{ owner: MountablePlugin; prefix: string }> = [];
     // The CLI's own routes, which no plugin may open: the versioned API, the file system, the data explorer, MCP and the core routes
     const CORE_AREAS = ['fs', 'data-explorer', 'mcp', 'versions', 'version', 'capabilities', 'commands', 'execute', 'cli'];
     const reservedPublicPrefix = (prefix: string): boolean => {
@@ -865,7 +867,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     }
                 }
                 if (hostRoutes) prefixes.push(prefix);
-                else publicPrefixes.push(prefix);
+                else {
+                    publicPrefixes.push(prefix);
+                    claimedPublicPrefixes.push({ owner: plugin, prefix });
+                }
                 continue;
             }
             const exactPath = normalizePath(path);
@@ -883,6 +888,12 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             }
             return { path, read: r.read, ...(r.write !== undefined ? { write: r.write } : {}) };
         });
+        // A mount that lies under (or over) a public prefix another plugin opened earlier would be made public by it
+        for (const mountPath of [mount, ...(plugin.assetRoutes ?? []).map((r) => normalizePath(r.prefix))]) {
+            for (const claim of claimedPublicPrefixes) {
+                if (claim.owner !== plugin && (isUnderPrefix(mountPath, claim.prefix) || isUnderPrefix(claim.prefix, mountPath))) throw new Error(`invalid mount ${mountPath}: it overlaps the public route prefix ${claim.prefix} of another plugin`);
+            }
+        }
         routePermissions.push(...declared);
         claimedMounts.push({ owner: plugin, path: mount }, ...(plugin.assetRoutes ?? []).map((r) => ({ owner: plugin, path: normalizePath(r.prefix) })));
         if (plugin.permissions?.length) {

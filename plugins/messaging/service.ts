@@ -552,6 +552,8 @@ export class MessagingService implements ICliMessaging {
             ({ subject, text, html } = this.renderParts(t, input.data ?? {}));
         }
         if (!text && !html) throw new MessagingError('text or html is required (or a template)', 400, 'text');
+        // A line break in a header would let the subject inject other headers
+        if (subject) subject = subject.replace(/[\r\n]+/g, ' ');
         if (channel === 'email' && !subject) throw new MessagingError('subject is required for email', 400, 'subject');
         if ((subject?.length ?? 0) > 500) throw new MessagingError('subject is too long (500 characters)', 400, 'subject');
         if ((text?.length ?? 0) + (html?.length ?? 0) > 1_000_000) throw new MessagingError('the message is too large', 400, 'text');
@@ -747,6 +749,8 @@ export class MessagingService implements ICliMessaging {
      */
     private async move(message: MessageRecord, status: MessageStatus, detail: string | null, onlyFrom?: MessageStatus[]): Promise<boolean> {
         const at = this.iso();
+        // A failed message waits for nothing
+        if (status === 'failed') message.nextAttemptAt = null;
         const guard = onlyFrom ? { onlyFrom } : message.claimToken ? { claimToken: message.claimToken } : { onlyFrom: [message.status] };
         message.status = status;
         message.updatedAt = at;
@@ -762,6 +766,18 @@ export class MessagingService implements ICliMessaging {
     }
 
     private async deliver(message: MessageRecord): Promise<void> {
+        // Suppression is checked again now: an address may have bounced, complained or unsubscribed since it was queued (sendAt, retries)
+        const live: string[] = [];
+        for (const address of message.to) {
+            const s = await this.store.getSuppression(message.channel, address);
+            if (!(s && (s.reason !== 'unsubscribe' || message.category === 'marketing'))) live.push(address);
+        }
+        if (live.length === 0) {
+            message.error = null;
+            await this.move(message, 'suppressed', 'every recipient is suppressed now');
+            return;
+        }
+        if (live.length < message.to.length) message.to = live;
         const chain = this.chainFor(message);
         // The position in the failover chain follows the provider's id, so reordering the providers never moves a message in flight
         let index = message.provider ? chain.findIndex((c) => c.provider.id === message.provider) : 0;
@@ -836,7 +852,8 @@ export class MessagingService implements ICliMessaging {
         }
         const now = this.now().getTime();
         if (message.providerAttempts <= BACKOFF_SECONDS.length) {
-            const delay = pe.retryAfterSeconds ?? BACKOFF_SECONDS[message.providerAttempts - 1];
+            // A provider's Retry-After never holds a message longer than the largest backoff (2 h)
+            const delay = Math.min(pe.retryAfterSeconds ?? BACKOFF_SECONDS[message.providerAttempts - 1], BACKOFF_SECONDS[BACKOFF_SECONDS.length - 1]);
             message.nextAttemptAt = this.iso(new Date(now + delay * 1000));
             await this.move(message, 'queued', `${providerId}: ${pe.message}; retry ${message.providerAttempts} in ${delay} s`);
             return;
