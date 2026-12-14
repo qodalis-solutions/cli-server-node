@@ -16,6 +16,11 @@ COPY plugins/audit/package.json plugins/audit/
 COPY plugins/users/package.json plugins/users/
 COPY plugins/databases/package.json plugins/databases/
 COPY plugins/content/package.json plugins/content/
+COPY plugins/messaging/package.json plugins/messaging/
+COPY plugins/messaging-smtp/package.json plugins/messaging-smtp/
+COPY plugins/messaging-resend/package.json plugins/messaging-resend/
+COPY plugins/messaging-fcm/package.json plugins/messaging-fcm/
+COPY plugins/messaging-telegram/package.json plugins/messaging-telegram/
 COPY plugins/docker/package.json plugins/docker/
 COPY plugins/admin/package.json plugins/admin/
 COPY plugins/public-api/package.json plugins/public-api/
@@ -48,6 +53,11 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../databases && node scripts/copy-console.js && npx tsc \
     && cd ../docker && node scripts/copy-console.js && npx tsc \
     && cd ../content && node scripts/copy-console.js && npx tsc \
+    && cd ../messaging && node scripts/copy-console.js && npx tsc \
+    && cd ../messaging-smtp && npx tsc \
+    && cd ../messaging-resend && npx tsc \
+    && cd ../messaging-fcm && npx tsc \
+    && cd ../messaging-telegram && npx tsc \
     && cd ../data-explorer && node scripts/copy-console.js && npx tsc \
     && cd ../data-explorer-sql && npx tsc \
     && cd ../data-explorer-mongo && npx tsc \

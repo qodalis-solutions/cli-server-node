@@ -330,6 +330,7 @@ Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plu
 | [`@qodalis/cli-server-plugin-users-postgres`](plugins/users-postgres/README.md) | PostgreSQL stores for the users plugin (users, groups, passwords, sessions, API tokens, audit), with versioned migrations |
 | [`@qodalis/cli-server-plugin-config-redis`](plugins/config-redis/README.md) | `CliRedisConfigStore`: a [config provider](#config-providers)'s settings in Redis, one hash per section, versioned writes checked atomically |
 | [`@qodalis/cli-server-plugin-databases`](plugins/databases/README.md) | The server's relational databases (PostgreSQL, MySQL, SQL Server, SQLite): size, load and largest tables, and versioned migrations applied under a lock, run and tracked from the Console, the terminal (`databases`), MCP and the API |
+| [`@qodalis/cli-server-plugin-messaging`](plugins/messaging/README.md) | Send email, SMS, push and chat through provider plugins: queued, retried delivery with failover, templates, a delivery log, suppressions, webhooks and rate limits, run from the Console, the terminal (`messaging`), MCP and the API; providers: [`-smtp`](plugins/messaging-smtp/README.md), [`-resend`](plugins/messaging-resend/README.md), [`-fcm`](plugins/messaging-fcm/README.md), [`-telegram`](plugins/messaging-telegram/README.md) |
 | [`@qodalis/cli-server-plugin-content`](plugins/content/README.md) | Articles and news links, categories, tags, feed importers (RSS, Atom), comments with moderation and a public read API (JSON, feeds, sitemap), run from the Console, the terminal (`content`), MCP and the API |
 | [`@qodalis/cli-server-plugin-audit`](plugins/audit/README.md) | The audit log: its entries, in-memory store and `GET/DELETE /api/v1/qcli/audit` |
 | [`@qodalis/cli-server-plugin-admin`](plugins/admin/README.md) | Qodalis Console at `/qcli/admin` (status, configuration through the [config providers](#config-providers), logs) and the `admin` command |
@@ -615,6 +616,7 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 | config-redis | yes | URL (required secret), key prefix, expiry |
 | databases | yes | name, dialect, connection (required secret), migrations folder, apply on startup |
 | content | yes | database (a databases plugin database; empty: in memory), public base URL, feed title and description, cache seconds; `sources` and `configure(builder)` from code |
+| messaging | yes | database (empty: in memory), secret, public URL, messages per recipient per hour, retention days, dev provider (`console`, `capture`); `recipientResolver` and `configure(builder)` from code; the provider packages (`messaging-smtp`, `-resend`, `-fcm`, `-telegram`) have no settings of their own: they add provider types |
 | docker | yes | endpoint (required; no default), TLS files and verify, more hosts (JSON), read only, hide and protect patterns, timeout; the demo server enables it only with `QCLI_DOCKER_ENDPOINT` |
 | public-api, portal | yes | public-api: path, title, OpenAPI file, server URL, quota, retention (needs the users plugin); portal (`portal-plugin`): path, name, logo (needs docs or public-api) |
 | admin | code only | it hosts the Console and the plugin store |
@@ -664,6 +666,7 @@ The Console core holds only the server's own pages; every plugin page is a Conso
 | Data explorer | the server, with a data explorer provider | `data:query` | `builder.setConsoleModuleDir('data-explorer', false)` |
 | Databases (Overview cards) | databases plugin (at `/qcli/databases`) | `databases:read` | `new CliDatabasesBuilder().setConsoleDir(false)` |
 | Content | content plugin (at `/qcli/content`) | `content:read` | `new CliContentBuilder().setConsoleDir(false)` |
+| Messaging | messaging plugin (at `/qcli/messaging`) | `messaging:read` | `new CliMessagingBuilder().setConsoleDir(false)` |
 | Docker (Overview card) | docker plugin (`CliDockerBuilder`, or its entry point) | `docker:read` | `new CliDockerBuilder().setConsoleDir(false)` |
 | Weather (Overview card) | weather plugin (`CliWeatherBuilder`, or its entry point) | none | `new CliWeatherBuilder().setConsoleDir(false)` |
 
@@ -1457,6 +1460,7 @@ or `addModule`; permissions enforced on a protected server, along the command ch
 |---|---|---|
 | [admin](plugins/admin/README.md#terminal-commands) | `admin status [--history]`, `admin plugins [list\|show\|enable\|disable <id>\|deps\|search\|info\|installed\|install\|update\|remove]` (plan with `--dry-run`; disable and remove ask first), `admin updates [check]`, `admin console [list\|search\|info\|config\|install\|update\|remove]` (remove asks first), `admin clients`, `admin logs [--level] [--search] [--service] [--since] [-n]`, `admin restart [--yes]` (asks first) | `admin:access`; `logs` also `logs:read`; `restart` also `server:restart`; plugin changes `plugins:install`, Console plugin changes `console:install`; `updates` `updates:read` or `plugins:install` |
 | [databases](plugins/databases/README.md#terminal-commands) | `databases list\|stats\|migrations\|runs\|up\|down` (`down` asks first; `--yes`) | `databases:read`; `up`/`down` `databases:migrate` |
+| [messaging](plugins/messaging/README.md#terminal-commands-and-mcp) | `messaging send`, `log`, `show <id>`, `retry <id>`, `providers list\|test`, `templates list\|preview`, `suppress list\|add\|rm` | `send` `messaging:send`; `log`, `show` `messaging:read`; `retry`, `templates` `messaging:manage`; `providers`, `suppress` `messaging:admin` |
 | [content](plugins/content/README.md#terminal-commands) | `content [stats]`, `content articles list\|show\|publish\|hide\|rm`, `content sources list\|fetch`, `content comments queue\|approve\|spam\|rm` | `content:read`; `publish` `content:publish`, `hide` `content:write`, `rm` `content:admin`; sources `content:sources`; comments `comments:moderate` |
 | [docker](plugins/docker/README.md#terminal-commands) | `docker [hosts\|ps\|inspect\|logs\|stats\|start\|stop\|restart\|kill\|pause\|unpause\|rm\|exec\|images\|pull\|rmi\|stacks (compose) [up\|down\|rm]\|volumes\|networks\|system ...]` (removals and prunes ask first; `--yes`; `--host`, `--json`) | `docker:read`; actions `docker:manage`; `exec` `docker:exec`; removals, prunes, create, `stacks up\|down\|rm` `docker:admin` |
 | [docs](plugins/docs/README.md#terminal-commands) | `docs list [--group]`, `docs read <slug>` | none |
