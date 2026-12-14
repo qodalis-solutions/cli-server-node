@@ -1,4 +1,5 @@
-import { cutAtWord, parseFeed, stripHtml } from './feed-parser';
+import { cutAtWord, parseFeed, stripHtml, type FeedItem } from './feed-parser';
+import { safeFetch, type FeedResponse } from './safe-fetch';
 import { isoNow, newId, snapshotOf, type ArticleRecord, type SourceRecord } from './model';
 import { slugify, uniqueSlug } from './slug';
 import type { ContentStore } from './store';
@@ -11,7 +12,8 @@ export interface ImportResult {
     error?: string;
 }
 
-export type FeedFetcher = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+/** How a feed is fetched; the default checks every address and redirect and caps the body. A test passes its recorded feeds. */
+export type FeedFetcher = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<FeedResponse>;
 
 export interface ImporterOptions {
     store: ContentStore;
@@ -19,6 +21,10 @@ export interface ImporterOptions {
     version: string;
     fetcher?: FeedFetcher;
     timeoutMs?: number;
+    /** Fetch from loopback, private and other special addresses too (default false: tests, a feed on localhost in development). */
+    allowPrivateFeedHosts?: boolean;
+    /** Largest feed in bytes (default 8 MB). */
+    maxFeedBytes?: number;
     /** Default comments mode of new articles. */
     commentsMode: () => Promise<'open' | 'closed' | 'hidden'>;
     keepRevisions: number;
@@ -52,20 +58,22 @@ export class ContentImporter {
         return promise;
     }
 
-    private async fetchText(url: string): Promise<string> {
+    private async fetchFeed(url: string): Promise<{ text: string; status: number; contentType: string }> {
         if (!isHttpUrl(url)) throw new Error('the feed URL must be http or https');
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 20_000);
         try {
-            const fetcher = this.options.fetcher ?? ((u, init) => fetch(u, init));
+            const max = this.options.maxFeedBytes ?? MAX_FEED_BYTES;
+            const fetcher: FeedFetcher =
+                this.options.fetcher ?? ((u, init) => safeFetch(u, { ...init, allowPrivate: this.options.allowPrivateFeedHosts, maxBytes: max }));
             const res = await fetcher(url, {
                 signal: controller.signal,
                 headers: { 'User-Agent': `QodalisCLI-Content/${this.options.version}`, Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5' },
             });
             if (!res.ok) throw new Error(`the feed answered HTTP ${res.status}`);
             const text = await res.text();
-            if (text.length > MAX_FEED_BYTES) throw new Error('the feed is larger than 8 MB');
-            return text;
+            if (Buffer.byteLength(text) > max) throw new Error(`the feed is larger than ${Math.round(max / 1024 / 1024)} MB`);
+            return { text, status: res.status, contentType: res.contentType ?? 'unknown' };
         } catch (err) {
             if (controller.signal.aborted) throw new Error(`the feed did not answer within ${Math.round((this.options.timeoutMs ?? 20_000) / 1000)} s`);
             throw err;
@@ -79,7 +87,14 @@ export class ContentImporter {
         const result: ImportResult = { fetched: 0, added: 0, skipped: 0 };
         const now = (this.options.now ?? (() => new Date()))().toISOString();
         try {
-            const items = parseFeed(await this.fetchText(source.feedUrl));
+            const fetched = await this.fetchFeed(source.feedUrl);
+            let items: FeedItem[];
+            try {
+                items = parseFeed(fetched.text);
+            } catch {
+                // Never echo what the server answered: it may be an internal page
+                throw new Error(`not a valid RSS/Atom feed (HTTP ${fetched.status}, content-type ${fetched.contentType.split(';')[0].trim().slice(0, 100)})`);
+            }
             result.fetched = items.length;
             const categories = await store.listCategories();
             const categoryIds = source.categories

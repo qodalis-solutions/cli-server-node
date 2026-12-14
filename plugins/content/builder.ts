@@ -176,6 +176,21 @@ export class CliContentBuilder {
         return this;
     }
 
+    /**
+     * Lets importers fetch from loopback, private, link-local and other special addresses (default: refused, so a source
+     * cannot reach the server's own network). For tests and a development feed on localhost.
+     */
+    allowPrivateFeedHosts(allow = true): this {
+        this.serviceOptions.allowPrivateFeedHosts = allow;
+        return this;
+    }
+
+    /** The largest feed an importer reads, in bytes (default 8 MB). */
+    maxFeedBytes(bytes: number): this {
+        this.serviceOptions.maxFeedBytes = bytes;
+        return this;
+    }
+
     /** The clock (tests). */
     setClock(now: () => Date): this {
         this.serviceOptions.now = now;
