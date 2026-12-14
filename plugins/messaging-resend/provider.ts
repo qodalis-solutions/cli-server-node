@@ -23,6 +23,9 @@ export interface ResendSettings {
 const TOLERANCE_SECONDS = 300;
 
 /** Sends email through the Resend API and reads its delivery webhooks (signed with Svix headers). */
+/** How long a processed `svix-id` is remembered. */
+const REPLAY_MEMORY_MS = 10 * 60_000;
+
 export class ResendProvider implements ICliMessageProvider {
     readonly type = 'resend';
     readonly channels = ['email'] as const;
@@ -68,6 +71,9 @@ export class ResendProvider implements ICliMessageProvider {
         if (!res.ok) throw new Error(`Resend answered HTTP ${res.status}${res.status === 401 ? ' (the API key is not valid)' : ''}`);
     }
 
+    /** `svix-id`s processed in the last 10 minutes, with when to forget them. */
+    private readonly processed = new Map<string, number>();
+
     parseWebhook(request: ProviderWebhookRequest): ProviderWebhookEvent[] {
         const secret = this.settings.webhookSecret;
         if (!secret) throw new MessagingError('the webhook signing secret is not set', 401);
@@ -86,26 +92,37 @@ export class ResendProvider implements ICliMessageProvider {
             return given.length === expected.length && timingSafeEqual(given, expected);
         });
         if (!ok) throw new MessagingError('the webhook signature is not valid', 401);
-        let event: { type?: string; data?: { email_id?: string; to?: string[]; bounce?: { type?: string; message?: string }; reason?: string } };
+        let event: { type?: unknown; data?: { email_id?: unknown; to?: unknown; bounce?: { type?: unknown; message?: unknown }; reason?: unknown } };
         try {
             event = JSON.parse(request.body);
         } catch {
             throw new MessagingError('the webhook body is not JSON', 400);
         }
+        // A signed body with the wrong shape is a 400, never a crash
+        const text = (v: unknown): v is string => typeof v === 'string';
+        if (!event || typeof event !== 'object' || Array.isArray(event) || (event.type !== undefined && !text(event.type))) throw new MessagingError('the webhook body has the wrong shape', 400);
         const data = event.data ?? {};
+        if (typeof data !== 'object' || Array.isArray(data) || (data.email_id !== undefined && !text(data.email_id)) || (data.to !== undefined && !(Array.isArray(data.to) && data.to.every(text))) || (data.reason !== undefined && !text(data.reason)) || (data.bounce !== undefined && (typeof data.bounce !== 'object' || data.bounce === null || (data.bounce.type !== undefined && !text(data.bounce.type)) || (data.bounce.message !== undefined && !text(data.bounce.message))))) {
+            throw new MessagingError('the webhook body has the wrong shape', 400);
+        }
+        // A replay of a delivery already processed (Svix retries, an attacker re-sending a captured request) is accepted and ignored
+        const now = this.deps.now().getTime();
+        for (const [seen, until] of this.processed) if (until < now) this.processed.delete(seen);
+        if (this.processed.has(String(id))) return [];
+        this.processed.set(String(id), now + REPLAY_MEMORY_MS);
         if (!data.email_id) return [];
-        const base = { providerMessageId: data.email_id, address: data.to?.[0] };
+        const base = { providerMessageId: data.email_id, address: (data.to as string[] | undefined)?.[0] };
         switch (event.type) {
             case 'email.delivered':
                 return [{ ...base, status: 'delivered' }];
             case 'email.bounced':
-                return [{ ...base, status: 'bounced', detail: data.bounce?.message ?? 'bounced', hard: (data.bounce?.type ?? 'Permanent').toLowerCase() === 'permanent' }];
+                return [{ ...base, status: 'bounced', detail: String(data.bounce?.message ?? 'bounced'), hard: String(data.bounce?.type ?? 'Permanent').toLowerCase() === 'permanent' }];
             case 'email.complained':
                 return [{ ...base, status: 'complained', detail: 'the recipient marked it as spam' }];
             case 'email.delivery_delayed':
                 return [{ ...base, status: 'event', detail: 'delivery delayed' }];
             case 'email.failed':
-                return [{ ...base, status: 'failed', detail: data.reason ?? 'failed' }];
+                return [{ ...base, status: 'failed', detail: String(data.reason ?? 'failed') }];
             default:
                 return [];
         }

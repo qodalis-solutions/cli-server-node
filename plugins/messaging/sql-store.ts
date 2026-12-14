@@ -10,7 +10,7 @@ import {
     type CliSqlDialect,
     type CliSqlSession,
 } from '@qodalis/cli-server-plugin-databases';
-import { newId, toIso, type CaptureRecord, type Channel, type MessageEvent, type MessageQuery, type MessageRecord, type ProviderRecord, type SuppressionRecord, type TemplateRecord } from './model';
+import { newId, toIso, type CaptureRecord, type Channel, type MessageEvent, type MessageQuery, type MessageRecord, type MessageStatus, type ProviderRecord, type SuppressionRecord, type TemplateRecord } from './model';
 import type { MessageStats, MessagingStore } from './store';
 
 /** The migration source of the messaging tables (`qcli-messaging`). */
@@ -65,9 +65,9 @@ export function messagingMigrations(options: MessagingTableOptions = {}): CliMig
                     [
                         col('Id', t.key), col('Channel', t.key), col('To', t.long), col('UserId', t.short, true), col('Subject', t.title, true), col('Text', t.long, true), col('Html', t.long, true),
                         col('Template', t.short, true), col('Data', t.long, true), col('Language', t.key, true), col('Category', t.key), col('Tags', t.long), col('Priority', t.key),
-                        col('SendAt', t.time, true), col('IdempotencyKey', t.short, true), col('ProviderForced', t.key, true), col('Provider', t.key, true), col('ProviderMessageId', cs(t.short), true),
+                        col('SendAt', t.time, true), col('IdempotencyKey', cs(t.short), true), col('ProviderForced', t.key, true), col('Provider', t.key, true), col('ProviderMessageId', cs(t.short), true),
                         col('Status', t.key), col('Attempts', t.int), col('ProviderAttempts', t.int), col('NextAttemptAt', t.time, true), col('Error', t.title, true),
-                        col('CreatedAt', t.time), col('UpdatedAt', t.time), col('CreatedBy', t.short, true),
+                        col('CreatedAt', t.time), col('UpdatedAt', t.time), col('CreatedBy', t.short, true), col('ClaimToken', t.key, true), col('LeaseUntil', t.time, true),
                     ],
                     ['Id'],
                     [
@@ -199,7 +199,7 @@ export class SqlMessagingStore implements MessagingStore {
             ['Data', m.data ? JSON.stringify(m.data) : null], ['Language', m.language], ['Category', m.category], ['Tags', JSON.stringify(m.tags)], ['Priority', m.priority],
             ['SendAt', m.sendAt], ['IdempotencyKey', m.idempotencyKey], ['ProviderForced', m.providerForced], ['Provider', m.provider], ['ProviderMessageId', m.providerMessageId],
             ['Status', m.status], ['Attempts', m.attempts], ['ProviderAttempts', m.providerAttempts], ['NextAttemptAt', m.nextAttemptAt],
-            ['Error', m.error ? m.error.slice(0, 500) : null], ['CreatedAt', m.createdAt], ['UpdatedAt', m.updatedAt], ['CreatedBy', m.createdBy],
+            ['Error', m.error ? m.error.slice(0, 500) : null], ['CreatedAt', m.createdAt], ['UpdatedAt', m.updatedAt], ['CreatedBy', m.createdBy], ['ClaimToken', m.claimToken], ['LeaseUntil', m.leaseUntil],
         ];
     }
 
@@ -231,6 +231,8 @@ export class SqlMessagingStore implements MessagingStore {
             createdAt: toIso(r.CreatedAt) ?? '',
             updatedAt: toIso(r.UpdatedAt) ?? '',
             createdBy: str(r.CreatedBy),
+            claimToken: str(r.ClaimToken),
+            leaseUntil: toIso(r.LeaseUntil),
         };
     }
 
@@ -278,7 +280,7 @@ export class SqlMessagingStore implements MessagingStore {
         });
     }
 
-    async claim(id: string, now: string, options: { ignoreDue?: boolean } = {}) {
+    async claim(id: string, now: string, options: { token: string; leaseUntil: string; ignoreDue?: boolean }) {
         return this.tx(async (db, t, q) => {
             const lock = db.dialect === 'postgres' || db.dialect === 'mysql' ? ' FOR UPDATE' : '';
             const hint = db.dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
@@ -287,23 +289,31 @@ export class SqlMessagingStore implements MessagingStore {
             // The row is read under a lock with the same conditions as the update: only the worker that still sees it queued and due wins
             const rows = await db.query<Row>(`SELECT * FROM ${t('Messages')}${hint} WHERE ${q('Id')} = ? AND ${q('Status')} = 'queued'${due}${lock}`, params);
             if (rows.length === 0) return undefined;
-            await db.query(`UPDATE ${t('Messages')} SET ${q('Status')} = 'sending', ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'queued'`, [now, id]);
-            return { ...SqlMessagingStore.message(rows[0]), status: 'sending' as const, updatedAt: now };
+            await db.query(`UPDATE ${t('Messages')} SET ${q('Status')} = 'sending', ${q('UpdatedAt')} = ?, ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'queued'`, [now, options.token, options.leaseUntil, id]);
+            return { ...SqlMessagingStore.message(rows[0]), status: 'sending' as const, updatedAt: now, claimToken: options.token, leaseUntil: options.leaseUntil };
         });
     }
 
-    async updateMessage(m: MessageRecord, event?: MessageEvent) {
-        await this.tx(async (db, t, q) => {
+    async updateMessage(m: MessageRecord, event: MessageEvent | undefined, guard: { claimToken: string } | { onlyFrom: MessageStatus[] }) {
+        return this.tx(async (db, t, q) => {
+            const lock = db.dialect === 'postgres' || db.dialect === 'mysql' ? ' FOR UPDATE' : '';
+            const hint = db.dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
+            const cond = 'claimToken' in guard ? `${q('Status')} = 'sending' AND ${q('ClaimToken')} = ?` : `${q('Status')} IN (${guard.onlyFrom.map(() => '?').join(', ')})`;
+            const params = 'claimToken' in guard ? [guard.claimToken] : guard.onlyFrom;
+            // The row is read under a lock with the guard's condition: a lost lease or a status changed meanwhile writes nothing
+            const rows = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Messages')}${hint} WHERE ${q('Id')} = ? AND ${cond}${lock}`, [m.id, ...params]);
+            if (rows.length === 0) return false;
             const fields = SqlMessagingStore.fields(m);
             await db.query(`UPDATE ${t('Messages')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), m.id]);
             if (event) await SqlMessagingStore.event(db, t, q, event, this.nextEventId(event.at));
+            return true;
         });
     }
 
-    async requeueStuck(before: string, now: string) {
+    async requeueStuck(now: string) {
         return this.tx(async (db, t, q) => {
-            const rows = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Messages')} WHERE ${q('Status')} = 'sending' AND ${q('UpdatedAt')} < ?`, [before]);
-            for (const r of rows) await db.query(`UPDATE ${t('Messages')} SET ${q('Status')} = 'queued', ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'sending'`, [now, String(r.Id)]);
+            const rows = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Messages')} WHERE ${q('Status')} = 'sending' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)`, [now]);
+            for (const r of rows) await db.query(`UPDATE ${t('Messages')} SET ${q('Status')} = 'queued', ${q('UpdatedAt')} = ?, ${q('ClaimToken')} = NULL, ${q('LeaseUntil')} = NULL WHERE ${q('Id')} = ? AND ${q('Status')} = 'sending' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)`, [now, String(r.Id), now]);
             return rows.length;
         });
     }
@@ -377,6 +387,13 @@ export class SqlMessagingStore implements MessagingStore {
                 else if (status === 'bounced' || status === 'complained') p.bounced += num(r.N);
             }
             return { byStatus, byProvider: [...providers.values()].sort((a, b) => (a.provider < b.provider ? -1 : 1)) };
+        });
+    }
+
+    async deleteMessage(id: string) {
+        await this.tx(async (db, t, q) => {
+            for (const table of ['MessageEvents', 'MessageRecipients'] as const) await db.query(`DELETE FROM ${t(table)} WHERE ${q('MessageId')} = ?`, [id]);
+            await db.query(`DELETE FROM ${t('Messages')} WHERE ${q('Id')} = ?`, [id]);
         });
     }
 

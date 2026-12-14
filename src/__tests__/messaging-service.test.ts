@@ -220,7 +220,7 @@ describe.each(STORES)('scheduling, idempotency, suppression and limits (%s)', (k
         const { service, send, get } = await start(kind, [[p]]);
         const queued = await send(mail({ sendAt: '2030-01-01T00:00:00Z' }));
         const cancel = await request(harnesses[0].cli.app).post(`${ADMIN}/messages/${queued.body.id}/cancel`);
-        expect(cancel.body).toEqual({ id: queued.body.id, status: 'cancelled' });
+        expect(cancel.body).toMatchObject({ id: queued.body.id, status: 'cancelled' });
         expect((await get(queued.body.id)).events.map((e: any) => e.status)).toEqual(['queued', 'cancelled']);
         expect((await request(harnesses[0].cli.app).post(`${ADMIN}/messages/${queued.body.id}/cancel`)).status).toBe(409);
         expect((await request(harnesses[0].cli.app).post(`${ADMIN}/messages/${queued.body.id}/retry`)).status).toBe(409);
@@ -298,9 +298,10 @@ describe.each(STORES)('scheduling, idempotency, suppression and limits (%s)', (k
         expect((await get(queued.body.id)).status).toBe('queued');
         // a crash between the claim and the answer
         const stuck = await send(mail());
-        await service.store.claim(stuck.body.id, h.clock.now.toISOString());
+        await service.store.claim(stuck.body.id, h.clock.now.toISOString(), { token: 'TOK', leaseUntil: new Date(h.clock.now.getTime() + 300_000).toISOString() });
+        expect(await service.store.requeueStuck(h.clock.now.toISOString())).toBe(0);
         h.advance(301);
-        expect(await service.store.requeueStuck(new Date(h.clock.now.getTime() - 300_000).toISOString(), h.clock.now.toISOString())).toBe(1);
+        expect(await service.store.requeueStuck(h.clock.now.toISOString())).toBe(1);
         expect((await get(stuck.body.id)).status).toBe('queued');
         void PUBLIC;
     });

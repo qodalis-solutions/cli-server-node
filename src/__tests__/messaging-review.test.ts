@@ -14,6 +14,9 @@ afterEach(async () => {
     while (harnesses.length) await harnesses.pop()!.dispose();
 });
 
+const LEASE = '2099-01-01T00:00:00Z';
+const lease = (extra: object = {}) => ({ token: `T${Math.random().toString(36).slice(2, 10).toUpperCase()}`, leaseUntil: LEASE, ...extra });
+
 describe.each(STORES)('claiming (%s)', (kind) => {
     async function start(provider = new FakeProvider('p')) {
         const h = await startMessaging(kind, { configure: (b) => b.addProvider(provider) });
@@ -26,13 +29,13 @@ describe.each(STORES)('claiming (%s)', (kind) => {
         const { h, send, store } = await start();
         const future = await send({ sendAt: '2026-12-14T11:00:00Z' });
         const now = h.clock.now.toISOString();
-        expect(await store.claim(future.id, now)).toBeUndefined();
-        const claimed = await store.claim(future.id, '2026-12-14T11:00:01Z');
+        expect(await store.claim(future.id, now, lease())).toBeUndefined();
+        const claimed = await store.claim(future.id, '2026-12-14T11:00:01Z', lease());
         expect(claimed).toMatchObject({ id: future.id, status: 'sending' });
         // a second claim of the same row loses
-        expect(await store.claim(future.id, '2026-12-14T11:00:01Z')).toBeUndefined();
+        expect(await store.claim(future.id, '2026-12-14T11:00:01Z', lease())).toBeUndefined();
         const due = await send();
-        const [a, b] = await Promise.all([store.claim(due.id, now), store.claim(due.id, now)]);
+        const [a, b] = await Promise.all([store.claim(due.id, now, lease()), store.claim(due.id, now, lease())]);
         expect([a, b].filter(Boolean)).toHaveLength(1);
     });
 
@@ -45,26 +48,31 @@ describe.each(STORES)('claiming (%s)', (kind) => {
         await service.tick(); // delivers once: temporary error, requeued for +30 s
         expect(p.sent).toHaveLength(1);
         // the first worker still holds the snapshot and claims from it
-        expect(await store.claim(id, h.clock.now.toISOString())).toBeUndefined();
+        expect(await store.claim(id, h.clock.now.toISOString(), lease())).toBeUndefined();
         expect(p.sent).toHaveLength(1);
     });
 
-    it('rows stuck in sending for 10 minutes are requeued by the worker once a minute, not only at startup', async () => {
+    it('a claim holds a lease: a row is requeued only once its lease has ended, by the worker once a minute', async () => {
         const { h, send, service, store } = await start();
         const { id } = await send();
-        expect(await store.claim(id, h.clock.now.toISOString())).toBeDefined();
-        h.advance(9 * 60);
+        const now = h.clock.now;
+        expect(await store.claim(id, now.toISOString(), lease({ leaseUntil: new Date(now.getTime() + 5 * 60_000).toISOString() }))).toBeDefined();
+        h.advance(4 * 60);
         await service.tick();
-        expect((await store.getMessage(id))!.status).toBe('sending');
+        expect((await store.getMessage(id))!.status).toBe('sending'); // lease still alive (the old 10-minute rule would not have cared)
         h.advance(2 * 60);
-        await service.tick(); // 11 minutes: requeued, then delivered in the same tick
+        await service.tick(); // lease ended: requeued, then delivered in the same tick
         expect((await store.getMessage(id))!.status).toBe('sent');
     });
 
-    it('cancel claims a message that is not due yet', async () => {
-        const { h, send } = await start();
+    it('cancel is a conditional write on queued: a message not due yet is cancelled, a claimed one is a 409', async () => {
+        const { h, send, store } = await start();
         const { id } = await send({ sendAt: '2026-12-15T00:00:00Z' });
-        expect((await request(h.cli.app).post(`${ADMIN}/messages/${id}/cancel`)).status).toBe(200);
+        const cancelled = await request(h.cli.app).post(`${ADMIN}/messages/${id}/cancel`);
+        expect([cancelled.status, cancelled.body.id, cancelled.body.status]).toEqual([200, id, 'cancelled']);
+        const other = (await send()).id;
+        await store.claim(other, h.clock.now.toISOString(), lease());
+        expect((await request(h.cli.app).post(`${ADMIN}/messages/${other}/cancel`)).status).toBe(409);
     });
 
     it('failover follows the provider id: reordering the providers does not move a message in flight', async () => {

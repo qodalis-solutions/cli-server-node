@@ -50,7 +50,8 @@ export function createPublicMessagingController(service: MessagingService): Rout
         }),
     );
     router.use((err: unknown, req: Request, res: import('express').Response, next: import('express').NextFunction) => {
-        if (err instanceof MessagingError && req.path === '/unsubscribe' && String(req.headers.accept ?? '').includes('text/html')) {
+        // A bad link on GET is a page for a person; the POST (one-click) answers JSON unless it asks for HTML
+        if (err instanceof MessagingError && req.path === '/unsubscribe' && (req.method === 'GET' || String(req.headers.accept ?? '').includes('text/html'))) {
             res.status(err.status).type('html').send(page('Not valid', err.message));
             return;
         }

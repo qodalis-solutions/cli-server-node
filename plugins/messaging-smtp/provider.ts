@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { createTransport, type Transporter } from 'nodemailer';
 import { ProviderError, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderSendResult, type ProviderType } from '@qodalis/cli-server-plugin-messaging';
 
@@ -68,6 +69,8 @@ export class SmtpProvider implements ICliMessageProvider {
                 from: this.settings.from,
                 to: m.to,
                 subject: m.subject,
+                // The Message-Id carries the domain of the From address (what receivers expect), not this machine's host name
+                messageId: `<${randomUUID()}@${fromDomain(this.settings.from)}>`,
                 text: m.text,
                 html: m.html,
                 headers: m.headers,
@@ -76,7 +79,9 @@ export class SmtpProvider implements ICliMessageProvider {
             if (rejected.length >= m.to.length) throw Object.assign(new Error('every recipient was rejected'), { responseCode: rejected[0].code, rejected: info.rejected, rejectedErrors: info.rejectedErrors });
             // Some accepted: the message is sent; only 5xx rejects are invalid addresses (a 4xx reject is that address's temporary trouble)
             const invalid = rejected.filter((r) => isInvalidMailboxCode(r.code)).map((r) => r.address);
-            return { providerMessageId: String(info.messageId ?? `smtp-${m.id}`), status: 'sent', ...(invalid.length ? { invalidAddresses: invalid } : {}) };
+            // 4xx-refused recipients are not suppressed: the message is sent and an event names them
+            const notAccepted = rejected.filter((r) => r.code < 500).map((r) => r.address);
+            return { providerMessageId: String(info.messageId ?? `smtp-${m.id}`), status: 'sent', ...(invalid.length ? { invalidAddresses: invalid } : {}), ...(notAccepted.length ? { notAccepted } : {}) };
         } catch (err) {
             throw toProviderError(err, m.to);
         }
@@ -85,6 +90,12 @@ export class SmtpProvider implements ICliMessageProvider {
     async test(): Promise<void> {
         await this.transport.verify();
     }
+}
+
+/** The domain of a From address (`Ana <ana@example.com>` or `ana@example.com`). */
+function fromDomain(from: string): string {
+    const m = /@([^\s>@]+)>?\s*$/.exec(from.trim());
+    return m ? m[1] : 'localhost';
 }
 
 /** The mailbox is gone or invalid: 550, 551, 553 (other 5xx are about size, policy or the transaction). */
@@ -105,7 +116,7 @@ function rejectedOf(info: { rejected?: unknown[]; rejectedErrors?: unknown[] }):
 /** 5xx replies are permanent (an invalid mailbox suppresses its address); 4xx replies, network errors and a refused login are temporary. */
 export function toProviderError(err: unknown, to: string[]): ProviderError {
     if (err instanceof ProviderError) return err;
-    const e = err as { message?: string; responseCode?: number; code?: string; rejected?: unknown[]; rejectedErrors?: unknown[] };
+    const e = err as { message?: string; responseCode?: number; code?: string; command?: string; rejected?: unknown[]; rejectedErrors?: unknown[] };
     const message = e.message ?? String(err);
     const code = e.responseCode ?? 0;
     // A refused login is the settings' fault, not the message's: the next provider may work
@@ -117,7 +128,10 @@ export function toProviderError(err: unknown, to: string[]): ProviderError {
         if (temporary) return new ProviderError(message, false, `smtp_${rejected.find((r) => r.code < 500)!.code || 'reject'}`);
         return new ProviderError(message, true, `smtp_${code || rejected[0].code}`, undefined, rejected.filter((r) => isInvalidMailboxCode(r.code)).map((r) => r.address));
     }
-    if (code >= 500 && code < 600) return new ProviderError(message, true, `smtp_${code}`, undefined, isInvalidMailboxCode(code) && to.length === 1 ? to : []);
+    // A refused sender is the configuration's fault (the next provider may be allowed to send as this address)
+    if (e.command === 'MAIL FROM' && code >= 400) return new ProviderError(message, false, `smtp_mail_from_${code}`);
+    // Only a recipient-level refusal (RCPT TO) says the mailbox is bad; a refusal of the DATA stage fails the message without suppressing anyone
+    if (code >= 500 && code < 600) return new ProviderError(message, true, `smtp_${code}`, undefined, isInvalidMailboxCode(code) && to.length === 1 && e.command === 'RCPT TO' ? to : []);
     return new ProviderError(message, false, e.code ?? (code ? `smtp_${code}` : 'network'));
 }
 

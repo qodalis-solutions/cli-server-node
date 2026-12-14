@@ -1,4 +1,4 @@
-import type { CaptureRecord, Channel, MessageEvent, MessageQuery, MessageRecord, ProviderRecord, SuppressionRecord, TemplateRecord } from './model';
+import type { CaptureRecord, Channel, MessageEvent, MessageQuery, MessageRecord, MessageStatus, ProviderRecord, SuppressionRecord, TemplateRecord } from './model';
 import { COUNTS_FOR_RATE_LIMIT, type MessageStats, type MessagingStore } from './store';
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -37,26 +37,35 @@ export class MemoryMessagingStore implements MessagingStore {
             .map(clone);
     }
 
-    async claim(id: string, now: string, options: { ignoreDue?: boolean } = {}) {
+    async claim(id: string, now: string, options: { token: string; leaseUntil: string; ignoreDue?: boolean }) {
         const m = this.messages.get(id);
         if (!m || m.status !== 'queued') return undefined;
         if (!options.ignoreDue && ((m.sendAt && m.sendAt > now) || (m.nextAttemptAt && m.nextAttemptAt > now))) return undefined;
         m.status = 'sending';
         m.updatedAt = now;
+        m.claimToken = options.token;
+        m.leaseUntil = options.leaseUntil;
         return clone(m);
     }
 
-    async updateMessage(message: MessageRecord, event?: MessageEvent) {
+    async updateMessage(message: MessageRecord, event: MessageEvent | undefined, guard: { claimToken: string } | { onlyFrom: MessageStatus[] }) {
+        const current = this.messages.get(message.id);
+        if (!current) return false;
+        const holds = 'claimToken' in guard ? current.status === 'sending' && current.claimToken === guard.claimToken : guard.onlyFrom.includes(current.status);
+        if (!holds) return false;
         this.messages.set(message.id, clone(message));
         if (event) this.events.push(clone(event));
+        return true;
     }
 
-    async requeueStuck(before: string, now: string) {
+    async requeueStuck(now: string) {
         let n = 0;
         for (const m of this.messages.values()) {
-            if (m.status === 'sending' && m.updatedAt < before) {
+            if (m.status === 'sending' && (!m.leaseUntil || m.leaseUntil < now)) {
                 m.status = 'queued';
                 m.updatedAt = now;
+                m.claimToken = null;
+                m.leaseUntil = null;
                 n++;
             }
         }
@@ -104,6 +113,11 @@ export class MemoryMessagingStore implements MessagingStore {
             else if (m.status === 'bounced' || m.status === 'complained') p.bounced++;
         }
         return { byStatus, byProvider: [...providers.values()].sort((a, b) => (a.provider < b.provider ? -1 : 1)) };
+    }
+
+    async deleteMessage(id: string) {
+        this.messages.delete(id);
+        this.events = this.events.filter((e) => e.messageId !== id);
     }
 
     async deleteOlderThan(before: string) {

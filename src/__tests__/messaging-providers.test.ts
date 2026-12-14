@@ -306,10 +306,11 @@ describe.each(STORES)('providers through the server (%s)', (kind) => {
         const sent = (await api('post', '/send', { channel: 'email', to: ['ana@example.com'], subject: 'Hello', text: 'Body' })).body;
         await h.plugin.service.tick();
         expect((await api('get', `/messages/${sent.id}`)).body).toMatchObject({ status: 'sent', provider: 'resend', providerMessageId: '49a3999c-0ce1-4ea6-ab68-afcd6dc2e794' });
-        const post = (body: string, signature?: string) => {
+        let counter = 0;
+        const post = (body: string, signature?: string, svixId = `msg_${++counter}`) => {
             const ts = String(Math.floor(clock.now.getTime() / 1000));
-            const sig = signature ?? `v1,${createHmac('sha256', Buffer.from('signing-key-bytes')).update(`msg_9.${ts}.${body}`).digest('base64')}`;
-            return request(h.cli.app).post(`${PUBLIC}/webhooks/resend`).set('Content-Type', 'application/json').set('svix-id', 'msg_9').set('svix-timestamp', ts).set('svix-signature', sig).send(body);
+            const sig = signature ?? `v1,${createHmac('sha256', Buffer.from('signing-key-bytes')).update(`${svixId}.${ts}.${body}`).digest('base64')}`;
+            return request(h.cli.app).post(`${PUBLIC}/webhooks/resend`).set('Content-Type', 'application/json').set('svix-id', svixId).set('svix-timestamp', ts).set('svix-signature', sig).send(body);
         };
         // h.clock drives the service; the provider checks the timestamp against the same clock
         clock.now = h.clock.now;

@@ -23,6 +23,8 @@ export interface MessagingStore {
 
     /** Saves a new message with its first event and the recipients (for the rate limit and the `to` filter), together. */
     insertMessage(message: MessageRecord, event: MessageEvent): Promise<void>;
+    /** Removes a message with its events and recipients (the loser of a concurrent duplicate send). */
+    deleteMessage(id: string): Promise<void>;
     getMessage(id: string): Promise<MessageRecord | undefined>;
     /** The message with this idempotency key created at or after `since`. */
     findByIdempotencyKey(key: string, since: string): Promise<MessageRecord | undefined>;
@@ -33,11 +35,15 @@ export interface MessagingStore {
      * after `now`), and returns the row as claimed (re-read); undefined when another worker, a cancel or a retry schedule
      * got there first. One conditional statement: two workers never both get the same message.
      */
-    claim(id: string, now: string, options?: { ignoreDue?: boolean }): Promise<MessageRecord | undefined>;
-    /** Replaces the mutable fields and appends the event (when given), together. */
-    updateMessage(message: MessageRecord, event?: MessageEvent): Promise<void>;
-    /** Puts messages stuck in `sending` since before `before` back in the queue (a crash); the count. */
-    requeueStuck(before: string, now: string): Promise<number>;
+    claim(id: string, now: string, options: { token: string; leaseUntil: string; ignoreDue?: boolean }): Promise<MessageRecord | undefined>;
+    /**
+     * Replaces the mutable fields and appends the event (when given), together, only while the guard holds: `claimToken` =
+     * the message is still `sending` under that claim; `onlyFrom` = its status is one of those. False (nothing written) when
+     * it does not, e.g. the lease was lost, or a webhook, a cancel or a retry changed the status first.
+     */
+    updateMessage(message: MessageRecord, event: MessageEvent | undefined, guard: { claimToken: string } | { onlyFrom: MessageStatus[] }): Promise<boolean>;
+    /** Puts messages whose lease ended before `now` (a crashed worker) back in the queue; the count. */
+    requeueStuck(now: string): Promise<number>;
     listMessages(query: MessageQuery): Promise<{ items: MessageRecord[]; total: number }>;
     listEvents(messageId: string): Promise<MessageEvent[]>;
     /** Messages to this address on this channel created at or after `since` that count for the rate limit (not suppressed, rate limited or cancelled). */

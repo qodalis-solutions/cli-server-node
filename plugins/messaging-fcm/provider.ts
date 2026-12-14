@@ -98,13 +98,15 @@ export class FcmProvider implements ICliMessageProvider {
         const code = body.error?.details?.find((d) => d.errorCode)?.errorCode ?? status;
         const message = `FCM answered HTTP ${res.status} ${code}${body.error?.message ? `: ${body.error.message}` : ''}`;
         if (res.status === 401 && !retried) return this.sendOne(m, token, true);
-        if (code === 'UNREGISTERED' || res.status === 404) return Promise.reject(new ProviderError(message, true, 'UNREGISTERED', undefined, [token]));
+        if (code === 'UNREGISTERED') return Promise.reject(new ProviderError(message, true, 'UNREGISTERED', undefined, [token]));
         if (code === 'INVALID_ARGUMENT' || res.status === 400) {
             // Only a complaint about the token marks it invalid; a bad payload is the message's fault
             const aboutToken = body.error?.details?.some((d) => d.fieldViolations?.some((v) => /token/i.test(v.field ?? ''))) || /registration token|not a valid FCM/i.test(body.error?.message ?? '');
             return Promise.reject(new ProviderError(message, true, 'INVALID_ARGUMENT', undefined, aboutToken ? [token] : undefined));
         }
         const retryAfter = Number(res.headers.get('retry-after'));
+        // Another 404 or 403 (wrong project, sender mismatch) is the configuration's fault, not the token's: temporary
+        if (res.status === 404 || res.status === 403) return Promise.reject(new ProviderError(message, false, code || `http_${res.status}`));
         if (res.status === 429 || res.status >= 500 || res.status === 401 || res.status === 408) {
             return Promise.reject(new ProviderError(message, false, code || `http_${res.status}`, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined));
         }
