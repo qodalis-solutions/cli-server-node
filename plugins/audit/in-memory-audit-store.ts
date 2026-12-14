@@ -46,6 +46,10 @@ export class InMemoryAuditStore implements ICliAuditStore {
         }
     }
 
+    async count(options?: AuditQueryOptions): Promise<number> {
+        return (await this.getEntries({ ...options, limit: undefined, offset: undefined })).length;
+    }
+
     async getEntries(options?: AuditQueryOptions): Promise<AuditEntry[]> {
         // Newest first (recording order)
         let result = [...this.entries, ...this.failedLogins].sort((a, b) => b.seq - a.seq).map((s) => s.entry);
@@ -63,6 +67,11 @@ export class InMemoryAuditStore implements ICliAuditStore {
         if (options?.actor) {
             const actor = options.actor.toLowerCase();
             result = result.filter((e) => e.actor?.toLowerCase() === actor);
+        }
+
+        if (options?.q) {
+            const q = options.q.toLowerCase();
+            result = result.filter((e) => [e.event, e.username, e.actor, e.details].some((v) => typeof v === 'string' && v.toLowerCase().includes(q)));
         }
 
         if (options?.from) {

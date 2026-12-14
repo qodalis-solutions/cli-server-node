@@ -623,7 +623,7 @@ export class PostgresAuditStore implements ICliAuditStore {
         ]);
     }
 
-    async getEntries(options?: AuditQueryOptions): Promise<AuditEntry[]> {
+    private auditWhere(options?: AuditQueryOptions): { where: string[]; values: unknown[] } {
         const where: string[] = [];
         const values: unknown[] = [];
         const add = (sql: string, value: unknown) => {
@@ -635,6 +635,22 @@ export class PostgresAuditStore implements ICliAuditStore {
         if (options?.actor) add('lower("Actor") = lower(?)', options.actor);
         if (options?.from) add('"Timestamp" >= ?', options.from.getTime());
         if (options?.to) add('"Timestamp" < ?', options.to.getTime());
+        if (options?.q) {
+            values.push(options.q.toLowerCase());
+            const n = `$${values.length}`;
+            where.push(`(position(${n} in lower("Event")) > 0 OR position(${n} in lower("Username")) > 0 OR position(${n} in lower(coalesce("Actor", ''))) > 0 OR position(${n} in lower(coalesce("Entry"->>'details', ''))) > 0)`);
+        }
+        return { where, values };
+    }
+
+    async count(options?: AuditQueryOptions): Promise<number> {
+        const { where, values } = this.auditWhere(options);
+        const { rows } = await this.pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${this.t.audit}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`, values);
+        return Number(rows[0]?.n ?? 0);
+    }
+
+    async getEntries(options?: AuditQueryOptions): Promise<AuditEntry[]> {
+        const { where, values } = this.auditWhere(options);
         let sql = `SELECT "Entry" AS entry FROM ${this.t.audit}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY "Seq" DESC`;
         if (options?.limit !== undefined && options.limit > 0) {
             values.push(options.limit);
