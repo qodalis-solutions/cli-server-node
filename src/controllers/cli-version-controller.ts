@@ -13,6 +13,8 @@ export interface ShellCapabilities {
 export interface CapabilitiesOptions {
     /** Live shell state; when omitted `/capabilities` reports `shell: true` (legacy). */
     shellCapabilities?: () => ShellCapabilities;
+    /** Extra fields of `/capabilities` from plugins (`jobs: { filters: [...] }` when the jobs plugin is mounted). */
+    extraCapabilities?: () => Record<string, unknown>;
 }
 
 /** Resolves the shell fields of `/capabilities`. */
@@ -53,6 +55,7 @@ export function createCliVersionController(options?: CapabilitiesOptions): Route
 
         res.json({
             ...resolveShellCapabilities(options),
+            ...(options?.extraCapabilities?.() ?? {}),
             os: detectedOs,
             shellPath,
             version: SERVER_VERSION,
