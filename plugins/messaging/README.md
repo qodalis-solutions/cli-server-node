@@ -146,7 +146,7 @@ GET|POST /api/qcli/messaging/unsubscribe?t=         anonymous
 Without `messaging:manage` addresses are masked (`j***@example.com`) and subject, text, html, data and `rendered` are `null`; event
 details are hidden too. `to` filters by a recipient substring. A `PUT /providers/{id}` keeps a secret that is omitted, empty or masked. Errors are `{ error, field?, position? }`. The anonymous endpoints are the plugin's `assetRoutes`
 under `/api/qcli/messaging` (open on a protected server; the server keeps the raw body of JSON requests in `req.rawBody`
-for signatures). The event `messaging.message.status` `{ id, channel, status }` goes to holders of `messaging:read` (the
+for signatures). The event `messaging:status` `{ id, channel, status }` goes to holders of `messaging:read` (the
 Console's live updates). Audit events: `messaging.send` (the id only, never an address), `messaging.template.save|reset`,
 `messaging.provider.create|update|delete`, `messaging.suppression.add|remove`, `messaging.retry`, `messaging.cancel`.
 

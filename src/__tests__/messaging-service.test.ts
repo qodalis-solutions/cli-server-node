@@ -41,8 +41,8 @@ describe.each(STORES)('delivery (%s)', (kind) => {
         expect(h.audit.find((a) => a.event === 'messaging.send')).toMatchObject({ target: `messaging:message/${res.body.id}`, properties: { id: res.body.id } });
         expect(JSON.stringify(h.audit)).not.toContain('ana@example.com');
         expect(h.events.map((e) => [e.type, e.data.status, e.audience])).toEqual([
-            ['messaging.message.status', 'queued', { permission: 'messaging:read' }],
-            ['messaging.message.status', 'sent', { permission: 'messaging:read' }],
+            ['messaging:status', 'queued', { permission: 'messaging:read' }],
+            ['messaging:status', 'sent', { permission: 'messaging:read' }],
         ]);
         expect(await service.tick()).toBe(0);
     });
