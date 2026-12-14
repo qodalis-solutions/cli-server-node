@@ -40,6 +40,14 @@ export class MessagingError extends Error {
 }
 
 /** Thrown by a provider: `permanent` errors are not retried; `retryAfterSeconds` overrides the backoff (HTTP 429). */
+/** Thrown by a provider type's `create` for a setting that is missing or wrong; the API answers `invalid settings: <field>` and nothing more. */
+export class ProviderSettingsError extends Error {
+    constructor(readonly field: string) {
+        super(`invalid settings: ${field}`);
+        this.name = 'ProviderSettingsError';
+    }
+}
+
 export class ProviderError extends Error {
     constructor(
         message: string,
@@ -79,8 +87,7 @@ export interface MessageRecord {
     status: MessageStatus;
     /** Attempts in all. */
     attempts: number;
-    /** Where in the failover chain the delivery is, and the attempts on that provider. */
-    providerIndex: number;
+    /** The attempts on the current provider (`provider` is its id: reordering the providers never moves a message in flight). */
     providerAttempts: number;
     nextAttemptAt: string | null;
     error: string | null;
@@ -228,6 +235,8 @@ export interface ProviderDeps {
     fetch: typeof fetch;
     now(): Date;
     logger?: { info(message: string): void; warn(message: string): void };
+    /** False for a provider made from stored settings (the API): it never reads files. True or absent in code. */
+    allowFiles?: boolean;
     /** Keeps a message in the capture inbox. */
     capture(message: OutboundMessage): Promise<void>;
 }
@@ -268,10 +277,11 @@ export function maskAddress(address: string): string {
     return `${address.slice(0, 2)}***${address.slice(-2)}`;
 }
 
-/** `••••` + the last 4 characters of a secret. */
+/** `••••` + the last 4 characters of a secret of 12 or more characters, else `••••`. */
 export function maskSecret(value: unknown): string {
     const s = String(value ?? '');
-    return s ? `••••${s.slice(-4)}` : '';
+    // The last four characters only of a secret long enough to stay secret without them
+    return s ? (s.length >= 12 ? `••••${s.slice(-4)}` : '••••') : '';
 }
 
 export const SECRET_MASK_PREFIX = '••••';

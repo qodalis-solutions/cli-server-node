@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import {
     MessagingError,
     ProviderError,
+    ProviderSettingsError,
     type ICliMessageProvider,
     type OutboundMessage,
     type ProviderDeps,
@@ -124,8 +125,8 @@ export const resendProviderType: ProviderType = {
     create(id, settings, deps) {
         const apiKey = String(settings.apiKey ?? '').trim();
         const from = String(settings.from ?? '').trim();
-        if (!apiKey) throw new Error('apiKey is required');
-        if (!from) throw new Error('from is required');
+        if (!apiKey) throw new ProviderSettingsError('apiKey');
+        if (!from) throw new ProviderSettingsError('from');
         return new ResendProvider(id, { apiKey, from, webhookSecret: settings.webhookSecret ? String(settings.webhookSecret) : undefined, baseUrl: String(settings.baseUrl || 'https://api.resend.com').replace(/\/+$/, '') }, deps);
     },
 };

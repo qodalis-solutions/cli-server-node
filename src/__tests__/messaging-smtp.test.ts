@@ -115,13 +115,13 @@ describe('smtp provider', () => {
         await make(port, { security: 'none' }).send(msg());
         const refused = await make(port, { security: 'starttls' }).send(msg()).then(() => undefined, (e: ProviderError) => e);
         expect(refused).toBeInstanceOf(ProviderError);
-        expect(() => smtpProviderType.create('s', { host: 'h', from: 'a@b.co', security: 'ssl' }, undefined as never)).toThrow(/security/);
+        expect(() => smtpProviderType.create('s', { host: 'h', from: 'a@b.co', security: 'ssl' }, undefined as never)).toThrow('invalid settings: security');
     });
 
     it('settings are validated; the password is a secret of the type', () => {
-        expect(() => smtpProviderType.create('s', { from: 'a@b.co' }, undefined as never)).toThrow(/host is required/);
-        expect(() => smtpProviderType.create('s', { host: 'h' }, undefined as never)).toThrow(/from is required/);
-        expect(() => smtpProviderType.create('s', { host: 'h', from: 'a@b.co', port: 70000 }, undefined as never)).toThrow(/port/);
+        expect(() => smtpProviderType.create('s', { from: 'a@b.co' }, undefined as never)).toThrow('invalid settings: host');
+        expect(() => smtpProviderType.create('s', { host: 'h' }, undefined as never)).toThrow('invalid settings: from');
+        expect(() => smtpProviderType.create('s', { host: 'h', from: 'a@b.co', port: 70000 }, undefined as never)).toThrow('invalid settings: port');
         expect(smtpProviderType.settings.filter((s) => s.secret).map((s) => s.key)).toEqual(['password']);
     });
 

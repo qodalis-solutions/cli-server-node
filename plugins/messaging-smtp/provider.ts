@@ -1,5 +1,5 @@
 import { createTransport, type Transporter } from 'nodemailer';
-import { ProviderError, type ICliMessageProvider, type OutboundMessage, type ProviderSendResult, type ProviderType } from '@qodalis/cli-server-plugin-messaging';
+import { ProviderError, ProviderSettingsError, type ICliMessageProvider, type OutboundMessage, type ProviderSendResult, type ProviderType } from '@qodalis/cli-server-plugin-messaging';
 
 export interface SmtpSettings {
     host: string;
@@ -14,13 +14,13 @@ export interface SmtpSettings {
 
 export function smtpSettingsOf(settings: Record<string, unknown>): SmtpSettings {
     const host = String(settings.host ?? '').trim();
-    if (!host) throw new Error('host is required');
+    if (!host) throw new ProviderSettingsError('host');
     const from = String(settings.from ?? '').trim();
-    if (!from) throw new Error('from is required');
+    if (!from) throw new ProviderSettingsError('from');
     const security = String(settings.security ?? 'starttls') as SmtpSettings['security'];
-    if (!['none', 'starttls', 'tls'].includes(security)) throw new Error("security must be 'none', 'starttls' or 'tls'");
+    if (!['none', 'starttls', 'tls'].includes(security)) throw new ProviderSettingsError('security');
     const port = Number(settings.port ?? 587);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('port must be 1-65535');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ProviderSettingsError('port');
     return {
         host,
         port,
@@ -66,9 +66,11 @@ export class SmtpProvider implements ICliMessageProvider {
                 html: m.html,
                 headers: m.headers,
             });
-            const rejected = (info.rejected ?? []).map((r: string | { address: string }) => (typeof r === 'string' ? r : r.address));
-            if (rejected.length >= m.to.length) throw Object.assign(new Error('every recipient was rejected'), { responseCode: 550, rejected });
-            return { providerMessageId: String(info.messageId ?? `smtp-${m.id}`), status: 'sent', ...(rejected.length ? { invalidAddresses: rejected } : {}) };
+            const rejected = rejectedOf(info);
+            if (rejected.length >= m.to.length) throw Object.assign(new Error('every recipient was rejected'), { responseCode: rejected[0].code, rejected: info.rejected, rejectedErrors: info.rejectedErrors });
+            // Some accepted: the message is sent; only 5xx rejects are invalid addresses (a 4xx reject is that address's temporary trouble)
+            const invalid = rejected.filter((r) => isInvalidMailboxCode(r.code)).map((r) => r.address);
+            return { providerMessageId: String(info.messageId ?? `smtp-${m.id}`), status: 'sent', ...(invalid.length ? { invalidAddresses: invalid } : {}) };
         } catch (err) {
             throw toProviderError(err, m.to);
         }
@@ -79,20 +81,37 @@ export class SmtpProvider implements ICliMessageProvider {
     }
 }
 
-/** 5xx replies are permanent (invalid recipients are suppressed), 4xx and network errors temporary. */
+/** The mailbox is gone or invalid: 550, 551, 553 (other 5xx are about size, policy or the transaction). */
+const isInvalidMailboxCode = (code: number): boolean => code === 550 || code === 551 || code === 553;
+
+interface Rejection {
+    address: string;
+    code: number;
+}
+
+/** The addresses the server rejected with the reply code of each (`rejectedErrors` of nodemailer, aligned with `rejected`). */
+function rejectedOf(info: { rejected?: unknown[]; rejectedErrors?: unknown[] }): Rejection[] {
+    const addresses = (info.rejected ?? []).map((r) => (typeof r === 'string' ? r : (r as { address: string }).address));
+    const errors = (info.rejectedErrors ?? []) as Array<{ responseCode?: number } | undefined>;
+    return addresses.map((address, i) => ({ address, code: Number(errors[i]?.responseCode ?? 0) }));
+}
+
+/** 5xx replies are permanent (an invalid mailbox suppresses its address); 4xx replies, network errors and a refused login are temporary. */
 export function toProviderError(err: unknown, to: string[]): ProviderError {
     if (err instanceof ProviderError) return err;
-    const e = err as { message?: string; responseCode?: number; code?: string; rejected?: Array<string | { address: string }> };
+    const e = err as { message?: string; responseCode?: number; code?: string; rejected?: unknown[]; rejectedErrors?: unknown[] };
     const message = e.message ?? String(err);
     const code = e.responseCode ?? 0;
     // A refused login is the settings' fault, not the message's: the next provider may work
     if (e.code === 'EAUTH') return new ProviderError(message, false, 'auth');
-    if (code >= 500 && code < 600) {
-        const rejected = (e.rejected ?? []).map((r) => (typeof r === 'string' ? r : r.address));
-        // A message too big or refused for policy reasons does not name an address
-        const invalid = [550, 551, 553].includes(code) ? (rejected.length ? rejected : to.length === 1 ? to : []) : [];
-        return new ProviderError(message, true, `smtp_${code}`, undefined, invalid);
+    const rejected = rejectedOf(e);
+    if (rejected.length > 0) {
+        // Every recipient was rejected: permanent when all were 5xx, temporary as soon as one was a 4xx
+        const temporary = rejected.some((r) => r.code < 500);
+        if (temporary) return new ProviderError(message, false, `smtp_${rejected.find((r) => r.code < 500)!.code || 'reject'}`);
+        return new ProviderError(message, true, `smtp_${code || rejected[0].code}`, undefined, rejected.filter((r) => isInvalidMailboxCode(r.code)).map((r) => r.address));
     }
+    if (code >= 500 && code < 600) return new ProviderError(message, true, `smtp_${code}`, undefined, isInvalidMailboxCode(code) && to.length === 1 ? to : []);
     return new ProviderError(message, false, e.code ?? (code ? `smtp_${code}` : 'network'));
 }
 

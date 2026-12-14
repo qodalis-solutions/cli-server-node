@@ -75,7 +75,7 @@ describe('webhook provider', () => {
         expect(await rejection(make('c').send(msg()))).toMatchObject({ permanent: false, retryAfterSeconds: 9 });
         expect(await rejection(make('d').send(msg()))).toMatchObject({ permanent: true });
         expect(await rejection(make('e').send(msg()))).toMatchObject({ permanent: false, code: 'network' });
-        expect(() => webhookProviderType.create('h', { url: 'ftp://x' }, deps(f))).toThrow(/http or https/);
+        expect(() => webhookProviderType.create('h', { url: 'ftp://x' }, deps(f))).toThrow('invalid settings: url');
     });
 });
 
@@ -230,8 +230,8 @@ describe('fcm provider', () => {
     });
 
     it('the service account may be a file path; a bad one is refused when the provider is created; test() fetches a token', async () => {
-        expect(() => fcmProviderType.create('f', { serviceAccount: '{"project_id":"x"}' }, deps(recorded([]).fetch))).toThrow(/client_email/);
-        expect(() => fcmProviderType.create('f', { serviceAccount: '/no/such/file.json' }, deps(recorded([]).fetch))).toThrow();
+        expect(() => fcmProviderType.create('f', { serviceAccount: '{"project_id":"x"}' }, deps(recorded([]).fetch))).toThrow('invalid settings: serviceAccount');
+        expect(() => fcmProviderType.create('f', { serviceAccount: '/no/such/file.json' }, deps(recorded([]).fetch))).toThrow('invalid settings: serviceAccount');
         const bad = make([['oauth2', { status: 400, body: '{"error":"invalid_grant"}' }]]);
         await expect(bad.provider.test!()).rejects.toThrow(/oauth_400|HTTP 400/);
         const ok = make([['oauth2', token()]]);

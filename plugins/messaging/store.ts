@@ -28,8 +28,12 @@ export interface MessagingStore {
     findByIdempotencyKey(key: string, since: string): Promise<MessageRecord | undefined>;
     /** Queued messages due at `now` (sendAt and nextAttemptAt passed), oldest first. */
     listDue(now: string, limit: number): Promise<MessageRecord[]>;
-    /** Moves a queued message to `sending`; false when another worker (or a cancel) got there first. */
-    claim(id: string, now: string): Promise<boolean>;
+    /**
+     * Moves a message to `sending` when it is still `queued` and (unless `ignoreDue`) due (`SendAt` and `NextAttemptAt` not
+     * after `now`), and returns the row as claimed (re-read); undefined when another worker, a cancel or a retry schedule
+     * got there first. One conditional statement: two workers never both get the same message.
+     */
+    claim(id: string, now: string, options?: { ignoreDue?: boolean }): Promise<MessageRecord | undefined>;
     /** Replaces the mutable fields and appends the event (when given), together. */
     updateMessage(message: MessageRecord, event?: MessageEvent): Promise<void>;
     /** Puts messages stuck in `sending` since before `before` back in the queue (a crash); the count. */
@@ -61,6 +65,8 @@ export interface MessagingStore {
     addCapture(record: CaptureRecord): Promise<void>;
     listCapture(limit: number): Promise<CaptureRecord[]>;
     clearCapture(): Promise<void>;
+    /** Deletes capture items created before `before`; the count. */
+    deleteCaptureOlderThan(before: string): Promise<number>;
 }
 
 export const COUNTS_FOR_RATE_LIMIT = (status: MessageStatus): boolean => status !== 'suppressed' && status !== 'rate_limited' && status !== 'cancelled';

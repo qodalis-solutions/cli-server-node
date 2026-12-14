@@ -37,12 +37,13 @@ export class MemoryMessagingStore implements MessagingStore {
             .map(clone);
     }
 
-    async claim(id: string, now: string) {
+    async claim(id: string, now: string, options: { ignoreDue?: boolean } = {}) {
         const m = this.messages.get(id);
-        if (!m || m.status !== 'queued') return false;
+        if (!m || m.status !== 'queued') return undefined;
+        if (!options.ignoreDue && ((m.sendAt && m.sendAt > now) || (m.nextAttemptAt && m.nextAttemptAt > now))) return undefined;
         m.status = 'sending';
         m.updatedAt = now;
-        return true;
+        return clone(m);
     }
 
     async updateMessage(message: MessageRecord, event?: MessageEvent) {
@@ -183,5 +184,11 @@ export class MemoryMessagingStore implements MessagingStore {
 
     async clearCapture() {
         this.capture = [];
+    }
+
+    async deleteCaptureOlderThan(before: string) {
+        const n = this.capture.length;
+        this.capture = this.capture.filter((c) => c.createdAt >= before);
+        return n - this.capture.length;
     }
 }

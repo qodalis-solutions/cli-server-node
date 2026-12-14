@@ -66,7 +66,7 @@ export function messagingMigrations(options: MessagingTableOptions = {}): CliMig
                         col('Id', t.key), col('Channel', t.key), col('To', t.long), col('UserId', t.short, true), col('Subject', t.title, true), col('Text', t.long, true), col('Html', t.long, true),
                         col('Template', t.short, true), col('Data', t.long, true), col('Language', t.key, true), col('Category', t.key), col('Tags', t.long), col('Priority', t.key),
                         col('SendAt', t.time, true), col('IdempotencyKey', t.short, true), col('ProviderForced', t.key, true), col('Provider', t.key, true), col('ProviderMessageId', cs(t.short), true),
-                        col('Status', t.key), col('Attempts', t.int), col('ProviderIndex', t.int), col('ProviderAttempts', t.int), col('NextAttemptAt', t.time, true), col('Error', t.title, true),
+                        col('Status', t.key), col('Attempts', t.int), col('ProviderAttempts', t.int), col('NextAttemptAt', t.time, true), col('Error', t.title, true),
                         col('CreatedAt', t.time), col('UpdatedAt', t.time), col('CreatedBy', t.short, true),
                     ],
                     ['Id'],
@@ -198,7 +198,7 @@ export class SqlMessagingStore implements MessagingStore {
             ['Channel', m.channel], ['To', JSON.stringify(m.to)], ['UserId', m.userId], ['Subject', m.subject], ['Text', m.text], ['Html', m.html], ['Template', m.template],
             ['Data', m.data ? JSON.stringify(m.data) : null], ['Language', m.language], ['Category', m.category], ['Tags', JSON.stringify(m.tags)], ['Priority', m.priority],
             ['SendAt', m.sendAt], ['IdempotencyKey', m.idempotencyKey], ['ProviderForced', m.providerForced], ['Provider', m.provider], ['ProviderMessageId', m.providerMessageId],
-            ['Status', m.status], ['Attempts', m.attempts], ['ProviderIndex', m.providerIndex], ['ProviderAttempts', m.providerAttempts], ['NextAttemptAt', m.nextAttemptAt],
+            ['Status', m.status], ['Attempts', m.attempts], ['ProviderAttempts', m.providerAttempts], ['NextAttemptAt', m.nextAttemptAt],
             ['Error', m.error ? m.error.slice(0, 500) : null], ['CreatedAt', m.createdAt], ['UpdatedAt', m.updatedAt], ['CreatedBy', m.createdBy],
         ];
     }
@@ -225,7 +225,6 @@ export class SqlMessagingStore implements MessagingStore {
             providerMessageId: str(r.ProviderMessageId),
             status: String(r.Status) as MessageRecord['status'],
             attempts: num(r.Attempts),
-            providerIndex: num(r.ProviderIndex),
             providerAttempts: num(r.ProviderAttempts),
             nextAttemptAt: toIso(r.NextAttemptAt),
             error: str(r.Error),
@@ -279,14 +278,17 @@ export class SqlMessagingStore implements MessagingStore {
         });
     }
 
-    async claim(id: string, now: string) {
+    async claim(id: string, now: string, options: { ignoreDue?: boolean } = {}) {
         return this.tx(async (db, t, q) => {
             const lock = db.dialect === 'postgres' || db.dialect === 'mysql' ? ' FOR UPDATE' : '';
             const hint = db.dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
-            const rows = await db.query<Row>(`SELECT ${q('Status')} FROM ${t('Messages')}${hint} WHERE ${q('Id')} = ?${lock}`, [id]);
-            if (String(rows[0]?.Status) !== 'queued') return false;
+            const due = options.ignoreDue ? '' : ` AND (${q('SendAt')} IS NULL OR ${q('SendAt')} <= ?) AND (${q('NextAttemptAt')} IS NULL OR ${q('NextAttemptAt')} <= ?)`;
+            const params = options.ignoreDue ? [id] : [id, now, now];
+            // The row is read under a lock with the same conditions as the update: only the worker that still sees it queued and due wins
+            const rows = await db.query<Row>(`SELECT * FROM ${t('Messages')}${hint} WHERE ${q('Id')} = ? AND ${q('Status')} = 'queued'${due}${lock}`, params);
+            if (rows.length === 0) return undefined;
             await db.query(`UPDATE ${t('Messages')} SET ${q('Status')} = 'sending', ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'queued'`, [now, id]);
-            return true;
+            return { ...SqlMessagingStore.message(rows[0]), status: 'sending' as const, updatedAt: now };
         });
     }
 
@@ -547,6 +549,14 @@ export class SqlMessagingStore implements MessagingStore {
                 data: json<Record<string, unknown> | null>(r.Data, null),
                 createdAt: toIso(r.CreatedAt) ?? '',
             }));
+        });
+    }
+
+    async deleteCaptureOlderThan(before: string) {
+        return this.tx(async (db, t, q) => {
+            const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('MessageCapture')} WHERE ${q('CreatedAt')} < ?`, [before]))[0]?.N);
+            if (n > 0) await db.query(`DELETE FROM ${t('MessageCapture')} WHERE ${q('CreatedAt')} < ?`, [before]);
+            return n;
         });
     }
 

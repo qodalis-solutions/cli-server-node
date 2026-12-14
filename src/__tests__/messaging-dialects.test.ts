@@ -21,7 +21,7 @@ describe.each(STORES)('limits and case on %s', (kind) => {
             text: 't'.repeat(200_000),
             html: `<p>${'h'.repeat(200_000)}</p>`,
             userId: 'u'.repeat(200),
-            idempotencyKey: 'k'.repeat(200),
+            idempotencyKey: 'k'.repeat(190),
             tags: Array.from({ length: 20 }, (_, i) => `${'x'.repeat(60)}${String(i).padStart(4, '0')}`),
             provider: 'p'.repeat(64),
             data: { big: 'd'.repeat(50_000) },
@@ -31,7 +31,7 @@ describe.each(STORES)('limits and case on %s', (kind) => {
         expect(sent, JSON.stringify(sent)).toMatchObject({ status: 'queued' });
         await h.plugin.service.tick();
         const m = (await request(h.cli.app).get(`${ADMIN}/messages/${sent.id}`)).body;
-        expect([m.subject.length, m.text.length, m.html.length, m.userId.length, m.idempotencyKey.length, m.tags.length, m.provider.length]).toEqual([500, 200_000, 200_007, 200, 200, 20, 64]);
+        expect([m.subject.length, m.text.length, m.html.length, m.userId.length, m.idempotencyKey.length, m.tags.length, m.provider.length]).toEqual([500, 200_000, 200_007, 200, 190, 20, 64]);
         expect(m.to).toEqual(body.to);
         expect(m.error!.length).toBeLessThanOrEqual(500);
         expect(m.data.big).toHaveLength(50_000);
@@ -39,7 +39,7 @@ describe.each(STORES)('limits and case on %s', (kind) => {
         expect((await request(h.cli.app).post(`${ADMIN}/send`).send(body)).body.id).toBe(sent.id);
         // too long is a 400, not a 500
         const field = async (extra: object) => (await request(h.cli.app).post(`${ADMIN}/send`).send({ channel: 'email', to: ['a@example.com'], subject: 's', text: 't', ...extra })).body.field;
-        expect(await field({ idempotencyKey: 'k'.repeat(201) })).toBe('idempotencyKey');
+        expect(await field({ idempotencyKey: 'k'.repeat(191) })).toBe('idempotencyKey');
         expect(await field({ subject: 's'.repeat(501) })).toBe('subject');
         expect(await field({ language: 'en-' + 'x'.repeat(40) })).toBe('language');
     });

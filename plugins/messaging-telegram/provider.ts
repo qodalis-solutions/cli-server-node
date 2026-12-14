@@ -1,5 +1,6 @@
 import {
     ProviderError,
+    ProviderSettingsError,
     type ICliMessageProvider,
     type OutboundMessage,
     type ProviderDeps,
@@ -80,7 +81,7 @@ export const telegramProviderType: ProviderType = {
     settings: [{ key: 'botToken', label: 'Bot token', type: 'string', required: true, secret: true, description: 'From @BotFather' }],
     create(id, settings, deps) {
         const token = String(settings.botToken ?? '').trim();
-        if (!token) throw new Error('botToken is required');
+        if (!token) throw new ProviderSettingsError('botToken');
         return new TelegramProvider(id, token, deps);
     },
 };

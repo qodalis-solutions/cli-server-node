@@ -177,7 +177,7 @@ describe.each(STORES)('scheduling, idempotency, suppression and limits (%s)', (k
         expect(second.body).toEqual(first.body);
         await service.tick();
         const third = await send(mail({ idempotencyKey: 'order-1' }));
-        expect(third.body).toEqual({ id: first.body.id, status: 'sent' });
+        expect(third.body).toEqual({ id: first.body.id, status: 'sent', ids: [first.body.id] });
         expect(p.sent).toHaveLength(1);
         h.advance(24 * 3600 + 1);
         const fourth = await send(mail({ idempotencyKey: 'order-1' }));
