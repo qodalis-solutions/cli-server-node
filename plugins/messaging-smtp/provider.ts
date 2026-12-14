@@ -73,7 +73,8 @@ export class SmtpProvider implements ICliMessageProvider {
                 messageId: `<${randomUUID()}@${fromDomain(this.settings.from)}>`,
                 text: m.text,
                 html: m.html,
-                headers: m.headers,
+                // Sent as given (a plain `<url>`), never folded or RFC 2047-encoded by the library
+                headers: m.headers ? Object.fromEntries(Object.entries(m.headers).map(([k, v]) => [k, { prepared: true, value: v }])) : undefined,
             });
             const rejected = rejectedOf(info);
             if (rejected.length >= m.to.length) throw Object.assign(new Error('every recipient was rejected'), { responseCode: rejected[0].code, rejected: info.rejected, rejectedErrors: info.rejectedErrors });
@@ -121,6 +122,8 @@ export function toProviderError(err: unknown, to: string[]): ProviderError {
     const code = e.responseCode ?? 0;
     // A refused login is the settings' fault, not the message's: the next provider may work
     if (e.code === 'EAUTH') return new ProviderError(message, false, 'auth');
+    // No STARTTLS offered while it is required, or the upgrade refused: the server's configuration (or an attacker stripping it), not the message
+    if (e.command === 'STARTTLS' || /STARTTLS/i.test(message)) return new ProviderError(message, false, 'starttls');
     const rejected = rejectedOf(e);
     if (rejected.length > 0) {
         // Every recipient was rejected: permanent when all were 5xx, temporary as soon as one was a 4xx

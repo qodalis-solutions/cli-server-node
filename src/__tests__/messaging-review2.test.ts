@@ -266,3 +266,54 @@ describe('Resend webhook replay and typed bodies (decisions 39, 40)', () => {
         expect((await post({ type: 'email.delivered', data: { email_id: 'unknown' } }, 'msg_f')).status).toBe(200);
     });
 });
+
+describe.each(STORES)('decision 42 (%s)', (kind) => {
+    it('Retry-After is capped at 2 h; a failed message has nextAttemptAt null; CR/LF in a subject becomes a space', async () => {
+        const p = new FakeProvider('p', ['email'], [new ProviderError('slow down', false, 'rate', 86_400), new ProviderError('no', true)]);
+        const h = await startMessaging(kind, { configure: (b) => b.addProvider(p) });
+        harnesses.push(h);
+        const { id } = (await request(h.cli.app).post(`${ADMIN}/send`).send(mail({ subject: 'Line one\r\nBcc: x@evil.example' }))).body;
+        expect((await h.plugin.store.getMessage(id))!.subject).toBe('Line one Bcc: x@evil.example');
+        await h.plugin.service.tick();
+        const queued = (await h.plugin.store.getMessage(id))!;
+        expect(Date.parse(queued.nextAttemptAt!) - h.clock.now.getTime()).toBe(7200 * 1000);
+        h.advance(7201);
+        await h.plugin.service.tick();
+        const failed = (await h.plugin.store.getMessage(id))!;
+        expect([failed.status, failed.nextAttemptAt]).toEqual(['failed', null]);
+    });
+
+    it('suppression is checked again at delivery: a message queued before the address bounced is not sent', async () => {
+        const p = new FakeProvider('p');
+        const h = await startMessaging(kind, { configure: (b) => b.addProvider(p) });
+        harnesses.push(h);
+        const { id } = (await request(h.cli.app).post(`${ADMIN}/send`).send(mail({ to: ['a@example.com', 'b@example.com'], sendAt: '2026-12-14T11:00:00Z' }))).body;
+        await request(h.cli.app).post(`${ADMIN}/suppressions`).send({ channel: 'email', address: 'a@example.com', reason: 'manual' });
+        h.advance(3700);
+        await h.plugin.service.tick();
+        expect(p.sent[0].to).toEqual(['b@example.com']);
+        const other = (await request(h.cli.app).post(`${ADMIN}/send`).send(mail({ to: ['c@example.com'], sendAt: '2026-12-14T12:00:00Z' }))).body.id;
+        await request(h.cli.app).post(`${ADMIN}/suppressions`).send({ channel: 'email', address: 'c@example.com', reason: 'manual' });
+        h.advance(3700);
+        await h.plugin.service.tick();
+        expect((await h.plugin.store.getMessage(other))!.status).toBe('suppressed');
+        void id;
+    });
+
+    it('an anonymous webhook body over 1 MB is refused while streaming', async () => {
+        const h = await startMessaging(kind, { configure: (b) => b.addProvider(new FakeProvider('p')) });
+        harnesses.push(h);
+        const big = JSON.stringify({ pad: 'x'.repeat(1_100_000) });
+        const res = await request(h.cli.app).post(`${PUBLIC}/webhooks/p`).set('Content-Type', 'application/json').send(big);
+        expect(res.status).toBe(413);
+    });
+});
+
+describe('SMTP without STARTTLS (decision 42)', () => {
+    it('is a temporary configuration error, not a permanent failure', () => {
+        const e = toProviderError(Object.assign(new Error('Server does not support STARTTLS'), { code: 'ESOCKET', responseCode: 530 }), ['a@example.com']);
+        expect([e.permanent, e.invalidAddresses ?? []]).toEqual([false, []]);
+        const refused = toProviderError(Object.assign(new Error('TLS not available'), { command: 'STARTTLS', responseCode: 454 }), ['a@example.com']);
+        expect(refused.permanent).toBe(false);
+    });
+});

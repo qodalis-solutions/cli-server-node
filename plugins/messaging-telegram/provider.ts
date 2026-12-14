@@ -40,7 +40,7 @@ export class TelegramProvider implements ICliMessageProvider {
         if (json.ok && json.result?.message_id !== undefined) return `${chatId}:${json.result.message_id}`;
         const description = json.description ?? '';
         const message = `Telegram answered HTTP ${status}${description ? `: ${description}` : ''}`;
-        if (status === 429) throw new ProviderError(message, false, 'rate_limited', json.parameters?.retry_after ?? 1);
+        if (status === 429) throw new ProviderError(message, false, 'rate_limited', Math.min(json.parameters?.retry_after ?? 1, 7200));
         if (status === 403 || /chat not found|user is deactivated|bot was blocked|bot was kicked|have no rights to send/i.test(description)) {
             throw new ProviderError(message, true, status === 403 ? 'blocked' : 'chat_not_found', undefined, [chatId]);
         }

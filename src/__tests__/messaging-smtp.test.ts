@@ -58,6 +58,15 @@ const make = (port: number, extra: Record<string, unknown> = {}) =>
     smtpProviderType.create('smtp', { host: '127.0.0.1', port, from: 'Qodalis <noreply@example.com>', security: 'none', rejectUnauthorized: false, ...extra }, { fetch, now: () => new Date(), capture: async () => undefined });
 const msg = (extra: Partial<OutboundMessage> = {}): OutboundMessage => ({ id: 'M1', channel: 'email', to: ['ana@example.com'], subject: 'Hello Ünïcode', text: 'Plain body', category: 'transactional', tags: [], priority: 'normal', ...extra });
 
+describe('smtp with STARTTLS required but not offered', () => {
+    it('is a temporary error (configuration), so the next provider may work', async () => {
+        const { port } = await fakeSmtp();
+        const provider = make(port, { security: 'starttls' });
+        const err = await provider.send(msg()).then(() => undefined, (e: ProviderError) => e);
+        expect([err?.permanent, err?.invalidAddresses ?? []]).toEqual([false, []]);
+    });
+});
+
 describe('smtp certificate warning', () => {
     it('logs a warning and reports certificateVerified=false when the certificate is not verified', () => {
         const warnings: string[] = [];

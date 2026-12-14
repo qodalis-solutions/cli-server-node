@@ -47,7 +47,7 @@ const TYPES: Record<CliSqlDialect, { key: string; short: string; url: string; de
  * and taxonomy terms differing only in case are different values, as in PostgreSQL and SQLite.
  */
 const caseSensitive = (dialect: CliSqlDialect, type: string): string =>
-    dialect === 'mysql' ? `${type} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` : dialect === 'mssql' ? `${type} COLLATE Latin1_General_100_CS_AS` : type;
+    dialect === 'mysql' ? `${type} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` : dialect === 'mssql' ? `${type} COLLATE Latin1_General_100_BIN2_UTF8` : type;
 
 function tableNames(options: ContentTableOptions): Record<TableBase, string> {
     return Object.fromEntries(CONTENT_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
