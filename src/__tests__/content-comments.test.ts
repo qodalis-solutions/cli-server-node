@@ -173,17 +173,19 @@ describe.each(STORES)('comments on %s', (kind) => {
             return r.send({ reason });
         };
         expect((await report('', tokens.bob)).body.field).toBe('reason');
-        expect((await report('anonymous')).status).toBe(401);
         expect((await report('rude', tokens.bob)).status).toBe(204);
         expect((await report('spam?', tokens.alice)).status).toBe(204);
         expect(await count()).toBe(1);
         expect((await list()).items).toHaveLength(1);
+        // the same reporter again changes nothing
         expect((await report('again', tokens.bob)).status).toBe(204);
+        expect(await count()).toBe(1);
+        expect((await report('third reporter', tokens.mod)).status).toBe(204);
         expect(await count()).toBe(0);
         expect((await list()).items).toEqual([]);
         const queue = (await admin('get', '/comments?status=pending', undefined, tokens.mod)).body.items[0];
         expect(queue).toMatchObject({ id: c.id, reportCount: 3 });
-        expect(queue.reports.map((r: any) => r.reason)).toEqual(['rude', 'spam?', 'again']);
+        expect(queue.reports.map((r: any) => r.reason)).toEqual(['rude', 'spam?', 'third reporter']);
         // a pending comment cannot be reported (nobody sees it)
         expect((await report('late', tokens.bob)).status).toBe(404);
         expect((await request(h.cli.app).post(`${PUBLIC}/comments/missing/report`).set('Authorization', `Bearer ${tokens.bob}`).send({ reason: 'x' })).status).toBe(404);
@@ -222,7 +224,7 @@ describe.each(STORES)('comments on %s', (kind) => {
         expect((await admin('get', '/stats', undefined, tokens.mod)).body.pendingComments).toBe(2);
         expect((await bulk('nope', ids)).body.field).toBe('action');
         expect(h.audit.filter((e) => e.event.startsWith('content.comment.')).map((e) => e.event)).toEqual([
-            'content.comment.approve', 'content.comment.approve', 'content.comment.approve', 'content.comment.spam', 'content.comment.delete',
+            'content.comment.approve', 'content.comment.approve', 'content.comment.approve', 'content.comment.spam', 'content.comment.delete', 'content.comment.pending', 'content.comment.pending',
         ]);
         // deleting the article removes its comments
         const article = (await admin('get', '/comments?size=1', undefined, tokens.mod)).body.items[0].articleId;

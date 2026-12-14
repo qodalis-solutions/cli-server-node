@@ -10,7 +10,7 @@ import { join, resolve } from 'path';
 import * as databasesEntry from '../../plugins/databases/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
 import * as contentEntry from '../../plugins/content/plugin';
-import { CliContentBuilder } from '../../plugins/content';
+import { CliContentBuilder } from '../../plugins/content/index';
 import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
 import { CliDatabasesBuilder, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import Database from 'better-sqlite3';

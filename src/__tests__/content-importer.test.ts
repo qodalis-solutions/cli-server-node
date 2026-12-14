@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { cutAtWord, parseFeed, parseXml, stripHtml, type ContentJobScheduler } from '../../plugins/content';
+import { cutAtWord, parseFeed, parseXml, stripHtml, type ContentJobScheduler } from '../../plugins/content/index';
 import { ADMIN, STORES, fixture, recordedFeeds, startContent, type Harness } from './content/content-test-helpers';
 
 const RSS = 'https://feeds.example/ecb.xml';
@@ -138,7 +138,7 @@ describe.each(STORES)('importer on %s', (kind) => {
         expect(fail).toEqual({ fetched: 0, added: 0, skipped: 0, error: 'the feed answered HTTP 503' });
         expect((await api.get('/sources/ecb')).body.lastError).toBe('the feed answered HTTP 503');
         await api.post('/sources', { id: 'bad', name: 'Bad', feedUrl: ATOM });
-        expect((await api.post('/sources/bad/fetch')).body.error).toMatch(/not an RSS or Atom feed/);
+        expect((await api.post('/sources/bad/fetch')).body.error).toBe('not a valid RSS/Atom feed (HTTP 200, content-type unknown)');
         await api.post('/sources', { id: 'missing', name: 'Missing', feedUrl: 'https://feeds.example/none.xml' });
         expect((await api.post('/sources/missing/fetch')).body.error).toBe('the feed answered HTTP 404');
         expect((await api.post('/sources/nope/fetch')).status).toBe(404);

@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
-import { parseXml } from '../../plugins/content';
+import { parseXml } from '../../plugins/content/index';
 import { ADMIN, PUBLIC, STORES, startContent, type Harness } from './content/content-test-helpers';
 
 const harnesses: Harness[] = [];
