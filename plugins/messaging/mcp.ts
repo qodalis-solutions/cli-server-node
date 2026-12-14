@@ -1,0 +1,111 @@
+import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { MESSAGE_STATUSES, MessagingError, MessagingPermissions } from './model';
+import { SYSTEM_CALLER, type MessagingCaller, type MessagingService } from './service';
+
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[] };
+type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
+type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };
+
+export interface MessagingMcpTool {
+    name: string;
+    description: string;
+    inputSchema: { type: 'object'; properties: Record<string, PropertySchema>; required: string[]; additionalProperties: false };
+    requiredPermissions: string[];
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+}
+
+const schema = (properties: Record<string, PropertySchema>, required: string[] = []): MessagingMcpTool['inputSchema'] => ({ type: 'object', properties, required, additionalProperties: false });
+const json = (value: Record<string, unknown>, text?: string): ToolResult => ({ text: text ?? JSON.stringify(value, null, 2), structured: value, isError: false });
+
+function callerOf(context: ToolContext): MessagingCaller {
+    const auth = context.auth;
+    if (!auth) return SYSTEM_CALLER;
+    return { name: auth.userName, userId: auth.userId, signedIn: true, can: (p) => hasCliPermission(auth.permissions, p) };
+}
+
+/**
+ * Messaging tools: `messaging_send` (`messaging:send`; changes data, left out of a read-only server), and the read-only
+ * `messaging_log`, `messaging_message` (`messaging:read`) and `messaging_providers` (`messaging:admin`).
+ */
+export class MessagingMcpToolProvider {
+    readonly name = 'messaging';
+
+    constructor(private readonly service: MessagingService) {}
+
+    getTools(): MessagingMcpTool[] {
+        const s = this.service;
+        const guarded =
+            (fn: (args: Record<string, unknown>, caller: MessagingCaller) => Promise<ToolResult>) =>
+            async (args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
+                try {
+                    return await fn(args, callerOf(context));
+                } catch (err) {
+                    return { text: err instanceof MessagingError || err instanceof Error ? err.message : String(err), isError: true };
+                }
+            };
+        return [
+            {
+                name: 'messaging_send',
+                description: 'Sends a message (queued): channel email, sms, push or chat; recipients in to; either subject, text and html, or a template key with data. Returns the id and the status',
+                inputSchema: schema(
+                    {
+                        channel: { type: 'string', description: 'email, sms, push or chat' },
+                        to: { type: 'array', items: { type: 'string' }, description: 'Addresses, device tokens or chat ids' },
+                        subject: { type: 'string' },
+                        text: { type: 'string' },
+                        html: { type: 'string' },
+                        template: { type: 'string', description: 'A template key (with data)' },
+                        data: { type: 'object', description: 'Template data' },
+                        language: { type: 'string', description: 'Template language (default en)' },
+                        priority: { type: 'string', description: 'normal or high' },
+                        idempotencyKey: { type: 'string', description: 'The same key within 24 hours returns the first message' },
+                    },
+                    ['channel', 'to'],
+                ),
+                requiredPermissions: [MessagingPermissions.Send],
+                call: guarded(async (args, caller) => {
+                    const result = await s.send(args as never, caller);
+                    return json({ ...result }, `Message ${result.id}: ${result.status}`);
+                }),
+            },
+            {
+                name: 'messaging_log',
+                description: 'The delivery log, newest first (addresses masked without messaging:manage): filter by status, channel, recipient, template',
+                inputSchema: schema({
+                    status: { type: 'string', description: `One of: ${MESSAGE_STATUSES.join(', ')}` },
+                    channel: { type: 'string' },
+                    to: { type: 'string' },
+                    template: { type: 'string' },
+                    limit: { type: 'integer', description: 'Maximum messages (1-100)', default: 20 },
+                }),
+                requiredPermissions: [MessagingPermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const size = Math.min(Math.max(Number(args.limit ?? 20) || 20, 1), 100);
+                    const query = s.parseQuery({ status: args.status, channel: args.channel, to: args.to, template: args.template, size: String(size) });
+                    const result = await s.listMessages(caller, query);
+                    const text = result.items.map((m) => `${m.id} ${m.status.padEnd(10)} ${m.channel} ${m.to.join(',')}`).join('\n');
+                    return json({ ...result }, text || 'No messages');
+                }),
+            },
+            {
+                name: 'messaging_message',
+                description: 'One message with its timeline of statuses and the error',
+                inputSchema: schema({ id: { type: 'string', description: 'The message id' } }, ['id']),
+                requiredPermissions: [MessagingPermissions.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json({ ...(await s.getMessage(caller, String(args.id ?? ''))) })),
+            },
+            {
+                name: 'messaging_providers',
+                description: 'The providers: type, channels, failover order, state (secrets masked)',
+                inputSchema: schema({}),
+                requiredPermissions: [MessagingPermissions.Admin],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (_args, caller) => json({ ...(await s.listProviders(caller)) })),
+            },
+        ];
+    }
+}

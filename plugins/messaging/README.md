@@ -1,0 +1,166 @@
+# @qodalis/cli-server-plugin-messaging
+
+Messaging for the Qodalis CLI server: send email, SMS, push and chat messages through provider plugins with queued,
+retried delivery and provider failover, templates per type and language, a delivery log, a suppression list fed by
+bounces and complaints, provider webhooks and per-recipient rate limits. Managed from the Qodalis Console (a Messaging
+page), the web terminal (`messaging`), MCP and the admin API. The contract shared with the Python and .NET servers is
+`web-cli/docs/superpowers/specs/2026-12-14-messaging-plugin-design.md`; the template renderer is pinned by
+`2026-12-14-messaging-template-vectors.json` (every server runs the same vectors).
+
+```bash
+npm install @qodalis/cli-server-plugin-messaging
+npm install @qodalis/cli-server-plugin-messaging-smtp   # and/or -resend, -fcm, -telegram
+```
+
+## Use
+
+```ts
+import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
+import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
+
+const messaging = new CliMessagingBuilder()
+    .useDatabase(databases, 'main') // the databases plugin; without it: in memory
+    .secret(process.env.MESSAGING_SECRET!) // encrypts stored provider secrets, signs unsubscribe links
+    .publicUrl('https://api.example.com') // the unsubscribe links of marketing email
+    .registerProviderType(resendProviderType) // providers of this type can be created in the Console
+    .addTemplate({ key: 'order.shipped', channel: 'email', subject: 'Order {{ id }} shipped', text: 'Hi {{ name }}, it is on its way.', html: '<p>Hi <b>{{ name }}</b></p>' })
+    .setRecipientResolver((userId, channel) => lookupAddresses(userId, channel)) // when a message names a user, not addresses
+    .useJobs(jobsPlugin.scheduler) // the daily cleanup runs as the job messaging-cleanup
+    .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
+    .build();
+mountPlugin(messaging);
+
+// any plugin or the host
+await messaging.service.send({ channel: 'email', to: ['ana@example.com'], template: 'order.shipped', data: { id: 42, name: 'Ana' }, idempotencyKey: 'order-42-shipped' });
+```
+
+or from the plugin loader, next to the databases and jobs plugins and the provider packages (every other plugin then reads
+the service with `context.services.get<ICliMessaging>('messaging')`):
+
+```ts
+builder.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'app.db', name: 'main' });
+builder.addPlugin(jobsEntry);
+builder.addPlugin(messagingEntry, { database: 'main', secret: '...', publicUrl: 'https://api.example.com', devProvider: 'capture' });
+builder.addPlugin(smtpEntry); // registers the provider type smtp (likewise resendEntry, fcmEntry, telegramEntry)
+```
+
+| Setting (`messaging.settings.<key>`) | Default | Meaning |
+|---|---|---|
+| `database` | empty | A database of the databases plugin (tables `QcliMessage*`, migration source `qcli-messaging`); empty: in memory |
+| `secret` | empty | Encrypts the secrets of stored providers (AES-256-GCM) and signs unsubscribe links; keep it across restarts. Without it, secrets are stored as given and links stop working after a restart |
+| `publicUrl` | empty | The server's public URL: marketing email carries `List-Unsubscribe` and `List-Unsubscribe-Post` with a signed link under it |
+| `perRecipientPerHour` | 20 | Per channel and address; transactional `high` priority is exempt; 0 turns it off |
+| `retentionDays` | 90 | The daily cleanup deletes delivered, sent, failed (and other finished) messages older than this |
+| `devProvider` | empty | `console` (log every message) or `capture` (the capture inbox): a code provider of last resort |
+
+## Sending
+
+`send(message)` validates, renders the template (when given), drops suppressed recipients, applies the rate limit, stores
+the message as `queued` and returns `{ id, status }`. `suppressed` and `rate_limited` are final: nothing is sent. The same
+`idempotencyKey` within 24 hours returns the first message. `sendAt` holds the message until then (a past time sends now).
+
+```
+Message { channel: email|sms|push|chat, to: [address | device token | chat id], userId?, subject?, text?, html?,
+          template?, data?, language?, category: transactional|marketing, tags[], priority: normal|high, sendAt?,
+          idempotencyKey?, provider? }
+Status  queued → sending → sent → delivered | bounced | complained | failed;  suppressed, rate_limited, cancelled
+```
+
+A message needs `text` or `html` (or a template); email needs a subject. Addresses of email are lowercased; up to 50
+recipients, 20 tags (64 characters), 1 MB of content. Every status change adds an event `{ status, at, detail }` to the
+message's timeline.
+
+## Delivery
+
+A worker in the server process ticks every 2 seconds (and at once after a send) and takes the queued messages that are due,
+oldest first, 50 at a time, claiming each one (`UPDATE ... WHERE Status = 'queued'` inside a transaction) so two servers
+never send the same message; a message left `sending` for 5 minutes (a crash) is queued again at startup.
+
+* Providers of the channel in order of `priority` (lower first; code providers default to 100), enabled ones only; `provider`
+  forces one.
+* A temporary error (network, HTTP 408/429/5xx, SMTP 4xx, anything unexpected) retries the same provider after 30 s, 2 m,
+  10 m, 30 m and 2 h (a provider's `Retry-After` replaces the delay): the first try and five retries per provider. Then the
+  next provider is tried from the start, at once. After the last provider the message is `failed` (a dead letter; the Console
+  lists them and can retry them: `POST /messages/{id}/retry`).
+* A permanent error (a 4xx that is the message's fault) fails the message at once. Addresses a provider names as invalid
+  (a mailbox that does not exist, an unregistered device token, a blocked chat) are suppressed with the reason `invalid`.
+* Provider webhooks move `sent` to `delivered`, `bounced`, `complained` or `failed` (a late event never moves a message
+  backwards); a hard bounce and a complaint suppress the address.
+
+## Providers
+
+A provider has an `id` (its instance name), a `type`, channels, a priority and settings; secrets are masked in every
+answer (`••••` and the last four characters; sending the masked value back keeps the secret). Providers made in code
+(`addProvider`) are read-only in the Console; stored ones are created, edited, tested and deleted there. Built in:
+
+* `console`: logs the message, `delivered`. `capture`: keeps it in the capture inbox (`GET /capture`, a Console tab), `delivered`
+  (development and tests). `webhook` (chat): POSTs `{ id, channel, to, subject, text, html, data }` with the header
+  `X-Qcli-Signature: sha256=<hex HMAC of the body with the secret>`.
+* Packages: [`smtp`](../messaging-smtp/README.md), [`resend`](../messaging-resend/README.md), [`fcm`](../messaging-fcm/README.md),
+  [`telegram`](../messaging-telegram/README.md). A provider package registers its type with `registerProviderType` (or its
+  plugin entry does, on the shared service).
+
+A provider type is `{ type, title, channels, settings[], create(id, settings, deps) }`; the provider it creates implements
+`ICliMessageProvider { id, type, channels, send(message), parseWebhook?(request), test?() }`. Its HTTP calls go through
+`deps.fetch`, which tests replace with recorded responses. Throw `ProviderError(message, permanent, code, retryAfterSeconds?,
+invalidAddresses?)`.
+
+## Templates
+
+`{{ name }}` and `{{ a.b }}` (HTML-escaped in `html`, raw in `text` and `subject`), `{{{ name }}}` (raw in `html`),
+`{{#if name}}...{{else}}...{{/if}}`, `{{#each items}}...{{ this.x }}...{{/each}}` (`this` is the item; other names resolve
+on the item first, then the outer data), and filters `{{ amount | number:2 }}` (half away from zero, `.` separator),
+`{{ at | date:'yyyy-MM-dd HH:mm' }}` (UTC; tokens `yyyy MM dd HH mm ss`), `| upper`, `| lower`. Unknown variables render
+empty; only own properties are read; a syntax error fails the save with `400 { error, field, position }` (the position is
+the 0-based index of the `{{` of the offending tag).
+
+A template is `(key, channel, language)` with a subject, text and html. Plugins register defaults in code (`addTemplate`,
+`service.registerTemplate`); an admin override (stored) wins; its `version` counts the saves; `DELETE` resets to the
+default. Lookup: the exact language, then its base (`pt-BR` to `pt`), then `en`; an override wins over a default at each step.
+
+## Suppression and unsubscribe
+
+`(channel, address)` is unique (email lowercased) with the reason `bounce`, `complaint`, `invalid`, `manual` or `unsubscribe`
+and a detail. All reasons block every message except `unsubscribe`, which blocks `marketing` only. Marketing email to one
+recipient carries `List-Unsubscribe: <https://.../api/qcli/messaging/unsubscribe?t=...>` and `List-Unsubscribe-Post:
+List-Unsubscribe=One-Click`; the link (an HMAC of channel and address under `secret`) answers `GET` with a page and `POST`
+with `{ "ok": true }`.
+
+## API (`/api/v1/qcli/messaging`)
+
+```
+POST /send                                     messaging:send    (202 { id, status })
+GET  /messages?status=&channel=&to=&template=&tag=&from=&until=&page=&size=   messaging:read   { items, total }
+GET  /messages/{id}                            messaging:read    message + events
+POST /messages/{id}/retry   /cancel            messaging:manage
+GET  /stats?since=                             messaging:read    { since, byStatus, byProvider[] }
+GET  /templates  GET|PUT|DELETE /templates/{key}/{channel}/{language}   messaging:manage
+POST /templates/preview  /templates/test       messaging:manage
+GET|POST /providers  PUT|DELETE /providers/{id}  POST /providers/{id}/test   messaging:admin
+GET|POST /suppressions  DELETE /suppressions/{channel}/{address}             messaging:admin
+GET /capture                                   messaging:read    DELETE /capture   messaging:manage
+POST /api/qcli/messaging/webhooks/{providerId}      anonymous, signature-checked by the provider (401 bad signature, 404 unknown provider)
+GET|POST /api/qcli/messaging/unsubscribe?t=         anonymous
+```
+
+Without `messaging:manage` addresses are masked (`j***@example.com`) and subjects, bodies and data are left out; event
+details are hidden too. Errors are `{ error, field?, position? }`. The anonymous endpoints are the plugin's `assetRoutes`
+under `/api/qcli/messaging` (open on a protected server; the server keeps the raw body of JSON requests in `req.rawBody`
+for signatures). The event `messaging.message.status` `{ id, channel, status }` goes to holders of `messaging:read` (the
+Console's live updates). Audit events: `messaging.send` (the id only, never an address), `messaging.template.save|reset`,
+`messaging.provider.create|update|delete`, `messaging.suppression.add|remove`, `messaging.retry`, `messaging.cancel`.
+
+## Terminal commands and MCP
+
+`messaging send --channel email --to x@y [--template k --data '{...}' | --subject --text]`, `messaging log [--status failed]
+[--json]`, `messaging show <id>`, `messaging retry <id>`, `messaging providers list|test <id>`, `messaging templates
+list|preview <key> --channel --language --data`, `messaging suppress list|add|rm`. MCP: `messaging_send` (changes data),
+`messaging_log`, `messaging_message`, `messaging_providers` (read-only).
+
+## Tables
+
+`QcliMessages`, `QcliMessageEvents`, `QcliMessageRecipients` (address per message: the rate limit and the `to` filter),
+`QcliMessageTemplates`, `QcliMessageSuppressions`, `QcliMessageProviders` (settings as JSON, secrets encrypted with
+`secret`), `QcliMessageCapture`, created by the migration source `qcli-messaging` (PostgreSQL, MySQL, SQL Server, SQLite;
+device tokens, template keys and provider message ids compare case-sensitively in every dialect). Set `MESSAGING_TEST_PG` and
+`MESSAGING_TEST_MYSQL` to connection strings to run this repo's messaging tests on PostgreSQL and MySQL too.
