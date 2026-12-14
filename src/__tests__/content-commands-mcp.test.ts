@@ -67,6 +67,8 @@ describe('content terminal commands', () => {
     it('sources list and fetch; comments queue, approve, spam, rm; stats', async () => {
         const { h, api } = await start();
         expect((await runCommand(h.cli, 'content sources list')).plain).toMatch(/ECB/);
+        expect(JSON.parse((await runCommand(h.cli, 'content sources list --json --take 1')).plain).total).toBeGreaterThanOrEqual(1);
+        expect((await runCommand(h.cli, 'content sources list --json --skip 5 --take 1')).plain).toContain('"items": []');
         expect((await runCommand(h.cli, 'content sources fetch ecb')).plain).toMatch(/Fetched 5 item\(s\): 3 added, 2 skipped/);
         expect((await runCommand(h.cli, 'content sources fetch nope')).plain).toMatch(/Error: source not found/);
         await api('put', '/sources/ecb', { feedUrl: 'https://feeds.example/missing.xml' });
@@ -136,7 +138,7 @@ describe('content MCP tools', () => {
     it('lists and gets articles, updates their status, fetches a source, moderates comments', async () => {
         const { api, call, h } = await mcp();
         const a = (await api('post', '/articles', { kind: 'article', title: 'Via MCP', body: 'text' })).body;
-        const list = await call('content_articles_list', { status: 'draft', q: 'mcp', limit: 5 });
+        const list = await call('content_articles_list', { status: 'draft', q: 'mcp', size: 5 });
         expect(list.isError).toBe(false);
         expect(list.structuredContent.items.map((i: any) => i.id)).toEqual([a.id]);
         expect(list.content[0].text).toContain('Via MCP');

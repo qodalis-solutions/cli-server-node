@@ -204,8 +204,9 @@ export class MemoryMessagingStore implements MessagingStore {
         if (this.capture.length > 500) this.capture.splice(0, this.capture.length - 500);
     }
 
-    async listCapture(limit: number) {
-        return this.capture.slice(-limit).reverse().map(clone);
+    async listCapture(skip: number, take: number) {
+        const newestFirst = [...this.capture].reverse();
+        return { items: newestFirst.slice(skip, skip + take).map(clone), total: newestFirst.length };
     }
 
     async clearCapture() {

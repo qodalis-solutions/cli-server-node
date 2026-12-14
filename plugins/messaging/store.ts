@@ -73,7 +73,7 @@ export interface MessagingStore {
     deleteProvider(id: string): Promise<boolean>;
 
     addCapture(record: CaptureRecord): Promise<void>;
-    listCapture(limit: number): Promise<CaptureRecord[]>;
+    listCapture(skip: number, take: number): Promise<{ items: CaptureRecord[]; total: number }>;
     clearCapture(): Promise<void>;
     /** Deletes capture items created before `before`; the count. */
     deleteCaptureOlderThan(before: string): Promise<number>;

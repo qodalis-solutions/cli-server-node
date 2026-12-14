@@ -215,6 +215,22 @@ export function currentSendSignal(): AbortSignal | undefined {
     return sendContext.getStore();
 }
 
+/**
+ * The paging of every list: `page` (a whole number, 1 or more, default 1) and `size` (1 to 100, default 20); anything else is a 400.
+ */
+export function pageParams(query: Record<string, unknown>): { page: number; size: number; skip: number } {
+    const read = (name: string, fallback: number, min: number, max: number): number => {
+        const raw = query[name];
+        if (raw === undefined || raw === '') return fallback;
+        const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isInteger(n) || n < min || n > max) throw new MessagingError(`${name} must be a whole number from ${min} to ${max}`, 400, name);
+        return n;
+    };
+    const page = read('page', 1, 1, 1_000_000);
+    const size = read('size', 20, 1, 100);
+    return { page, size, skip: (page - 1) * size };
+}
+
 export interface ICliMessageProvider {
     /** The instance name (`resend`, `resend-eu`). */
     readonly id: string;

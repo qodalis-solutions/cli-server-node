@@ -113,7 +113,7 @@ export function pageParams(query: Record<string, unknown>, maxSize = 100, defaul
     const read = (name: string, fallback: number, max: number): number => {
         const raw = query[name];
         if (raw === undefined || raw === '') return fallback;
-        const n = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
         if (!Number.isInteger(n) || n < 1) throw new ContentError(`${name} must be a whole number of at least 1`, 400, name);
         // A size over the limit is refused, not clamped
         if (n > max && name === 'size') throw new ContentError(`size must be between 1 and ${max}`, 400, name);

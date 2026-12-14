@@ -16,6 +16,7 @@ export {
     MessagingError,
     MessagingPermissions,
     ProviderError,
+    pageParams,
     currentSendSignal,
     runWithSendSignal,
     ProviderSettingsError,

@@ -136,7 +136,7 @@ describe.each(STORES)('providers (%s)', (kind) => {
         expect(created.at(-1)).toMatchObject({ id: 'mine', settings: { token: 'secret-abcd1234' } });
         const list = (await api('get', '/providers')).body;
         expect(list.items.map((p: any) => [p.id, p.readOnly])).toEqual([['mine', false], ['p1', true]]);
-        expect(Object.keys(list)).toEqual(['items']);
+        expect(Object.keys(list)).toEqual(['items', 'total']);
         expect(Object.keys(list.items[0]).sort()).toEqual(['channels', 'enabled', 'id', 'priority', 'readOnly', 'settings', 'type']);
         expect(JSON.stringify(list)).not.toContain('secret-abcd1234');
         // updating with the masked value keeps the secret
@@ -409,6 +409,12 @@ describe('permissions and masking', () => {
         expect(listed.match(/certificate not verified/g)).toHaveLength(1);
         expect((await run('messaging providers test p1', tokens.admin)).status).toBe(200);
         expect((await run('messaging templates list')).text).toContain('content.comment.pending');
+        // lists page with --skip/--take, JSON carries the total
+        const page = JSON.parse((await run('messaging providers list --json --take 1 --skip 0', tokens.admin)).text);
+        expect([page.items.length, page.total >= 2]).toEqual([1, true]);
+        const second = JSON.parse((await run('messaging providers list --json --take 1 --skip 1', tokens.admin)).text);
+        expect(second.items[0].id).not.toBe(page.items[0].id);
+        expect(JSON.parse((await run('messaging templates list --json --take 1', tokens.manager)).text).items).toHaveLength(1);
         const preview = await run("messaging templates preview content.comment.pending --channel email --data '{\"name\":\"Ana\",\"count\":1,\"title\":\"T\"}'");
         expect(preview.text).toContain('Hi Ana, 1 comment(s).');
         expect((await run('messaging suppress add x@example.com', tokens.admin)).exitCode).toBe(0);
@@ -439,7 +445,7 @@ describe('permissions and masking', () => {
         const sent = await call('messaging_send', { channel: 'email', to: ['ana@example.com'], subject: 'S', text: 'T' }, tokens.sender);
         expect([sent.isError, sent.structuredContent.status]).toEqual([false, 'queued']);
         expect((await call('messaging_send', { channel: 'email', to: ['bad'], subject: 'S', text: 'T' }, tokens.sender)).isError).toBe(true);
-        const log = await call('messaging_log', { limit: 5 }, tokens.reader);
+        const log = await call('messaging_log', { size: 5 }, tokens.reader);
         expect(log.structuredContent.items[0].to).toEqual(['a***@example.com']);
         expect((await call('messaging_message', { id: sent.structuredContent.id }, tokens.reader)).structuredContent.events[0].status).toBe('queued');
         expect((await call('messaging_providers', {}, tokens.admin)).structuredContent.items[0].id).toBe('p1');

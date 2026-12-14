@@ -92,7 +92,7 @@ export function createContentController(service: ContentService): Router {
         res.status(204).end();
     }));
     router.get('/articles/:id/revisions', wrap(async (req, res) => {
-        res.json(await service.listRevisions(req.params.id));
+        res.json(await service.listRevisions(req.params.id, req.query));
     }));
     router.get('/articles/:id/revisions/:rev', wrap(async (req, res) => {
         res.json(await service.getRevision(req.params.id, revisionNumber(req.params.rev)));
@@ -102,8 +102,8 @@ export function createContentController(service: ContentService): Router {
     }));
 
     // Categories and taxonomies
-    router.get('/categories', wrap(async (_req, res) => {
-        res.json(await service.listCategories());
+    router.get('/categories', wrap(async (req, res) => {
+        res.json(await service.listCategories(req.query));
     }));
     router.post('/categories', wrap(async (req, res) => {
         res.status(201).json(await service.createCategory(req.body, caller(req)));
@@ -115,13 +115,16 @@ export function createContentController(service: ContentService): Router {
         await service.deleteCategory(req.params.id, caller(req));
         res.status(204).end();
     }));
-    router.get('/taxonomies', wrap(async (_req, res) => {
-        res.json(await service.taxonomies());
+    router.get('/taxonomies', wrap(async (req, res) => {
+        res.json(await service.taxonomies(req.query));
+    }));
+    router.get('/taxonomies/:key/values', wrap(async (req, res) => {
+        res.json(await service.taxonomyValues(req.params.key, req.query));
     }));
 
     // Sources
-    router.get('/sources', wrap(async (_req, res) => {
-        res.json(await service.listSources());
+    router.get('/sources', wrap(async (req, res) => {
+        res.json(await service.listSources(req.query));
     }));
     router.post('/sources', wrap(async (req, res) => {
         res.status(201).json(await service.createSource(req.body, caller(req)));

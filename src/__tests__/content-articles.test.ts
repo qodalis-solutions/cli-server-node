@@ -114,7 +114,7 @@ describe.each(STORES)('articles on %s', (kind) => {
         const { api } = await start(kind);
         const a = (await api.post('/articles', { kind: 'article', title: 'Busy' })).body;
         for (let i = 0; i < 54; i++) await api.put(`/articles/${a.id}`, { body: `v${i}` });
-        const revisions = (await api.get(`/articles/${a.id}/revisions`)).body.items.map((r: any) => r.revision);
+        const revisions = (await api.get(`/articles/${a.id}/revisions?size=50`)).body.items.map((r: any) => r.revision);
         expect(revisions).toHaveLength(50);
         expect([revisions[0], revisions[49]]).toEqual([55, 6]);
     });
@@ -147,8 +147,8 @@ describe.each(STORES)('articles on %s', (kind) => {
         expect((await api.get('/categories')).body.items.find((c: any) => c.id === child.id).articleCount).toBe(1);
         const tax = (await api.get('/taxonomies')).body.items;
         expect(tax).toEqual([
-            { key: 'countries', values: [{ value: 'DE', count: 1 }, { value: 'FR', count: 1 }] },
-            { key: 'currencies', values: [{ value: 'EUR', count: 1 }, { value: 'RON', count: 1 }] },
+            { key: 'countries', valueCount: 2, values: [{ value: 'DE', count: 1 }, { value: 'FR', count: 1 }] },
+            { key: 'currencies', valueCount: 2, values: [{ value: 'EUR', count: 1 }, { value: 'RON', count: 1 }] },
         ]);
         // deleting a category unlinks it and moves its children up
         expect((await api.del(`/categories/${root.id}`)).status).toBe(204);

@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync, 
 import type { AuditEntry, ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { BUILTIN_PROVIDER_TYPES } from './builtin-providers';
 import {
+    pageParams,
     BACKOFF_SECONDS,
     CATEGORIES,
     CHANNELS,
@@ -353,13 +354,15 @@ export class MessagingService implements ICliMessaging {
     }
 
 
-    async listTemplates(caller: MessagingCaller) {
+    async listTemplates(caller: MessagingCaller, query: Record<string, unknown> = {}) {
         this.require(caller, MessagingPermissions.Manage);
+        const { skip, size } = pageParams(query);
         const overrides = await this.store.listTemplates();
         const out = new Map<string, TemplateRecord>();
         for (const d of this.defaults.values()) out.set(`${d.key}\u0000${d.channel}\u0000${d.language}`, this.defaultRecord(d));
         for (const o of overrides) out.set(`${o.key}\u0000${o.channel}\u0000${o.language}`, o);
-        return { items: [...out.values()].sort((a, b) => (a.key + a.channel + a.language < b.key + b.channel + b.language ? -1 : 1)) };
+        const all = [...out.values()].sort((a, b) => (a.key + a.channel + a.language < b.key + b.channel + b.language ? -1 : 1));
+        return { items: all.slice(skip, skip + size), total: all.length };
     }
 
     private checkChannel(channel: unknown): Channel {
@@ -1024,8 +1027,7 @@ export class MessagingService implements ICliMessaging {
             if (Number.isNaN(d.getTime())) throw new MessagingError(`${field} must be a date`, 400, field);
             return d.toISOString();
         };
-        const size = Math.min(Math.max(Number(q.size ?? 20) || 20, 1), 100);
-        const page = Math.max(Number(q.page ?? 1) || 1, 1);
+        const { skip, size } = pageParams(q);
         return {
             status: status as MessageStatus | undefined,
             channel: channel as Channel | undefined,
@@ -1034,7 +1036,7 @@ export class MessagingService implements ICliMessaging {
             tag: one(q.tag),
             since: date(q.since, 'since'),
             until: date(q.until, 'until'),
-            skip: (page - 1) * size,
+            skip,
             take: size,
         };
     }
@@ -1110,10 +1112,9 @@ export class MessagingService implements ICliMessaging {
 
     async listSuppressions(caller: MessagingCaller, q: Record<string, unknown>) {
         this.require(caller, MessagingPermissions.Admin);
-        const size = Math.min(Math.max(Number(q.size ?? 50) || 50, 1), 200);
-        const page = Math.max(Number(q.page ?? 1) || 1, 1);
+        const { skip, size } = pageParams(q);
         const channel = typeof q.channel === 'string' && q.channel ? this.checkChannel(q.channel) : undefined;
-        return this.store.listSuppressions({ channel, q: typeof q.q === 'string' && q.q ? q.q : undefined, skip: (page - 1) * size, take: size });
+        return this.store.listSuppressions({ channel, q: typeof q.q === 'string' && q.q ? q.q : undefined, skip, take: size });
     }
 
     async addSuppression(caller: MessagingCaller, body: unknown): Promise<SuppressionRecord> {
@@ -1194,8 +1195,9 @@ export class MessagingService implements ICliMessaging {
         };
     }
 
-    async listProviders(caller: MessagingCaller) {
+    async listProviders(caller: MessagingCaller, query: Record<string, unknown> = {}) {
         this.require(caller, MessagingPermissions.Admin);
+        const { skip, size } = pageParams(query);
         const stored = await this.store.listProviders();
         const ids = new Set([...this.providers.keys(), ...stored.map((p) => p.id)]);
         const items = [...ids].map((id) => {
@@ -1207,7 +1209,7 @@ export class MessagingService implements ICliMessaging {
             return j;
         });
         items.sort((a, b) => (a.priority as number) - (b.priority as number) || (a.id < b.id ? -1 : 1));
-        return { items };
+        return { items: items.slice(skip, skip + size), total: items.length };
     }
 
     private async saveProviderRecord(caller: MessagingCaller, id: string, body: unknown, creating: boolean) {
@@ -1373,11 +1375,12 @@ export class MessagingService implements ICliMessaging {
         await this.store.addCapture(record);
     }
 
-    async listCapture(caller: MessagingCaller) {
+    async listCapture(caller: MessagingCaller, query: Record<string, unknown> = {}) {
         this.require(caller, MessagingPermissions.Read);
-        const items = await this.store.listCapture(200);
+        const { skip, size } = pageParams(query);
+        const { items, total } = await this.store.listCapture(skip, size);
         const full = caller.can(MessagingPermissions.Manage);
-        return { items: items.map((c) => ({ id: c.id, channel: c.channel, to: full ? c.to : c.to.map(maskAddress), subject: full ? c.subject : null, text: full ? c.text : null, html: full ? c.html : null, data: full ? c.data : null, createdAt: c.createdAt })) };
+        return { items: items.map((c) => ({ id: c.id, channel: c.channel, to: full ? c.to : c.to.map(maskAddress), subject: full ? c.subject : null, text: full ? c.text : null, html: full ? c.html : null, data: full ? c.data : null, createdAt: c.createdAt })), total };
     }
 
     async clearCapture(caller: MessagingCaller): Promise<void> {
