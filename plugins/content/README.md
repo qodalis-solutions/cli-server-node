@@ -166,3 +166,20 @@ approve|spam|rm <id>...` (`comments:moderate`), `content stats` (`content:read`;
 
 The Content page (`@qodalis/console-module-content`, at `/qcli/content`) is copied into `console/` by `npm run
 copy-console` and served by the plugin; `new CliContentBuilder().setConsoleDir(false)` leaves it out.
+
+## Parity rules (shared with the .NET server)
+
+Tags are lowercased, term values keep their first spelling, and the `tag` and `taxonomy.<key>` filters ignore case. An
+excerpt is at most 2000 characters and a source's `summaryLength` is 20 to 2000; NUL characters are dropped from text. The
+comment list's `total` includes the caller's own pending comments when they are listed; public `POST`, `PATCH` and `DELETE`
+answer `Cache-Control: no-store` and a 301 for an old slug carries the article's cache header. Feeds: the `rel="self"` link
+is the feed endpoint's absolute URL (`publicApiBaseUrl`, plugin setting of the same name, else built from the request), the
+channel link and the Atom id are `publicBaseUrl`, empty descriptions and summaries are left out, the RSS channel description
+is `feedDescription` (default the feed title), and characters XML does not allow are dropped. Importer: the whole download
+(headers and body) is bounded by the timeout (`importTimeoutMs`), no proxy from the environment is used, IPv6 addresses that
+carry an IPv4 address (NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4, `::a.b.c.d`, `::ffff:a.b.c.d`, `::ffff:0:a.b.c.d`,
+Teredo) are judged by it, `100::/64` and `2001:db8::/32` are refused, a feed is decoded by its XML encoding declaration (or
+BOM), a DOCTYPE is ignored, and an item that cannot be stored (a link over 700 characters, any error) is skipped without
+failing the run; an image address over 700 characters is left out and a title is cut to 500. Report counts, the move of a
+reported comment to moderation (only while it is still approved) and an article's comment count are single statements, and a
+unique or primary key lost to a concurrent writer is a 409, never a 500.

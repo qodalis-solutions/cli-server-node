@@ -1,5 +1,6 @@
 import { hasCliPermission } from '@qodalis/cli-server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
+import { isUniqueViolation } from './db-errors';
 import { ContentError, ContentPermissions } from './model';
 import { SYSTEM_CALLER, type ContentCaller, type ContentService } from './service';
 
@@ -26,6 +27,11 @@ export function callerOf(req: Request): ContentCaller {
 export function contentErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
     if (err instanceof ContentError) {
         res.status(err.status).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+        return;
+    }
+    // Two writers at once: the loser's unique or primary key fails; that is a conflict, never a server error
+    if (isUniqueViolation(err)) {
+        res.status(409).json({ error: 'the same record was created at the same moment; try again' });
         return;
     }
     if (err && typeof err === 'object' && (err as { type?: string }).type === 'entity.parse.failed') {

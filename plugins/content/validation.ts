@@ -18,7 +18,9 @@ export function text(body: Json, field: string, max: number, options: { required
         return null;
     }
     if (typeof value !== 'string') throw new ContentError(`${field} must be a string`, 400, field);
-    const result = options.keepWhitespace ? value : value.trim();
+    // NUL cannot be stored by PostgreSQL (text) and means nothing in a title or a body: dropped
+    const clean = value.replace(/\u0000/g, '');
+    const result = options.keepWhitespace ? clean : clean.trim();
     if (options.required && result.trim() === '') throw new ContentError(`${field} is required`, 400, field);
     if (result.length > max) throw new ContentError(`${field} is longer than ${max} characters`, 400, field);
     return result === '' && !options.keepWhitespace ? null : result;

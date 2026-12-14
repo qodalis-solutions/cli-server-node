@@ -23,6 +23,7 @@ import {
     type RevisionRecord,
     type SourceRecord,
 } from './model';
+import { isUniqueViolation } from './db-errors';
 import type { ContentStore } from './store';
 
 /** The migration source of the content tables (`qcli-content`). */
@@ -606,12 +607,18 @@ export class SqlContentStore implements ContentStore {
         return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('ContentComments')} WHERE ${q('Ip')} = ? AND ${q('CreatedAt')} >= ?`, [ip, since]))[0]?.N));
     }
 
-    async setCommentStatus(ids: string[], status: CommentStatus) {
+    async setCommentStatus(ids: string[], status: CommentStatus, onlyFrom?: CommentStatus) {
         const changed: CommentRecord[] = [];
         await this.tx(async (db, t, q) => {
+            const lock = db.dialect === 'postgres' || db.dialect === 'mysql' ? ' FOR UPDATE' : '';
+            const hint = db.dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
             for (let i = 0; i < ids.length; i += CHUNK) {
                 const part = ids.slice(i, i + CHUNK);
-                const rows = await db.query<Row>(`SELECT * FROM ${t('ContentComments')} WHERE ${q('Id')} IN (${marks(part.length)}) AND ${q('Status')} <> ?`, [...part, status]);
+                // Locked rows, then the update guarded by the status read: two moderators or a report never overwrite each other unseen
+                const rows = await db.query<Row>(
+                    `SELECT * FROM ${t('ContentComments')}${hint} WHERE ${q('Id')} IN (${marks(part.length)}) AND ${q('Status')} <> ?${onlyFrom ? ` AND ${q('Status')} = ?` : ''}${lock}`,
+                    [...part, status, ...(onlyFrom ? [onlyFrom] : [])],
+                );
                 if (rows.length === 0) continue;
                 await db.query(`UPDATE ${t('ContentComments')} SET ${q('Status')} = ? WHERE ${q('Id')} IN (${marks(rows.length)})`, [status, ...rows.map((r) => r.Id)]);
                 changed.push(...rows.map((r) => ({ ...this.toComment(r), status })));
@@ -620,15 +627,26 @@ export class SqlContentStore implements ContentStore {
         return changed;
     }
 
-    async countApproved(articleId: string) {
-        return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('ContentComments')} WHERE ${q('ArticleId')} = ? AND ${q('Status')} = 'approved'`, [articleId]))[0]?.N));
-    }
-
-    async setCommentCount(articleId: string, count: number) {
-        await this.session((db, t, q) => db.query(`UPDATE ${t('ContentArticles')} SET ${q('CommentCount')} = ? WHERE ${q('Id')} = ?`, [count, articleId]));
+    async refreshCommentCount(articleId: string) {
+        await this.session((db, t, q) =>
+            db.query(
+                `UPDATE ${t('ContentArticles')} SET ${q('CommentCount')} = (SELECT COUNT(*) FROM ${t('ContentComments')} WHERE ${q('ArticleId')} = ? AND ${q('Status')} = 'approved') WHERE ${q('Id')} = ?`,
+                [articleId, articleId],
+            ),
+        );
     }
 
     async addReport(r: ReportRecord) {
+        try {
+            return await this.addReportOnce(r);
+        } catch (err) {
+            // Two servers at once with the same reporter: the unique index refused the second, which is the repeat
+            if (!isUniqueViolation(err)) throw err;
+            return this.session(async (db, t, q) => ({ added: false, count: num((await db.query<Row>(`SELECT ${q('ReportCount')} FROM ${t('ContentComments')} WHERE ${q('Id')} = ?`, [r.commentId]))[0]?.ReportCount) }));
+        }
+    }
+
+    private async addReportOnce(r: ReportRecord) {
         return this.tx(async (db, t, q) => {
             const count = async () => num((await db.query<Row>(`SELECT ${q('ReportCount')} FROM ${t('ContentComments')} WHERE ${q('Id')} = ?`, [r.commentId]))[0]?.ReportCount);
             // One report per reporter (the unique index is the backstop for two servers at once)

@@ -3,6 +3,10 @@ import * as http from 'http';
 import * as https from 'https';
 import * as net from 'net';
 
+// Our own agents: never the process-wide one, which an environment proxy setting (NODE_USE_ENV_PROXY) may route through a proxy
+const httpAgent = new http.Agent({ keepAlive: false });
+const httpsAgent = new https.Agent({ keepAlive: false });
+
 /** What a feed fetch answers. */
 export interface FeedResponse {
     ok: boolean;
@@ -93,17 +97,28 @@ export function isPublicAddress(ip: string): boolean {
         const b = v6Bytes(text);
         if (!b) return false;
         const zero = (from: number, to: number) => b.slice(from, to).every((x) => x === 0);
-        // ::/96 (unspecified, loopback, IPv4-compatible) and ::ffff:0:0/96 (IPv4-mapped) and 64:ff9b::/96 (NAT64): the embedded IPv4 decides
-        if (zero(0, 12) && !(zero(0, 15) && b[15] === 0)) return !privateV4(b.slice(12)) && !(zero(0, 15) && b[15] === 1);
-        if (zero(0, 10) && b[10] === 0xff && b[11] === 0xff) return !privateV4(b.slice(12));
-        if (b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zero(4, 12)) return !privateV4(b.slice(12));
-        if (zero(0, 16)) return false;
+        const eq = (from: number, ...values: number[]) => values.every((x, n) => b[from + n] === x);
+        const v4 = (...bytes: number[]) => !privateV4(bytes);
+        if (zero(0, 16)) return false; // ::
+        if (zero(0, 15) && b[15] === 1) return false; // ::1
+        // 100::/64 (discard-only) and 2001:db8::/32 (documentation)
+        if (eq(0, 0x01, 0x00) && zero(2, 8)) return false;
+        if (eq(0, 0x20, 0x01, 0x0d, 0xb8)) return false;
+        // Forms that carry an IPv4 address are judged by it
+        if (zero(0, 12)) return v4(...b.slice(12)); // ::a.b.c.d (IPv4-compatible)
+        if (zero(0, 10) && eq(10, 0xff, 0xff)) return v4(...b.slice(12)); // ::ffff:a.b.c.d (IPv4-mapped)
+        if (zero(0, 8) && eq(8, 0xff, 0xff, 0x00, 0x00)) return v4(...b.slice(12)); // ::ffff:0:a.b.c.d (IPv4-translated)
+        if (eq(0, 0x00, 0x64, 0xff, 0x9b) && zero(4, 12)) return v4(...b.slice(12)); // 64:ff9b::/96 (NAT64)
+        // 64:ff9b:1::/48 (local-use NAT64, RFC 6052: the address sits in bits 48-63 and 72-87)
+        if (eq(0, 0x00, 0x64, 0xff, 0x9b, 0x00, 0x01)) return v4(b[6], b[7], b[9], b[10]);
+        // 6to4: 2002:AABB:CCDD::/48
+        if (eq(0, 0x20, 0x02)) return v4(...b.slice(2, 6));
+        // Teredo 2001::/32: the server (bytes 4-7) and the client (bytes 12-15, inverted) must both be public
+        if (eq(0, 0x20, 0x01, 0x00, 0x00)) return v4(...b.slice(4, 8)) && v4(...b.slice(12, 16).map((x) => x ^ 0xff));
         if ((b[0] & 0xfe) === 0xfc) return false; // fc00::/7 unique local
         if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return false; // fe80::/10 link-local
         if (b[0] === 0xfe && (b[1] & 0xc0) === 0xc0) return false; // fec0::/10 site-local (deprecated)
         if (b[0] === 0xff) return false; // multicast
-        if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x0d && b[3] === 0xb8) return false; // documentation
-        if (b[0] === 0x20 && b[1] === 0x02) return !privateV4(b.slice(2, 6)); // 6to4 embeds an IPv4 address
         return true;
     }
     return false;
@@ -176,7 +191,7 @@ function once(url: string, options: SafeFetchOptions): Promise<{ status: number;
         const lib = target.protocol === 'https:' ? https : http;
         const req = lib.request(
             target,
-            { method: 'GET', headers: options.headers, lookup: checkedLookup(allowed), signal: options.signal },
+            { method: 'GET', headers: options.headers, lookup: checkedLookup(allowed), signal: options.signal, agent: target.protocol === 'https:' ? httpsAgent : httpAgent },
             (res) => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: res }),
         );
         req.on('error', reject);
@@ -197,7 +212,30 @@ function readCapped(stream: http.IncomingMessage, max: number): Promise<string> 
             }
             chunks.push(chunk);
         });
-        stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        stream.on('end', () => resolve(decodeXml(Buffer.concat(chunks))));
         stream.on('error', reject);
     });
+}
+
+/**
+ * Decodes a feed by its XML declaration (`<?xml version="1.0" encoding="ISO-8859-1"?>`) or its byte order mark; UTF-8 when
+ * neither says otherwise or the label is unknown.
+ */
+export function decodeXml(buffer: Buffer): string {
+    let label = 'utf-8';
+    let body = buffer;
+    if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) body = buffer.subarray(3);
+    else if (buffer[0] === 0xff && buffer[1] === 0xfe) label = 'utf-16le';
+    else if (buffer[0] === 0xfe && buffer[1] === 0xff) label = 'utf-16be';
+    else {
+        // The declaration is ASCII in every ASCII-compatible encoding
+        const head = buffer.subarray(0, 200).toString('latin1');
+        const declared = /^\s*<\?xml[^>]*?encoding\s*=\s*["']([A-Za-z0-9._:-]+)["']/.exec(head);
+        if (declared) label = declared[1].toLowerCase();
+    }
+    try {
+        return new TextDecoder(label).decode(body);
+    } catch {
+        return new TextDecoder('utf-8').decode(body);
+    }
 }

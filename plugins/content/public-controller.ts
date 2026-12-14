@@ -4,10 +4,15 @@ import { callerOf, contentErrorHandler, wrap } from './controller';
 import { ContentError, type ArticleRecord } from './model';
 import type { ContentService } from './service';
 
-const xml = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+// Characters XML 1.0 does not allow are dropped (a control character in a title would make the whole feed unparseable)
+const INVALID_XML = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
+const xml = (s: string) => s.replace(INVALID_XML, '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
 
 export interface PublicApiOptions {
+    /** Where the site's pages are (`https://example.com/blog`): the feeds' channel link and Atom id, and every article link. */
     publicBaseUrl?: string;
+    /** The server's public URL (`https://api.example.com`): the feeds' `rel="self"` link is this + the endpoint's path; else it comes from the request. */
+    publicApiBaseUrl?: string;
     feedTitle: string;
     feedDescription: string;
     cacheSeconds: number;
@@ -46,6 +51,8 @@ export function createPublicContentController(service: ContentService, options: 
         return configured ?? `${req.protocol}://${req.get('host') ?? 'localhost'}`;
     };
     const linkOf = (req: Request, a: ArticleRecord) => `${base(req)}/${a.slug}`;
+    // The feed's own address (rel="self"): the API's, not the site's
+    const selfOf = (req: Request): string => `${options.publicApiBaseUrl?.replace(/\/+$/, '') ?? `${req.protocol}://${req.get('host') ?? 'localhost'}`}${req.baseUrl}${req.path}`;
 
     router.get('/articles', wrap(async (req, res) => {
         const query = service.parseArticleQuery(req.query, { pub: true, maxSize: 100 });
@@ -92,13 +99,13 @@ export function createPublicContentController(service: ContentService, options: 
 
     router.get('/feed.xml', wrap(async (req, res) => {
         const articles = await service.feedArticles(req.query);
-        const self = `${base(req)}${req.baseUrl}${req.path}`;
+        const self = selfOf(req);
         const items = articles
             .map(
                 (a) =>
                     `<item><title>${xml(a.title)}</title><link>${xml(linkOf(req, a))}</link><guid isPermaLink="true">${xml(linkOf(req, a))}</guid>` +
                     `${a.publishedAt ? `<pubDate>${new Date(a.publishedAt).toUTCString()}</pubDate>` : ''}` +
-                    `<description>${xml(a.excerpt ?? '')}</description>${a.tags.map((t) => `<category>${xml(t)}</category>`).join('')}</item>`,
+                    `${a.excerpt ? `<description>${xml(a.excerpt)}</description>` : ''}${a.tags.map((t) => `<category>${xml(t)}</category>`).join('')}</item>`,
             )
             .join('');
         const latest = articles[0]?.publishedAt;
@@ -107,27 +114,27 @@ export function createPublicContentController(service: ContentService, options: 
             res,
             'application/rss+xml; charset=utf-8',
             `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>${xml(options.feedTitle)}</title><link>${xml(base(req))}</link>` +
-                `<description>${xml(options.feedDescription)}</description>${latest ? `<lastBuildDate>${new Date(latest).toUTCString()}</lastBuildDate>` : ''}` +
+                `<description>${xml(options.feedDescription || options.feedTitle)}</description>${latest ? `<lastBuildDate>${new Date(latest).toUTCString()}</lastBuildDate>` : ''}` +
                 `<atom:link href="${xml(self)}" rel="self" type="application/rss+xml"/>${items}</channel></rss>\n`,
         );
     }));
 
     router.get('/atom.xml', wrap(async (req, res) => {
         const articles = await service.feedArticles(req.query);
-        const self = `${base(req)}${req.baseUrl}${req.path}`;
+        const self = selfOf(req);
         const updated = articles.map((a) => a.updatedAt).sort().pop() ?? new Date(0).toISOString();
         const entries = articles
             .map(
                 (a) =>
                     `<entry><title>${xml(a.title)}</title><link href="${xml(linkOf(req, a))}"/><id>${xml(linkOf(req, a))}</id><updated>${a.updatedAt}</updated>` +
-                    `${a.publishedAt ? `<published>${a.publishedAt}</published>` : ''}<summary>${xml(a.excerpt ?? '')}</summary>${a.tags.map((t) => `<category term="${xml(t)}"/>`).join('')}</entry>`,
+                    `${a.publishedAt ? `<published>${a.publishedAt}</published>` : ''}${a.excerpt ? `<summary>${xml(a.excerpt)}</summary>` : ''}${a.tags.map((t) => `<category term="${xml(t)}"/>`).join('')}</entry>`,
             )
             .join('');
         send(
             req,
             res,
             'application/atom+xml; charset=utf-8',
-            `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom"><title>${xml(options.feedTitle)}</title><subtitle>${xml(options.feedDescription)}</subtitle>` +
+            `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom"><title>${xml(options.feedTitle)}</title>${options.feedDescription ? `<subtitle>${xml(options.feedDescription)}</subtitle>` : ''}` +
                 `<link href="${xml(base(req))}"/><link rel="self" href="${xml(self)}"/><id>${xml(base(req))}</id><updated>${updated}</updated>${entries}</feed>\n`,
         );
     }));
