@@ -1,4 +1,4 @@
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { hasCliPermission, matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { DockerError } from './engine';
 import { CONTAINER_ACTIONS, type ContainerAction, type DockerCaller, type DockerService } from './service';
@@ -80,14 +80,50 @@ export function createDockerController(service: DockerService): Router {
             .catch(next);
     };
     const host = (req: Request) => str(req.query.host);
+    /**
+     * A list endpoint: without `page` the answer is the service's (`{ host, <key>: [...] }`); with `page` the rows are filtered
+     * (`matches`), ordered as the service gives them (by name) and answered as `{ host, items, total }`.
+     */
+    const list = <K extends string, T>(key: K, load: (req: Request) => Promise<{ host: string } & Record<K, T[]>>, matches: (row: T, req: Request) => boolean) =>
+        wrap(async (req, res) => {
+            const paging = readPaging(req.query);
+            const result = await load(req);
+            if (!paging) {
+                res.json(result);
+                return;
+            }
+            res.json({ host: result.host, ...pageOf(result[key].filter((row) => matches(row, req)), paging) });
+        });
     const body = (req: Request): Record<string, unknown> => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : {});
 
     // ---- read ----
     router.get('/hosts', wrap(async (_req, res) => void res.json(await service.hosts())));
     router.get('/info', wrap(async (req, res) => void res.json(await service.info(host(req)))));
     router.get('/df', wrap(async (req, res) => void res.json(await service.df(host(req)))));
-    router.get('/events', wrap(async (req, res) => void res.json(await service.events(host(req), { since: whole(req.query.since, 'since'), limit: whole(req.query.limit, 'limit') }))));
-    router.get('/containers', wrap(async (req, res) => void res.json(await service.listContainers(host(req), { all: flag(req.query.all, 'all'), stack: str(req.query.stack) }))));
+    router.get(
+        '/events',
+        wrap(async (req, res) => {
+            const paging = readPaging(req.query);
+            const type = str(req.query.type);
+            if (!paging) {
+                // As before (`since`, `limit`); `type` filters here too
+                const result = await service.events(host(req), { since: whole(req.query.since, 'since'), limit: whole(req.query.limit, 'limit') });
+                res.json(type ? { ...result, events: result.events.filter((e) => e.type === type) } : result);
+                return;
+            }
+            // Paged: the newest events (up to the engine's limit of 1000) of `since` seconds, filtered by `type`, newest first
+            const result = await service.events(host(req), { since: whole(req.query.since, 'since'), limit: 1000 });
+            res.json({ host: result.host, ...pageOf(result.events.filter((e) => !type || e.type === type), paging) });
+        }),
+    );
+    router.get(
+        '/containers',
+        list(
+            'containers',
+            (req) => service.listContainers(host(req), { all: flag(req.query.all, 'all'), stack: str(req.query.stack) }),
+            (c: any, req) => (!str(req.query.state) || c.state === str(req.query.state)) && matchesText(req.query.q, c.name, c.image, c.id, c.stack, c.status),
+        ),
+    );
     router.get('/containers/:id', wrap(async (req, res) => void res.json(await service.getContainer(host(req), req.params.id))));
     router.get(
         '/containers/:id/logs',
@@ -106,13 +142,13 @@ export function createDockerController(service: DockerService): Router {
         }),
     );
     router.get('/compose', wrap(async (req, res) => void res.json(await service.compose(host(req)))));
-    router.get('/images', wrap(async (req, res) => void res.json(await service.images(host(req)))));
-    router.get('/stacks', wrap(async (req, res) => void res.json(await service.stacks(host(req)))));
+    router.get('/images', list('images', (req) => service.images(host(req)), (i: any, req) => matchesText(req.query.q, i.id, i.shortId, ...(i.tags ?? []))));
+    router.get('/stacks', list('stacks', (req) => service.stacks(host(req)), (s: any, req) => matchesText(req.query.q, s.name, ...(s.services ?? []))));
     router.get('/stacks/:name', wrap(async (req, res) => void res.json(await service.stack(host(req), req.params.name))));
     router.get('/stacks/:name/logs', wrap(async (req, res) => void res.json(await service.stackLogs(host(req), req.params.name, { tail: whole(req.query.tail, 'tail'), since: str(req.query.since) }))));
-    router.get('/volumes', wrap(async (req, res) => void res.json(await service.volumes(host(req)))));
+    router.get('/volumes', list('volumes', (req) => service.volumes(host(req)), (v: any, req) => matchesText(req.query.q, v.name, v.driver, v.stack)));
     router.get('/volumes/:name', wrap(async (req, res) => void res.json(await service.volume(host(req), req.params.name))));
-    router.get('/networks', wrap(async (req, res) => void res.json(await service.networks(host(req)))));
+    router.get('/networks', list('networks', (req) => service.networks(host(req)), (n: any, req) => matchesText(req.query.q, n.name, n.id, n.driver)));
     router.get('/networks/:id', wrap(async (req, res) => void res.json(await service.network(host(req), req.params.id))));
     router.get('/operations', wrap((req, res) => void res.json(service.operations(callerOf(req)))));
     router.get('/operations/:id', wrap((req, res) => void res.json(service.operation(req.params.id, callerOf(req)))));
@@ -179,6 +215,7 @@ export function createDockerController(service: DockerService): Router {
     router.delete('/admin/stacks/:name/compose', wrap(async (req, res) => void res.json(await service.deleteStackCompose(host(req), req.params.name, callerOf(req)))));
 
     router.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+        if (sendPagingError(err, res)) return;
         if (err instanceof DockerError) {
             res.status(err.status).json({ error: err.message });
             return;
