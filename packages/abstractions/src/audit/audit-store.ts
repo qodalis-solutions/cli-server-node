@@ -10,6 +10,8 @@ export interface ICliAuditStore {
     /** Newest first. */
     getEntries(options?: AuditQueryOptions): Promise<AuditEntry[]>;
     clear(): Promise<void>;
+    /** How many entries match the filters (`limit` and `offset` ignored); without it the API counts by reading the log in chunks. */
+    count?(options?: AuditQueryOptions): Promise<number>;
     /**
      * Deletes the entries recorded before `before`; returns how many. Run it on a
      * schedule to keep the log bounded. Optional: a store without it keeps everything

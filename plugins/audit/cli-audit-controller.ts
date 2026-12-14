@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction, RequestHandler, ErrorRequestHandler } from 'express';
-import { ICliAuditStore } from '@qodalis/cli-server-abstractions';
+import { ICliAuditStore, PagingError, readPaging } from '@qodalis/cli-server-abstractions';
 
 /** Entries returned when the request names no limit. */
 export const DEFAULT_AUDIT_LIMIT = 100;
@@ -88,6 +88,10 @@ export function parseAuditTime(value: unknown, name: string): Date | undefined {
 const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     if (res.headersSent) return;
     const status = typeof err?.status === 'number' ? err.status : typeof err?.statusCode === 'number' ? err.statusCode : 500;
+    if (err instanceof PagingError) {
+        res.status(400).json({ error: err.message, field: err.field });
+        return;
+    }
     if (status >= 400 && status < 500) {
         res.status(status).json({ error: typeof err?.message === 'string' && err.message ? err.message : 'bad request' });
         return;
@@ -127,6 +131,34 @@ export function createAuditController(store: ICliAuditStore, getGuard: () => Cli
             }
             return parseInt(value, 10);
         };
+        const filters = () => ({
+            event: text(req.query.event),
+            username: text(req.query.username),
+            actor: text(req.query.actor),
+            q: text(req.query.q),
+            from: parseAuditTime(req.query.from, 'from'),
+            to: parseAuditTime(req.query.to, 'to'),
+        });
+        const paging = readPaging(req.query);
+        if (paging) {
+            // Paged: the same filters plus `q`, newest first, `{ items, total }`; limit/offset do not apply
+            const f = filters();
+            const items = await store.getEntries({ ...f, limit: paging.size, offset: paging.skip });
+            let total: number;
+            if (store.count) {
+                total = await store.count(f);
+            } else {
+                // A store without `count`: read the log in chunks
+                total = 0;
+                for (let offset = 0; ; offset += MAX_AUDIT_LIMIT) {
+                    const chunk = await store.getEntries({ ...f, limit: MAX_AUDIT_LIMIT, offset });
+                    total += chunk.length;
+                    if (chunk.length < MAX_AUDIT_LIMIT) break;
+                }
+            }
+            res.json({ items, total });
+            return;
+        }
         const from = parseAuditTime(req.query.from, 'from');
         const to = parseAuditTime(req.query.to, 'to');
         const limit = Math.min(count('limit') ?? DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT);
