@@ -13,7 +13,7 @@ export function createGroupsController(directory: DirectoryService): Router {
     // GET / — any authenticated user
     router.get('/', asyncHandler(async (req: Request, res: Response) => {
         const paging = readPaging(req.query);
-        const groups = await directory.listGroups();
+        const groups = await directory.listGroupsWithCounts();
         if (!paging) {
             res.json(groups);
             return;

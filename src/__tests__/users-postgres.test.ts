@@ -46,6 +46,21 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         return { app, plugin, stores };
     }
 
+    it('users/stats and memberCount are counted in SQL', async () => {
+        const { app } = await startServer();
+        const root = await request(app).post(`${BASE}/sessions`).send({ username: 'root', password: ROOT_PASS });
+        const as = { Authorization: `Bearer ${root.body.token}` };
+        await request(app).post(`${BASE}/groups`).set(as).send({ name: 'Moderators', permissions: [] }).expect(201);
+        await request(app).post(`${BASE}/users`).set(as).send({ name: 'mo', email: 'mo@example.com', password: 'mo-pass', groups: ['moderators'] }).expect(201);
+        await request(app).post(`${BASE}/users`).set(as).send({ name: 'off', email: 'off@example.com', password: 'off-pass', groups: ['Moderators'], disabled: true }).expect(201);
+        await request(app).post(`${BASE}/sessions`).send({ username: 'mo', password: 'mo-pass' }).expect(201);
+        const stats = (await request(app).get(`${BASE}/users/stats`).set(as).expect(200)).body;
+        expect(stats).toMatchObject({ users: 3, disabled: 1, activeLast7Days: 2, neverSignedIn: 1, newLast30Days: 3, sessions: 2, usersWithSessions: 2 });
+        expect(stats.customGroups).toBe(1);
+        const groups = (await request(app).get(`${BASE}/groups`).set(as)).body;
+        expect(groups.find((g: any) => g.name === 'Moderators').memberCount).toBe(2);
+    });
+
     it('keeps users, groups, passwords, sessions and API tokens across a restart', async () => {
         const first = await startServer();
         const root = await request(first.app).post(`${BASE}/sessions`).send({ username: 'root', password: ROOT_PASS });

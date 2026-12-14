@@ -75,4 +75,23 @@ describe('users plugin lists page', () => {
         await expectPaged({ app: cli.app, url: `${V1}/tokens`, total: 2, headers: { Authorization: `Bearer ${tokens.ana}` }, idOf: (t) => t.id });
         expect((await request(cli.app).get(`${url}&page=1`).set({ Authorization: `Bearer ${tokens.ana}` })).status).toBe(403);
     });
+
+    it('GET /users/stats: the counts of the users page (users:read), and memberCount on groups', async () => {
+        const { cli, h, tokens } = await setup();
+        await request(cli.app).post(`${V1}/users`).set(h).send({ name: 'eve', email: 'eve@acme.io', password: 'evepass', disabled: true }).expect(201);
+        const stats = (await request(cli.app).get(`${V1}/users/stats`).set(h).expect(200)).body;
+        // root, ana, bob, cleo, dan signed in (sessions); eve never did
+        expect(stats).toMatchObject({ users: 6, disabled: 1, neverSignedIn: 1, activeLast7Days: 5, newLast30Days: 6, sessions: 5, usersWithSessions: 5 });
+        expect(typeof stats.mustChangePassword).toBe('number');
+        const groups = (await request(cli.app).get(`${V1}/groups`).set(h)).body;
+        expect(stats.groups).toBe(groups.length);
+        expect(stats.customGroups).toBe(groups.filter((g: any) => !g.builtIn).length);
+        expect(stats.customGroups).toBeGreaterThanOrEqual(4);
+        expect(groups.find((g: any) => g.name === 'anas').memberCount).toBe(1);
+        expect(groups.every((g: any) => typeof g.memberCount === 'number')).toBe(true);
+        const paged = (await request(cli.app).get(`${V1}/groups?page=1&size=100`).set(h)).body.items;
+        expect(paged.find((g: any) => g.name === 'bobs').memberCount).toBe(1);
+        // permission: ana holds no users:read
+        expect((await request(cli.app).get(`${V1}/users/stats`).set({ Authorization: `Bearer ${tokens.ana}` })).status).toBe(403);
+    });
 });
