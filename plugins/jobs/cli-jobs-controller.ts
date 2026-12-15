@@ -135,22 +135,26 @@ export function createCliJobsController(
         // Paged: `page`/`size`; otherwise the older `limit`/`offset`
         const limit = paging ? paging.size : Math.min(Math.max(Number.isNaN(parsedLimit) ? 20 : parsedLimit, 1), 100);
         const offset = paging ? paging.skip : Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
+        // `runStatus` (repeatable or comma-separated) are run statuses; `status` is a job state, or (as before) a run status
+        const runStatuses: string[] = queryList(req.query.runStatus).flatMap((v) => v.split(',')).map((v) => v.trim().toLowerCase()).filter(Boolean);
+        const unknown = runStatuses.find((s) => !(EXECUTION_STATUSES as string[]).includes(s));
+        if (unknown) return res.status(400).json({ error: `runStatus must be one of: ${EXECUTION_STATUSES.join(', ')}`, code: 'INVALID_QUERY', field: 'runStatus' });
         const status = stateFilter ? undefined : rawStatus;
+        const statuses = runStatuses.length ? runStatuses : undefined;
 
         try {
             // A group (or a job filter) matching no job lists nothing, not every job
             const result = jobIds && jobIds.length === 0
                 ? { items: [], total: 0 }
-                : await scheduler.queryExecutions({ jobIds, status, since, until, limit, offset });
+                : await scheduler.queryExecutions({ jobIds, status, statuses, since, until, limit, offset });
             if (!paging) {
                 res.json({ items: result.items.map(toListItem), total: result.total, limit, offset });
                 return;
             }
-            // `byStatus`: the runs per status with every filter except `status` (a run status or a job state)
-            const statusJobIds = stateFilter ? resolveJobIds(scheduler, query, undefined) : jobIds;
+            // `byStatus`: the runs per run status with every filter except `runStatus` (and a run status given as `status`)
             const byStatus: Record<string, number> = {};
             for (const s of EXECUTION_STATUSES) {
-                byStatus[s] = statusJobIds && statusJobIds.length === 0 ? 0 : (await scheduler.queryExecutions({ jobIds: statusJobIds, status: s, since, until, limit: 1, offset: 0 })).total;
+                byStatus[s] = jobIds && jobIds.length === 0 ? 0 : (await scheduler.queryExecutions({ jobIds, status: undefined, statuses: [s], since, until, limit: 1, offset: 0 })).total;
             }
             res.json({ items: result.items.map(toListItem), total: result.total, byStatus });
         } catch (err) {

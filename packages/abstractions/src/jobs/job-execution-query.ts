@@ -6,6 +6,8 @@ export interface JobExecutionQuery {
     jobIds?: string[];
     /** Only executions with this status (e.g. `failed`), case-insensitive; undefined for any. */
     status?: JobExecutionStatus | string;
+    /** Only executions with one of these statuses (case-insensitive); with `status` both must match. Undefined for any. */
+    statuses?: Array<JobExecutionStatus | string>;
     /** Only executions started at or after this time; undefined for any. */
     since?: Date;
     /** Only executions started before this time (exclusive); undefined for any. */
@@ -31,6 +33,7 @@ export type JobExecutionListFn = (
 /** Whether an execution matches the query's status and `since` filters (not its job ids). */
 export function matchesJobExecutionQuery(execution: JobExecution, query: JobExecutionQuery): boolean {
     if (query.status && execution.status !== query.status.toLowerCase()) return false;
+    if (query.statuses && !query.statuses.some((s) => s.toLowerCase() === execution.status)) return false;
     if (query.since && new Date(execution.startedAt).getTime() < query.since.getTime()) return false;
     if (query.until && new Date(execution.startedAt).getTime() >= query.until.getTime()) return false;
     return true;
@@ -52,7 +55,7 @@ export async function mergeJobExecutions(
     const all: JobExecution[] = [];
     let total = 0;
     for (const jobId of new Set(jobIds)) {
-        const bounded = !!(query.since || query.until);
+        const bounded = !!(query.since || query.until || query.statuses);
         const result = await listJob(jobId, bounded ? Number.MAX_SAFE_INTEGER : offset + limit, status);
         const matching = bounded ? result.items.filter((e) => matchesJobExecutionQuery(e, query)) : result.items;
         all.push(...matching);
