@@ -37,6 +37,7 @@ describe('audit pages', () => {
         expect(res.buckets[0].start).toBe(new Date(1000).toISOString());
         expect(res.buckets[6].end).toBe(new Date(1007).toISOString());
         expect(res.byEvent).toEqual([{ event: 'login', count: 4 }, { event: 'user_created', count: 3 }]);
+        expect([res.byActor, res.actors]).toEqual([[{ actor: 'root', count: 7 }], 1]);
         const two = (await request(a).get('/audit/stats?from=1000&to=1007&buckets=2')).body;
         expect(two.buckets.map((b: any) => b.count)).toEqual([3, 4]);
         const filtered = (await request(a).get('/audit/stats?from=1000&to=1007&buckets=1&event=login&q=number')).body;
@@ -44,6 +45,14 @@ describe('audit pages', () => {
         expect((await request(a).get('/audit/stats?from=1002&to=1004&buckets=2')).body.total).toBe(2);
         expect((await request(a).get('/audit/stats?buckets=201')).status).toBe(400);
         expect((await request(a).get('/audit/stats?from=1007&to=1000')).status).toBe(400);
+        // actors: top 20 by count, the distinct number counts all, entries without an actor are left out
+        const many = new InMemoryAuditStore();
+        for (let i = 0; i < 25; i++) for (let k = 0; k <= i; k++) await many.log({ timestamp: 2000, event: 'e', username: 'u', actor: `a${String(i).padStart(2, '0')}` });
+        await many.log({ timestamp: 2000, event: 'e', username: 'u' });
+        const m = express();
+        m.use('/audit', createAuditController(many));
+        const actors = (await request(m).get('/audit/stats?from=2000&to=2001&buckets=1')).body;
+        expect([actors.actors, actors.byActor.length, actors.byActor[0], actors.byActor[19]]).toEqual([25, 20, { actor: 'a24', count: 25 }, { actor: 'a05', count: 6 }]);
         // no cap of 1000 entries: more than a chunk
         const big = new InMemoryAuditStore(5000);
         for (let i = 0; i < 2500; i++) await big.log({ timestamp: 5000 + (i % 10), event: 'e', username: 'u' });

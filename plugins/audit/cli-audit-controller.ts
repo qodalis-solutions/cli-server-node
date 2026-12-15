@@ -88,6 +88,7 @@ export function parseAuditTime(value: unknown, name: string): Date | undefined {
 async function readStatistics(store: ICliAuditStore, filters: AuditQueryOptions & { from: Date }, bucketMs: number, buckets: number): Promise<AuditStatistics> {
     const counts = new Array<number>(buckets).fill(0);
     const events = new Map<string, number>();
+    const actorCounts = new Map<string, number>();
     let total = 0;
     for (let offset = 0; ; offset += MAX_AUDIT_LIMIT) {
         const chunk = await store.getEntries({ ...filters, limit: MAX_AUDIT_LIMIT, offset });
@@ -95,10 +96,18 @@ async function readStatistics(store: ICliAuditStore, filters: AuditQueryOptions 
             total++;
             counts[Math.min(buckets - 1, Math.max(0, Math.floor((e.timestamp - filters.from.getTime()) / bucketMs)))]++;
             events.set(e.event, (events.get(e.event) ?? 0) + 1);
+            if (e.actor) actorCounts.set(e.actor, (actorCounts.get(e.actor) ?? 0) + 1);
         }
         if (chunk.length < MAX_AUDIT_LIMIT) break;
     }
-    return { total, counts, byEvent: [...events].map(([event, count]) => ({ event, count })).sort((a, b) => b.count - a.count || a.event.localeCompare(b.event)) };
+    const byActor = [...actorCounts].map(([actor, count]) => ({ actor, count })).sort((a, b) => b.count - a.count || a.actor.localeCompare(b.actor));
+    return {
+        total,
+        counts,
+        byEvent: [...events].map(([event, count]) => ({ event, count })).sort((a, b) => b.count - a.count || a.event.localeCompare(b.event)),
+        byActor: byActor.slice(0, 20),
+        actors: byActor.length,
+    };
 }
 
 /** Answers every error as `{ error }`: 4xx with its message, anything else a generic 500. */
@@ -161,6 +170,8 @@ export function createAuditController(store: ICliAuditStore, getGuard: () => Cli
                 count,
             })),
             byEvent: stats.byEvent,
+            byActor: stats.byActor,
+            actors: stats.actors,
         });
     }));
 

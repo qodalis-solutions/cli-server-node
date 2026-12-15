@@ -11,6 +11,10 @@ export interface AuditStatistics {
     /** Entries per bucket, `buckets` long. */
     counts: number[];
     byEvent: Array<{ event: string; count: number }>;
+    /** The 20 actors with most entries (entries without an actor are not counted here). */
+    byActor: Array<{ actor: string; count: number }>;
+    /** How many distinct actors the entries have. */
+    actors: number;
 }
 
 export interface ICliAuditStore {
