@@ -606,6 +606,10 @@ describe('MCP: tool providers', () => {
         expect((await call(s.app, 'jobs_delete_runs', { id, executionId: 'missing' })).result.isError).toBe(true);
         expect((await call(s.app, 'jobs_delete_runs', { id, executionId: execId })).result.structuredContent.deleted).toBe(1);
         expect((await call(s.app, 'jobs_delete_runs', { id, status: 'failed' })).result.structuredContent.deleted).toBe(0);
+        // an unknown or non-text status is a tool error, never "every finished run"
+        expect((await call(s.app, 'jobs_delete_runs', { id, status: 'nope' })).result.isError).toBe(true);
+        const numeric = await call(s.app, 'jobs_delete_runs', { id, status: 5 as never });
+        expect(Boolean(numeric.result?.isError || numeric.error)).toBe(true); // refused by the schema or by the tool
         await jobs.scheduler.stop();
     });
 

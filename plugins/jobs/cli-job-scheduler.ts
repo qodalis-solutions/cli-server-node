@@ -270,6 +270,9 @@ export interface ICliJobScheduler {
     deleteExecutionsAsync(jobId: string, status?: string): Promise<number>;
 }
 
+/** The run statuses a bulk delete can be limited to. */
+const RUN_STATUSES = ['running', 'completed', 'failed', 'cancelled', 'timed_out'] as const;
+
 /** A job's runs read per page by {@link deleteFinishedJobExecutions}. */
 const DELETE_PAGE_SIZE = 100;
 
@@ -786,6 +789,13 @@ export class CliJobScheduler implements ICliJobScheduler {
         if (!this._registrations.has(jobId)) throw new JobError('Job not found', 'JOB_NOT_FOUND', 404);
         if (!this._storage.deleteExecution) {
             throw new JobError('The job storage cannot delete runs', 'NOT_SUPPORTED', 501);
+        }
+        // An unknown status must never turn into "every finished run"
+        if (status !== undefined) {
+            status = String(status).toLowerCase();
+            if (!(RUN_STATUSES as readonly string[]).includes(status)) {
+                throw new JobError(`status must be one of: ${RUN_STATUSES.join(', ')}`, 'INVALID_QUERY', 400);
+            }
         }
         return deleteFinishedJobExecutions(
             (offset, limit) =>
