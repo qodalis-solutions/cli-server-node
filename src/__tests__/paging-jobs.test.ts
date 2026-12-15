@@ -4,6 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import type { ICliJob, ICliJobExecutionContext } from '@qodalis/cli-server-abstractions';
 import { CliJobsBuilder, type CliJobsPluginResult } from '../../plugins/jobs/cli-jobs-builder';
+import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
 import { expectPaged } from './paging-checks';
 
 let plugin: CliJobsPluginResult | undefined;
@@ -43,6 +44,38 @@ describe('jobs list pages', () => {
         await expectPaged({ app, url: `${url}?status=active`, total: 5, idOf: (j) => j.id });
         expect((await request(app).get(`${url}?page=1&status=nope`)).status).toBe(400);
         expect((await request(app).get(`${url}?q=bravo`)).body).toHaveLength(5); // q alone does not change the compatibility answer
+    });
+});
+
+describe('executions page', () => {
+    it('page/size with status, job, q, since and until filters, newest first, jobId and jobName on every item; limit/offset keep working', async () => {
+        const storage = new InMemoryJobStorageProvider();
+        const b = new CliJobsBuilder().setStorageProvider(storage);
+        b.addJob(new Noisy(), { id: 'sync', name: 'Sync rates', interval: '999s', tags: ['hourly'] });
+        b.addJob(new Noisy(), { id: 'mail', name: 'Send mail', interval: '999s' });
+        plugin = b.build();
+        const app = express();
+        app.use(plugin.prefix, plugin.router);
+        const base = Date.parse('2026-12-01T00:00:00Z');
+        for (let i = 0; i < 9; i++) {
+            await storage.saveExecution({ id: `e${i}`, jobId: i % 3 === 0 ? 'mail' : 'sync', jobName: i % 3 === 0 ? 'Send mail' : 'Sync rates', status: i % 4 === 0 ? 'failed' : 'completed', startedAt: new Date(base + i * 3_600_000).toISOString(), logs: [], retryAttempt: 0 } as never);
+        }
+        const url = `${plugin.prefix}/executions`;
+        await expectPaged({ app, url, total: 9, idOf: (e) => e.id, compat: (body) => expect([body.items.length, body.total, body.limit, body.offset]).toEqual([9, 9, 20, 0]) });
+        const all = (await request(app).get(`${url}?page=1&size=100`)).body;
+        expect(Object.keys(all)).toEqual(['items', 'total']);
+        expect(all.items.map((e: any) => e.id)).toEqual(['e8', 'e7', 'e6', 'e5', 'e4', 'e3', 'e2', 'e1', 'e0']);
+        expect(all.items.every((e: any) => e.jobId && e.jobName)).toBe(true);
+        await expectPaged({ app, url: `${url}?status=failed`, total: 3, idOf: (e) => e.id });
+        await expectPaged({ app, url: `${url}?job=mail`, total: 3, idOf: (e) => e.id });
+        await expectPaged({ app, url: `${url}?q=SYNC`, total: 6, idOf: (e) => e.id });
+        await expectPaged({ app, url: `${url}?q=hourly&status=completed`, total: 4, idOf: (e) => e.id });
+        const range = `since=${new Date(base + 2 * 3_600_000).toISOString()}&until=${new Date(base + 6 * 3_600_000).toISOString()}`;
+        const inRange = (await request(app).get(`${url}?page=1&size=100&${range}`)).body;
+        expect(inRange.items.map((e: any) => e.id)).toEqual(['e5', 'e4', 'e3', 'e2']);
+        expect(inRange.total).toBe(4);
+        expect((await request(app).get(`${url}?page=1&until=nope`)).status).toBe(400);
+        expect((await request(app).get(`${url}?limit=2&offset=1`)).body).toMatchObject({ total: 9, limit: 2, offset: 1 });
     });
 });
 

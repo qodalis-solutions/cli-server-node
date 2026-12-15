@@ -108,26 +108,41 @@ export function createCliJobsController(
         const stateFilter = rawStatus !== undefined && rawStatus.toLowerCase() !== 'running' && isJobStateFilter(rawStatus)
             ? (rawStatus.toLowerCase() as JobStateFilter)
             : undefined;
-        const jobIds = resolveJobIds(scheduler, req.query, stateFilter);
+        // `q` is the same text filter as `search` (the job's id, name, description, group or a tag)
+        const query = typeof req.query.q === 'string' && req.query.q && req.query.search === undefined ? { ...req.query, search: req.query.q } : req.query;
+        const jobIds = resolveJobIds(scheduler, query, stateFilter);
 
+        const time = (name: 'since' | 'until'): Date | undefined => {
+            const raw = req.query[name];
+            if (typeof raw !== 'string' || !raw) return undefined;
+            const date = new Date(raw);
+            if (Number.isNaN(date.getTime())) throw new BadQuery(`${name} must be an ISO 8601 date`);
+            return date;
+        };
         let since: Date | undefined;
-        if (typeof req.query.since === 'string' && req.query.since) {
-            since = new Date(req.query.since);
-            if (Number.isNaN(since.getTime())) {
-                return res.status(400).json({ error: 'since must be an ISO 8601 date', code: 'INVALID_QUERY' });
-            }
+        let until: Date | undefined;
+        let paging: ReturnType<typeof readPaging>;
+        try {
+            since = time('since');
+            until = time('until');
+            paging = readPaging(req.query);
+        } catch (err) {
+            if (err instanceof BadQuery) return res.status(400).json({ error: err.message, code: 'INVALID_QUERY' });
+            if (sendPagingError(err, res)) return;
+            throw err;
         }
         const parsedLimit = parseInt(req.query.limit as string, 10);
-        const limit = Math.min(Math.max(Number.isNaN(parsedLimit) ? 20 : parsedLimit, 1), 100);
-        const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
+        // Paged: `page`/`size`; otherwise the older `limit`/`offset`
+        const limit = paging ? paging.size : Math.min(Math.max(Number.isNaN(parsedLimit) ? 20 : parsedLimit, 1), 100);
+        const offset = paging ? paging.skip : Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
         const status = stateFilter ? undefined : rawStatus;
 
         try {
             // A group (or a job filter) matching no job lists nothing, not every job
             const result = jobIds && jobIds.length === 0
                 ? { items: [], total: 0 }
-                : await scheduler.queryExecutions({ jobIds, status, since, limit, offset });
-            res.json({ items: result.items.map(toListItem), total: result.total, limit, offset });
+                : await scheduler.queryExecutions({ jobIds, status, since, until, limit, offset });
+            res.json(paging ? { items: result.items.map(toListItem), total: result.total } : { items: result.items.map(toListItem), total: result.total, limit, offset });
         } catch (err) {
             handleError(res, err);
         }
@@ -310,6 +325,8 @@ export function createCliJobsController(
 
     return router;
 }
+
+class BadQuery extends Error {}
 
 /** `{ actor }`: the signed-in caller's name (set by the server's auth gate), when known. */
 function actorOf(req: Request): { actor?: string } {

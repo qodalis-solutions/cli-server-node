@@ -8,6 +8,8 @@ export interface JobExecutionQuery {
     status?: JobExecutionStatus | string;
     /** Only executions started at or after this time; undefined for any. */
     since?: Date;
+    /** Only executions started before this time (exclusive); undefined for any. */
+    until?: Date;
     /** Maximum number of executions to return (default 20). */
     limit?: number;
     /** Number of executions to skip (default 0). */
@@ -30,6 +32,7 @@ export type JobExecutionListFn = (
 export function matchesJobExecutionQuery(execution: JobExecution, query: JobExecutionQuery): boolean {
     if (query.status && execution.status !== query.status.toLowerCase()) return false;
     if (query.since && new Date(execution.startedAt).getTime() < query.since.getTime()) return false;
+    if (query.until && new Date(execution.startedAt).getTime() >= query.until.getTime()) return false;
     return true;
 }
 
@@ -49,10 +52,11 @@ export async function mergeJobExecutions(
     const all: JobExecution[] = [];
     let total = 0;
     for (const jobId of new Set(jobIds)) {
-        const result = await listJob(jobId, query.since ? Number.MAX_SAFE_INTEGER : offset + limit, status);
-        const matching = query.since ? result.items.filter((e) => matchesJobExecutionQuery(e, query)) : result.items;
+        const bounded = !!(query.since || query.until);
+        const result = await listJob(jobId, bounded ? Number.MAX_SAFE_INTEGER : offset + limit, status);
+        const matching = bounded ? result.items.filter((e) => matchesJobExecutionQuery(e, query)) : result.items;
         all.push(...matching);
-        total += query.since ? matching.length : result.total;
+        total += bounded ? matching.length : result.total;
     }
     all.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
     return { items: all.slice(offset, offset + limit), total };
