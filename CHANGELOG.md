@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **data-explorer runs with an older abstractions package**: its schema paging uses a local copy of the paging helpers instead of importing them from `@qodalis/cli-server-abstractions`.
 - **Jobs filters in `/capabilities`**: `jobs.filters` also lists `runStatus` and `jobState` (the paged `/jobs/executions` filters).
 - **Messaging: forced provider reload**: a send forced to a provider id this process does not know reads the stored providers once before failing permanently (a provider added through another process is found at once, not after the next timed reload).
 - **Jobs: executions paging**: `GET /jobs/executions` takes `page`/`size` (answering `{ items, total }`, newest first, every item with `jobId` and `jobName`), `q` (same as `search`) and `until` (with `since`); `JobExecutionQuery.until` for storage providers. `runStatus` (repeatable) filters by run status and `jobState` is always the job's state (`status` keeps its mixed meaning); the paged answer also has `byStatus` (runs per run status, every filter except `runStatus`); `JobExecutionQuery.statuses`. Without `page`: `{ items, total, limit, offset }` as before.
