@@ -85,6 +85,16 @@ describe('executions page', () => {
         const bad = await request(app).get(`${url}?page=1&runStatus=nope`);
         expect([bad.status, bad.body.field]).toEqual([400, 'runStatus']);
         // status as a job state still selects jobs; byStatus follows it
+        // jobState is always the job's state: `running` selects running jobs, not running runs
+        expect((await request(app).get(`${url}?page=1&jobState=paused`)).body).toMatchObject({ items: [], total: 0 });
+        expect((await request(app).get(`${url}?page=1&jobState=active`)).body.total).toBe(9);
+        expect((await request(app).get(`${url}?page=1&jobState=running`)).body.total).toBe(0);
+        expect((await request(app).get(`${url}?page=1&jobState=all&status=failed`)).body.total).toBe(3);
+        expect((await request(app).get(`${url}?page=1&jobState=active&job=mail&status=failed`)).body.total).toBe(1);
+        expect(await counts('jobState=paused')).toEqual({ running: 0, completed: 0, failed: 0, cancelled: 0, timed_out: 0 });
+        expect(await counts('jobState=active&job=mail')).toEqual({ running: 0, completed: 2, failed: 1, cancelled: 0, timed_out: 0 });
+        const badState = await request(app).get(`${url}?page=1&jobState=nope`);
+        expect([badState.status, badState.body.field]).toEqual([400, 'jobState']);
         expect((await counts('status=paused'))).toEqual({ running: 0, completed: 0, failed: 0, cancelled: 0, timed_out: 0 });
         await expectPaged({ app, url: `${url}?job=mail`, total: 3, idOf: (e) => e.id });
         await expectPaged({ app, url: `${url}?q=SYNC`, total: 6, idOf: (e) => e.id });

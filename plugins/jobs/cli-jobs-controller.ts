@@ -105,9 +105,16 @@ export function createCliJobsController(
     router.get('/executions', async (req, res) => {
         // `status` is a job state (active, paused, stopped, failing) or a run status (completed, failed, ...)
         const rawStatus = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
-        const stateFilter = rawStatus !== undefined && rawStatus.toLowerCase() !== 'running' && isJobStateFilter(rawStatus)
-            ? (rawStatus.toLowerCase() as JobStateFilter)
-            : undefined;
+        // `jobState` is always the job's state (so `running` is unambiguous); with it `status` is only a run status
+        const rawJobState = typeof req.query.jobState === 'string' && req.query.jobState ? req.query.jobState : undefined;
+        if (rawJobState !== undefined && !isJobStateFilter(rawJobState)) {
+            return res.status(400).json({ error: 'jobState must be one of: all, active, running, paused, stopped, failing', code: 'INVALID_QUERY', field: 'jobState' });
+        }
+        const stateFilter = rawJobState !== undefined
+            ? (rawJobState.toLowerCase() as JobStateFilter)
+            : rawStatus !== undefined && rawStatus.toLowerCase() !== 'running' && isJobStateFilter(rawStatus)
+              ? (rawStatus.toLowerCase() as JobStateFilter)
+              : undefined;
         // `q` is the same text filter as `search` (the job's id, name, description, group or a tag)
         const query = typeof req.query.q === 'string' && req.query.q && req.query.search === undefined ? { ...req.query, search: req.query.q } : req.query;
         const jobIds = resolveJobIds(scheduler, query, stateFilter);
@@ -139,7 +146,8 @@ export function createCliJobsController(
         const runStatuses: string[] = queryList(req.query.runStatus).flatMap((v) => v.split(',')).map((v) => v.trim().toLowerCase()).filter(Boolean);
         const unknown = runStatuses.find((s) => !(EXECUTION_STATUSES as string[]).includes(s));
         if (unknown) return res.status(400).json({ error: `runStatus must be one of: ${EXECUTION_STATUSES.join(', ')}`, code: 'INVALID_QUERY', field: 'runStatus' });
-        const status = stateFilter ? undefined : rawStatus;
+        // A job-state word in `status` selects jobs only without `jobState`; with it, `status` is a run status
+        const status = rawJobState !== undefined ? (EXECUTION_STATUSES as string[]).includes((rawStatus ?? '').toLowerCase()) ? rawStatus : undefined : stateFilter ? undefined : rawStatus;
         const statuses = runStatuses.length ? runStatuses : undefined;
 
         try {
