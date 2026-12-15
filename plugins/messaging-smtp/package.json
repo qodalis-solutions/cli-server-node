@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-messaging-smtp",
-    "version": "1.0.0-beta.42",
+    "version": "1.0.0-beta.43",
     "description": "SMTP email for the Qodalis CLI server messaging plugin (nodemailer)",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
