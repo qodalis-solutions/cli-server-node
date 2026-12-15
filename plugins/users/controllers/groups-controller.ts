@@ -10,10 +10,10 @@ import { UsersPermissions as P, inGroup } from '../permissions';
 export function createGroupsController(directory: DirectoryService): Router {
     const router = Router();
 
-    // GET / — any authenticated user
+    // GET / — any authenticated user; `memberCount` only with users:read
     router.get('/', asyncHandler(async (req: Request, res: Response) => {
         const paging = readPaging(req.query);
-        const groups = await directory.listGroupsWithCounts();
+        const groups = can(req, P.UsersRead) ? await directory.listGroupsWithCounts() : await directory.listGroups();
         if (!paging) {
             res.json(groups);
             return;

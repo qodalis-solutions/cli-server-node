@@ -91,6 +91,14 @@ describe('users plugin lists page', () => {
         expect(groups.every((g: any) => typeof g.memberCount === 'number')).toBe(true);
         const paged = (await request(cli.app).get(`${V1}/groups?page=1&size=100`).set(h)).body.items;
         expect(paged.find((g: any) => g.name === 'bobs').memberCount).toBe(1);
+        // a caller without users:read gets the groups without memberCount, paged and unpaged
+        const ana = { Authorization: `Bearer ${tokens.ana}` };
+        const plain = (await request(cli.app).get(`${V1}/groups`).set(ana).expect(200)).body;
+        expect(plain.length).toBe(groups.length);
+        expect(plain.some((g: any) => 'memberCount' in g)).toBe(false);
+        const plainPaged = (await request(cli.app).get(`${V1}/groups?page=1&size=100`).set(ana).expect(200)).body.items;
+        expect(plainPaged.length).toBe(groups.length);
+        expect(plainPaged.some((g: any) => 'memberCount' in g)).toBe(false);
         // permission: ana holds no users:read
         expect((await request(cli.app).get(`${V1}/users/stats`).set({ Authorization: `Bearer ${tokens.ana}` })).status).toBe(403);
     });
