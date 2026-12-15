@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { DataExplorerCaller, DataExplorerExecuteRequest, matchesText, pageOf, readPaging, sendPagingError } from '@qodalis/cli-server-abstractions';
+import { DataExplorerCaller, DataExplorerExecuteRequest } from '@qodalis/cli-server-abstractions';
+import { matchesText, pageOf, readPaging, sendPagingError } from './paging';
 import { DataExplorerRegistry } from './data-explorer-registry';
 import { DataExplorerExecutor } from './data-explorer-executor';
 import { filterSchema, missingPermissions } from './data-explorer-policy';
