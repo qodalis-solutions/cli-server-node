@@ -2,8 +2,8 @@ import type { JobDto } from './cli-job-scheduler';
 import { jobHasTags } from './cli-job-scheduler';
 import { jobRunOutcome } from './cli-jobs-stats';
 
-/** The filters of `/jobs/stats` and `/jobs/executions` the server applies (announced as `jobs.filters` in `/capabilities`). */
-export const JOB_FILTERS = ['search', 'status', 'tag', 'group'] as const;
+/** The filters of `/jobs/stats` and `/jobs/executions` the server applies (`runStatus` and `jobState` on the paged executions) (announced as `jobs.filters` in `/capabilities`). */
+export const JOB_FILTERS = ['search', 'status', 'tag', 'group', 'runStatus', 'jobState'] as const;
 
 /** The job states `status` filters by: the Console's status filter values (`all` matches every job). */
 export const JOB_STATE_FILTERS = ['all', 'active', 'running', 'paused', 'stopped', 'failing'] as const;

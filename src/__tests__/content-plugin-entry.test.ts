@@ -77,8 +77,8 @@ describe('content plugin entry', () => {
         // the code source is in the database
         expect((await request(cli.app).get(`${V1}/content/sources/ecb`)).body).toMatchObject({ name: 'ECB', intervalMinutes: 30, requireApproval: true });
         // the Console's jobs filters are announced (jobs plugin loaded)
-        expect((await request(cli.app).get(`${V1}/capabilities`)).body.jobs).toEqual({ filters: ['search', 'status', 'tag', 'group'] });
-        expect((await request(cli.app).get('/api/qcli/capabilities')).body.jobs.filters).toHaveLength(4);
+        expect((await request(cli.app).get(`${V1}/capabilities`)).body.jobs).toEqual({ filters: ['search', 'status', 'tag', 'group', 'runStatus', 'jobState'] });
+        expect((await request(cli.app).get('/api/qcli/capabilities')).body.jobs.filters).toHaveLength(6);
     });
 
     it('keeps the content across a restart; the settings drive the feed; comments notify the moderators', async () => {
