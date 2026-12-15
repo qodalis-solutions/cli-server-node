@@ -878,7 +878,13 @@ export class MessagingService implements ICliMessaging {
             return;
         }
         if (live.length < message.to.length) message.to = live;
-        const chain = this.chainFor(message);
+        let chain = this.chainFor(message);
+        // A send forced to a provider this process does not know may name one added through another process: read the stored providers once before failing
+        if (chain.length === 0 && message.providerForced && !this.providers.has(message.providerForced)) {
+            await this.reloadProviders().catch((err) => this.options.logger?.warn(`messaging: reloading the providers failed: ${String(err)}`));
+            this.lastProviderReload = this.now().getTime();
+            chain = this.chainFor(message);
+        }
         // The position in the failover chain follows the provider's id, so reordering the providers never moves a message in flight
         let index = message.provider ? chain.findIndex((c) => c.provider.id === message.provider) : 0;
         if (index < 0) {
