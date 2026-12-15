@@ -790,6 +790,10 @@ export class MessagingService implements ICliMessaging {
 
     private lastStuckCheck = 0;
     private lastProviderReload = 0;
+    private reloading?: Promise<void>;
+    /** Local provider writes in flight, and a counter of the finished ones: a reload that overlapped one is read again. */
+    private providerWrites = 0;
+    private providerEpoch = 0;
 
     /**
      * Stored providers are shared by every process on the database: one added, changed or removed through the API of another
@@ -804,7 +808,30 @@ export class MessagingService implements ICliMessaging {
 
     /** Brings the stored providers in line with the database: new and changed ones are (re)started, removed ones are dropped. */
     async reloadProviders(): Promise<void> {
-        const stored = await this.store.listProviders();
+        // One reload at a time: a caller during a reload shares it
+        if (this.reloading) return this.reloading;
+        this.reloading = this.reloadProvidersOnce().finally(() => (this.reloading = undefined));
+        return this.reloading;
+    }
+
+    /**
+     * Reads the stored providers and applies them in one synchronous step. A provider created, changed or deleted in this
+     * process while the list was being read is not undone: the list is read again (a few times) until no local write overlapped it;
+     * if one still does, this reload gives way to the next (the changed provider is already right in memory).
+     */
+    private async reloadProvidersOnce(): Promise<void> {
+        let stored: ProviderRecord[] | undefined;
+        for (let attempt = 0; attempt < 3 && !stored; attempt++) {
+            const epoch = this.providerEpoch;
+            const read = await this.store.listProviders();
+            if (this.providerWrites === 0 && this.providerEpoch === epoch) stored = read;
+            else await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        if (!stored) return;
+        this.applyStoredProviders(stored);
+    }
+
+    private applyStoredProviders(stored: ProviderRecord[]): void {
         const ids = new Set(stored.map((r) => r.id));
         for (const [id, entry] of [...this.providers]) {
             if (!entry.readOnly && !ids.has(id)) {
@@ -1280,17 +1307,24 @@ export class MessagingService implements ICliMessaging {
             priority: Number.isFinite(Number(b.priority)) ? Math.trunc(Number(b.priority)) : (stored?.priority ?? 100),
             enabled: b.enabled === undefined ? (stored?.enabled ?? true) : b.enabled === true,
         };
-        // It must start with these settings
+        // A reload that read the store before this change is finished must not undo it: it waits out (and retries after) a local write
+        this.providerWrites++;
         try {
-            const provider = type.create(id, merged, this.storedDeps);
-            const withChannels = Object.create(provider, { channels: { value: channels } }) as ICliMessageProvider;
-            this.providers.set(id, { provider: withChannels, priority: record.priority, readOnly: false, record });
-        } catch (err) {
-            // Never the provider's own words: a file it tried to read, a library's message
-            if (err instanceof ProviderSettingsError) throw new MessagingError(err.message, 400, err.field);
-            throw new MessagingError('invalid settings', 400, 'settings');
+            // It must start with these settings
+            try {
+                const provider = type.create(id, merged, this.storedDeps);
+                const withChannels = Object.create(provider, { channels: { value: channels } }) as ICliMessageProvider;
+                this.providers.set(id, { provider: withChannels, priority: record.priority, readOnly: false, record });
+            } catch (err) {
+                // Never the provider's own words: a file it tried to read, a library's message
+                if (err instanceof ProviderSettingsError) throw new MessagingError(err.message, 400, err.field);
+                throw new MessagingError('invalid settings', 400, 'settings');
+            }
+            await this.store.saveProvider(record);
+        } finally {
+            this.providerWrites--;
+            this.providerEpoch++;
         }
-        await this.store.saveProvider(record);
         this.providerErrors.delete(id);
         await this.audit(creating ? 'messaging.provider.create' : 'messaging.provider.update', caller, `messaging:provider/${id}`, `Provider ${creating ? 'created' : 'updated'}: ${id} (${type.type})`, { id, type: type.type, channels, enabled: record.enabled });
         return this.providerJson(id);
@@ -1308,9 +1342,15 @@ export class MessagingService implements ICliMessaging {
     async deleteProvider(caller: MessagingCaller, id: string): Promise<void> {
         this.require(caller, MessagingPermissions.Admin);
         if (this.providers.get(id)?.readOnly) throw new MessagingError('this provider is registered in code and cannot be deleted here', 409);
-        if (!(await this.store.deleteProvider(id))) throw new MessagingError('provider not found', 404);
-        this.providers.delete(id);
-        this.providerErrors.delete(id);
+        this.providerWrites++;
+        try {
+            if (!(await this.store.deleteProvider(id))) throw new MessagingError('provider not found', 404);
+            this.providers.delete(id);
+            this.providerErrors.delete(id);
+        } finally {
+            this.providerWrites--;
+            this.providerEpoch++;
+        }
         await this.audit('messaging.provider.delete', caller, `messaging:provider/${id}`, `Provider deleted: ${id}`, { id });
     }
 

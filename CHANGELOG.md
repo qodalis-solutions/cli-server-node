@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Jobs**: deleting runs with an unknown, repeated or non-text `status` (HTTP and the `jobs_delete_runs` tool) is a 400 / tool error instead of deleting every finished run. **Messaging**: provider reloads run one at a time and never undo a provider created, changed or deleted in this process while the list was being read.
 - **data-explorer runs with an older abstractions package**: its schema paging uses a local copy of the paging helpers instead of importing them from `@qodalis/cli-server-abstractions`.
 - **Jobs filters in `/capabilities`**: `jobs.filters` also lists `runStatus` and `jobState` (the paged `/jobs/executions` filters).
 - **Messaging: forced provider reload**: a send forced to a provider id this process does not know reads the stored providers once before failing permanently (a provider added through another process is found at once, not after the next timed reload).
