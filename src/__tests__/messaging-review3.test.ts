@@ -253,6 +253,49 @@ describe('a send forced to an unknown provider', () => {
     });
 });
 
+describe.each(STORES)('a provider reload does not race local provider changes (%s)', (kind) => {
+    it('a reload that read the store before a local create/update/delete finished does not drop or revert it, and reloads share one run', async () => {
+        const { webhookProviderType } = await import('../../plugins/messaging/index');
+        const h = await startMessaging(kind, { configure: (b) => b.registerProviderType(webhookProviderType) });
+        harnesses.push(h);
+        const service = h.plugin.service;
+        const store = h.plugin.store as unknown as { listProviders: () => Promise<unknown[]> };
+        const caller = { signedIn: false, can: () => true };
+        const providers = () => (service as unknown as { providers: Map<string, { record?: { enabled: boolean } }> }).providers;
+        const original = store.listProviders.bind(store);
+        // every list is answered late, and with what the store held when the list was asked
+        let calls = 0;
+        store.listProviders = async () => {
+            calls++;
+            const snapshot = await original();
+            await new Promise((r) => setTimeout(r, 60));
+            return snapshot;
+        };
+        try {
+            // created while a reload is reading: kept
+            const reload = service.reloadProviders();
+            const second = service.reloadProviders(); // shares the run in flight
+            await service.createProvider(caller, { id: 'hook', type: 'webhook', settings: { url: 'http://127.0.0.1:1/h' } });
+            await Promise.all([reload, second]);
+            expect(providers().has('hook')).toBe(true);
+            expect((await original()).length).toBe(1);
+            // updated while a reload is reading: not reverted to the old record
+            const r2 = service.reloadProviders();
+            await service.updateProvider(caller, 'hook', { enabled: false });
+            await r2;
+            expect(providers().get('hook')!.record!.enabled).toBe(false);
+            // deleted while a reload is reading: not brought back
+            const r3 = service.reloadProviders();
+            await service.deleteProvider(caller, 'hook');
+            await r3;
+            expect(providers().has('hook')).toBe(false);
+            expect(calls).toBeGreaterThan(3);
+        } finally {
+            store.listProviders = original;
+        }
+    });
+});
+
 describe('shutdown on every normal stop', () => {
     const slowProvider = () => {
         let release!: () => void;
