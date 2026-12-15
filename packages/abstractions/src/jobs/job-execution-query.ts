@@ -6,11 +6,13 @@ export interface JobExecutionQuery {
     jobIds?: string[];
     /** Only executions with this status (e.g. `failed`), case-insensitive; undefined for any. */
     status?: JobExecutionStatus | string;
-    /** Only executions with one of these statuses (case-insensitive); with `status` both must match. Undefined for any. */
+    /** Only executions with one of these statuses (case-insensitive); with `status` both must match. Undefined for any.
+     * A custom storage implementing `queryExecutions` must honour it, or paged `/jobs/executions` results and `byStatus` are unfiltered. */
     statuses?: Array<JobExecutionStatus | string>;
     /** Only executions started at or after this time; undefined for any. */
     since?: Date;
-    /** Only executions started before this time (exclusive); undefined for any. */
+    /** Only executions started before this time (exclusive); undefined for any.
+     * A custom storage implementing `queryExecutions` must honour it, or paged `/jobs/executions` results and `byStatus` are unfiltered. */
     until?: Date;
     /** Maximum number of executions to return (default 20). */
     limit?: number;

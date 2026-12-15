@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Users: `memberCount` only with `users:read`**: group list items (paged and unpaged) carry `memberCount` only for callers holding `users:read`; other callers get the previous item shape and no member counting happens. A custom storage implementing `queryExecutions` must honour `JobExecutionQuery.statuses` and `until`, or paged `/jobs/executions` results and `byStatus` are unfiltered.
 - **Jobs**: deleting runs with an unknown, repeated or non-text `status` (HTTP and the `jobs_delete_runs` tool) is a 400 / tool error instead of deleting every finished run. **Messaging**: provider reloads run one at a time and never undo a provider created, changed or deleted in this process while the list was being read.
 - **data-explorer runs with an older abstractions package**: its schema paging uses a local copy of the paging helpers instead of importing them from `@qodalis/cli-server-abstractions`.
 - **Jobs filters in `/capabilities`**: `jobs.filters` also lists `runStatus` and `jobState` (the paged `/jobs/executions` filters).
