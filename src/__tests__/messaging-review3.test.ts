@@ -217,6 +217,42 @@ describe('stored providers are shared by every process on the database', () => {
     });
 });
 
+describe('a send forced to an unknown provider', () => {
+    it('reloads the stored providers once before failing permanently', async () => {
+        const { webhookProviderType } = await import('../../plugins/messaging/index');
+        const db = new Database(':memory:');
+        const databases = new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).build();
+        const clock = { now: new Date('2026-12-14T10:00:00Z') };
+        const build = () => new CliMessagingBuilder().tickMs(0).setClock(() => clock.now).secret('s').setConsoleDir(false).registerProviderType(webhookProviderType).useDatabase(databases, 'main').build();
+        const a = build();
+        await a.ready;
+        const b = build();
+        await b.ready;
+        const caller = { signedIn: false, can: () => true };
+        try {
+            await b.service.tick(); // b's first reload: nothing stored yet
+            await a.service.createProvider(caller, { id: 'hook', type: 'webhook', settings: { url: 'http://127.0.0.1:1/h' } });
+            const known = () => (b.service as unknown as { providers: Map<string, unknown> }).providers.has('hook');
+            expect(known()).toBe(false);
+            // inside the minute: the timed reload does not run, the forced send finds the provider anyway
+            const sent = await b.service.send({ channel: 'chat', to: ['room'], text: 'T', provider: 'hook' } as never);
+            await b.service.tick();
+            expect(known()).toBe(true);
+            const message = (await b.store.getMessage(sent.ids[0]))!;
+            expect(String(message.error ?? '')).not.toMatch(/^no provider/);
+            // a name nobody stored still fails, once reloaded
+            const lost = await b.service.send({ channel: 'chat', to: ['room'], text: 'T', provider: 'nobody' } as never);
+            await b.service.tick();
+            const failed = (await b.store.getMessage(lost.ids[0]))!;
+            expect([failed.status, failed.error]).toEqual(['failed', 'no provider for the chat channel named nobody']);
+        } finally {
+            await a.dispose();
+            await b.dispose();
+            db.close();
+        }
+    });
+});
+
 describe('shutdown on every normal stop', () => {
     const slowProvider = () => {
         let release!: () => void;
