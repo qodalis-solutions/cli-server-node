@@ -38,8 +38,14 @@ describe('audit pages', () => {
         expect(res.buckets[6].end).toBe(new Date(1007).toISOString());
         expect(res.byEvent).toEqual([{ event: 'login', count: 4 }, { event: 'user_created', count: 3 }]);
         expect([res.byActor, res.actors]).toEqual([[{ actor: 'root', count: 7 }], 1]);
+        expect([res.oldest, res.newest]).toEqual([1000, 1006]);
+        expect(res.buckets[0].byEvent).toEqual([{ event: 'login', count: 1 }]);
+        expect(res.buckets[1].byEvent).toEqual([{ event: 'user_created', count: 1 }]);
         const two = (await request(a).get('/audit/stats?from=1000&to=1007&buckets=2')).body;
         expect(two.buckets.map((b: any) => b.count)).toEqual([3, 4]);
+        expect(two.buckets[1].byEvent).toEqual([{ event: 'login', count: 2 }, { event: 'user_created', count: 2 }]);
+        const none = (await request(a).get('/audit/stats?from=1000&to=1007&q=zzz')).body;
+        expect([none.total, none.oldest, none.newest, none.buckets[0].byEvent]).toEqual([0, null, null, []]);
         const filtered = (await request(a).get('/audit/stats?from=1000&to=1007&buckets=1&event=login&q=number')).body;
         expect([filtered.total, filtered.buckets[0].count, filtered.byEvent]).toEqual([4, 4, [{ event: 'login', count: 4 }]]);
         expect((await request(a).get('/audit/stats?from=1002&to=1004&buckets=2')).body.total).toBe(2);

@@ -15,6 +15,11 @@ export interface AuditStatistics {
     byActor: Array<{ actor: string; count: number }>;
     /** How many distinct actors the entries have. */
     actors: number;
+    /** Per bucket, the entries per event (most first), `buckets` long. */
+    bucketEvents: Array<Array<{ event: string; count: number }>>;
+    /** Timestamp (epoch milliseconds) of the oldest and of the newest matching entry; null when none match. */
+    oldest: number | null;
+    newest: number | null;
 }
 
 export interface ICliAuditStore {

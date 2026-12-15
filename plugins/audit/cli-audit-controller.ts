@@ -89,12 +89,19 @@ async function readStatistics(store: ICliAuditStore, filters: AuditQueryOptions 
     const counts = new Array<number>(buckets).fill(0);
     const events = new Map<string, number>();
     const actorCounts = new Map<string, number>();
+    const perBucket: Array<Map<string, number>> = Array.from({ length: buckets }, () => new Map());
+    let oldest: number | null = null;
+    let newest: number | null = null;
     let total = 0;
     for (let offset = 0; ; offset += MAX_AUDIT_LIMIT) {
         const chunk = await store.getEntries({ ...filters, limit: MAX_AUDIT_LIMIT, offset });
         for (const e of chunk) {
             total++;
-            counts[Math.min(buckets - 1, Math.max(0, Math.floor((e.timestamp - filters.from.getTime()) / bucketMs)))]++;
+            const bucket = Math.min(buckets - 1, Math.max(0, Math.floor((e.timestamp - filters.from.getTime()) / bucketMs)));
+            counts[bucket]++;
+            perBucket[bucket].set(e.event, (perBucket[bucket].get(e.event) ?? 0) + 1);
+            if (oldest === null || e.timestamp < oldest) oldest = e.timestamp;
+            if (newest === null || e.timestamp > newest) newest = e.timestamp;
             events.set(e.event, (events.get(e.event) ?? 0) + 1);
             if (e.actor) actorCounts.set(e.actor, (actorCounts.get(e.actor) ?? 0) + 1);
         }
@@ -107,6 +114,9 @@ async function readStatistics(store: ICliAuditStore, filters: AuditQueryOptions 
         byEvent: [...events].map(([event, count]) => ({ event, count })).sort((a, b) => b.count - a.count || a.event.localeCompare(b.event)),
         byActor: byActor.slice(0, 20),
         actors: byActor.length,
+        bucketEvents: perBucket.map((m) => [...m].map(([event, count]) => ({ event, count })).sort((a, b) => b.count - a.count || a.event.localeCompare(b.event))),
+        oldest,
+        newest,
     };
 }
 
@@ -168,10 +178,13 @@ export function createAuditController(store: ICliAuditStore, getGuard: () => Cli
                 start: new Date(from.getTime() + i * bucketMs).toISOString(),
                 end: new Date(i === buckets - 1 ? to.getTime() : from.getTime() + (i + 1) * bucketMs).toISOString(),
                 count,
+                byEvent: stats.bucketEvents[i] ?? [],
             })),
             byEvent: stats.byEvent,
             byActor: stats.byActor,
             actors: stats.actors,
+            oldest: stats.oldest,
+            newest: stats.newest,
         });
     }));
 
