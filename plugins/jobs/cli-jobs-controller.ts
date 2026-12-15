@@ -335,6 +335,10 @@ export function createCliJobsController(
     });
 
     router.delete('/:id/history', async (req, res) => {
+        // Present but not one plain text value (repeated, an object) is refused, never read as "every run"
+        if (req.query.status !== undefined && typeof req.query.status !== 'string') {
+            return res.status(400).json({ error: 'status must be a single run status', code: 'INVALID_QUERY' });
+        }
         const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
         try {
             const deleted = await scheduler.deleteExecutionsAsync(req.params.id, status);

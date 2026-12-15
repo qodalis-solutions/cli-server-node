@@ -379,6 +379,17 @@ describe('DELETE /api/v1/qcli/jobs/:id/history', () => {
         expect(left.items.map((e) => e.id).sort()).toEqual(['a1', 'a4']);
     });
 
+    it('refuses an unknown or repeated status instead of deleting every finished run', async () => {
+        for (const qs of ['status=nope', 'status=failed&status=completed', 'status[a]=b', 'status=FAILED%20']) {
+            const res = await request(deleteApp).delete(`/api/v1/qcli/jobs/a/history?${qs}`);
+            expect([qs, res.status]).toEqual([qs, 400]);
+        }
+        expect((await storage.getExecutions('a', { limit: 100 })).total).toBe(4);
+        // case-insensitive
+        const ok = await request(deleteApp).delete('/api/v1/qcli/jobs/a/history?status=FAILED');
+        expect([ok.status, ok.body]).toEqual([200, { deleted: 2 }]);
+    });
+
     it('deletes more runs than one page', async () => {
         for (let i = 0; i < 250; i++) await storage.saveExecution(run(`bulk-${i}`, 'b', 'completed'));
         const res = await request(deleteApp).delete('/api/v1/qcli/jobs/b/history');

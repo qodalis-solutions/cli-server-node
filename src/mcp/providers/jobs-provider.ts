@@ -170,6 +170,7 @@ export class JobsMcpToolProvider implements McpToolProvider {
                             await this.publish('job:runs-deleted', { jobId: job.id, executionId: args.executionId }, context);
                             return mcpJson({ deleted: 1, id: job.id }, 'Run deleted');
                         }
+                        if (args.status !== undefined && args.status !== null && typeof args.status !== 'string') return mcpError('status must be a run status (completed, failed, cancelled, timed_out)');
                         const status = typeof args.status === 'string' && args.status ? args.status : undefined;
                         const deleted = await s.deleteExecutionsAsync(job.id, status);
                         await this.publish('job:runs-deleted', { jobId: job.id, count: deleted }, context);
