@@ -63,10 +63,18 @@ describe('executions page', () => {
         const url = `${plugin.prefix}/executions`;
         await expectPaged({ app, url, total: 9, idOf: (e) => e.id, compat: (body) => expect([body.items.length, body.total, body.limit, body.offset]).toEqual([9, 9, 20, 0]) });
         const all = (await request(app).get(`${url}?page=1&size=100`)).body;
-        expect(Object.keys(all)).toEqual(['items', 'total']);
+        expect(Object.keys(all)).toEqual(['items', 'total', 'byStatus']);
         expect(all.items.map((e: any) => e.id)).toEqual(['e8', 'e7', 'e6', 'e5', 'e4', 'e3', 'e2', 'e1', 'e0']);
         expect(all.items.every((e: any) => e.jobId && e.jobName)).toBe(true);
         await expectPaged({ app, url: `${url}?status=failed`, total: 3, idOf: (e) => e.id });
+        // byStatus ignores `status` but follows the other filters
+        const counts = async (qs: string) => (await request(app).get(`${url}?page=1&${qs}`)).body.byStatus;
+        expect(await counts('')).toEqual({ running: 0, completed: 6, failed: 3, cancelled: 0, timed_out: 0 });
+        expect(await counts('status=failed')).toEqual({ running: 0, completed: 6, failed: 3, cancelled: 0, timed_out: 0 });
+        expect(await counts('job=mail')).toEqual({ running: 0, completed: 2, failed: 1, cancelled: 0, timed_out: 0 });
+        expect(await counts('job=mail&status=completed')).toEqual({ running: 0, completed: 2, failed: 1, cancelled: 0, timed_out: 0 });
+        expect(await counts('q=nothing-matches')).toEqual({ running: 0, completed: 0, failed: 0, cancelled: 0, timed_out: 0 });
+        expect((await request(app).get(url)).body.byStatus).toBeUndefined();
         await expectPaged({ app, url: `${url}?job=mail`, total: 3, idOf: (e) => e.id });
         await expectPaged({ app, url: `${url}?q=SYNC`, total: 6, idOf: (e) => e.id });
         await expectPaged({ app, url: `${url}?q=hourly&status=completed`, total: 4, idOf: (e) => e.id });

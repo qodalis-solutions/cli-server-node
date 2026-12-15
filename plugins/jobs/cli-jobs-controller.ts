@@ -142,7 +142,17 @@ export function createCliJobsController(
             const result = jobIds && jobIds.length === 0
                 ? { items: [], total: 0 }
                 : await scheduler.queryExecutions({ jobIds, status, since, until, limit, offset });
-            res.json(paging ? { items: result.items.map(toListItem), total: result.total } : { items: result.items.map(toListItem), total: result.total, limit, offset });
+            if (!paging) {
+                res.json({ items: result.items.map(toListItem), total: result.total, limit, offset });
+                return;
+            }
+            // `byStatus`: the runs per status with every filter except `status` (a run status or a job state)
+            const statusJobIds = stateFilter ? resolveJobIds(scheduler, query, undefined) : jobIds;
+            const byStatus: Record<string, number> = {};
+            for (const s of EXECUTION_STATUSES) {
+                byStatus[s] = statusJobIds && statusJobIds.length === 0 ? 0 : (await scheduler.queryExecutions({ jobIds: statusJobIds, status: s, since, until, limit: 1, offset: 0 })).total;
+            }
+            res.json({ items: result.items.map(toListItem), total: result.total, byStatus });
         } catch (err) {
             handleError(res, err);
         }
@@ -327,6 +337,9 @@ export function createCliJobsController(
 }
 
 class BadQuery extends Error {}
+
+/** The run statuses `byStatus` counts. */
+const EXECUTION_STATUSES: JobExecutionStatus[] = ['running', 'completed', 'failed', 'cancelled', 'timed_out'];
 
 /** `{ actor }`: the signed-in caller's name (set by the server's auth gate), when known. */
 function actorOf(req: Request): { actor?: string } {
