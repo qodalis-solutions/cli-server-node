@@ -682,9 +682,18 @@ export class PostgresAuditStore implements ICliAuditStore {
             values,
         );
         const byEvent = await this.pool.query<{ event: string; n: string }>(`SELECT "Event" AS event, count(*) AS n FROM ${this.t.audit}${clause} GROUP BY 1 ORDER BY 2 DESC, 1`, filterValues);
+        const actorClause = where.length ? `${clause} AND "Actor" IS NOT NULL AND "Actor" <> ''` : ` WHERE "Actor" IS NOT NULL AND "Actor" <> ''`;
+        const byActor = await this.pool.query<{ actor: string; n: string }>(`SELECT "Actor" AS actor, count(*) AS n FROM ${this.t.audit}${actorClause} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 20`, filterValues);
+        const distinct = await this.pool.query<{ n: string }>(`SELECT count(DISTINCT "Actor") AS n FROM ${this.t.audit}${actorClause}`, filterValues);
         const counts = new Array<number>(buckets).fill(0);
         for (const r of byBucket.rows) counts[Number(r.b)] = Number(r.n);
-        return { total: counts.reduce((a, b) => a + b, 0), counts, byEvent: byEvent.rows.map((r) => ({ event: r.event, count: Number(r.n) })) };
+        return {
+            total: counts.reduce((a, b) => a + b, 0),
+            counts,
+            byEvent: byEvent.rows.map((r) => ({ event: r.event, count: Number(r.n) })),
+            byActor: byActor.rows.map((r) => ({ actor: r.actor, count: Number(r.n) })),
+            actors: Number(distinct.rows[0]?.n ?? 0),
+        };
     }
 
     async getEntries(options?: AuditQueryOptions): Promise<AuditEntry[]> {

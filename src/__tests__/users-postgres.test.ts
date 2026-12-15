@@ -69,6 +69,11 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         const stats = await audit.statistics!({ from, to: new Date(1007) }, 1, 7);
         expect(stats).toEqual({ total: 7, counts: [1, 1, 1, 1, 1, 1, 1], byEvent: [{ event: 'login', count: 4 }, { event: 'user_created', count: 3 }] });
         expect((await audit.statistics!({ from, to: new Date(1007) }, 4, 2)).counts).toEqual([4, 3]);
+        expect([stats.byActor, stats.actors]).toEqual([[{ actor: 'root', count: 7 }], 1]);
+        await audit.log({ timestamp: 1003, event: 'x', username: 'u' });
+        await audit.log({ timestamp: 1003, event: 'x', username: 'u', actor: 'ana' });
+        const withActors = await audit.statistics!({ from, to: new Date(1007) }, 7, 1);
+        expect([withActors.total, withActors.byActor, withActors.actors]).toEqual([9, [{ actor: 'root', count: 7 }, { actor: 'ana', count: 1 }], 2]);
         const filtered = await audit.statistics!({ from, to: new Date(1007), event: 'LOGIN', q: 'NUMBER' }, 7, 1);
         expect([filtered.total, filtered.counts, filtered.byEvent]).toEqual([4, [4], [{ event: 'login', count: 4 }]]);
         expect(await audit.count!({ q: 'number 3' })).toBe(1);
