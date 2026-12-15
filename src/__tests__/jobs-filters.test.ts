@@ -35,7 +35,7 @@ describe('job filters (search, status, tag, group)', () => {
         const app = express();
         app.use('/api/qcli', createCliVersionController({ extraCapabilities: () => ({ jobs: { filters: JOB_FILTERS } }) }));
         const res = await request(app).get('/api/qcli/capabilities');
-        expect(res.body.jobs.filters).toEqual(['search', 'status', 'tag', 'group']);
+        expect(res.body.jobs.filters).toEqual(['search', 'status', 'tag', 'group', 'runStatus', 'jobState']);
     });
 
     it('answers stats for a one-letter search among 500 jobs without ids', async () => {
