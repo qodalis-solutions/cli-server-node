@@ -251,7 +251,8 @@ export class ContentService {
             const key = s.group ? `g:${s.group}` : `s:${s.id}`;
             groups.set(key, [...(groups.get(key) ?? []), s]);
         }
-        const same = (a: string | null, b: string) => (a ?? 'en').toLowerCase() === b.toLowerCase();
+        // A source without a language never matches the language or the fallback (it can only be a group's first source)
+        const same = (a: string | null, b: string) => a !== null && a.toLowerCase() === b.toLowerCase();
         const allowed: string[] = [];
         for (const members of groups.values()) {
             const pick = members.filter((m) => same(m.language, language));

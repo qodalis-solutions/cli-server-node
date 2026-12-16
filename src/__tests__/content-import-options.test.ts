@@ -240,6 +240,7 @@ describe.each(STORES)('content import options on %s', (kind) => {
             await mk('solo-ru', { language: 'ru' });
             await mk('duo-a', { language: 'de', group: 'duo' });
             await mk('duo-b', { language: 'fr', group: 'duo' });
+            await mk('nolang', { language: null });
             const add = async (title: string, sourceId: string | null, language: string, terms: Record<string, string[]> = {}) => {
                 const now = NOW.toISOString();
                 await store.saveArticle(
@@ -259,6 +260,7 @@ describe.each(STORES)('content import options on %s', (kind) => {
             await add('Duo B', 'duo-b', 'fr');
             await add('Own EN', null, 'en');
             await add('Own RO', null, 'ro');
+            await add('No Lang', 'nolang', 'en');
         };
 
         it('returns the source block of imported articles (list and single), null otherwise', async () => {
@@ -293,15 +295,15 @@ describe.each(STORES)('content import options on %s', (kind) => {
             const { h, pub } = await start(kind);
             await seedSources(h);
             // ro: bbc has ro; solo-ru has neither ro nor en, so its own first source; duo neither: duo-a; own articles by language
-            expect(await titles(pub, '&language=ro&languageFallback=en')).toEqual(['BBC RO', 'Duo A', 'Own RO', 'Solo RU']);
+            expect(await titles(pub, '&language=ro&languageFallback=en')).toEqual(['BBC RO', 'Duo A', 'No Lang', 'Own RO', 'Solo RU']);
             // en: bbc has en; duo has none, fallback fr gives duo-b; Own EN
-            expect(await titles(pub, '&language=en&languageFallback=fr')).toEqual(['BBC EN', 'Duo B', 'Own EN', 'Solo RU']);
+            expect(await titles(pub, '&language=en&languageFallback=fr')).toEqual(['BBC EN', 'Duo B', 'No Lang', 'Own EN', 'Solo RU']);
             // pt with fallback ru: bbc-ru, solo-ru, duo-a (first); no own pt article
-            expect(await titles(pub, '&language=pt&languageFallback=ru')).toEqual(['BBC RU', 'Duo A', 'Solo RU']);
+            expect(await titles(pub, '&language=pt&languageFallback=ru')).toEqual(['BBC RU', 'Duo A', 'No Lang', 'Solo RU']);
             // Without the fallback: the plain language filter
             expect(await titles(pub, '&language=ro')).toEqual(['BBC RO', 'Own RO']);
             // The fallback alone does nothing
-            expect((await titles(pub, '&languageFallback=en')).length).toBe(8);
+            expect((await titles(pub, '&languageFallback=en')).length).toBe(9);
         });
     });
 });

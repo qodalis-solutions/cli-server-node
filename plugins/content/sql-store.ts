@@ -159,11 +159,11 @@ export function contentMigrations(options: ContentTableOptions = {}): CliMigrati
                 await add('ShortName', t.short);
                 await add('Color', t.key);
                 await add('Website', t.url);
-                await add('Group', t.key);
+                await add('GroupKey', t.key);
             },
             down: async (db) => {
                 const d = db.dialect;
-                for (const column of ['Group', 'Website', 'Color', 'ShortName', 'MaxAgeDays', 'ExcludeUrlPatterns']) {
+                for (const column of ['GroupKey', 'Website', 'Color', 'ShortName', 'MaxAgeDays', 'ExcludeUrlPatterns']) {
                     if (await columnExists(db, names.ContentSources, column, schema)) await db.exec(`ALTER TABLE ${quoteTable(d, names.ContentSources, schema)} DROP COLUMN ${quoteIdent(d, column)}`);
                 }
             },
@@ -573,7 +573,7 @@ export class SqlContentStore implements ContentStore {
             shortName: str(r.ShortName),
             color: str(r.Color),
             website: str(r.Website),
-            group: str(r.Group),
+            group: str(r.GroupKey),
             lastFetchedAt: toIso(r.LastFetchedAt),
             lastError: str(r.LastError),
         };
@@ -596,7 +596,7 @@ export class SqlContentStore implements ContentStore {
                 ['Name', s.name], ['FeedUrl', s.feedUrl], ['Enabled', s.enabled ? 1 : 0], ['RequireApproval', s.requireApproval ? 1 : 0], ['SummaryLength', s.summaryLength],
                 ['AllowImages', s.allowImages ? 1 : 0], ['Language', s.language], ['Terms', JSON.stringify(s.terms)], ['Categories', JSON.stringify(s.categories)],
                 ['IntervalMinutes', s.intervalMinutes], ['ExcludeUrlPatterns', JSON.stringify(s.excludeUrlPatterns)], ['MaxAgeDays', s.maxAgeDays], ['ShortName', s.shortName],
-                ['Color', s.color], ['Website', s.website], ['Group', s.group], ['LastFetchedAt', s.lastFetchedAt], ['LastError', s.lastError],
+                ['Color', s.color], ['Website', s.website], ['GroupKey', s.group], ['LastFetchedAt', s.lastFetchedAt], ['LastError', s.lastError],
             ];
             // A create only inserts: the primary key decides between two creators at once (the loser is a 409)
             const exists = !options.create && (await db.query(`SELECT ${q('Id')} FROM ${t('ContentSources')} WHERE ${q('Id')} = ?`, [s.id])).length > 0;
