@@ -595,6 +595,20 @@ describe('CliJobScheduler ids and start', () => {
         expect(paused.callCount).toBe(0);
     });
 
+    it('a job registered after start honours runOnStart', async () => {
+        await scheduler.start();
+        const eager = new DummyJob();
+        const lazy = new DummyJob();
+        scheduler.register(eager, { name: 'late-eager', interval: '1h', runOnStart: true });
+        scheduler.register(lazy, { name: 'late-lazy', interval: '1h' });
+        await wait(300);
+
+        expect(eager.callCount).toBe(1);
+        expect(lazy.callCount).toBe(0);
+        // It keeps its normal schedule afterwards
+        expect(scheduler.jobs.get('late-eager')!.nextRunAt).toBeDefined();
+    });
+
     it("the job's properties are saved with the execution", async () => {
         const job = new PropsJob();
         scheduler.register(job, { name: 'props' });
