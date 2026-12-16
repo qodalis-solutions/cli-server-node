@@ -413,8 +413,17 @@ export class CliJobScheduler implements ICliJobScheduler {
             queued: false,
         };
         this._registrations.set(id, reg);
-        // Registered after start (a plugin loaded later): scheduled at once, as start() would have
-        if (this._running && reg.status === 'active') this._startTimer(reg);
+        // Registered after start (a plugin loaded later): scheduled at once, as start() would have,
+        // including its run on start
+        if (this._running && reg.status === 'active') {
+            const runOnStart = !!reg.options.runOnStart && this._dueOnStart(reg);
+            if (reg.options.interval && !reg.options.schedule) {
+                this._startTimer(reg, runOnStart);
+            } else {
+                this._startTimer(reg);
+                if (runOnStart) this._handleTimerFire(reg);
+            }
+        }
         return id;
     }
 
