@@ -93,12 +93,19 @@ export class MemoryContentStore implements ContentStore {
         let items = Array.from(this.articles.values()).filter((a) => {
             if (q.status && a.status !== q.status) return false;
             if (q.kind && a.kind !== q.kind) return false;
-            if (q.language && a.language.toLowerCase() !== q.language.toLowerCase()) return false;
+            if (q.sourceLanguage) {
+                const sl = q.sourceLanguage;
+                const own = a.sourceId !== null && sl.knownSourceIds.includes(a.sourceId);
+                // An imported article follows its source group's pick; the others the plain language filter
+                if (own ? !sl.allowedSourceIds.includes(a.sourceId!) : a.language.toLowerCase() !== sl.language.toLowerCase()) return false;
+            } else if (q.language && a.language.toLowerCase() !== q.language.toLowerCase()) return false;
             if (q.sourceId && a.sourceId !== q.sourceId) return false;
             if (q.category && !a.categories.some((id) => id === q.category || cats.get(id)?.slug === q.category)) return false;
             if (q.tag && !a.tags.includes(q.tag.toLowerCase())) return false;
-            for (const [key, value] of Object.entries(q.taxonomy ?? {})) {
-                if (!(a.terms[key] ?? []).some((v) => v.toLowerCase() === value.toLowerCase())) return false;
+            const taxonomy = Object.entries(q.taxonomy ?? {});
+            if (taxonomy.length) {
+                const matches = ([key, values]: [string, string[]]) => (a.terms[key] ?? []).some((t) => values.some((v) => v.toLowerCase() === t.toLowerCase()));
+                if (q.match === 'any' ? !taxonomy.some(matches) : !taxonomy.every(matches)) return false;
             }
             if (needle && !`${a.title}\n${a.excerpt ?? ''}\n${a.body ?? ''}`.toLowerCase().includes(needle)) return false;
             if (q.publicAt && !(a.status === 'published' && a.publishedAt !== null && a.publishedAt <= q.publicAt)) return false;

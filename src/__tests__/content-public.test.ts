@@ -41,7 +41,7 @@ describe.each(STORES)('public API on %s', (kind) => {
         const all = (await pub('/articles')).body;
         expect(all.total).toBe(3);
         expect(all.items.map((i: any) => i.title)).toEqual(['A link', 'Al doilea', 'First post']);
-        expect(Object.keys(all.items[2]).sort()).toEqual(['authors', 'categories', 'commentCount', 'coverUrl', 'excerpt', 'id', 'kind', 'language', 'publishedAt', 'slug', 'sourceUrl', 'tags', 'terms', 'title']);
+        expect(Object.keys(all.items[2]).sort()).toEqual(['authors', 'categories', 'commentCount', 'coverUrl', 'excerpt', 'id', 'kind', 'language', 'publishedAt', 'slug', 'source', 'sourceUrl', 'tags', 'terms', 'title']);
         expect(all.items[2]).toMatchObject({ authors: ['Ann'], categories: [cat.id], tags: ['ecb'], terms: { countries: ['DE'] }, slug: 'first-post' });
         const ids = async (q: string) => (await pub(`/articles?${q}`)).body.items.map((i: any) => i.title);
         expect(await ids(`category=${cat.id}`)).toEqual(['First post']);

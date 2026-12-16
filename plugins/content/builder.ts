@@ -7,7 +7,7 @@ import { contentConsolePage } from './console-page';
 import type { FeedFetcher } from './importer';
 import { ContentMcpToolProvider } from './mcp';
 import { MemoryContentStore } from './memory-store';
-import type { SourceRecord } from './model';
+import type { ContentImportHook, SourceRecord } from './model';
 import { contentInstalledPlugin } from './package-info';
 import { createPublicContentController } from './public-controller';
 import { ContentService, type ContentServiceOptions } from './service';
@@ -83,6 +83,7 @@ export class CliContentBuilder {
     private serviceOptions: Partial<ContentServiceOptions> = {};
     private scheduler?: ContentJobScheduler;
     private consoleDir?: string | false;
+    private backgroundWork = true;
     private notificationsFn?: () => ICliNotifications | undefined;
     private publicOptions: { feedTitle?: string; feedDescription?: string; cacheSeconds?: number; publicApiBaseUrl?: string } = {};
     private migrationTargets: Array<{ add(source: CliMigrationSource): void }> = [];
@@ -163,6 +164,22 @@ export class CliContentBuilder {
         return this;
     }
 
+    /**
+     * Whether this process runs the background work (default true): the `content-import:*` and `content-publish-scheduled`
+     * jobs and the scheduled-publish timer. With false another process on the same store runs them; "fetch now" of the admin API
+     * still imports inline, and code sources are still saved at startup.
+     */
+    background(enabled = true): this {
+        this.backgroundWork = enabled;
+        return this;
+    }
+
+    /** One callback that runs for every new imported item before it is saved: it may change its terms and categories or skip it. */
+    onImport(hook: ContentImportHook | undefined): this {
+        this.serviceOptions.onImport = hook;
+        return this;
+    }
+
     /** Writes the changes to the audit log (`content.article.*`, `content.source.*`, `content.comment.*`, `content.settings.update`). */
     setAudit(audit: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>): this {
         this.serviceOptions.audit = audit;
@@ -228,7 +245,7 @@ export class CliContentBuilder {
             store,
             ...(notifications ? { notifications } : {}),
         });
-        const scheduler = this.scheduler;
+        const scheduler = this.backgroundWork ? this.scheduler : undefined;
         const registered = new Map<string, { minutes: number; enabled: boolean }>();
         const warn = (what: string, err: unknown) => this.serviceOptions.logger?.warn(`content: ${what} failed: ${String(err)}`);
         // A disabled source's job is paused (not scheduled), and resumed when the source is enabled again
@@ -291,7 +308,7 @@ export class CliContentBuilder {
             } catch (err) {
                 this.serviceOptions.logger?.warn(`content: registering job ${PUBLISH_JOB_ID} failed: ${String(err)}`);
             }
-        } else {
+        } else if (this.backgroundWork) {
             // Without the jobs plugin a timer publishes the scheduled articles
             timer = setInterval(() => {
                 service.publishDue().catch((err) => this.serviceOptions.logger?.warn(`content: publishing scheduled articles failed: ${String(err)}`));

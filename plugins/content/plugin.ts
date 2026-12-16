@@ -8,6 +8,7 @@
  */
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import type { ContentImportHook } from './model';
 import { CliContentBuilder, type ContentJobScheduler, type ContentSourceInput } from './builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
@@ -44,6 +45,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     if (Number.isFinite(cache)) builder.cacheSeconds(cache);
     for (const source of (context.options.sources as ContentSourceInput[] | undefined) ?? []) builder.addSource(source);
     if (context.options.allowPrivateFeedHosts === true) builder.allowPrivateFeedHosts();
+    if (context.options.background === false) builder.background(false);
+    if (typeof context.options.onImport === 'function') builder.onImport(context.options.onImport as ContentImportHook);
     builder
         .setAudit((entry) => context.audit(entry))
         .setNotifications(() => context.notifications)

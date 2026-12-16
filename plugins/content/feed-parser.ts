@@ -129,6 +129,8 @@ export interface FeedItem {
     summary: string;
     /** Date of the item (publication, else update), ISO 8601 UTC, when the feed gave a valid one. */
     date: string | null;
+    /** The HTML bodies of the item (description, content:encoded, Atom content and summary), for the first-image fallback. */
+    html: string;
     /** An image of the item (enclosure, media content or thumbnail), when there is one. */
     image: string | null;
 }
@@ -201,6 +203,7 @@ export function parseFeed(xml: string): FeedItem[] {
             link: link.trim(),
             summary: textOf(child(e, 'description')) || textOf(child(e, 'summary')) || textOf(child(e, 'encoded')) || textOf(child(e, 'content')),
             date: dateOf(textOf(child(e, 'pubDate')), textOf(child(e, 'published')), textOf(child(e, 'date')), textOf(child(e, 'updated'))),
+            html: [textOf(child(e, 'description')), textOf(child(e, 'encoded')), textOf(child(e, 'content')), textOf(child(e, 'summary'))].filter(Boolean).join('\n'),
             image: imageOf(e),
         });
     }
@@ -227,4 +230,13 @@ export function cutAtWord(text: string, max: number): string {
         if (space > 0) cut = cut.slice(0, space);
     }
     return `${cut.replace(/[\s,;:.\-–—]+$/g, '')}…`;
+}
+
+/** The `src` of the first `<img>` in the HTML (entities decoded), or null. */
+export function firstImageSrc(html: string): string | null {
+    const tag = /<img\b[^>]*>/i.exec(html);
+    if (!tag) return null;
+    const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(tag[0]);
+    const value = src ? (src[1] ?? src[2] ?? src[3] ?? '').trim() : '';
+    return value ? decodeEntities(value) : null;
 }

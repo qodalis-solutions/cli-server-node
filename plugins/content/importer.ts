@@ -1,6 +1,6 @@
-import { cutAtWord, parseFeed, stripHtml, type FeedItem } from './feed-parser';
+import { cutAtWord, firstImageSrc, parseFeed, stripHtml, type FeedItem } from './feed-parser';
 import { safeFetch, type FeedResponse } from './safe-fetch';
-import { isoNow, newId, snapshotOf, type ArticleRecord, type SourceRecord } from './model';
+import { isoNow, newId, snapshotOf, type ArticleRecord, type ContentImportContext, type ContentImportHook, type SourceRecord } from './model';
 import { slugify, uniqueSlug } from './slug';
 import type { ContentStore } from './store';
 
@@ -9,6 +9,8 @@ export interface ImportResult {
     fetched: number;
     added: number;
     skipped: number;
+    /** Items the import hook (or saving) failed on: the run goes on, the source's last error says so. */
+    failed?: number;
     error?: string;
 }
 
@@ -28,6 +30,9 @@ export interface ImporterOptions {
     /** Default comments mode of new articles. */
     commentsMode: () => Promise<'open' | 'closed' | 'hidden'>;
     keepRevisions: number;
+    /** Runs for every new item before it is saved. */
+    onImport?: ContentImportHook;
+    logger?: { warn(message: string, ...args: unknown[]): void };
     now?: () => Date;
 }
 
@@ -41,6 +46,28 @@ export function isHttpUrl(value: string): boolean {
     } catch {
         return false;
     }
+}
+
+const validImage = (url: string | null | undefined): string | null => (url && isHttpUrl(url) && url.length <= 700 ? url : null);
+
+/** A hook's terms (lists or sets): trimmed, unique ignoring case, sorted, empty ones dropped. */
+function normalizeTerms(terms: Record<string, string[] | Set<string>>): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    for (const [key, raw] of Object.entries(terms ?? {})) {
+        const values: string[] = [];
+        for (const value of raw ?? []) {
+            const t = String(value).trim();
+            if (t && !values.some((x) => x.toLowerCase() === t.toLowerCase())) values.push(t);
+        }
+        if (values.length) out[key.toLowerCase()] = [...(out[key.toLowerCase()] ?? []), ...values].sort();
+    }
+    return out;
+}
+
+/** Category ids or slugs to ids, unknown ones dropped. */
+function resolveCategories(refs: string[], known: Array<{ id: string; slug: string }>): string[] {
+    const ids = (refs ?? []).map((r) => known.find((c) => c.id === r || c.slug === r)?.id).filter((id): id is string => !!id);
+    return Array.from(new Set(ids)).sort();
 }
 
 /** Reads feeds (RSS 2.0, Atom 1.0) and adds their items as `link` articles, skipping what exists (any status). */
@@ -86,6 +113,7 @@ export class ContentImporter {
         const store = this.options.store;
         const result: ImportResult = { fetched: 0, added: 0, skipped: 0 };
         const now = (this.options.now ?? (() => new Date()))().toISOString();
+        let itemError: string | null = null;
         try {
             const fetched = await this.fetchFeed(source.feedUrl);
             let items: FeedItem[];
@@ -102,6 +130,11 @@ export class ContentImporter {
                 .filter((id): id is string => !!id);
             const mode = await this.options.commentsMode();
             const seen = new Set<string>();
+            const patterns = source.excludeUrlPatterns.map((p) => p.toLowerCase()).filter(Boolean);
+            const nowMs = new Date(now).getTime();
+            const oldest = source.maxAgeDays ? nowMs - source.maxAgeDays * 86_400_000 : null;
+            let failed = 0;
+            let firstFailure = '';
             for (const item of items) {
                 // One item that cannot be stored never fails the run
                 try {
@@ -111,6 +144,12 @@ export class ContentImporter {
                         continue;
                     }
                     seen.add(link);
+                    // Not stored at all (no tombstone): a pattern of the source, or older than it keeps
+                    const lowerLink = link.toLowerCase();
+                    if (patterns.some((p) => lowerLink.includes(p)) || (oldest !== null && item.date && new Date(item.date).getTime() < oldest)) {
+                        result.skipped++;
+                        continue;
+                    }
                     // Any status counts: a hidden article is a tombstone, a draft waits for approval
                     if (await store.findBySourceUrl(link)) {
                         result.skipped++;
@@ -129,12 +168,13 @@ export class ContentImporter {
                         sourceUrl: link,
                         sourceId: source.id,
                         // An image address longer than the column is left out, not a reason to skip the item
-                        coverUrl: source.allowImages && item.image && isHttpUrl(item.image) && item.image.length <= 700 ? item.image : null,
+                        coverUrl: source.allowImages ? validImage(item.image) ?? validImage(firstImageSrc(item.html)) : null,
                         language: source.language ?? 'en',
                         authors: [],
                         status: source.requireApproval ? 'draft' : 'published',
                         publishAt: null,
-                        publishedAt: item.date ?? now,
+                        // A feed dating an item in the future never sorts it first
+                        publishedAt: item.date && item.date < now ? item.date : now,
                         createdAt: now,
                         updatedAt: now,
                         createdBy: `importer:${source.id}`,
@@ -150,6 +190,34 @@ export class ContentImporter {
                         tags: [],
                         terms: Object.fromEntries(Object.entries(source.terms).map(([k, v]) => [k, [...v].sort()])),
                     };
+                    if (this.options.onImport) {
+                        const ctx: ContentImportContext = {
+                            source: { ...source },
+                            title: article.title,
+                            excerpt: article.excerpt,
+                            sourceUrl: link,
+                            language: article.language,
+                            terms: Object.fromEntries(Object.entries(article.terms).map(([k, v]) => [k, [...v]])),
+                            categories: [...article.categories],
+                            skip: false,
+                        };
+                        try {
+                            await this.options.onImport(ctx);
+                        } catch (err) {
+                            failed++;
+                            const message = err instanceof Error ? err.message : String(err);
+                            firstFailure ||= message;
+                            this.options.logger?.warn(`content: the import hook failed for ${link}: ${message}`);
+                            result.skipped++;
+                            continue;
+                        }
+                        if (ctx.skip) {
+                            result.skipped++;
+                            continue;
+                        }
+                        article.terms = normalizeTerms(ctx.terms);
+                        article.categories = resolveCategories(ctx.categories, categories);
+                    }
                     try {
                         await store.saveArticle(article, {
                             create: true,
@@ -165,12 +233,16 @@ export class ContentImporter {
                     result.skipped++;
                 }
             }
+            if (failed > 0) {
+                result.failed = failed;
+                itemError = `${failed} item(s) failed in the import hook: ${firstFailure}`.slice(0, 1000);
+            }
         } catch (err) {
             result.error = err instanceof Error ? err.message : String(err);
         }
         // The source as it is now (edited or deleted while the run went)
         const current = await store.getSource(source.id);
-        if (current) await store.saveSource({ ...current, lastFetchedAt: now || isoNow(), lastError: result.error ?? null });
+        if (current) await store.saveSource({ ...current, lastFetchedAt: now || isoNow(), lastError: result.error ?? itemError });
         return result;
     }
 }
