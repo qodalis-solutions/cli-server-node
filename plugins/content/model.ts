@@ -179,6 +179,15 @@ export interface ContentImportContext {
 /** `(ctx) => void | Promise<void>`: runs for every new item before it is saved. */
 export type ContentImportHook = (ctx: ContentImportContext) => void | Promise<void>;
 
+/** Who comments, as the host's `commenter` hook tells: the author id (stored, compared for `mine`, ownership and reports) and the public name (1-80 chars). */
+export interface ContentCommenter {
+    userId: string;
+    name: string;
+}
+
+/** `(req) => commenter | null`: identifies the reader on the public comment routes; null is signed out. */
+export type ContentCommenterHook = (req: import('express').Request) => ContentCommenter | null | Promise<ContentCommenter | null>;
+
 export interface CommentRecord {
     id: string;
     articleId: string;

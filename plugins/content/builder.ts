@@ -7,7 +7,7 @@ import { contentConsolePage } from './console-page';
 import type { FeedFetcher } from './importer';
 import { ContentMcpToolProvider } from './mcp';
 import { MemoryContentStore } from './memory-store';
-import type { ContentImportHook, SourceRecord } from './model';
+import type { ContentCommenterHook, ContentImportHook, SourceRecord } from './model';
 import { contentInstalledPlugin } from './package-info';
 import { createPublicContentController } from './public-controller';
 import { ContentService, type ContentServiceOptions } from './service';
@@ -85,6 +85,7 @@ export class CliContentBuilder {
     private consoleDir?: string | false;
     private backgroundWork = true;
     private notificationsFn?: () => ICliNotifications | undefined;
+    private commenterHook?: ContentCommenterHook;
     private publicOptions: { feedTitle?: string; feedDescription?: string; cacheSeconds?: number; publicApiBaseUrl?: string } = {};
     private migrationTargets: Array<{ add(source: CliMigrationSource): void }> = [];
 
@@ -177,6 +178,15 @@ export class CliContentBuilder {
     /** One callback that runs for every new imported item before it is saved: it may change its terms and categories or skip it. */
     onImport(hook: ContentImportHook | undefined): this {
         this.serviceOptions.onImport = hook;
+        return this;
+    }
+
+    /**
+     * Identifies the reader on the public comment routes (list, post, edit, delete, report): `{ userId, name }` of a signed-in
+     * site user, or null for signed out. When set, the CLI principal is not consulted there, so site users need not be CLI users.
+     */
+    commenter(hook: ContentCommenterHook | undefined): this {
+        this.commenterHook = hook;
         return this;
     }
 
@@ -330,6 +340,8 @@ export class CliContentBuilder {
             feedTitle: this.publicOptions.feedTitle ?? 'Articles',
             feedDescription: this.publicOptions.feedDescription ?? '',
             cacheSeconds: this.publicOptions.cacheSeconds ?? 60,
+            commenter: this.commenterHook,
+            logger: this.serviceOptions.logger,
         });
         return {
             prefix: CONTENT_PREFIX,

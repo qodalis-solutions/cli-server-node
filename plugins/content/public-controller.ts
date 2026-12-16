@@ -1,8 +1,8 @@
 import { createHash } from 'crypto';
 import { Router, json, type Request, type Response } from 'express';
 import { callerOf, contentErrorHandler, wrap } from './controller';
-import { ContentError, type ArticleRecord } from './model';
-import type { ContentService } from './service';
+import { ContentError, type ArticleRecord, type ContentCommenter } from './model';
+import type { ContentCaller, ContentService } from './service';
 
 // Characters XML 1.0 does not allow are dropped (a control character in a title would make the whole feed unparseable)
 const INVALID_XML = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
@@ -16,6 +16,9 @@ export interface PublicApiOptions {
     feedTitle: string;
     feedDescription: string;
     cacheSeconds: number;
+    /** Identifies who comments on the public comment routes; when set the CLI principal is not consulted there. */
+    commenter?: (req: Request) => ContentCommenter | null | Promise<ContentCommenter | null>;
+    logger?: { warn(message: string, ...args: unknown[]): void };
 }
 
 /**
@@ -46,6 +49,25 @@ export function createPublicContentController(service: ContentService, options: 
         next();
     });
 
+    // Who comments: the host's commenter hook when set (null = signed out; a throw answers 500), else the CLI principal
+    const commenterOf = async (req: Request): Promise<ContentCaller> => {
+        const hook = options.commenter;
+        if (!hook) return callerOf(req);
+        const ip = req.ip || req.socket?.remoteAddress || undefined;
+        let commenter: ContentCommenter | null;
+        try {
+            commenter = await hook(req);
+        } catch (err) {
+            options.logger?.warn(`content: commenter hook failed: ${err instanceof Error ? err.message : String(err)}`);
+            throw new ContentError('the commenter could not be identified', 500, undefined, 'internal_error');
+        }
+        if (!commenter) return { signedIn: false, can: () => false, ip };
+        const userId = typeof commenter.userId === 'string' ? commenter.userId.trim() : '';
+        const name = typeof commenter.name === 'string' ? commenter.name.trim().slice(0, 80).trim() : '';
+        if (!userId || !name) throw new ContentError('the commenter needs a user id and a name', 400, undefined, 'invalid');
+        return { userId, name, signedIn: true, can: () => false, ip };
+    };
+
     const base = (req: Request): string => {
         const configured = options.publicBaseUrl?.replace(/\/+$/, '');
         return configured ?? `${req.protocol}://${req.get('host') ?? 'localhost'}`;
@@ -71,9 +93,9 @@ export function createPublicContentController(service: ContentService, options: 
     }));
 
     router.get('/articles/:slug/comments', wrap(async (req, res) => {
-        const result = await service.publicComments(req.params.slug, req.query, callerOf(req));
+        const caller = await commenterOf(req);
+        const result = await service.publicComments(req.params.slug, req.query, caller);
         // The own pending comments of a signed-in reader differ per reader: not shared
-        const caller = callerOf(req);
         if (caller.userId) {
             res.setHeader('Cache-Control', 'private, no-store');
             res.json(result);
@@ -83,17 +105,17 @@ export function createPublicContentController(service: ContentService, options: 
     }));
 
     router.post('/articles/:slug/comments', wrap(async (req, res) => {
-        res.status(201).json(await service.postComment(req.params.slug, req.body, callerOf(req)));
+        res.status(201).json(await service.postComment(req.params.slug, req.body, await commenterOf(req)));
     }));
     router.patch('/comments/:id', wrap(async (req, res) => {
-        res.json(await service.editComment(req.params.id, req.body, callerOf(req)));
+        res.json(await service.editComment(req.params.id, req.body, await commenterOf(req)));
     }));
     router.delete('/comments/:id', wrap(async (req, res) => {
-        await service.deleteOwnComment(req.params.id, callerOf(req));
+        await service.deleteOwnComment(req.params.id, await commenterOf(req));
         res.status(204).end();
     }));
     router.post('/comments/:id/report', wrap(async (req, res) => {
-        await service.reportComment(req.params.id, req.body, callerOf(req));
+        await service.reportComment(req.params.id, req.body, await commenterOf(req));
         res.status(204).end();
     }));
 
