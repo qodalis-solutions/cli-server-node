@@ -93,6 +93,9 @@ export function createPublicContentController(service: ContentService, options: 
     }));
 
     router.get('/articles/:slug/comments', wrap(async (req, res) => {
+        // The answer depends on who asks (own pending comments), so caches key on the credentials too
+        res.vary('Authorization');
+        res.vary('Cookie');
         const caller = await commenterOf(req);
         const result = await service.publicComments(req.params.slug, req.query, caller);
         // The own pending comments of a signed-in reader differ per reader: not shared

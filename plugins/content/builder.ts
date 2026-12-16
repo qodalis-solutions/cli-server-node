@@ -84,6 +84,7 @@ export class CliContentBuilder {
     private scheduler?: ContentJobScheduler;
     private consoleDir?: string | false;
     private backgroundWork = true;
+    private importAtStart = false;
     private notificationsFn?: () => ICliNotifications | undefined;
     private commenterHook?: ContentCommenterHook;
     private publicOptions: { feedTitle?: string; feedDescription?: string; cacheSeconds?: number; publicApiBaseUrl?: string } = {};
@@ -172,6 +173,16 @@ export class CliContentBuilder {
      */
     background(enabled = true): this {
         this.backgroundWork = enabled;
+        return this;
+    }
+
+    /**
+     * Whether the background process imports each enabled source once shortly after start (default false) instead of waiting a
+     * full interval: with the jobs plugin the `content-import:*` jobs are registered with run-on-start, without it the first
+     * run is right after startup. Only where `background` is true; dedupe by URL makes a repeated run harmless.
+     */
+    importOnStart(enabled = true): this {
+        this.importAtStart = enabled;
         return this;
     }
 
@@ -288,7 +299,7 @@ export class CliContentBuilder {
                             if (result.error) throw new Error(result.error);
                         },
                     },
-                    { id, name: `Content: import ${source.name || source.id}`, description: `Imports the items of the feed of source ${source.id} as news links`, group: 'content', tags: ['content', 'import'], interval, maxRetries: 0 },
+                    { id, name: `Content: import ${source.name || source.id}`, description: `Imports the items of the feed of source ${source.id} as news links`, group: 'content', tags: ['content', 'import'], interval, maxRetries: 0, ...(this.importAtStart ? { runOnStart: true } : {}) },
                 );
                 if (!source.enabled) syncPause(id, false);
             } catch (err) {
@@ -329,7 +340,14 @@ export class CliContentBuilder {
         const ready = (async () => {
             await store.ready;
             await service.upsertCodeSources(this.sources);
-            for (const source of await store.listSources()) registerImportJob(source);
+            const sources = await store.listSources();
+            for (const source of sources) registerImportJob(source);
+            if (this.importAtStart && this.backgroundWork && !scheduler) {
+                // No jobs plugin: the first import of each enabled source runs right after start
+                for (const source of sources.filter((x) => x.enabled)) {
+                    service.runScheduledImport(source.id).catch((err) => warn(`importing source ${source.id} at start`, err));
+                }
+            }
         })();
         ready.catch((err) => this.serviceOptions.logger?.warn(`content: startup failed: ${String(err)}`));
 
