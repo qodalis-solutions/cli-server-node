@@ -148,7 +148,7 @@ export function createPublicContentController(service: ContentService, options: 
     }));
 
     router.use((_req, res) => {
-        res.status(404).json({ error: 'not found' });
+        res.status(404).json({ error: 'not found', code: 'not_found' });
     });
     router.use(contentErrorHandler);
     return router;

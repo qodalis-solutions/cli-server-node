@@ -841,8 +841,20 @@ export class ContentService {
         return ip ? createHash('sha256').update(`qcli-content:${ip}`).digest('hex').slice(0, 32) : null;
     }
 
-    private publicComment(c: CommentRecord, shownStatus?: string) {
-        return { id: c.id, parentId: c.parentId, authorName: c.authorName, body: c.body, createdAt: c.createdAt, editedAt: c.editedAt, status: shownStatus ?? c.status };
+    private publicComment(c: CommentRecord, caller: ContentCaller, editWindowMinutes: number, shownStatus?: string) {
+        const mine = !!caller.userId && c.authorUserId === caller.userId;
+        const editableUntil = mine && editWindowMinutes > 0 ? new Date(new Date(c.createdAt).getTime() + editWindowMinutes * 60_000).toISOString() : null;
+        return { id: c.id, parentId: c.parentId, authorName: c.authorName, body: c.body, createdAt: c.createdAt, editedAt: c.editedAt, status: shownStatus ?? c.status, mine, editableUntil };
+    }
+
+    /** Runs a field validation and gives its error the comment-specific `code`. */
+    private coded<T>(code: string, fn: () => T): T {
+        try {
+            return fn();
+        } catch (err) {
+            if (err instanceof ContentError && err.status === 400 && err.field) throw new ContentError(err.message, err.status, err.field, code);
+            throw err;
+        }
     }
 
     private async recount(articleId: string): Promise<void> {
@@ -894,7 +906,7 @@ export class ContentService {
     private async publicArticleFor(slug: string): Promise<ArticleRecord> {
         const lookup = await this.lookupArticle(slug);
         const a = lookup?.article;
-        if (!a || !this.isPublic(a)) throw new ContentError('article not found', 404);
+        if (!a || !this.isPublic(a)) throw new ContentError('article not found', 404, undefined, 'article_not_found');
         return a;
     }
 
@@ -904,7 +916,8 @@ export class ContentService {
 
     async publicComments(slug: string, query: Record<string, unknown>, caller: ContentCaller) {
         const article = await this.publicArticleFor(slug);
-        if (article.commentsMode === 'hidden') throw new ContentError('article not found', 404);
+        if (article.commentsMode === 'hidden') throw new ContentError('article not found', 404, undefined, 'comments_unavailable');
+        const settings = await this.settings();
         const { skip, size } = v.pageParams(query);
         const own = caller.userId;
         const page = await this.store.listComments({ articleId: article.id, statuses: ['approved'], order: 'asc', skip, take: size });
@@ -917,41 +930,41 @@ export class ContentService {
             total += extra.length;
             if (skip === 0) items = [...items, ...extra].sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1));
         }
-        return { items: items.map((c) => this.publicComment(c, c.status === 'approved' ? 'approved' : c.authorUserId === own ? c.status : undefined)), total };
+        return { items: items.map((c) => this.publicComment(c, caller, settings.editWindowMinutes, c.status === 'approved' ? 'approved' : c.authorUserId === own ? c.status : undefined)), total };
     }
 
     async postComment(slug: string, body: unknown, caller: ContentCaller) {
         if (!v.isObject(body)) throw new ContentError('the body must be a JSON object');
         const article = await this.publicArticleFor(slug);
-        if (article.commentsMode === 'hidden') throw new ContentError('article not found', 404);
-        if (article.commentsMode === 'closed') throw new ContentError('comments are closed', 403);
+        if (article.commentsMode === 'hidden') throw new ContentError('article not found', 404, undefined, 'comments_unavailable');
+        if (article.commentsMode === 'closed') throw new ContentError('comments are closed', 403, undefined, 'comments_closed');
         const settings = await this.settings();
         const user = caller.signedIn && caller.userId ? caller : undefined;
-        if (!user && !settings.allowGuests) throw new ContentError('sign in to comment', 401);
-        const text = v.text(body, 'body', 5000, { required: true, keepWhitespace: true }) as string;
+        if (!user && !settings.allowGuests) throw new ContentError('sign in to comment', 401, undefined, 'sign_in_required');
+        const text = this.coded('comment_body_invalid', () => v.text(body, 'body', 5000, { required: true, keepWhitespace: true })) as string;
         let authorName: string;
         let authorEmail: string | null = null;
         if (user) {
             authorName = (user.name ?? 'user').slice(0, 100);
         } else {
-            authorName = v.text(body, 'authorName', 100, { required: true }) as string;
-            authorEmail = (v.text(body, 'authorEmail', 320) as string | null | undefined) ?? null;
-            if (authorEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authorEmail)) throw new ContentError('authorEmail is not a valid email address', 400, 'authorEmail');
+            authorName = this.coded('author_name_invalid', () => v.text(body, 'authorName', 100, { required: true })) as string;
+            authorEmail = (this.coded('author_email_invalid', () => v.text(body, 'authorEmail', 320)) as string | null | undefined) ?? null;
+            if (authorEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authorEmail)) throw new ContentError('authorEmail is not a valid email address', 400, 'authorEmail', 'author_email_invalid');
         }
         let parentId: string | null = null;
         const rawParent = v.text(body, 'parentId', 64);
         if (rawParent) {
             const parent = await this.store.getComment(rawParent);
-            if (!parent || parent.articleId !== article.id) throw new ContentError('parent comment not found on this article', 400, 'parentId');
-            if (parent.parentId !== null) throw new ContentError('replies go to a top-level comment', 400, 'parentId');
-            if (parent.status !== 'approved') throw new ContentError('parent comment not found on this article', 400, 'parentId');
+            if (!parent || parent.articleId !== article.id) throw new ContentError('parent comment not found on this article', 400, 'parentId', 'parent_invalid');
+            if (parent.parentId !== null) throw new ContentError('replies go to a top-level comment', 400, 'parentId', 'parent_invalid');
+            if (parent.status !== 'approved') throw new ContentError('parent comment not found on this article', 400, 'parentId', 'parent_invalid');
             parentId = parent.id;
         }
         const now = this.iso();
         const ip = this.hashIp(caller.ip);
         if (!user) {
             const since = new Date(this.now().getTime() - 3_600_000).toISOString();
-            if (ip && (await this.store.countCommentsByIp(ip, since)) >= settings.guestRateLimitPerHour) throw new ContentError('too many comments: try again later', 429);
+            if (ip && (await this.store.countCommentsByIp(ip, since)) >= settings.guestRateLimitPerHour) throw new ContentError('too many comments: try again later', 429, undefined, 'comment_rate_limited');
         }
         const honeypot = typeof body.website === 'string' && body.website.trim() !== '';
         let status: CommentStatus;
@@ -977,27 +990,27 @@ export class ContentService {
         if (status === 'approved') await this.recount(article.id);
         if (status === 'pending') await this.notifyPending(comment, article);
         // A bot gets the answer of a held comment
-        return this.publicComment(comment, status === 'spam' ? 'pending' : status);
+        return this.publicComment(comment, caller, settings.editWindowMinutes, status === 'spam' ? 'pending' : status);
     }
 
     private async ownComment(id: string, caller: ContentCaller): Promise<{ comment: CommentRecord; article: ArticleRecord; settings: ContentSettings }> {
         const comment = await this.store.getComment(id);
-        if (!comment || comment.status === 'deleted' || comment.status === 'spam') throw new ContentError('comment not found', 404);
+        if (!comment || comment.status === 'deleted' || comment.status === 'spam') throw new ContentError('comment not found', 404, undefined, 'comment_not_found');
         const article = await this.store.getArticle(comment.articleId);
-        if (!article) throw new ContentError('comment not found', 404);
+        if (!article) throw new ContentError('comment not found', 404, undefined, 'comment_not_found');
         // Guests have no identity to prove they are the author: only signed-in authors change a comment
-        if (!caller.userId) throw new ContentError('sign in to change a comment', 401);
-        if (comment.authorUserId !== caller.userId) throw new ContentError('only the author can change a comment', 403);
+        if (!caller.userId) throw new ContentError('sign in to change a comment', 401, undefined, 'sign_in_required');
+        if (comment.authorUserId !== caller.userId) throw new ContentError('only the author can change a comment', 403, undefined, 'not_comment_author');
         const settings = await this.settings();
         const age = this.now().getTime() - new Date(comment.createdAt).getTime();
-        if (age > settings.editWindowMinutes * 60_000) throw new ContentError('the edit window of this comment has passed', 403);
+        if (age > settings.editWindowMinutes * 60_000) throw new ContentError('the edit window of this comment has passed', 403, undefined, 'edit_window_over');
         return { comment, article, settings };
     }
 
     async editComment(id: string, body: unknown, caller: ContentCaller) {
         if (!v.isObject(body)) throw new ContentError('the body must be a JSON object');
         const { comment, article, settings } = await this.ownComment(id, caller);
-        const text = v.text(body, 'body', 5000, { required: true, keepWhitespace: true }) as string;
+        const text = this.coded('comment_body_invalid', () => v.text(body, 'body', 5000, { required: true, keepWhitespace: true })) as string;
         comment.body = text;
         comment.editedAt = this.iso();
         const wasApproved = comment.status === 'approved';
@@ -1007,7 +1020,7 @@ export class ContentService {
             await this.recount(article.id);
             await this.notifyPending(comment, article);
         }
-        return this.publicComment(comment);
+        return this.publicComment(comment, caller, settings.editWindowMinutes);
     }
 
     async deleteOwnComment(id: string, caller: ContentCaller): Promise<void> {
@@ -1021,15 +1034,16 @@ export class ContentService {
     async reportComment(id: string, body: unknown, caller: ContentCaller): Promise<void> {
         if (!v.isObject(body)) throw new ContentError('the body must be a JSON object');
         const comment = await this.store.getComment(id);
-        if (!comment || comment.status !== 'approved') throw new ContentError('comment not found', 404);
+        if (!comment || comment.status !== 'approved') throw new ContentError('comment not found', 404, undefined, 'comment_not_found');
         const article = await this.store.getArticle(comment.articleId);
-        if (!article || !this.isPublic(article) || article.commentsMode === 'hidden') throw new ContentError('comment not found', 404);
-        const reason = v.text(body, 'reason', 500, { required: true }) as string;
-        const ip = this.hashIp(caller.ip);
+        if (!article || !this.isPublic(article) || article.commentsMode === 'hidden') throw new ContentError('comment not found', 404, undefined, 'comment_not_found');
         const settings = await this.settings();
+        if (!caller.userId && !settings.allowGuests) throw new ContentError('sign in to report a comment', 401, undefined, 'sign_in_required');
+        const reason = this.coded('report_reason_invalid', () => v.text(body, 'reason', 500, { required: true })) as string;
+        const ip = this.hashIp(caller.ip);
         if (ip) {
             const since = new Date(this.now().getTime() - 3_600_000).toISOString();
-            if ((await this.store.countReportsByIp(ip, since)) >= settings.guestRateLimitPerHour) throw new ContentError('too many reports: try again later', 429);
+            if ((await this.store.countReportsByIp(ip, since)) >= settings.guestRateLimitPerHour) throw new ContentError('too many reports: try again later', 429, undefined, 'report_rate_limited');
         }
         const reporterKey = caller.userId ? `u:${caller.userId}` : ip ? `ip:${ip}` : 'anonymous';
         const { added, count } = await this.store.addReport({ id: newId(this.now().getTime()), commentId: id, reason, reporterUserId: caller.userId ?? null, reporterKey, ip, createdAt: this.iso() });

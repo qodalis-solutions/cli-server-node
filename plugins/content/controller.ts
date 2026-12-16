@@ -26,25 +26,25 @@ export function callerOf(req: Request): ContentCaller {
 /** Answers a {@link ContentError} as `{ error, field? }`; a bad JSON body as 400. */
 export function contentErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
     if (err instanceof ContentError) {
-        res.status(err.status).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+        res.status(err.status).json({ error: err.message, code: err.code, ...(err.field ? { field: err.field } : {}) });
         return;
     }
     // Two writers at once: the loser's unique or primary key fails; that is a conflict, never a server error
     // A deadlock was retried once inside the store; the write was rolled back, not committed
     if (isDeadlock(err)) {
-        res.status(409).json({ error: 'the database was busy with another change; nothing was saved, try again' });
+        res.status(409).json({ error: 'the database was busy with another change; nothing was saved, try again', code: 'conflict' });
         return;
     }
     if (isUniqueViolation(err)) {
-        res.status(409).json({ error: 'the same record was created at the same moment; try again' });
+        res.status(409).json({ error: 'the same record was created at the same moment; try again', code: 'conflict' });
         return;
     }
     if (err && typeof err === 'object' && (err as { type?: string }).type === 'entity.parse.failed') {
-        res.status(400).json({ error: 'the body is not valid JSON' });
+        res.status(400).json({ error: 'the body is not valid JSON', code: 'invalid' });
         return;
     }
     if (err && typeof err === 'object' && (err as { type?: string }).type === 'entity.too.large') {
-        res.status(413).json({ error: 'the body is too large' });
+        res.status(413).json({ error: 'the body is too large', code: 'invalid' });
         return;
     }
     next(err);
@@ -160,7 +160,7 @@ export function createContentController(service: ContentService): Router {
     }));
 
     router.use((_req, res) => {
-        res.status(404).json({ error: 'not found' });
+        res.status(404).json({ error: 'not found', code: 'not_found' });
     });
     router.use(contentErrorHandler);
     return router;

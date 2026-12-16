@@ -56,7 +56,7 @@ describe.each(STORES)('comments on %s', (kind) => {
         const ok = await post({ body: 'Nice <b>post</b>', authorName: 'Ann', authorEmail: 'ann@example.org' });
         expect(ok.status).toBe(201);
         expect(ok.body).toMatchObject({ authorName: 'Ann', body: 'Nice <b>post</b>', status: 'pending', parentId: null, editedAt: null });
-        expect(Object.keys(ok.body).sort()).toEqual(['authorName', 'body', 'createdAt', 'editedAt', 'id', 'parentId', 'status']);
+        expect(Object.keys(ok.body).sort()).toEqual(['authorName', 'body', 'createdAt', 'editableUntil', 'editedAt', 'id', 'mine', 'parentId', 'status']);
         // pending comments are not listed
         expect((await list()).items).toEqual([]);
     });
