@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-messaging",
-    "version": "1.0.0-beta.46",
+    "version": "1.0.0-beta.47",
     "description": "Messaging for the Qodalis CLI server: send email, SMS, push and chat through provider plugins with queued, retried delivery, failover, templates, a delivery log, suppressions and webhooks, managed from the Console, the terminal and MCP",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
