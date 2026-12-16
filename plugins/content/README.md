@@ -195,6 +195,7 @@ builder
         else (ctx.terms.currencies as string[]).push('USD');
     })
     .background(false); // another process with the same store runs the jobs; "fetch now" still imports inline
+    // .importOnStart(): the background process imports each enabled source once right after start (default: wait one interval)
 ```
 
 Public API: articles carry `source` (`id, name, shortName, color, website`); `GET articles` accepts `taxonomy.currency=MDL,EUR` (OR), `match=any|all` across keys, and `languageFallback=<lang>` together with `language` (per source group: sources of the language, else of the fallback, else the group's first).

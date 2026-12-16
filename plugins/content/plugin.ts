@@ -46,6 +46,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     for (const source of (context.options.sources as ContentSourceInput[] | undefined) ?? []) builder.addSource(source);
     if (context.options.allowPrivateFeedHosts === true) builder.allowPrivateFeedHosts();
     if (context.options.background === false) builder.background(false);
+    if (context.options.importOnStart === true) builder.importOnStart();
     if (typeof context.options.onImport === 'function') builder.onImport(context.options.onImport as ContentImportHook);
     if (typeof context.options.commenter === 'function') builder.commenter(context.options.commenter as ContentCommenterHook);
     builder

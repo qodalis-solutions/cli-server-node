@@ -328,3 +328,53 @@ describe('upgrading a database from before the import options', () => {
         db.close();
     });
 });
+
+describe.each(STORES)('content import on start on %s', (kind) => {
+    const runOnStartOf = async (importOnStart: boolean | undefined) => {
+        const seen: Record<string, boolean | undefined> = {};
+        const jobs: ContentJobScheduler = { register: (_job, options) => ((seen[options.id!] = options.runOnStart), options.id!) };
+        const recorded = recordedFeeds({ [FEED]: rss([]) });
+        const h = await startContent(kind, {
+            jobs,
+            configure: (b) => {
+                b.setFetcher(recorded.fetcher as any);
+                if (importOnStart !== undefined) b.importOnStart(importOnStart);
+                b.addSource({ id: 's1', name: 'S1', feedUrl: FEED, language: 'en' } as any);
+            },
+        });
+        harnesses.push(h);
+        return seen;
+    };
+
+    it('registers the import jobs with run-on-start when true, unchanged when false', async () => {
+        expect((await runOnStartOf(true))['content-import:s1']).toBe(true);
+        expect((await runOnStartOf(false))['content-import:s1']).toBeUndefined();
+        expect((await runOnStartOf(undefined))['content-import:s1']).toBeUndefined();
+    });
+
+    it('without a jobs registry runs the first import at start only when true', async () => {
+        const run = async (on: boolean) => {
+            const recorded = recordedFeeds({ [FEED]: rss([{ title: 'One', link: 'https://e.x/1' }]) });
+            const h = await startContent(kind, {
+                configure: (b) => {
+                    b.setFetcher(recorded.fetcher as any);
+                    if (on) b.importOnStart();
+                    b.addSource({ id: 's1', name: 'S1', feedUrl: FEED, requireApproval: false, language: 'en' } as any);
+                },
+            });
+            harnesses.push(h);
+            await new Promise((r) => setTimeout(r, 100));
+            return (await request(h.cli.app).get(`${PUBLIC}/articles?size=100`)).body.total ?? 0;
+        };
+        expect(await run(true)).toBe(1);
+        expect(await run(false)).toBe(0);
+    });
+
+    it('answers of the public comment list always send Vary: Authorization, Cookie', async () => {
+        const h = await startContent(kind, { configure: (b) => b.addSource({ id: 's1', name: 'S1', feedUrl: FEED } as any) });
+        harnesses.push(h);
+        const res = await request(h.cli.app).get(`${PUBLIC}/articles/nope/comments`);
+        expect(res.headers.vary ?? '').toMatch(/Authorization/i);
+        expect(res.headers.vary ?? '').toMatch(/Cookie/i);
+    });
+});
