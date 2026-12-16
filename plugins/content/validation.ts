@@ -123,3 +123,10 @@ export function pageParams(query: Record<string, unknown>, maxSize = 100, defaul
     const size = read('size', defaultSize, maxSize);
     return { page, size, skip: (page - 1) * size };
 }
+
+/** An integer, or null (explicit null clears it); undefined when absent. */
+export function nullableInteger(body: Json, field: string, min: number, max: number): number | null | undefined {
+    if (body[field] === undefined) return undefined;
+    if (body[field] === null) return null;
+    return integer(body, field, min, max);
+}

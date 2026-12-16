@@ -121,9 +121,47 @@ export interface SourceRecord {
     /** Category ids (or slugs, resolved when importing). */
     categories: string[];
     intervalMinutes: number;
+    /** Items whose link contains any of these (case-insensitive) are skipped. */
+    excludeUrlPatterns: string[];
+    /** Items dated more than this many days before now are skipped; null = no limit. */
+    maxAgeDays: number | null;
+    /** Display label. */
+    shortName: string | null;
+    /** `#rrggbb`. */
+    color: string | null;
+    website: string | null;
+    /** Sources with the same group are language variants of one publication. */
+    group: string | null;
     lastFetchedAt: string | null;
     lastError: string | null;
 }
+
+/** What the public and admin APIs return of an imported article's source. */
+export interface ArticleSourceInfo {
+    id: string;
+    name: string;
+    shortName: string | null;
+    color: string | null;
+    website: string | null;
+}
+
+/** What the host's import hook sees of an item about to be saved (it may change `terms` and `categories`, or set `skip`). */
+export interface ContentImportContext {
+    source: SourceRecord;
+    title: string;
+    excerpt: string | null;
+    sourceUrl: string;
+    language: string;
+    /** Taxonomy key -> values, prefilled with the source's terms (a list or a Set may be assigned). */
+    terms: Record<string, string[] | Set<string>>;
+    /** Category ids (or slugs), prefilled with the source's. */
+    categories: string[];
+    /** Set true to drop the item. */
+    skip: boolean;
+}
+
+/** `(ctx) => void | Promise<void>`: runs for every new item before it is saved. */
+export type ContentImportHook = (ctx: ContentImportContext) => void | Promise<void>;
 
 export interface CommentRecord {
     id: string;
@@ -200,7 +238,14 @@ export interface ArticleQuery {
     sourceId?: string;
     /** Case-insensitive substring of title, excerpt and body. */
     q?: string;
-    taxonomy?: Record<string, string>;
+    /** Taxonomy key -> accepted values (OR within a key). */
+    taxonomy?: Record<string, string[]>;
+    /** `all` (default): every taxonomy key must match; `any`: one key is enough. */
+    match?: 'any' | 'all';
+    /** With `language`: articles of a source group use the sources of that language, else this one (see the service). */
+    languageFallback?: string;
+    /** Set by the service from `languageFallback`: replaces the plain language filter. */
+    sourceLanguage?: { language: string; allowedSourceIds: string[]; knownSourceIds: string[] };
     /** `PublishedAt` range (inclusive from, exclusive to). */
     from?: string;
     to?: string;

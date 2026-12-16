@@ -2,6 +2,7 @@ import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abs
 import {
     CliMigrationRunner,
     codeSource,
+    columnExists,
     quoteIdent,
     quoteTable,
     tableExists,
@@ -139,6 +140,31 @@ export function contentMigrations(options: ContentTableOptions = {}): CliMigrati
             down: async (db) => {
                 for (const base of [...CONTENT_TABLES].reverse()) {
                     if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
+                }
+            },
+        },
+        {
+            id: '2',
+            name: 'source import options',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const table = names.ContentSources;
+                const add = async (column: string, type: string) => {
+                    if (await columnExists(db, table, column, schema)) return;
+                    await db.exec(`ALTER TABLE ${quoteTable(d, table, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, column)} ${type} NULL`);
+                };
+                await add('ExcludeUrlPatterns', t.long);
+                await add('MaxAgeDays', t.int);
+                await add('ShortName', t.short);
+                await add('Color', t.key);
+                await add('Website', t.url);
+                await add('Group', t.key);
+            },
+            down: async (db) => {
+                const d = db.dialect;
+                for (const column of ['Group', 'Website', 'Color', 'ShortName', 'MaxAgeDays', 'ExcludeUrlPatterns']) {
+                    if (await columnExists(db, names.ContentSources, column, schema)) await db.exec(`ALTER TABLE ${quoteTable(d, names.ContentSources, schema)} DROP COLUMN ${quoteIdent(d, column)}`);
                 }
             },
         },
@@ -390,7 +416,14 @@ export class SqlContentStore implements ContentStore {
             const a = (name: string) => `a.${q(name)}`;
             if (query.status) { where.push(`${a('Status')} = ?`); params.push(query.status); }
             if (query.kind) { where.push(`${a('Kind')} = ?`); params.push(query.kind); }
-            if (query.language) { where.push(`LOWER(${a('Language')}) = ?`); params.push(query.language.toLowerCase()); }
+            if (query.sourceLanguage) {
+                const sl = query.sourceLanguage;
+                const list = (ids: string[]) => (ids.length ? `${a('SourceId')} IN (${marks(ids.length)})` : '1 = 0');
+                // An imported article follows its source group's pick; the others (no source, or a deleted one) the plain language filter
+                const known = sl.knownSourceIds.length ? `${a('SourceId')} IS NULL OR ${a('SourceId')} NOT IN (${marks(sl.knownSourceIds.length)})` : '1 = 1';
+                where.push(`(${list(sl.allowedSourceIds)} OR ((${known}) AND LOWER(${a('Language')}) = ?))`);
+                params.push(...sl.allowedSourceIds, ...sl.knownSourceIds, sl.language.toLowerCase());
+            } else if (query.language) { where.push(`LOWER(${a('Language')}) = ?`); params.push(query.language.toLowerCase()); }
             if (query.sourceId) { where.push(`${a('SourceId')} = ?`); params.push(query.sourceId); }
             if (query.tag) {
                 where.push(`EXISTS (SELECT 1 FROM ${t('ContentTags')} x WHERE x.${q('ArticleId')} = ${a('Id')} AND x.${q('Tag')} = ?)`);
@@ -400,9 +433,16 @@ export class SqlContentStore implements ContentStore {
                 where.push(`EXISTS (SELECT 1 FROM ${t('ContentArticleCategories')} x INNER JOIN ${t('ContentCategories')} c ON c.${q('Id')} = x.${q('CategoryId')} WHERE x.${q('ArticleId')} = ${a('Id')} AND (c.${q('Id')} = ? OR c.${q('Slug')} = ?))`);
                 params.push(query.category, query.category);
             }
-            for (const [key, value] of Object.entries(query.taxonomy ?? {})) {
-                where.push(`EXISTS (SELECT 1 FROM ${t('ContentTerms')} x WHERE x.${q('ArticleId')} = ${a('Id')} AND x.${q('Taxonomy')} = ? AND LOWER(x.${q('Value')}) = ?)`);
-                params.push(key.toLowerCase(), value.toLowerCase());
+            const taxonomy = Object.entries(query.taxonomy ?? {}).filter(([, values]) => values.length);
+            if (taxonomy.length) {
+                const parts: string[] = [];
+                const taxonomyParams: unknown[] = [];
+                for (const [key, values] of taxonomy) {
+                    parts.push(`EXISTS (SELECT 1 FROM ${t('ContentTerms')} x WHERE x.${q('ArticleId')} = ${a('Id')} AND x.${q('Taxonomy')} = ? AND LOWER(x.${q('Value')}) IN (${marks(values.length)}))`);
+                    taxonomyParams.push(key.toLowerCase(), ...values.map((x) => x.toLowerCase()));
+                }
+                where.push(`(${parts.join(query.match === 'any' ? ' OR ' : ' AND ')})`);
+                params.push(...taxonomyParams);
             }
             if (query.q) {
                 const like = `%${likeEscape(query.q.toLowerCase())}%`;
@@ -528,6 +568,12 @@ export class SqlContentStore implements ContentStore {
             terms: json(r.Terms, {}),
             categories: json(r.Categories, []),
             intervalMinutes: num(r.IntervalMinutes),
+            excludeUrlPatterns: json(r.ExcludeUrlPatterns, []),
+            maxAgeDays: r.MaxAgeDays === null || r.MaxAgeDays === undefined ? null : num(r.MaxAgeDays),
+            shortName: str(r.ShortName),
+            color: str(r.Color),
+            website: str(r.Website),
+            group: str(r.Group),
             lastFetchedAt: toIso(r.LastFetchedAt),
             lastError: str(r.LastError),
         };
@@ -549,7 +595,8 @@ export class SqlContentStore implements ContentStore {
             const fields: Array<[string, unknown]> = [
                 ['Name', s.name], ['FeedUrl', s.feedUrl], ['Enabled', s.enabled ? 1 : 0], ['RequireApproval', s.requireApproval ? 1 : 0], ['SummaryLength', s.summaryLength],
                 ['AllowImages', s.allowImages ? 1 : 0], ['Language', s.language], ['Terms', JSON.stringify(s.terms)], ['Categories', JSON.stringify(s.categories)],
-                ['IntervalMinutes', s.intervalMinutes], ['LastFetchedAt', s.lastFetchedAt], ['LastError', s.lastError],
+                ['IntervalMinutes', s.intervalMinutes], ['ExcludeUrlPatterns', JSON.stringify(s.excludeUrlPatterns)], ['MaxAgeDays', s.maxAgeDays], ['ShortName', s.shortName],
+                ['Color', s.color], ['Website', s.website], ['Group', s.group], ['LastFetchedAt', s.lastFetchedAt], ['LastError', s.lastError],
             ];
             // A create only inserts: the primary key decides between two creators at once (the loser is a 409)
             const exists = !options.create && (await db.query(`SELECT ${q('Id')} FROM ${t('ContentSources')} WHERE ${q('Id')} = ?`, [s.id])).length > 0;

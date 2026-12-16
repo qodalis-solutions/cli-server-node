@@ -30,6 +30,8 @@ import {
     type CommentsMode,
     type ContentSettings,
     type SourceRecord,
+    type ArticleSourceInfo,
+    type ContentImportHook,
 } from './model';
 import { SLUG_PATTERN, slugify, uniqueSlug } from './slug';
 import type { ContentStore } from './store';
@@ -67,6 +69,8 @@ export interface ContentServiceOptions {
     allowPrivateFeedHosts?: boolean;
     /** Largest feed in bytes (default 8 MB). */
     maxFeedBytes?: number;
+    /** Runs for every new imported item before it is saved (see `ContentImportContext`). */
+    onImport?: ContentImportHook;
     now?: () => Date;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
@@ -107,6 +111,8 @@ export class ContentService {
             maxFeedBytes: options.maxFeedBytes,
             commentsMode: async () => (await this.settings()).defaultCommentsMode,
             keepRevisions: MAX_REVISIONS,
+            onImport: options.onImport,
+            logger: options.logger,
             now: this.now,
         });
     }
@@ -180,14 +186,24 @@ export class ContentService {
         if (kind !== undefined && !(ARTICLE_KINDS as readonly string[]).includes(kind)) throw new ContentError(`kind must be one of: ${ARTICLE_KINDS.join(', ')}`, 400, 'kind');
         const sort = str('sort');
         if (sort !== undefined && !(SORTS as readonly string[]).includes(sort)) throw new ContentError(`sort must be one of: ${SORTS.join(', ')}`, 400, 'sort');
-        const taxonomy: Record<string, string> = {};
+        const taxonomy: Record<string, string[]> = {};
+        // `taxonomy.currency=MDL,EUR`: several values of one key, OR between them
+        const addTaxonomy = (key: string, value: unknown) => {
+            if (typeof value !== 'string' || !value) return;
+            const values = value.split(',').map((x) => x.trim()).filter(Boolean);
+            if (values.length) taxonomy[key.toLowerCase()] = values;
+        };
         for (const [key, value] of Object.entries(query)) {
             const m = /^taxonomy[.[]([^\]]+)\]?$/.exec(key);
-            if (m && typeof value === 'string' && value) taxonomy[m[1].toLowerCase()] = value;
+            if (m) addTaxonomy(m[1], value);
         }
         if (isObjectLike(query.taxonomy)) {
-            for (const [key, value] of Object.entries(query.taxonomy)) if (typeof value === 'string' && value) taxonomy[key.toLowerCase()] = value;
+            for (const [key, value] of Object.entries(query.taxonomy)) addTaxonomy(key, value);
         }
+        const match = str('match');
+        if (match !== undefined && match !== 'any' && match !== 'all') throw new ContentError('match must be one of: any, all', 400, 'match');
+        const language = str('language');
+        const languageFallback = str('languageFallback');
         const from = str('from');
         const to = str('to');
         const fromIso = from === undefined ? undefined : parseDate(from);
@@ -198,7 +214,9 @@ export class ContentService {
         return {
             status: options.pub ? undefined : (status as ArticleStatus | undefined),
             kind: kind as ArticleKind | undefined,
-            language: str('language'),
+            language,
+            languageFallback: language ? languageFallback : undefined,
+            match: match as 'any' | 'all' | undefined,
             category: str('category'),
             tag: str('tag'),
             sourceId: options.pub ? undefined : str('source'),
@@ -217,7 +235,50 @@ export class ContentService {
     }
 
     async listArticles(query: ArticleQuery) {
-        return this.store.listArticles(query);
+        const { languageFallback, ...rest } = query;
+        if (!languageFallback || !query.language) return this.store.listArticles(rest);
+        return this.store.listArticles({ ...rest, sourceLanguage: await this.sourceLanguage(query.language, languageFallback) });
+    }
+
+    /**
+     * The sources an article list uses for `language` with a fallback: sources are grouped by `group` (a source without one is
+     * its own group); in each group the sources of the language, else those of the fallback, else the group's first source by id.
+     */
+    private async sourceLanguage(language: string, fallback: string): Promise<NonNullable<ArticleQuery['sourceLanguage']>> {
+        const sources = (await this.store.listSources()).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        const groups = new Map<string, SourceRecord[]>();
+        for (const s of sources) {
+            const key = s.group ? `g:${s.group}` : `s:${s.id}`;
+            groups.set(key, [...(groups.get(key) ?? []), s]);
+        }
+        const same = (a: string | null, b: string) => (a ?? 'en').toLowerCase() === b.toLowerCase();
+        const allowed: string[] = [];
+        for (const members of groups.values()) {
+            const pick = members.filter((m) => same(m.language, language));
+            const chosen = pick.length ? pick : members.filter((m) => same(m.language, fallback));
+            allowed.push(...(chosen.length ? chosen : [members[0]]).map((m) => m.id));
+        }
+        return { language, allowedSourceIds: allowed, knownSourceIds: sources.map((s) => s.id) };
+    }
+
+    /** `{ id, name, shortName, color, website }` per source id, for the articles' `source` block. */
+    private async sourceInfos(articles: ArticleRecord[]): Promise<Map<string, ArticleSourceInfo>> {
+        const out = new Map<string, ArticleSourceInfo>();
+        if (!articles.some((a) => a.sourceId)) return out;
+        for (const s of await this.store.listSources()) out.set(s.id, { id: s.id, name: s.name, shortName: s.shortName, color: s.color, website: s.website });
+        return out;
+    }
+
+    /** The article summaries as the admin API returns them (with `source`). */
+    async summaries(items: ArticleRecord[]) {
+        const infos = await this.sourceInfos(items);
+        return items.map((a) => ({ ...toSummary(a), source: (a.sourceId && infos.get(a.sourceId)) || null }));
+    }
+
+    /** The article summaries as the public API returns them. */
+    async publicSummaries(items: ArticleRecord[]) {
+        const infos = await this.sourceInfos(items);
+        return items.map((a) => ({ ...this.publicSummary(a), source: (a.sourceId && infos.get(a.sourceId)) || null }));
     }
 
     /** An article by id, slug, or old slug (then `redirectedFrom`). */
@@ -234,7 +295,8 @@ export class ContentService {
     async getArticleJson(idOrSlug: string) {
         const found = await this.lookupArticle(idOrSlug);
         if (!found) throw new ContentError('article not found', 404);
-        return toArticle(found.article, found.oldSlugs, found.redirectedFrom);
+        const infos = await this.sourceInfos([found.article]);
+        return { ...toArticle(found.article, found.oldSlugs, found.redirectedFrom), source: (found.article.sourceId && infos.get(found.article.sourceId)) || null };
     }
 
     private async requireArticle(id: string): Promise<ArticleRecord> {
@@ -658,13 +720,36 @@ export class ContentService {
         if (t !== undefined) next.terms = t;
         const cats = v.stringList(body, 'categories', { maxItems: 100, maxLength: 64 });
         if (cats !== undefined) next.categories = cats;
+        Object.assign(next, this.parseImportOptions(body));
         if (!next.name) throw new ContentError('name is required', 400, 'name');
         if (!next.feedUrl) throw new ContentError('feedUrl is required', 400, 'feedUrl');
         return next;
     }
 
+    /** The six optional import and display fields of a source (only those present in `body`), validated. */
+    parseImportOptions(body: v.Json): Partial<SourceRecord> {
+        const out: Partial<SourceRecord> = {};
+        const patterns = v.stringList(body, 'excludeUrlPatterns', { maxItems: 20, maxLength: 200 });
+        if (patterns !== undefined) out.excludeUrlPatterns = patterns;
+        const age = v.nullableInteger(body, 'maxAgeDays', 1, 3650);
+        if (age !== undefined) out.maxAgeDays = age;
+        if (body.shortName !== undefined) out.shortName = v.text(body, 'shortName', 32) ?? null;
+        if (body.color !== undefined) {
+            const color = v.text(body, 'color', 7) ?? null;
+            if (color !== null && !/^#[0-9a-fA-F]{6}$/.test(color)) throw new ContentError('color must be #rrggbb', 400, 'color');
+            out.color = color;
+        }
+        if (body.website !== undefined) out.website = v.httpUrl(v.text(body, 'website', 300), 'website') ?? null;
+        if (body.group !== undefined) {
+            const group = v.text(body, 'group', 64) ?? null;
+            if (group !== null && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(group)) throw new ContentError('group must be 1-64 characters of letters, digits, _, . and -', 400, 'group');
+            out.group = group;
+        }
+        return out;
+    }
+
     blankSource(id: string): SourceRecord {
-        return { id, name: '', feedUrl: '', enabled: true, requireApproval: true, summaryLength: 300, allowImages: false, language: null, terms: {}, categories: [], intervalMinutes: 60, lastFetchedAt: null, lastError: null };
+        return { id, name: '', feedUrl: '', enabled: true, requireApproval: true, summaryLength: 300, allowImages: false, language: null, terms: {}, categories: [], intervalMinutes: 60, excludeUrlPatterns: [], maxAgeDays: null, shortName: null, color: null, website: null, group: null, lastFetchedAt: null, lastError: null };
     }
 
     async createSource(body: unknown, caller: ContentCaller) {
@@ -731,6 +816,7 @@ export class ContentService {
             const defined: Record<string, unknown> = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
             // The same normal form as a source saved from the Console
             if (given.terms !== undefined) defined.terms = v.terms({ terms: given.terms }, 'terms');
+            Object.assign(defined, this.parseImportOptions(given as v.Json));
             const merged: SourceRecord = { ...(existing ?? this.blankSource(given.id)), ...defined, lastFetchedAt: existing?.lastFetchedAt ?? null, lastError: existing?.lastError ?? null } as SourceRecord;
             if (!merged.name) merged.name = merged.id;
             if (!merged.feedUrl || !isHttpUrl(merged.feedUrl)) throw new Error(`content source ${merged.id}: feedUrl must be an http or https URL`);
@@ -1024,9 +1110,9 @@ export class ContentService {
         return { ...rest, authors: a.authors };
     }
 
-    publicArticleJson(a: ArticleRecord) {
+    async publicArticleJson(a: ArticleRecord) {
         return {
-            ...this.publicSummary(a),
+            ...(await this.publicSummaries([a]))[0],
             body: a.body,
             metaTitle: a.metaTitle,
             metaDescription: a.metaDescription,

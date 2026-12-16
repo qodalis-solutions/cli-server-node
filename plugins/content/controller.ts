@@ -73,7 +73,7 @@ export function createContentController(service: ContentService): Router {
     router.get('/articles', wrap(async (req, res) => {
         const query = service.parseArticleQuery(req.query, { pub: false });
         const { items, total } = await service.listArticles(query);
-        res.json({ items: items.map((a) => service.summaryJson(a)), total });
+        res.json({ items: await service.summaries(items), total });
     }));
     router.post('/articles/bulk', wrap(async (req, res) => {
         res.json(await service.bulkArticles(req.body, caller(req)));

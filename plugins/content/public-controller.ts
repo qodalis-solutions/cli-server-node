@@ -57,7 +57,7 @@ export function createPublicContentController(service: ContentService, options: 
     router.get('/articles', wrap(async (req, res) => {
         const query = service.parseArticleQuery(req.query, { pub: true, maxSize: 100 });
         const { items, total } = await service.listArticles(query);
-        sendJson(req, res, { items: items.map((a) => service.publicSummary(a)), total });
+        sendJson(req, res, { items: await service.publicSummaries(items), total });
     }));
 
     router.get('/articles/:slug', wrap(async (req, res) => {
@@ -67,7 +67,7 @@ export function createPublicContentController(service: ContentService, options: 
             res.redirect(301, `${req.baseUrl}/articles/${encodeURIComponent(found.redirect)}`);
             return;
         }
-        sendJson(req, res, service.publicArticleJson(found.article));
+        sendJson(req, res, await service.publicArticleJson(found.article));
     }));
 
     router.get('/articles/:slug/comments', wrap(async (req, res) => {

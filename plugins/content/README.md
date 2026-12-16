@@ -183,3 +183,18 @@ BOM), a DOCTYPE is ignored, and an item that cannot be stored (a link over 700 c
 failing the run; an image address over 700 characters is left out and a title is cut to 500. Report counts, the move of a
 reported comment to moderation (only while it is still approved) and an article's comment count are single statements, and a
 unique or primary key lost to a concurrent writer is a 409, never a 500.
+
+## Import options, source display and language fallback
+
+Sources take optional `excludeUrlPatterns` (links containing one, case-insensitive, are skipped; max 20), `maxAgeDays` (1-3650; older items are skipped), `shortName`, `color` (`#rrggbb`), `website` and `group` (sources of one group are language variants of one publication). The importer never dates an item after now, falls back to the first `<img>` of the item's HTML when `allowImages` is on, and runs one host callback per new item:
+
+```ts
+builder
+    .onImport(async (ctx) => {
+        if (/sport/i.test(ctx.title)) ctx.skip = true;
+        else (ctx.terms.currencies as string[]).push('USD');
+    })
+    .background(false); // another process with the same store runs the jobs; "fetch now" still imports inline
+```
+
+Public API: articles carry `source` (`id, name, shortName, color, website`); `GET articles` accepts `taxonomy.currency=MDL,EUR` (OR), `match=any|all` across keys, and `languageFallback=<lang>` together with `language` (per source group: sources of the language, else of the fallback, else the group's first).
