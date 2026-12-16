@@ -22,14 +22,30 @@ export type CommentStatus = (typeof COMMENT_STATUSES)[number];
 /** Revisions kept per article. */
 export const MAX_REVISIONS = 50;
 
-/** An error the API answers with `status` and `{ error, field? }`. */
+/** The generic `code` of an error without a specific one: by status. */
+export function defaultErrorCode(status: number): string {
+    switch (status) {
+        case 400: return 'invalid';
+        case 401: return 'sign_in_required';
+        case 403: return 'forbidden';
+        case 404: return 'not_found';
+        case 409: return 'conflict';
+        case 429: return 'too_many_requests';
+        default: return 'invalid';
+    }
+}
+
+/** An error the API answers with `status` and `{ error, code, field? }`; `code` is a stable snake_case string clients translate by. */
 export class ContentError extends Error {
+    readonly code: string;
     constructor(
         message: string,
         readonly status: number = 400,
         readonly field?: string,
+        code?: string,
     ) {
         super(message);
+        this.code = code ?? defaultErrorCode(status);
         this.name = 'ContentError';
     }
 }
