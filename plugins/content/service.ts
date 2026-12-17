@@ -33,6 +33,7 @@ import {
     type ArticleSourceInfo,
     type ContentImportHook,
 } from './model';
+import { canonicalSourceUrl, sourceUrlVariants } from './source-url';
 import { SLUG_PATTERN, slugify, uniqueSlug } from './slug';
 import type { ContentStore } from './store';
 import * as v from './validation';
@@ -405,7 +406,8 @@ export class ContentService {
         if (!next.title) throw new ContentError('title is required', 400, 'title');
         this.checkPublish(caller, undefined, next.status);
         if (next.sourceUrl) {
-            if (await this.store.findBySourceUrl(next.sourceUrl)) throw new ContentError('an article with this sourceUrl exists', 409, 'sourceUrl');
+            next.sourceUrl = canonicalSourceUrl(next.sourceUrl);
+            if (await this.store.findBySourceUrls(sourceUrlVariants(next.sourceUrl))) throw new ContentError('an article with this sourceUrl exists', 409, 'sourceUrl');
         }
         let slug: string;
         if (slugGiven) {
@@ -453,8 +455,9 @@ export class ContentService {
         if (!next.title) throw new ContentError('title is required', 400, 'title');
         this.checkPublish(caller, current.status, next.status);
         if (action === 'restore') this.require(caller, ContentPermissions.Publish);
+        if (next.sourceUrl) next.sourceUrl = canonicalSourceUrl(next.sourceUrl);
         if (next.sourceUrl && next.sourceUrl !== current.sourceUrl) {
-            const dup = await this.store.findBySourceUrl(next.sourceUrl);
+            const dup = await this.store.findBySourceUrls(sourceUrlVariants(next.sourceUrl));
             if (dup && dup.id !== current.id) throw new ContentError('an article with this sourceUrl exists', 409, 'sourceUrl');
         }
         let slug = current.slug;

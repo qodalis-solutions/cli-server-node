@@ -39,6 +39,11 @@ export class MemoryContentStore implements ContentStore {
         return undefined;
     }
 
+    async findBySourceUrls(urls: string[]) {
+        for (const a of this.articles.values()) if (a.sourceUrl && urls.includes(a.sourceUrl)) return { id: a.id, status: a.status };
+        return undefined;
+    }
+
     async slugTaken(slug: string, exceptArticleId?: string) {
         for (const a of this.articles.values()) if (a.slug === slug && a.id !== exceptArticleId) return true;
         const owner = this.slugs.get(slug);

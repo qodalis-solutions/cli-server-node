@@ -330,6 +330,14 @@ export class SqlContentStore implements ContentStore {
         });
     }
 
+    async findBySourceUrls(urls: string[]) {
+        if (!urls.length) return undefined;
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT ${q('Id')}, ${q('Status')} FROM ${t('ContentArticles')} WHERE ${q('SourceUrl')} IN (${urls.map(() => '?').join(', ')})`, urls);
+            return rows[0] ? { id: String(rows[0].Id), status: String(rows[0].Status) } : undefined;
+        });
+    }
+
     async slugTaken(slug: string, exceptArticleId?: string) {
         return this.session(async (db, t, q) => {
             const a = await db.query(`SELECT ${q('Id')} FROM ${t('ContentArticles')} WHERE ${q('Slug')} = ?${exceptArticleId ? ` AND ${q('Id')} <> ?` : ''}`, exceptArticleId ? [slug, exceptArticleId] : [slug]);
