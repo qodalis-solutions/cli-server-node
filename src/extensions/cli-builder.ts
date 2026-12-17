@@ -23,6 +23,10 @@ import { CliConfigRegistry } from '../config/cli-config-registry';
 import { CliConfigService } from '../config/cli-config-service';
 import { CliServerRestart } from '../restart/cli-server-restart';
 import { CliNotificationService } from '../notifications/cli-notification-service';
+import { CliServiceHealth } from '../health/service-health';
+import { CliAttentionService, serviceAttentionProvider } from '../health/attention-service';
+import { resolveAppInfo } from '../health/app-info';
+import type { CliAppInfo } from '@qodalis/cli-server-abstractions';
 import { CliServerPlugins, resolveDataDir } from '../server-plugins/cli-server-plugins';
 import {
     CliPermissionCatalog,
@@ -132,6 +136,15 @@ export class CliBuilder {
      */
     readonly notifications = new CliNotificationService();
 
+    /** The app's name, version and build time (`GET /status` -> `app`); `createCliServer({ app })` sets it. */
+    appInfo: CliAppInfo = resolveAppInfo();
+
+    /** The outside services the host depends on (`GET /status/services`): `register`, `reportOk`, `reportFailure`. */
+    readonly serviceHealth = new CliServiceHealth();
+
+    /** The "needs attention" contributors (`GET /attention`, the `attention` command): `register(provider)`; the outside services are built in. */
+    readonly attention = new CliAttentionService();
+
     readonly config: CliConfigService = new CliConfigService(this.configRegistry, {
         audit: () => this.auditSink,
         eventBus: () => this._configEventBus?.(),
@@ -155,6 +168,7 @@ export class CliBuilder {
         this._registry = registry;
         this.addInstalledPlugin(corePlugin);
         this.permissions.add(CORE_PERMISSIONS, 'cli');
+        this.attention.register(serviceAttentionProvider(this.serviceHealth));
     }
 
     /**

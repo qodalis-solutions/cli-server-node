@@ -11,6 +11,8 @@ import {
     resolveCliEventBus,
 } from '@qodalis/cli-server-abstractions';
 import { Router } from 'express';
+import { createJobsAttentionProvider } from './jobs-attention';
+import type { ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
 import { CliJobScheduler, CliJobsOptions } from './cli-job-scheduler';
 import { InMemoryJobStorageProvider } from './in-memory-job-storage-provider';
 import { createCliJobsController } from './cli-jobs-controller';
@@ -38,6 +40,8 @@ export interface CliJobsPluginResult {
      * broadcast function. `mountPlugin` calls it with the server's bus.
      */
     setEventBus(eventBus: ICliEventBus): void;
+    /** The failing-jobs contributor of "needs attention" (`GET /api/v1/qcli/attention`), registered by `mountPlugin`. */
+    attentionProviders: ICliAttentionProvider[];
 }
 
 /**
@@ -150,6 +154,7 @@ export class CliJobsBuilder {
             consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             configProviders: [createJobsConfigProvider(scheduler).setStore(this._configStore)],
+            attentionProviders: [createJobsAttentionProvider(scheduler)],
             setEventBus: (eventBus) => {
                 if (!explicitBus) scheduler.setEventBus(eventBus);
             },

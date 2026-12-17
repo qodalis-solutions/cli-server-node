@@ -6,7 +6,9 @@ import {
     getPositionals,
     ICliCommandProcessor,
     ICliOutput,
+    type CliAttentionItem,
     type CliServerPluginState,
+    type ICliAttentionService,
 } from '@qodalis/cli-server-abstractions';
 import { ConsoleMarketplace } from '../services/console-marketplace';
 import { ADMIN_ACCESS_PERMISSION } from '../auth/auth-provider';
@@ -58,6 +60,44 @@ export interface AdminCommandDeps {
     pluginStates?: () => readonly CliServerPluginState[];
     /** The update checker (`admin updates`); absent when the plugin store is off. */
     updates?: UpdateChecker;
+}
+
+/** The App lines of `admin status`: name and version, when built (the start is the Started line). */
+function appEntries(app: NonNullable<ReturnType<typeof statusSnapshot>['app']>) {
+    const entries: Array<{ key: string; value: string; type?: 'datetime' }> = [];
+    if (app.name || app.version) entries.push({ key: 'App', value: [app.name, app.version].filter(Boolean).join(' ') });
+    if (app.builtAt) entries.push({ key: 'Built', value: app.builtAt, type: 'datetime' });
+    return entries;
+}
+
+export const ATTENTION_TONES = { error: 'error', warning: 'warning' } as const;
+
+/**
+ * `attention`: the items that need attention (the server's contributors: failing outside services, failing jobs,
+ * the host's own), errors first. `--json`: `{ items, generatedAt }` as `GET /attention`.
+ */
+export class AttentionProcessor extends CliCommandProcessor {
+    command = 'attention';
+    description = 'Lists what needs attention: failing outside services and jobs, and the host\'s own checks';
+    module = ADMIN_MODULE_NAME;
+    icon = '🛠️';
+    requiredPermissions = [ADMIN_ACCESS_PERMISSION];
+    parameters = [jsonParam];
+
+    constructor(private readonly attention: () => ICliAttentionService | undefined) {
+        super();
+    }
+
+    /** Output v2: a table Level (status), Title, Detail, Count (number); info `Nothing needs attention.` when empty. */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<void> {
+        const result = (await this.attention()?.collectAsync()) ?? { items: [] as CliAttentionItem[], generatedAt: new Date().toISOString() };
+        if (command.args?.json) return out.text(json(result));
+        if (result.items.length === 0) return out.info('Nothing needs attention.');
+        out.table(
+            result.items.map((i) => [i.level, i.title, i.detail ?? '', i.count ?? '']),
+            [col.status('Level', ATTENTION_TONES), col.text('Title'), col.text('Detail'), col.number('Count')],
+        );
+    }
 }
 
 /** `2026-11-25T10:04:05.123Z` -> `2026-11-25 10:04:05`. */
@@ -146,6 +186,7 @@ class AdminStatusProcessor extends CliCommandProcessor {
             return 0;
         }
         out.keyValue([
+            ...(status.app ? appEntries(status.app) : []),
             { key: 'Server', value: server ? `${server.id}${server.version ? ` ${server.version}` : ''}` : 'unknown' },
             { key: 'Platform', value: `${status.platform} ${status.platformVersion} (${status.os})` },
             { key: 'Uptime', value: Math.max(0, Math.floor(status.uptimeSeconds)) * 1000, type: 'duration' },

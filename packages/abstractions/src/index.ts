@@ -196,3 +196,17 @@ export {
     pluginDependenciesAtLoad,
 } from './plugin-dependencies';
 export { PagingError, PageRequest, pagingOf, readPaging, pageOf, matchesText, sendPagingError } from './paging';
+export {
+    CliAppInfo,
+    CliAppOptions,
+    CliServiceState,
+    CliServiceHealthEntry,
+    SERVICE_ERROR_MAX_LENGTH,
+    ICliServiceHealth,
+    CliAttentionLevel,
+    CliAttentionItem,
+    CliAttentionItemInput,
+    ICliAttentionProvider,
+    CliAttentionResult,
+    ICliAttentionService,
+} from './server-health';
