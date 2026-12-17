@@ -163,7 +163,7 @@ describe('attention service', () => {
         a.register(provider('good', [{ id: 'g', level: 'error', title: 'G' }]));
         a.register(provider('bad', () => Promise.reject(new Error('db down'))));
         const { items } = await a.collectAsync();
-        expect(items.map((i) => i.id)).toEqual(['g', 'attention:bad:unavailable']);
+        expect(items.map((i) => i.id)).toEqual(['g', 'attention:bad']);
         expect(items[1]).toMatchObject({ level: 'warning', title: 'bad could not be checked', detail: 'db down', source: 'bad' });
     });
 
@@ -220,10 +220,23 @@ describe('built-in contributors', () => {
         const plugin = new CliJobsBuilder().setStorageProvider(storage).build();
         const items = await plugin.attentionProviders[0].getAsync();
         expect(items).toEqual([
-            { id: 'job:rates', level: 'warning', title: 'Job rates', detail: '2 failed runs in the last 24 hours', count: 2, time: new Date(now - 3_600_000).toISOString(), path: '/jobs/rates', source: 'jobs' },
-            { id: 'job:news', level: 'warning', title: 'Job news', detail: '1 failed run in the last 24 hours', count: 1, time: new Date(now - 5 * 3_600_000).toISOString(), path: '/jobs/news', source: 'jobs' },
+            { id: 'jobs:news', level: 'warning', title: 'Job news', detail: '1 failed run in the last 24 hours', count: 1, time: new Date(now - 5 * 3_600_000).toISOString(), path: '/jobs/news', source: 'jobs' },
+            { id: 'jobs:rates', level: 'warning', title: 'Job rates', detail: '2 failed runs in the last 24 hours', count: 2, time: new Date(now - 3_600_000).toISOString(), path: '/jobs/rates', source: 'jobs' },
         ]);
         expect(createJobsAttentionProvider(plugin.scheduler).name).toBe('jobs');
+    });
+
+    it('lists at most the 5 worst jobs by success rate', async () => {
+        const storage = new InMemoryJobStorageProvider();
+        const now = Date.now();
+        for (let i = 0; i < 7; i++) {
+            // job i: 1 failed and i successes -> the lower i, the worse
+            await storage.saveExecution({ id: `f${i}`, jobId: `j${i}`, jobName: `J${i}`, status: 'failed', startedAt: new Date(now - 1000).toISOString(), logs: [], retryAttempt: 0 } as any);
+            for (let k = 0; k < i; k++) await storage.saveExecution({ id: `s${i}-${k}`, jobId: `j${i}`, jobName: `J${i}`, status: 'completed', startedAt: new Date(now - 2000).toISOString(), logs: [], retryAttempt: 0 } as any);
+        }
+        const plugin = new CliJobsBuilder().setStorageProvider(storage).build();
+        const items = await plugin.attentionProviders[0].getAsync();
+        expect(items.map((i) => i.id)).toEqual(['jobs:j0', 'jobs:j1', 'jobs:j2', 'jobs:j3', 'jobs:j4']);
     });
 
     it('mounting the jobs plugin registers its contributor', async () => {
