@@ -1,6 +1,7 @@
 import { cutAtWord, firstImageSrc, parseFeed, stripHtml, type FeedItem } from './feed-parser';
 import { safeFetch, type FeedResponse } from './safe-fetch';
 import { isoNow, newId, snapshotOf, type ArticleRecord, type ContentImportContext, type ContentImportHook, type SourceRecord } from './model';
+import { canonicalSourceUrl, sourceUrlVariants } from './source-url';
 import { slugify, uniqueSlug } from './slug';
 import type { ContentStore } from './store';
 
@@ -139,11 +140,11 @@ export class ContentImporter {
                 // One item that cannot be stored never fails the run
                 try {
                     const link = item.link.trim();
-                    if (!link || !isHttpUrl(link) || link.length > 700 || seen.has(link)) {
+                    if (!link || !isHttpUrl(link) || link.length > 700 || seen.has(canonicalSourceUrl(link))) {
                         result.skipped++;
                         continue;
                     }
-                    seen.add(link);
+                    seen.add(canonicalSourceUrl(link));
                     // Not stored at all (no tombstone): a pattern of the source, or older than it keeps
                     const lowerLink = link.toLowerCase();
                     if (patterns.some((p) => lowerLink.includes(p)) || (oldest !== null && item.date && new Date(item.date).getTime() < oldest)) {
@@ -151,7 +152,7 @@ export class ContentImporter {
                         continue;
                     }
                     // Any status counts: a hidden article is a tombstone, a draft waits for approval
-                    if (await store.findBySourceUrl(link)) {
+                    if (await store.findBySourceUrls(sourceUrlVariants(link))) {
                         result.skipped++;
                         continue;
                     }
@@ -165,7 +166,7 @@ export class ContentImporter {
                         title,
                         excerpt,
                         body: null,
-                        sourceUrl: link,
+                        sourceUrl: canonicalSourceUrl(link),
                         sourceId: source.id,
                         // An image address longer than the column is left out, not a reason to skip the item
                         coverUrl: source.allowImages ? validImage(item.image) ?? validImage(firstImageSrc(item.html)) : null,

@@ -23,6 +23,8 @@ export interface ContentStore {
     getArticleBySlug(slug: string): Promise<ArticleRecord | undefined>;
     /** The article with this `SourceUrl`, any status (dedupe and tombstones). */
     findBySourceUrl(url: string): Promise<{ id: string; status: string } | undefined>;
+    /** The article whose `SourceUrl` is any of these addresses, any status (the canonical address and its older stored forms). */
+    findBySourceUrls(urls: string[]): Promise<{ id: string; status: string } | undefined>;
     /** True when `slug` is an article's slug or another article's old slug. */
     slugTaken(slug: string, exceptArticleId?: string): Promise<boolean>;
     /** The article an old slug redirects to. */

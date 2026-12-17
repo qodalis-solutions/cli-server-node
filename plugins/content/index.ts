@@ -6,6 +6,7 @@ export { SqlContentStore, SqlContentStoreOptions, ContentTableOptions, contentMi
 export { ContentImporter, ImportResult, FeedFetcher, ImporterOptions, isHttpUrl } from './importer';
 export { safeFetch, isPublicAddress, decodeXml, SafeFetchOptions, FeedResponse } from './safe-fetch';
 export { parseFeed, parseXml, stripHtml, cutAtWord, decodeEntities, firstImageSrc, FeedItem, XmlNode } from './feed-parser';
+export { canonicalSourceUrl } from './source-url';
 export { slugify, uniqueSlug, SLUG_PATTERN } from './slug';
 export {
     ArticleConflictError,
