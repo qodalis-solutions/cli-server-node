@@ -78,7 +78,7 @@ export class CliAttentionService implements ICliAttentionService {
         } catch (err) {
             return [
                 {
-                    id: `attention:${provider.name}:unavailable`,
+                    id: `attention:${provider.name}`,
                     level: 'warning',
                     title: `${provider.name} could not be checked`,
                     detail: err instanceof Error ? err.message : String(err),
