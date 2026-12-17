@@ -56,7 +56,8 @@ export function createJobsAttentionProvider(scheduler: Pick<CliJobScheduler, 'qu
                     title: job.name,
                     detail: `${job.count} failed ${job.count === 1 ? 'run' : 'runs'} in the last 24 hours`,
                     count: job.count,
-                    time: job.lastIso,
+                    // The store's text may be in any ISO 8601 form: served as the other servers write times
+                    time: Number.isFinite(job.last) ? new Date(job.last).toISOString() : job.lastIso,
                     path: jobConsolePath(jobId),
                     source: 'jobs',
                 }));
