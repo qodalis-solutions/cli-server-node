@@ -3,7 +3,7 @@ import { ICliModule, ICliCommandProcessor, ICliProcessorFilter, ICliEventBus, IC
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
-import { createStatusController, StatusDeps } from './controllers/status-controller';
+import { createAttentionController, createStatusController, StatusDeps } from './controllers/status-controller';
 import { createPluginsController } from './controllers/plugins-controller';
 import { installedPluginsWithIds, pluginDependencyGraph } from './services/plugin-dependency-graph';
 import type { CliInstalledPlugin as AbstractionsInstalledPlugin } from '@qodalis/cli-server-abstractions';
@@ -19,7 +19,7 @@ import { resolveConsoleDir } from './services/console-dir';
 import { AdminTheme, AdminThemeDocument, validateAdminTheme } from './services/admin-theme';
 import { AdminBranding, AdminBrandingDocument, validateAdminBranding } from './services/admin-branding';
 import { adminInstalledPlugin, CliInstalledPlugin } from './services/package-info';
-import { ADMIN_MODULE_NAME, CliAdminCommandProcessor } from './commands/admin-command';
+import { ADMIN_MODULE_NAME, CliAdminCommandProcessor, AttentionProcessor } from './commands/admin-command';
 import { createConsoleMarketplaceController } from './controllers/console-marketplace-controller';
 import { createServerMarketplaceController } from './controllers/server-marketplace-controller';
 import { DEFAULT_NPM_REGISTRY, PLUGINS_INSTALL_PERMISSION, SERVER_CORE_PACKAGE, ServerPluginMarketplace } from './services/server-plugin-marketplace';
@@ -340,6 +340,7 @@ export class CliAdminBuilder {
             getActiveShellSessions: () => 0,
             getRegisteredCommands: () => registry.processors.length,
             getRegisteredJobs: () => registeredJobs,
+            getAppInfo: () => builder.appInfo,
             getEnabledFeatures: () => {
                 const features: string[] = [...enabledFeatures];
                 const hasFilesystem = !!(builder.fileStorageProvider || builder.fileSystemOptions);
@@ -361,7 +362,8 @@ export class CliAdminBuilder {
         // Status history: sampled every 15 seconds (unref'd timer, stopped by dispose)
         const statusSampler = new StatusSampler(statusDeps);
         statusSampler.start();
-        router.use('/status', authMiddleware, createStatusController(statusDeps, statusSampler));
+        router.use('/status', authMiddleware, createStatusController(statusDeps, statusSampler, () => builder.serviceHealth));
+        router.use('/attention', authMiddleware, createAttentionController(() => builder.attention));
 
         // Pages plugins add to the Console (docs/extensions.md of the Console repo); the Console
         // filters them by the user's permissions, each plugin's own API enforces them
@@ -585,7 +587,7 @@ export class CliAdminBuilder {
                 description: 'Server administration from the terminal: status, command modules, WebSocket clients, logs',
                 author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
                 icon: '🛠️',
-                processors: [adminCommand],
+                processors: [adminCommand, new AttentionProcessor(() => builder.attention)],
             },
             marketplace,
             serverMarketplace,

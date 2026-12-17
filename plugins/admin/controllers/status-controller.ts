@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { processMemoryMb, StatusSampler } from '../services/status-sampler';
 import { readSystemMemory, SystemMemory } from '../services/system-memory';
+import type { CliAppInfo, ICliAttentionService, ICliServiceHealth } from '@qodalis/cli-server-abstractions';
 
 /** Dependencies injected into the status controller for runtime metrics. */
 export interface StatusDeps {
@@ -9,6 +10,8 @@ export interface StatusDeps {
     getRegisteredCommands: () => number;
     getRegisteredJobs: () => number;
     getEnabledFeatures: () => string[];
+    /** The app's name, version and build time (`createCliServer({ app })`); absent on a server without it. */
+    getAppInfo?: () => CliAppInfo | undefined;
 }
 
 const startedAt = new Date().toISOString();
@@ -32,6 +35,8 @@ export interface StatusSnapshot extends SystemMemory {
     registeredJobs: number;
     os: string;
     enabledFeatures: string[];
+    /** The host's app info; absent on a server that does not provide it. */
+    app?: CliAppInfo;
 }
 
 /**
@@ -39,9 +44,10 @@ export interface StatusSnapshot extends SystemMemory {
  * and the counts of `deps`.
  */
 export function statusSnapshot(deps: StatusDeps, sampler?: StatusSampler): StatusSnapshot {
+    const app = deps.getAppInfo?.();
     return {
         uptimeSeconds: Math.floor(process.uptime()),
-        startedAt,
+        startedAt: app?.startedAt ?? startedAt,
         memoryUsageMb: processMemoryMb(),
         ...readSystemMemory(),
         cpuUsagePercent: sampler?.latest?.cpuPercent ?? null,
@@ -53,6 +59,7 @@ export function statusSnapshot(deps: StatusDeps, sampler?: StatusSampler): Statu
         registeredJobs: deps.getRegisteredJobs(),
         os: process.platform,
         enabledFeatures: deps.getEnabledFeatures(),
+        ...(app ? { app } : {}),
     };
 }
 
@@ -62,9 +69,14 @@ export function statusSnapshot(deps: StatusDeps, sampler?: StatusSampler): Statu
  * Routes:
  * - GET / — server status overview
  * - GET /history?minutes= — the samples of the last minutes (default 60, 1..1440), oldest first
+ * - GET /services — the outside services' health (`{ items }`, failing first, then by name)
  */
-export function createStatusController(deps: StatusDeps, sampler?: StatusSampler): Router {
+export function createStatusController(deps: StatusDeps, sampler?: StatusSampler, serviceHealth?: () => ICliServiceHealth | undefined): Router {
     const router = Router();
+
+    router.get('/services', (_req: Request, res: Response): void => {
+        res.json({ items: serviceHealth?.()?.list() ?? [] });
+    });
 
     router.get('/history', (req: Request, res: Response): void => {
         const parsed = typeof req.query.minutes === 'string' ? parseInt(req.query.minutes, 10) : NaN;
@@ -81,5 +93,15 @@ export function createStatusController(deps: StatusDeps, sampler?: StatusSampler
         res.json(statusSnapshot(deps, sampler));
     });
 
+    return router;
+}
+
+/** `GET /attention`: the items of every contributor, `{ items, generatedAt }`. */
+export function createAttentionController(attention: () => ICliAttentionService | undefined): Router {
+    const router = Router();
+    router.get('/', async (_req: Request, res: Response): Promise<void> => {
+        const service = attention();
+        res.json(service ? await service.collectAsync() : { items: [], generatedAt: new Date().toISOString() });
+    });
     return router;
 }

@@ -182,7 +182,7 @@ describe('admin plugins', () => {
         const lines = text.split('\n');
         expect(lines[0]).toBe('ID | Name | Version | Status | Commands');
         expect(lines.find((l) => l.startsWith('weather'))).toBe('weather | weather | 2.0.0 | enabled | 1');
-        expect(lines.find((l) => l.startsWith('admin'))).toMatch(/^admin \| admin \| \S+ \| enabled \| 1$/);
+        expect(lines.find((l) => l.startsWith('admin'))).toMatch(/^admin \| admin \| \S+ \| enabled \| 2$/);
         expect((await run(cli, 'admin plugins list')).plain).toBe(text);
         const json = JSON.parse((await run(cli, 'admin plugins --json')).text);
         expect(json.find((m: any) => m.id === 'weather')).toMatchObject({ enabled: true, processors: ['forecast'] });
@@ -215,7 +215,7 @@ describe('admin plugins', () => {
         const token = (await request(cli.app).post('/api/v1/qcli/auth/login').send({ username: 'admin', password: 'pass' })).body.token;
         const res = await request(cli.app).get('/api/v1/qcli/plugins/weather').set('Authorization', `Bearer ${token}`);
         expect(res.body.enabled).toBe(false);
-        expect(admin.module.processors).toHaveLength(1);
+        expect(admin.module.processors).toHaveLength(2);
     });
 
     it('refuses an unknown module, a missing or extra id, and disabling the admin module', async () => {

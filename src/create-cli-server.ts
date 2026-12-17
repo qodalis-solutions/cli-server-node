@@ -83,6 +83,10 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
+import type { CliAppOptions, ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
+import { resolveAppInfo } from './health/app-info';
+import type { CliServiceHealth } from './health/service-health';
+import type { CliAttentionService } from './health/attention-service';
 import { CLI_NOTIFICATION_CHANGED_EVENT, CLI_SERVER_RESTART_REQUIRED_EVENT, type CliPluginSocket } from '@qodalis/cli-server-abstractions';
 
 /**
@@ -116,6 +120,8 @@ export interface MountablePlugin {
     publicRoutes?: string[];
     /** MCP tool providers contributed by the plugin (used when the `mcp` option is on). */
     mcpProviders?: McpToolProvider[];
+    /** "Needs attention" contributors of the plugin (`GET /api/v1/qcli/attention`), registered when mounted. */
+    attentionProviders?: ICliAttentionProvider[];
     /** Job scheduler (the jobs plugin): enables the `jobs_*` MCP tools. */
     scheduler?: unknown;
     /** The plugin's package, listed among the installed plugins (`builder.installedPlugins`). */
@@ -191,6 +197,11 @@ const logger = createLogger('Server');
 
 /** Options for creating a standalone CLI server instance. */
 export interface CliServerOptions {
+    /**
+     * The app's name, version and build time, served by `GET /api/v1/qcli/status` (`app`) and printed by `admin status`.
+     * Without them: `QCLI_APP_VERSION` and `QCLI_APP_BUILT_AT` (ISO 8601) from the environment, else null.
+     */
+    app?: CliAppOptions;
     /** Base path for CLI routes. Defaults to '/api/qcli'. */
     basePath?: string;
     /**
@@ -376,6 +387,10 @@ export interface CliServerResult {
      * notification of a key, `resolve(key)` removes it.
      */
     notifications: CliNotificationService;
+    /** The outside services the host depends on (same as `builder.serviceHealth`): `register`, `reportOk`, `reportFailure`. */
+    serviceHealth: CliServiceHealth;
+    /** The "needs attention" contributors (same as `builder.attention`): `attention.register(provider)`. */
+    attention: CliAttentionService;
 }
 
 export function createCliServer(options: CliServerOptions = {}): CliServerResult {
@@ -457,6 +472,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
 
     const registry = new CliCommandRegistry();
     const builder = new CliBuilder(registry);
+    builder.appInfo = resolveAppInfo(options.app);
     const dataDir = resolveDataDir(options.dataDir);
     builder.useServerPlugins(new CliServerPlugins(dataDir, options.serverPlugins ?? {}));
     // Notifications: set up before the host's code (configure) and the plugins publish; events once the bus exists
@@ -991,6 +1007,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         for (const provider of plugin.mcpProviders ?? []) {
             builder.addMcpToolProvider(provider);
         }
+        for (const provider of plugin.attentionProviders ?? []) {
+            builder.attention.register(provider);
+        }
     };
     const mountPlugin = (plugin: MountablePlugin) => mountInto(plugin, (path, handler) => app.use(path, handler));
 
@@ -1024,7 +1043,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         void serverPlugins.ready().then((states) => syncPluginNotifications(notifications, states));
     });
 
-    return { app, registry, builder, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications };
+    return { app, registry, builder, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
 }
 
 /** Duck-typed check (the jobs plugin may be a different package copy than the server's). */
