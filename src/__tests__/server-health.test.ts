@@ -60,9 +60,19 @@ describe('app info', () => {
 
     it('falls back to QCLI_APP_VERSION and QCLI_APP_BUILT_AT; the option wins; nothing set is null', () => {
         const env = { QCLI_APP_VERSION: '9.9.9', QCLI_APP_BUILT_AT: '2026-12-02T00:00:00Z' } as NodeJS.ProcessEnv;
-        expect(resolveAppInfo(undefined, env, 'S')).toEqual({ name: null, version: '9.9.9', builtAt: '2026-12-02T00:00:00Z', startedAt: 'S' });
+        expect(resolveAppInfo(undefined, env, 'S')).toEqual({ name: null, version: '9.9.9', builtAt: '2026-12-02T00:00:00.000Z', startedAt: 'S' });
         expect(resolveAppInfo({ version: '1.0.0' }, env, 'S').version).toBe('1.0.0');
         expect(resolveAppInfo(undefined, {}, 'S')).toEqual({ name: null, version: null, builtAt: null, startedAt: 'S' });
+    });
+
+    it('writes builtAt as an instant with milliseconds and Z; an unparseable value is null', () => {
+        const at = (value: string) => resolveAppInfo(undefined, { QCLI_APP_BUILT_AT: value } as NodeJS.ProcessEnv, 'S').builtAt;
+        expect(at('2026-12-01T10:00:00+02:00')).toBe('2026-12-01T08:00:00.000Z');
+        expect(at('2026-12-01T10:00:00.1234567Z')).toBe('2026-12-01T10:00:00.123Z');
+        expect(at('2026-12-01T10:00:00')).toBe('2026-12-01T10:00:00.000Z');
+        expect(at('2026-12-01')).toBe('2026-12-01T00:00:00.000Z');
+        expect(at('yesterday-ish')).toBeNull();
+        expect(resolveAppInfo({ builtAt: 'not a date' }, {}, 'S').builtAt).toBeNull();
     });
 
     it('is on GET /status with startedAt equal to the status startedAt', async () => {
@@ -70,7 +80,7 @@ describe('app info', () => {
         const token = await login(cli);
         const res = await request(cli.app).get(`${V1}/status`).set('Authorization', `Bearer ${token}`);
         expect(res.status).toBe(200);
-        expect(res.body.app).toEqual({ name: 'Demo', version: '2.0.0', builtAt: '2026-12-01T00:00:00Z', startedAt: res.body.startedAt });
+        expect(res.body.app).toEqual({ name: 'Demo', version: '2.0.0', builtAt: '2026-12-01T00:00:00.000Z', startedAt: res.body.startedAt });
     });
 
     it('is printed by the status command', async () => {
