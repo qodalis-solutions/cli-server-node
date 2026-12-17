@@ -1,5 +1,6 @@
 import {
     CliAttentionItem,
+    CliAttentionItemInput,
     CliAttentionResult,
     ICliAttentionProvider,
     ICliAttentionService,
@@ -74,14 +75,14 @@ export class CliAttentionService implements ICliAttentionService {
                 }, this.timeoutMs);
             });
             const items = await Promise.race([Promise.resolve().then(() => provider.getAsync(controller.signal)), timeout]);
-            return items.map((i) => ({ ...i, source: i.source ?? provider.name }));
-        } catch (err) {
+            return (items ?? []).map((i) => normalize(i, provider.name));
+        } catch {
+            // No detail: a contributor's error message may carry what the host would not show (as .NET and Python)
             return [
                 {
                     id: `attention:${provider.name}`,
                     level: 'warning',
                     title: `${provider.name} could not be checked`,
-                    detail: err instanceof Error ? err.message : String(err),
                     source: provider.name,
                 },
             ];
@@ -89,6 +90,17 @@ export class CliAttentionService implements ICliAttentionService {
             if (timer) clearTimeout(timer);
         }
     }
+}
+
+/** The item as served: the unset optional fields (null or undefined) left out, `source` always there. */
+function normalize(i: CliAttentionItemInput, source: string): CliAttentionItem {
+    const item: CliAttentionItem = { id: i.id, level: i.level, title: i.title, source: '' };
+    if (i.detail != null) item.detail = i.detail;
+    if (i.count != null) item.count = i.count;
+    if (i.time != null) item.time = i.time;
+    if (i.path != null) item.path = i.path;
+    item.source = i.source || source;
+    return item;
 }
 
 function timeOf(item: CliAttentionItem): number {

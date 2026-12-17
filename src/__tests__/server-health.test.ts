@@ -164,7 +164,14 @@ describe('attention service', () => {
         a.register(provider('bad', () => Promise.reject(new Error('db down'))));
         const { items } = await a.collectAsync();
         expect(items.map((i) => i.id)).toEqual(['g', 'attention:bad']);
-        expect(items[1]).toMatchObject({ level: 'warning', title: 'bad could not be checked', detail: 'db down', source: 'bad' });
+        expect(items[1]).toEqual({ id: 'attention:bad', level: 'warning', title: 'bad could not be checked', source: 'bad' });
+    });
+
+    it('leaves out the optional fields a contributor sets to null', async () => {
+        const a = new CliAttentionService();
+        a.register(provider('host', [{ id: 'n', level: 'warning', title: 'N', detail: null, count: null, time: null, path: null } as never]));
+        const { items } = await a.collectAsync();
+        expect(items).toEqual([{ id: 'n', level: 'warning', title: 'N', source: 'host' }]);
     });
 
     it('skips a slow contributor after the timeout', async () => {
