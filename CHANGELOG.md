@@ -3,7 +3,7 @@
 Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions`,
 `@qodalis/cli-server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
-## Unreleased
+## 1.0.0-beta.50
 
 - **Content**: comments carry the author's picture, `authorAvatarUrl` on the public and admin comment answers, resolved by an optional host hook `authorAvatars((userIds) => Map | Record)` on the content builder, called once per list with the page's distinct author ids (a throwing hook is logged and the comments are answered without pictures).
 
