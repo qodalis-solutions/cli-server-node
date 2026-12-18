@@ -89,6 +89,14 @@ limited to `guestRateLimitPerHour` comments per hashed address (429 beyond it). 
 moderation. One level of replies. `commentCount` of an article counts approved comments. Each new pending comment notifies
 the holders of `comments:moderate` (notification kind `content.comment.pending`, when the server has notifications).
 
+**Author pictures.** A comment stores the author's id and name, not a picture (it changes when the user changes it). The
+host resolves it when comments are listed: `builder.authorAvatars(async (userIds) => new Map([['u1', 'https://.../a.png']]))`
+(a `Map` or a plain object of user id to URL, absolute or relative to the API host; null or missing: none). The hook runs once
+per list (the public comments of an article, the admin comment list) with the page's distinct author ids, never per comment and
+not when the page has no author ids. The public and admin comment answers (also the one comment a post or edit answers) carry
+`authorAvatarUrl`: the URL, or null for guests, without a hook, or when the hook has no answer. A throwing hook is logged and the
+comments are answered without pictures (unlike the `commenter` hook: pictures are decoration).
+
 Settings (`GET/PUT /api/v1/qcli/content/settings`, `content:admin`): `allowGuests` (false), `autoApproveUsers` (false),
 `wordFilter` ([]), `maxLinks` (2), `guestRateLimitPerHour` (5), `editWindowMinutes` (15), `reportThreshold` (3),
 `defaultCommentsMode` (`open`).
