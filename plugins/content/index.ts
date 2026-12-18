@@ -27,6 +27,8 @@ export {
     ArticleSourceInfo,
     ContentImportContext,
     ContentImportHook,
+    ContentAuthorAvatars,
+    ContentAuthorAvatarsHook,
     ContentCommenter,
     ContentCommenterHook,
     ReportRecord,

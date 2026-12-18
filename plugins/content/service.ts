@@ -31,6 +31,7 @@ import {
     type ContentSettings,
     type SourceRecord,
     type ArticleSourceInfo,
+    type ContentAuthorAvatarsHook,
     type ContentImportHook,
 } from './model';
 import { canonicalSourceUrl, sourceUrlVariants } from './source-url';
@@ -72,6 +73,8 @@ export interface ContentServiceOptions {
     maxFeedBytes?: number;
     /** Runs for every new imported item before it is saved (see `ContentImportContext`). */
     onImport?: ContentImportHook;
+    /** Resolves the authors' pictures when comments are listed (see `ContentAuthorAvatarsHook`). */
+    authorAvatars?: ContentAuthorAvatarsHook;
     now?: () => Date;
     logger?: { warn(message: string, ...args: unknown[]): void };
 }
@@ -844,10 +847,27 @@ export class ContentService {
         return ip ? createHash('sha256').update(`qcli-content:${ip}`).digest('hex').slice(0, 32) : null;
     }
 
-    private publicComment(c: CommentRecord, caller: ContentCaller, editWindowMinutes: number, shownStatus?: string) {
+    /** The pictures of these comments' authors in one hook call; empty without a hook, without author ids, or when the hook throws. */
+    private async avatarsOf(comments: CommentRecord[]): Promise<Map<string, string>> {
+        const found = new Map<string, string>();
+        const hook = this.options.authorAvatars;
+        if (!hook) return found;
+        const ids = [...new Set(comments.map((c) => c.authorUserId).filter((id): id is string => !!id))];
+        if (!ids.length) return found;
+        try {
+            const answer = await hook(ids);
+            const entries = answer instanceof Map ? [...answer.entries()] : Object.entries(answer ?? {});
+            for (const [id, url] of entries) if (typeof url === 'string' && url.trim()) found.set(id, url.trim());
+        } catch (err) {
+            this.options.logger?.warn(`content: authorAvatars hook failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return found;
+    }
+
+    private publicComment(c: CommentRecord, caller: ContentCaller, editWindowMinutes: number, avatars: Map<string, string>, shownStatus?: string) {
         const mine = !!caller.userId && c.authorUserId === caller.userId;
         const editableUntil = mine && editWindowMinutes > 0 ? new Date(new Date(c.createdAt).getTime() + editWindowMinutes * 60_000).toISOString() : null;
-        return { id: c.id, parentId: c.parentId, authorName: c.authorName, body: c.body, createdAt: c.createdAt, editedAt: c.editedAt, status: shownStatus ?? c.status, mine, editableUntil };
+        return { id: c.id, parentId: c.parentId, authorName: c.authorName, authorAvatarUrl: (c.authorUserId && avatars.get(c.authorUserId)) || null, body: c.body, createdAt: c.createdAt, editedAt: c.editedAt, status: shownStatus ?? c.status, mine, editableUntil };
     }
 
     /** Runs a field validation and gives its error the comment-specific `code`. */
@@ -933,7 +953,8 @@ export class ContentService {
             total += extra.length;
             if (skip === 0) items = [...items, ...extra].sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1));
         }
-        return { items: items.map((c) => this.publicComment(c, caller, settings.editWindowMinutes, c.status === 'approved' ? 'approved' : c.authorUserId === own ? c.status : undefined)), total };
+        const avatars = await this.avatarsOf(items);
+        return { items: items.map((c) => this.publicComment(c, caller, settings.editWindowMinutes, avatars, c.status === 'approved' ? 'approved' : c.authorUserId === own ? c.status : undefined)), total };
     }
 
     async postComment(slug: string, body: unknown, caller: ContentCaller) {
@@ -993,7 +1014,7 @@ export class ContentService {
         if (status === 'approved') await this.recount(article.id);
         if (status === 'pending') await this.notifyPending(comment, article);
         // A bot gets the answer of a held comment
-        return this.publicComment(comment, caller, settings.editWindowMinutes, status === 'spam' ? 'pending' : status);
+        return this.publicComment(comment, caller, settings.editWindowMinutes, await this.avatarsOf([comment]), status === 'spam' ? 'pending' : status);
     }
 
     private async ownComment(id: string, caller: ContentCaller): Promise<{ comment: CommentRecord; article: ArticleRecord; settings: ContentSettings }> {
@@ -1023,7 +1044,7 @@ export class ContentService {
             await this.recount(article.id);
             await this.notifyPending(comment, article);
         }
-        return this.publicComment(comment, caller, settings.editWindowMinutes);
+        return this.publicComment(comment, caller, settings.editWindowMinutes, await this.avatarsOf([comment]));
     }
 
     async deleteOwnComment(id: string, caller: ContentCaller): Promise<void> {
@@ -1074,6 +1095,7 @@ export class ContentService {
         for (const c of page.items) {
             if (!titles.has(c.articleId)) titles.set(c.articleId, (await this.store.getArticle(c.articleId))?.title ?? '');
         }
+        const avatars = await this.avatarsOf(page.items);
         return {
             items: page.items.map((c) => ({
                 id: c.id,
@@ -1082,6 +1104,7 @@ export class ContentService {
                 parentId: c.parentId,
                 authorUserId: c.authorUserId,
                 authorName: c.authorName,
+                authorAvatarUrl: (c.authorUserId && avatars.get(c.authorUserId)) || null,
                 authorEmail: c.authorEmail,
                 body: c.body,
                 status: c.status,

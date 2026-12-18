@@ -8,7 +8,7 @@
  */
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
-import type { ContentCommenterHook, ContentImportHook } from './model';
+import type { ContentAuthorAvatarsHook, ContentCommenterHook, ContentImportHook } from './model';
 import { CliContentBuilder, type ContentJobScheduler, type ContentSourceInput } from './builder';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
@@ -49,6 +49,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     if (context.options.importOnStart === true) builder.importOnStart();
     if (typeof context.options.onImport === 'function') builder.onImport(context.options.onImport as ContentImportHook);
     if (typeof context.options.commenter === 'function') builder.commenter(context.options.commenter as ContentCommenterHook);
+    if (typeof context.options.authorAvatars === 'function') builder.authorAvatars(context.options.authorAvatars as ContentAuthorAvatarsHook);
     builder
         .setAudit((entry) => context.audit(entry))
         .setNotifications(() => context.notifications)

@@ -7,7 +7,7 @@ import { contentConsolePage } from './console-page';
 import type { FeedFetcher } from './importer';
 import { ContentMcpToolProvider } from './mcp';
 import { MemoryContentStore } from './memory-store';
-import type { ContentCommenterHook, ContentImportHook, SourceRecord } from './model';
+import type { ContentAuthorAvatarsHook, ContentCommenterHook, ContentImportHook, SourceRecord } from './model';
 import { contentInstalledPlugin } from './package-info';
 import { createPublicContentController } from './public-controller';
 import { ContentService, type ContentServiceOptions } from './service';
@@ -198,6 +198,16 @@ export class CliContentBuilder {
      */
     commenter(hook: ContentCommenterHook | undefined): this {
         this.commenterHook = hook;
+        return this;
+    }
+
+    /**
+     * Resolves the authors' pictures: `(userIds) => Map | Record` of user id to avatar URL, called once per list of comments (public,
+     * admin) with the page's distinct author ids. Pictures are decoration: a throwing hook is logged and the comments are answered
+     * without them (`authorAvatarUrl: null`).
+     */
+    authorAvatars(hook: ContentAuthorAvatarsHook | undefined): this {
+        this.serviceOptions.authorAvatars = hook;
         return this;
     }
 

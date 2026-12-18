@@ -188,6 +188,12 @@ export interface ContentCommenter {
 /** `(req) => commenter | null`: identifies the reader on the public comment routes; null is signed out. */
 export type ContentCommenterHook = (req: import('express').Request) => ContentCommenter | null | Promise<ContentCommenter | null>;
 
+/** Author user id -> avatar URL (absolute, or relative to the API host); null or missing: none. */
+export type ContentAuthorAvatars = ReadonlyMap<string, string | null | undefined> | Record<string, string | null | undefined>;
+
+/** `(userIds) => avatars`: resolves the pictures of one page of comments (the distinct author ids, never empty), once per list. A throw is logged and the list is answered without pictures. */
+export type ContentAuthorAvatarsHook = (userIds: string[]) => ContentAuthorAvatars | Promise<ContentAuthorAvatars>;
+
 export interface CommentRecord {
     id: string;
     articleId: string;
