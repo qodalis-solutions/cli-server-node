@@ -51,6 +51,7 @@ describe('official plugins: dependencies', () => {
             portal: { optional: { docs: '*', 'public-api': '*' } },
             'public-api': { optional: { users: '*' } },
             reports: { optional: { 'data-explorer': '*', jobs: '*', messaging: '*' } },
+            'reports-xlsx': { requires: { reports: '*' } },
             'users-postgres': { requires: { users: 'before:*' } },
         });
     });

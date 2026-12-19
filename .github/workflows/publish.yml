@@ -46,6 +46,7 @@ jobs:
           cd ../docker && npx tsc
           cd ../content && npx tsc
           cd ../reports && npx tsc
+          cd ../reports-xlsx && npx tsc
           cd ../messaging && npx tsc
           cd ../messaging-smtp && npx tsc
           cd ../messaging-resend && npx tsc
@@ -141,6 +142,7 @@ jobs:
           publish_pkg plugins/databases
           publish_pkg plugins/content
           publish_pkg plugins/reports
+          publish_pkg plugins/reports-xlsx
           publish_pkg plugins/messaging
           publish_pkg plugins/messaging-smtp
           publish_pkg plugins/messaging-resend
