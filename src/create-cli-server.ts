@@ -120,6 +120,8 @@ export interface MountablePlugin {
     publicRoutes?: string[];
     /** MCP tool providers contributed by the plugin (used when the `mcp` option is on). */
     mcpProviders?: McpToolProvider[];
+    /** Extra fields of `GET /capabilities` (a plugin's own block, e.g. `{ reports: { formats: [...] } }`), read per request. */
+    capabilities?: () => Record<string, unknown>;
     /** "Needs attention" contributors of the plugin (`GET /api/v1/qcli/attention`), registered when mounted. */
     attentionProviders?: ICliAttentionProvider[];
     /** Job scheduler (the jobs plugin): enables the `jobs_*` MCP tools. */
@@ -593,8 +595,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         attachSockets(server);
     };
     // Read per request: the jobs plugin is mounted after the routes are created
-    const extraCapabilities = (): Record<string, unknown> =>
-        builder.serverOptions.jobsEnabled ? { jobs: { filters: JOB_FILTERS } } : {};
+    const pluginCapabilities: Array<() => Record<string, unknown>> = [];
+    const extraCapabilities = (): Record<string, unknown> => ({
+        ...(builder.serverOptions.jobsEnabled ? { jobs: { filters: JOB_FILTERS } } : {}),
+        ...Object.assign({}, ...pluginCapabilities.map((fn) => fn())),
+    });
     const shellCapabilities = (): ShellCapabilities => {
         const mode = eventSocketManager.shellAuthMode;
         return mode ? { shell: true, shellAuth: mode } : { shell: false };
@@ -937,6 +942,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             if (fresh.length) builder.addPermissions(fresh, 'cli');
         }
         if (plugin.module) builder.addModule(plugin.module);
+        if (typeof plugin.capabilities === 'function') pluginCapabilities.push(plugin.capabilities.bind(plugin));
         for (const provider of plugin.configProviders ?? []) {
             if (!builder.configRegistry.has(provider.id)) builder.addConfigProvider(provider);
         }
