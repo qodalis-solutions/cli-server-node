@@ -173,6 +173,8 @@ export interface MountablePlugin {
     eventPersonalizers?: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean, principal: boolean): Record<string, unknown> | undefined }>;
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
+    /** Receives the server's permission catalog when mounted (the reports plugin offers it as a select). */
+    setPermissionCatalog?(catalog: { all(): CliPermissionInput[] }): void;
     /** Releases the plugin's resources (timers, pools); called by a restart's graceful shutdown. */
     dispose?(): unknown;
     /**
@@ -993,6 +995,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         const pages = (plugin.consolePages ?? plugin.dashboardPages ?? []).filter((page) => !builder.consoleExtensions.some((e) => e.id === page.extension.id));
         for (const page of pages) builder.addConsoleExtension(page.extension);
         plugin.setEventBus?.(eventBus);
+        plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);
             for (const p of plugin.eventPersonalizers ?? []) {

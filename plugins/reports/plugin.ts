@@ -76,6 +76,10 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .linkSecret(text('linkSecret') || storedSecret(context.dataDir))
         .useDataExplorer(() => context.services.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE))
         .useMessaging(() => context.services.get<ReportsMessaging>('messaging'))
+        .useFileReader(() => {
+            const storage = context.builder.fileStorageProvider as { readFile(path: string): Promise<string> } | undefined;
+            return storage ? (path: string) => storage.readFile(path) : undefined;
+        })
         .useServices(() => ({ get: (name: string) => context.services.get(name), has: (name: string) => context.services.has(name) }) as unknown as Record<string, unknown>)
         .useJobs(context.services.get<ReportsJobScheduler>('jobs.scheduler'))
         .setAudit((entry) => context.audit(entry))
