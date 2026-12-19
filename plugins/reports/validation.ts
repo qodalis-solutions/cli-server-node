@@ -20,7 +20,7 @@ import {
 } from './model';
 import { checkQueryModel, outputName, referencedParams } from './query-builder';
 import { compileTemplate, TemplateSyntaxError } from './template';
-import { DATE_RANGE_PRESETS, isDateOnly, isValidTimeZone, parseInstant, resolvePreset } from './time';
+import { DATE_RANGE_PRESETS, isDateOnly, isValidTimeZone, parseInstant, resolvePreset, startOfLocalDay } from './time';
 
 const bad = (message: string, path: string) => ReportError.of('invalid_definition', message, { path });
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -346,7 +346,11 @@ export function coerceParameter(p: ReportParameter, raw: unknown, timeZone: stri
                 const t = v.trim();
                 if ((DATE_RANGE_PRESETS as readonly string[]).includes(t)) return resolvePreset(t, now, timeZone);
                 const parts = t.split('..');
-                if (parts.length === 2) return rangeOf(p, parts[0], parts[1], timeZone);
+                if (parts.length === 2) {
+                    // The text form is what people type: a date-only `to` is the last day INCLUDED (the range ends at the start of the next day)
+                    const end = parts[1].trim();
+                    return rangeOf(p, parts[0], isDateOnly(end) ? nextDayStart(end, timeZone) : end, timeZone);
+                }
                 throw invalidParam(p, 'must be a preset, a { from, to } range or "from..to"');
             }
             if (isObject(v) && v.from !== undefined && v.to !== undefined) return rangeOf(p, v.from, v.to, timeZone);
@@ -371,6 +375,12 @@ export function coerceParameter(p: ReportParameter, raw: unknown, timeZone: stri
     }
 }
 
+/** The start of the day after the date `yyyy-MM-dd` in `timeZone`, as an ISO instant. */
+function nextDayStart(day: string, timeZone: string): string {
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(startOfLocalDay(y, m, d + 1, timeZone)).toISOString();
+}
+
 function rangeOf(p: ReportParameter, from: unknown, to: unknown, timeZone: string): { from: string; to: string } {
     const a = toRangeBound(p, from, timeZone, 'from');
     const b = toRangeBound(p, to, timeZone, 'to');
@@ -381,6 +391,7 @@ function rangeOf(p: ReportParameter, from: unknown, to: unknown, timeZone: strin
 /**
  * Resolves the values of a run: the input (typed or text from a query string or `--param`), else the default;
  * presets of dateRange parameters become `{ from, to }` (ISO instants, `to` exclusive) in `timeZone`.
+ * In the text form `from..to` a date-only `to` is the last day included (resolved to the start of the next day); `{ from, to }` objects keep `to` exclusive.
  * A missing optional parameter resolves to null. Input keys that are not parameters are ignored.
  */
 export function resolveParams(def: Pick<ReportDefinition, 'parameters'>, input: Record<string, unknown> | undefined, timeZone: string, now: number | Date): Record<string, unknown> {

@@ -48,7 +48,7 @@ describe('reports commands', () => {
         // the fake data is outside the range: the axis covers the range and the data
         expect(chart.items.length).toBeGreaterThanOrEqual(7);
         const call = h.explorer.calls[0];
-        expect(call.parameters).toEqual({ range_from: '2026-11-30T22:00:00.000Z', range_to: '2026-12-07T22:00:00.000Z' });
+        expect(call.parameters).toEqual({ range_from: '2026-11-30T22:00:00.000Z', range_to: '2026-12-08T22:00:00.000Z' });
         const bad = await runCommand(h.cli, 'reports run sales --param range=nonsense');
         expect(bad.exitCode).toBe(1);
         expect(bad.plain).toMatch(/Range/);

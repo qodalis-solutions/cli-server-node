@@ -234,7 +234,7 @@ describe('resolveParams', () => {
         const p = [{ key: 'r', label: 'r', type: 'dateRange' }];
         expect(run(p, { r: { from: '2026-12-01', to: '2026-12-02' } }, 'Europe/Chisinau')).toEqual({ r: { from: '2026-11-30T22:00:00.000Z', to: '2026-12-01T22:00:00.000Z' } });
         expect(run(p, { r: 'yesterday' }, 'Europe/Chisinau')).toEqual({ r: { from: '2026-12-17T22:00:00.000Z', to: '2026-12-18T22:00:00.000Z' } });
-        expect(run(p, { r: '2026-12-01..2026-12-05' })).toEqual({ r: { from: '2026-12-01T00:00:00.000Z', to: '2026-12-05T00:00:00.000Z' } });
+        expect(run(p, { r: '2026-12-01..2026-12-05' })).toEqual({ r: { from: '2026-12-01T00:00:00.000Z', to: '2026-12-06T00:00:00.000Z' } });
         expect(run([{ ...p[0], default: 'last-month' }], {})).toEqual({ r: { from: '2026-11-01T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z' } });
     });
 
