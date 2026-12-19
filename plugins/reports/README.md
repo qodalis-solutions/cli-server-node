@@ -175,14 +175,15 @@ value without prompts is a usage error naming the flag. A definition error print
 | `reports params add <id> --param-def key:type[:default]` / `rm <id> <key>` | Parameters (`key*` is required; `--param-options key=a,b=Label` for enum and multiEnum) |
 | `reports datasets add\|edit\|rm <id> [<dataset>]` | Datasets (flags below) |
 | `reports blocks add\|edit\|rm\|move <id> [<block>]` | Blocks (flags below); `move` takes `--to <position>`, `--before <block>` or `--after <block>` |
-| `reports import --json '<definition>'` / `--url <https url>` (`--overwrite`) | Imports a definition (https only, no private hosts) |
+| `reports import --json '<definition>'` / `--url <https url>` / `--file <path>` (`--overwrite`) | Imports a definition (`--url`: https only, no private hosts; `--file`: read through the server's file storage, refused when the server has none) |
 | `reports definition <id>` / `duplicate <id> [--id] [--title]` / `rm <id>` (confirm, `--yes`) / `preview <id> [--param k=v] [--tz]` | Print the JSON, copy, delete, run the current definition without storing the run |
 | `reports schedules add <id>` | Wizard: cron (preset select), time zone (select), parameters, formats (multiselect), delivery channel and recipients, `--attach`; flags `--name --cron --tz --param k=v --formats --channel email\|sms\|push\|chat\|none --to --attach --disabled` |
 | `reports schedules rm\|enable\|disable\|run <schedule-id>` | Manage a schedule (`rm` confirms, `--yes`) |
+| `reports schedule run <report-id> <schedule-id>` | The same run-now as `reports schedules run <schedule-id>` (the report is named too) |
 
 Dataset flags (`--dataset <id>` starts a dataset; the flags after it belong to it, repeat for more; flags before the first
-`--dataset` make one dataset): `--provider --source`, then `--query` / `--query-file <path>` (read through the filesystem
-storage when the host has one) or the visual builder `--table <schema.table> --column column[:aggregate|bucket][:name]`
+`--dataset` make one dataset): `--provider --source`, then `--query` / `--query-file <path>` (read through the server's file
+storage, refused when the host has none) or the visual builder `--table <schema.table> --column column[:aggregate|bucket][:name]`
 (repeat) `--where "column op value|@param"` (repeat) `--order column[:desc] --limit N`, and `--map queryParam=reportParam`.
 `--no-preview` skips the first 10 rows shown after each dataset. Block flags (`--block <id>` starts a block): `--type
 stat|table|chart|text --on <dataset>`, chart `--kind --x --y column[:aggregate] --split --bucket --format --stacked --horizontal
@@ -206,5 +207,6 @@ reports create --id sales --title Sales --param-def range*:dateRange:last-30-day
 
 ## Console page
 
-The Console's Reports page (`@qodalis/console-module-reports`, group `insights`) is copied into the package by `npm run copy-console`
-and served at `/qcli/reports`; a server without the build has no page.
+The Console's Reports page (`@qodalis/console-module-reports`, group `insights`) is copied into the package by `npm run copy-console`.
+The plugin serves its module files at `/qcli/reports` (same origin, no token) and the Console loads the page from there: people open
+it from the Console's navigation (`/qcli/admin`, page `/qcli/admin/x/reports`). A server without the build has no page.

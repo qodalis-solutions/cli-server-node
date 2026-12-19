@@ -31,6 +31,7 @@ import {
     permissionStep,
     summaryOf,
     Wizard,
+    readStorageFile,
     type Draft,
     type ReportsTerminalEnv,
 } from './wizard';
@@ -67,7 +68,7 @@ const detailParams = [
     str('required-permission', 'The permission needed to open the report (a name of the permission catalog; none: nobody extra)'),
     str('icon', 'An icon name'),
 ];
-const paramFlags = [str('param-def', 'A parameter, key:type[:default] (repeat the flag; key* is required; types: string number integer boolean date datetime dateRange enum multiEnum)'), str('param-options', 'Options of an enum parameter, key=a,b,c or key=a=Label,b=Label')];
+const paramFlags = [str('param-def', 'A parameter, key:type[:default] (repeat the flag; key* is required; types: string number integer boolean date datetime dateRange enum multiEnum)'), str('param-options', 'Options of an enum or multiEnum parameter, key=a,b=Label (a value alone, or value=Label; repeat the flag for more parameters)')];
 const datasetFlags = [
     str('dataset', 'Starts a dataset: its id (repeat the flag for more; the flags below belong to the dataset before them)'),
     str('provider', 'Data provider'),
@@ -544,19 +545,21 @@ const PRIVATE_HOST = /^(localhost|.*\.local|.*\.internal|127\.|10\.|192\.168\.|1
 
 class ImportProcessor extends AuthoringProcessor {
     command = 'import';
-    description = 'Imports a report definition from JSON text or an https URL';
+    description = 'Imports a report definition from JSON text, a file of the file storage or an https URL';
     requiredPermissions = [P.Write];
-    parameters = [str('json', 'The definition as JSON text'), str('url', 'An https URL of a definition'), new CliCommandParameterDescriptor('overwrite', 'Replace a report with the same id', false, 'boolean')];
+    parameters = [str('json', 'The definition as JSON text'), str('url', 'An https URL of a definition'), str('file', "A file with the definition, read through the server's file storage"), new CliCommandParameterDescriptor('overwrite', 'Replace a report with the same id', false, 'boolean')];
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         return this.guard(out, async () => {
             const w = this.wizard(command, out);
             const json = w.value('json');
             const url = w.value('url');
+            const file = w.value('file');
             let text: string;
             if (json !== undefined) text = json;
             else if (url !== undefined) text = await fetchDefinition(url);
+            else if (file !== undefined) text = await readStorageFile(w, file, 'file');
             else {
-                if (!w.interactive) throw ReportError.of('invalid_parameter', '--json (a definition) or --url (an https URL) is required');
+                if (!w.interactive) throw ReportError.of('invalid_parameter', '--json (a definition), --url (an https URL) or --file is required');
                 text = await w.lines('Definition JSON');
             }
             let definition: unknown;

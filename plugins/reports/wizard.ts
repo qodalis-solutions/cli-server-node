@@ -333,9 +333,7 @@ export async function fillDataset(w: Wizard, d: Draft, givenId: string, taken: S
         if (!caps.query) throw usage(`the source "${source}" takes no query`);
         let q = queryText;
         if (queryFile !== undefined) {
-            const read = w.env.readFile?.();
-            if (!read) throw usage('--query-file needs the filesystem plugin');
-            q = await read(queryFile);
+            q = await readStorageFile(w, queryFile, 'query-file');
         }
         if (q === undefined) q = await w.lines(`Query (${info.language ?? 'text'})`);
         if (!q.trim()) throw usage('--query is required (the query is empty)');
@@ -596,4 +594,17 @@ export function summaryOf(d: Draft): { key: string; value: string }[] {
 export function definitionOf(d: Draft): Record<string, unknown> {
     const { origin: _o, ...rest } = d as Draft & Record<string, unknown>;
     return { ...rest };
+}
+
+/** The text file at `path` of the server's file storage (the filesystem plugin); refused when the server has none or the file is missing. */
+export async function readStorageFile(w: Wizard, path: string, flag: string): Promise<string> {
+    const read = w.env.readFile?.();
+    if (!read) throw ReportError.of('invalid_parameter', `--${flag} needs the server's file storage and there is no file storage (mount the filesystem plugin)`);
+    try {
+        return await read(path);
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (/not found|no such file|does not exist|enoent/i.test(message)) throw ReportError.of('invalid_parameter', `--${flag}: the file "${path}" does not exist in the file storage`);
+        throw ReportError.of('invalid_parameter', `--${flag}: the file "${path}" could not be read: ${message}`);
+    }
 }
