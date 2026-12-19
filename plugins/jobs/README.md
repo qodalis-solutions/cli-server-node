@@ -159,7 +159,10 @@ Lowering `maxConcurrentRuns` cancels nothing: new runs start once the count is b
 queued run. `POST /:id/cancel` cancels every running run and drops a queued one; `stop` does the same and disables
 the schedule; a run cancelled by hand ends as `cancelled`, never `timed_out`. Job info carries `maxConcurrentRuns`,
 `runningExecutionIds` (the attempts executing now, oldest first; a run in its retry delay keeps its slot without an
-entry), `currentExecutionId` (the newest of them, `null` when nothing is executing) and `queued`.
+entry), `activeRuns` (the runs holding a slot now: from the moment the slot is taken, before the first attempt has an
+execution id, through every attempt and retry delay, until it is released; a queued run is not counted, and a due run
+starts only when `activeRuns` is below `maxConcurrentRuns`; use it, not `runningExecutionIds`, to tell idle from busy),
+`currentExecutionId` (the newest of them, `null` when nothing is executing) and `queued`.
 
 A cron job computes its next occurrence from the one that just fired, so a timer that fires a few milliseconds
 early never runs an occurrence twice. On start, runs a previous process left `running` in the store are finished as

@@ -9,7 +9,8 @@ import express from 'express';
 import request from 'supertest';
 import { CliEvent, ICliJob, ICliJobExecutionContext, JobExecution } from '@qodalis/cli-server-abstractions';
 import { InMemoryJobStorageProvider } from '../../plugins/jobs/in-memory-job-storage-provider';
-import { CliJobScheduler, INTERRUPTED_RUN_ERROR, JobError, nextCronOccurrence } from '../../plugins/jobs/cli-job-scheduler';
+import { CliJobScheduler, INTERRUPTED_RUN_ERROR, JobDto, JobError, nextCronOccurrence } from '../../plugins/jobs/cli-job-scheduler';
+import { matchesJobState } from '../../plugins/jobs/job-filters';
 import { createCliJobsController } from '../../plugins/jobs/cli-jobs-controller';
 import { CliEventBus } from '../services/cli-event-bus';
 import { createCliServer } from '../create-cli-server';
@@ -592,5 +593,61 @@ describe('MCP jobs_trigger', () => {
         job.releaseAll();
         expect((await first).body.result.content[0].text).toBe('Job triggered');
         await jobs.scheduler.stop();
+    });
+});
+
+describe('activeRuns in job info', () => {
+    it('counts a run in its retry delay, which has no execution id, and the running filter matches it', async () => {
+        vi.useFakeTimers();
+        const storage = new InMemoryJobStorageProvider();
+        const scheduler = new CliJobScheduler(storage);
+        const job = new GatedJob();
+        try {
+            job.failNext = 1;
+            scheduler.register(job, { id: 'j', interval: '1s', maxRetries: 1, retryDelay: '10s', retryStrategy: 'fixed', overlapPolicy: 'skip', maxConcurrentRuns: 1 });
+            expect(scheduler.get('j')!.activeRuns).toBe(0);
+            await scheduler.start();
+            await vi.advanceTimersByTimeAsync(1000); // first attempt failed, the retry waits
+            const info = scheduler.get('j')!;
+            expect(info.runningExecutionIds).toEqual([]);
+            expect(info.activeRuns).toBe(1);
+            await expect(scheduler.triggerAsync('j')).rejects.toMatchObject({ code: 'JOB_ALREADY_RUNNING' });
+            expect(matchesJobState({ ...info, status: 'active' as JobDto['status'], currentExecutionId: null }, 'running')).toBe(true);
+            await vi.advanceTimersByTimeAsync(10000); // the retry runs, blocked on its gate
+            expect(scheduler.get('j')!.activeRuns).toBe(1);
+            job.releaseAll();
+            await vi.advanceTimersByTimeAsync(0);
+            await scheduler.stop();
+            expect(scheduler.get('j')!.activeRuns).toBe(0);
+        } finally {
+            job.releaseAll();
+            vi.useRealTimers();
+        }
+    });
+
+    it('GET /jobs/:id answers activeRuns 1 during a running attempt and 0 when idle', async () => {
+        const storage = new InMemoryJobStorageProvider();
+        const scheduler = new CliJobScheduler(storage);
+        const job = new GatedJob();
+        scheduler.register(job, { id: 'j' });
+        const app = express();
+        app.use(express.json());
+        app.use('/jobs', createCliJobsController(scheduler, storage));
+        try {
+            expect((await request(app).get('/jobs/j').expect(200)).body.activeRuns).toBe(0);
+            const run = scheduler.triggerAsync('j');
+            await waitUntil(() => job.waiting === 1);
+            const body = (await request(app).get('/jobs/j').expect(200)).body;
+            expect(body.activeRuns).toBe(1);
+            expect(body.runningExecutionIds).toHaveLength(1);
+            expect((await request(app).get('/jobs').expect(200)).body[0].activeRuns).toBe(1);
+            job.releaseAll();
+            await run;
+            await idle(scheduler, 'j');
+            expect((await request(app).get('/jobs/j').expect(200)).body.activeRuns).toBe(0);
+        } finally {
+            job.releaseAll();
+            await scheduler.stop();
+        }
     });
 });

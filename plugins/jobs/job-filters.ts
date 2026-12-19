@@ -21,7 +21,7 @@ export function matchesJobState(job: JobDto, state: JobStateFilter): boolean {
         case 'active':
             return job.status === 'active' || (job.status as string) === 'scheduled' || (job.status as string) === 'running';
         case 'running':
-            return (job.status as string) === 'running' || !!job.currentExecutionId;
+            return (job.status as string) === 'running' || !!job.currentExecutionId || (job.activeRuns ?? 0) > 0;
         case 'failing':
             return !!job.lastRunStatus && jobRunOutcome(job.lastRunStatus) === 'failed';
         default:
