@@ -18,6 +18,11 @@ import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
 import { CliAdminBuilder } from '@qodalis/cli-server-plugin-admin';
 import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
 import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
+import { CliReportsBuilder } from '@qodalis/cli-server-plugin-reports';
+import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
+import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
+import { DATA_EXPLORER_SERVICE, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
+import { demoReports, seedDemoSalesData } from './demo-reports';
 import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
 import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
 import { fcmProviderType } from '@qodalis/cli-server-plugin-messaging-fcm';
@@ -39,6 +44,9 @@ import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesyst
 // import { S3FileStorageProvider } from '@qodalis/cli-server-plugin-filesystem-s3';
 
 const port = process.env.PORT ?? 8047;
+
+// Sample data for the reports plugin (customers and orders in demo.db, the `demo-sqlite` data explorer source)
+seedDemoSalesData('./demo.db');
 
 // Browser origins allowed for CORS and WebSocket upgrades (local dev apps + the
 // Qodalis Console served by this server). Override with QCLI_ALLOWED_ORIGINS.
@@ -162,6 +170,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
             new SqlDataExplorerProvider({ type: 'sqlite', filename: './demo.db' }),
             {
                 name: 'demo-sqlite',
+                dialect: 'sqlite', // the visual query builder of the reports plugin needs the dialect
                 description: 'Demo SQLite database',
                 language: DataExplorerLanguage.Sql,
                 defaultOutputFormat: DataExplorerOutputFormat.Table,
@@ -220,6 +229,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new PostgresDataExplorerProvider({ connectionString: pgConnectionString }),
                 {
                     name: 'demo-postgres',
+                dialect: 'postgres',
                     description: 'Demo PostgreSQL database',
                     language: DataExplorerLanguage.Sql,
                     defaultOutputFormat: DataExplorerOutputFormat.Table,
@@ -239,6 +249,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new MysqlDataExplorerProvider({ connectionString: mysqlConnectionString }),
                 {
                     name: 'demo-mysql',
+                dialect: 'mysql',
                     description: 'Demo MySQL database',
                     language: DataExplorerLanguage.Sql,
                     defaultOutputFormat: DataExplorerOutputFormat.Table,
@@ -258,6 +269,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new MssqlDataExplorerProvider({ connectionString: mssqlConnectionString }),
                 {
                     name: 'demo-mssql',
+                dialect: 'mssql',
                     description: 'Demo MS SQL Server database',
                     language: DataExplorerLanguage.Sql,
                     defaultOutputFormat: DataExplorerOutputFormat.Table,
@@ -477,6 +489,30 @@ const messagingPlugin = new CliMessagingBuilder()
     .build();
 messagingPlugin.service.addBuiltinProvider('capture');
 mountPlugin(messagingPlugin);
+
+// -----------------------------------------------------------
+// Reports: two code reports on the demo SQLite data (customers and orders; stats with previous-period compare, weekly
+// bars, a donut, a table, a text block), plus the ones admins build in the Console (visual or SQL), kept in the demo SQLite
+// database (tables QcliReport*, migration source qcli-reports). Exports: CSV, JSON, HTML, SVG, XLSX, PDF and PNG (PDF and PNG
+// need Chromium: `npx playwright-core install chromium`). Schedules are jobs of the jobs plugin; the delivery goes through
+// the capture messaging provider. The Console's Reports page, `reports` commands and MCP tools.
+// -----------------------------------------------------------
+const pdfSettings = { chromiumPath: process.env.QCLI_DEMO_CHROMIUM ?? '', pageSize: 'A4' as const, landscape: false, maxConcurrent: 2 };
+const pdfPool = new BrowserPool(() => pdfSettings);
+let reportsBuilder = new CliReportsBuilder()
+    .useDatabase(databasesPlugin, 'demo')
+    .useJobs(jobsPlugin.scheduler)
+    .useDataExplorer(() => builder.pluginServices.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE))
+    .useMessaging(messagingPlugin.service)
+    .publicBaseUrl(`http://localhost:${port}`)
+    .addExporter(xlsxExporter)
+    .addExporter(createPdfExporter(pdfPool, () => pdfSettings))
+    .addExporter(createPngExporter(pdfPool))
+    .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }));
+for (const report of demoReports) reportsBuilder = reportsBuilder.addReport(report as never);
+const reportsPlugin = reportsBuilder.build();
+mountPlugin(reportsPlugin);
+restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);
 
 // -----------------------------------------------------------
 // Public API (host tokens, quotas, OpenAPI + Swagger UI), guides and the portal

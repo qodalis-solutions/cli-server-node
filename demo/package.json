@@ -36,7 +36,10 @@
         "@qodalis/cli-server-plugin-public-api": "file:../plugins/public-api",
         "@qodalis/cli-server-plugin-docs": "file:../plugins/docs",
         "@qodalis/cli-server-plugin-portal": "file:../plugins/portal",
-        "better-sqlite3": "^13.0.3"
+        "better-sqlite3": "^13.0.3",
+        "@qodalis/cli-server-plugin-reports": "file:../plugins/reports",
+        "@qodalis/cli-server-plugin-reports-xlsx": "file:../plugins/reports-xlsx",
+        "@qodalis/cli-server-plugin-reports-pdf": "file:../plugins/reports-pdf"
     },
     "devDependencies": {
         "tsx": "^4.23.15"
