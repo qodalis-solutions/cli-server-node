@@ -1,0 +1,882 @@
+/**
+ * The reports service: code and UI report definitions, runs (stored per contract section 6), exports and signed links
+ * (section 8), schedules and their delivery (section 10), favorites, and the `ICliReports` face other plugins use.
+ */
+import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
+import { promises as fs } from 'fs';
+import { join } from 'path';
+import { CronExpressionParser } from 'cron-parser';
+import type { AuditEntry, ICliDataExplorerService, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { createDatasetExecutor, toSourceSchema } from './data-adapter';
+import { BUILTIN_EXPORTERS, exportFileName } from './exporters';
+import { formatValue } from './format';
+import {
+    ReportError,
+    type ICliReports,
+    type IReportExporter,
+    type ReportDataSourceHandler,
+    type ReportDefinition,
+    type ReportExportOptions,
+    type ReportQueryModel,
+    type ReportRun,
+} from './model';
+import { compileQuery } from './query-builder';
+import { fromStoredRun, ReportsPermissions as P, SYSTEM_CALLER, toStoredRun, type DeliveredFile, type ICliReportDelivery, type ReportSchedule, type ReportsCaller, type ScheduleDelivery, type StoredRun } from './records';
+import { runReport } from './run-engine';
+import type { ReportsStore } from './store';
+import { isValidTimeZone } from './time';
+import { resolveParams, validateDefinition } from './validation';
+
+export { SYSTEM_CALLER };
+export type { ReportsCaller };
+
+/** The part of the messaging service the reports use (`context.services.get('messaging')`). */
+export interface ReportsMessaging {
+    send(message: Record<string, unknown>, caller?: unknown): Promise<unknown>;
+    supportsAttachments(channel: string, provider?: string): boolean;
+    registerTemplate(template: { key: string; language?: string; channel: string; subject?: string; text: string; html?: string }): void;
+}
+
+/** The job scheduler a schedule's job is registered on (the jobs plugin's `CliJobScheduler`, structurally). */
+export interface ReportsJobScheduler {
+    register(job: { executeAsync(context: { properties: Record<string, unknown>; logger: { info(m: string): void } }): Promise<void> }, options: Record<string, unknown>): string;
+    unregister?(id: string): boolean;
+    updateOptionsAsync?(id: string, updates: Record<string, unknown>): Promise<void>;
+    pauseAsync?(id: string): Promise<void>;
+    resumeAsync?(id: string): Promise<void>;
+}
+
+export interface ReportsSettings {
+    maxRows: number;
+    timeoutSeconds: number;
+    runRetentionDays: number;
+}
+
+export const DEFAULT_SETTINGS: ReportsSettings = { maxRows: 50_000, timeoutSeconds: 60, runRetentionDays: 30 };
+export const SCHEDULES_CHANGED_EVENT = 'reports.schedules.changed';
+export const DELIVERY_TEMPLATE = 'reports.run.delivered';
+export const scheduleJobId = (id: string) => `reports:schedule:${id}`;
+
+export interface ReportsServiceOptions {
+    store: ReportsStore;
+    filesDir: string;
+    linkSecret: string;
+    settings?: () => ReportsSettings;
+    now?: () => Date;
+    logger?: { warn(m: string): void; info?(m: string): void };
+    audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
+    dataExplorer?: () => ICliDataExplorerService | undefined;
+    messaging?: () => ReportsMessaging | undefined;
+    services?: () => Record<string, unknown> | undefined;
+    eventBus?: () => ICliEventBus | undefined;
+    scheduler?: ReportsJobScheduler;
+    /** Whether this process runs the background work (schedule jobs, retention cleanup). Default true. */
+    background?: boolean;
+    delivery?: ICliReportDelivery;
+    /** `https://example.com`: signed links in messages are this + the files path (default: a path only). */
+    publicBaseUrl?: string;
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+    csv: 'text/csv; charset=utf-8',
+    zip: 'application/zip',
+    json: 'application/json; charset=utf-8',
+    html: 'text/html; charset=utf-8',
+    svg: 'image/svg+xml; charset=utf-8',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pdf: 'application/pdf',
+    png: 'image/png',
+};
+
+export const contentTypeOfFile = (name: string): string => CONTENT_TYPES[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? 'application/octet-stream';
+
+const b64u = (b: Buffer | string) => Buffer.from(b).toString('base64url');
+const SAFE_ID = /^[A-Za-z0-9._-]+$/;
+const iso = (d: Date) => d.toISOString();
+
+export interface ReportListItem {
+    id: string;
+    title: string;
+    description?: string;
+    category?: string;
+    icon?: string;
+    origin: 'code' | 'ui';
+    version: number;
+    requiredPermission?: string;
+    updatedAt?: string;
+    favorite: boolean;
+    parameters: number;
+    datasets: number;
+    blocks: number;
+}
+
+export interface ExportedFile {
+    name: string;
+    contentType: string;
+    bytes: Buffer;
+    run: ReportRun;
+}
+
+export class ReportsService implements ICliReports {
+    readonly store: ReportsStore;
+    private readonly codeReports = new Map<string, ReportDefinition>();
+    private readonly handlers = new Map<string, ReportDataSourceHandler>();
+    private readonly exporters = new Map<string, IReportExporter>();
+    private readonly jobs = new Map<string, string>();
+    private templatesFor?: ReportsMessaging;
+    private delivery?: ICliReportDelivery;
+    private cleanupTimer?: NodeJS.Timeout;
+    private reloadTimer?: NodeJS.Timeout;
+    private unsubscribe?: () => void;
+
+    constructor(readonly options: ReportsServiceOptions) {
+        this.store = options.store;
+        this.delivery = options.delivery;
+        for (const e of BUILTIN_EXPORTERS) this.exporters.set(e.format, e);
+    }
+
+    private get settings(): ReportsSettings {
+        return this.options.settings?.() ?? DEFAULT_SETTINGS;
+    }
+    private now(): Date {
+        return this.options.now?.() ?? new Date();
+    }
+    private warn(message: string, err?: unknown): void {
+        this.options.logger?.warn(`reports: ${message}${err ? `: ${err instanceof Error ? err.message : String(err)}` : ''}`);
+    }
+    get hasScheduler(): boolean {
+        return !!this.options.scheduler;
+    }
+    get hasDelivery(): boolean {
+        return !!this.delivery;
+    }
+
+    // ------------------------------------------------------------ ICliReports
+
+    add(definition: Parameters<ICliReports['add']>[0]): void {
+        const def = validateDefinition({ ...definition, origin: 'code', version: definition.version ?? 1 });
+        this.codeReports.set(def.id, { ...def, origin: 'code' });
+    }
+
+    addDataSource(id: string, handler: ReportDataSourceHandler): void {
+        if (!id || typeof handler !== 'function') throw new Error('addDataSource needs an id and a function');
+        this.handlers.set(id, handler);
+    }
+
+    addExporter(exporter: IReportExporter): void {
+        if (!exporter?.format || typeof exporter.export !== 'function') throw new Error('an exporter needs a format and export()');
+        this.exporters.set(exporter.format, exporter);
+    }
+
+    async run(id: string, params: Record<string, unknown>, user?: string): Promise<ReportRun> {
+        const def = await this.requireDefinition(id);
+        return this.execute(def, params, 'UTC', { ...SYSTEM_CALLER, name: user }, { trigger: 'api', store: true, keepRows: false });
+    }
+
+    useDelivery(delivery: ICliReportDelivery | undefined): void {
+        this.delivery = delivery;
+    }
+
+    exportersList(): IReportExporter[] {
+        return [...this.exporters.values()];
+    }
+
+    // ------------------------------------------------------------ audit and access
+
+    private async audit(event: string, caller: ReportsCaller, target: string, details: string, properties?: Record<string, unknown>): Promise<void> {
+        if (!this.options.audit) return;
+        try {
+            const username = caller.name ?? 'system';
+            await this.options.audit({ event, username, actor: username, target, details, ...(properties ? { properties } : {}) });
+        } catch (err) {
+            this.warn('audit failed', err);
+        }
+    }
+
+    private require(caller: ReportsCaller, permission: string): void {
+        if (!caller.can(permission)) throw new ReportError(403, 'forbidden', `forbidden: missing permission ${permission}`);
+    }
+
+    private requireAccess(def: ReportDefinition, caller: ReportsCaller, permission: string): void {
+        this.require(caller, permission);
+        if (def.requiredPermission && !caller.can(def.requiredPermission)) throw new ReportError(403, 'forbidden', `forbidden: missing permission ${def.requiredPermission}`);
+    }
+
+    /** Writing a UI report (save, preview, compile) needs the right to query its sources; handler datasets need reports:admin. */
+    private assertCanUseSources(def: Pick<ReportDefinition, 'datasets'>, caller: ReportsCaller): void {
+        const de = this.options.dataExplorer?.();
+        for (const ds of def.datasets) {
+            if (ds.source.kind === 'handler') {
+                if (!caller.can(P.Admin)) throw ReportError.of('source_forbidden', `handler data sources need ${P.Admin}`, { dataset: ds.id });
+            } else if (!de) {
+                throw ReportError.of('source_forbidden', 'the data explorer is not available on this server', { dataset: ds.id });
+            } else if (!de.canQuery(caller.explorer, ds.source.source)) {
+                throw ReportError.of('source_forbidden', `you may not query the source "${ds.source.source}"`, { source: ds.source.source });
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ definitions
+
+    async findDefinition(id: string): Promise<ReportDefinition | undefined> {
+        return this.codeReports.get(id) ?? (await this.store.getDefinition(id));
+    }
+
+    private async requireDefinition(id: string): Promise<ReportDefinition> {
+        const def = await this.findDefinition(id);
+        if (!def) throw ReportError.of('not_found', `the report "${id}" does not exist`);
+        return def;
+    }
+
+    private async allDefinitions(): Promise<ReportDefinition[]> {
+        const ui = await this.store.listDefinitions();
+        return [...this.codeReports.values(), ...ui.filter((d) => !this.codeReports.has(d.id))];
+    }
+
+    private favoriteKey(caller: ReportsCaller): string | undefined {
+        return caller.userId ?? caller.name ?? (caller.signedIn ? undefined : '_');
+    }
+
+    async listReports(query: { q?: string; category?: string; origin?: string; favorite?: boolean; page?: number; size?: number }, caller: ReportsCaller): Promise<{ items: ReportListItem[]; total: number }> {
+        this.require(caller, P.Read);
+        const key = this.favoriteKey(caller);
+        const favorites = new Set(key ? await this.store.listFavorites(key) : []);
+        const q = query.q?.trim().toLowerCase();
+        const all = (await this.allDefinitions())
+            .filter((d) => !d.requiredPermission || caller.can(d.requiredPermission))
+            .filter((d) => (!q || `${d.id} ${d.title} ${d.description ?? ''} ${d.category ?? ''}`.toLowerCase().includes(q)) && (!query.category || d.category === query.category) && (!query.origin || d.origin === query.origin) && (!query.favorite || favorites.has(d.id)))
+            .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+        const size = Math.min(100, Math.max(1, query.size ?? 25));
+        const page = Math.max(1, query.page ?? 1);
+        return {
+            total: all.length,
+            items: all.slice((page - 1) * size, page * size).map((d) => ({
+                id: d.id,
+                title: d.title,
+                ...(d.description ? { description: d.description } : {}),
+                ...(d.category ? { category: d.category } : {}),
+                ...(d.icon ? { icon: d.icon } : {}),
+                origin: d.origin,
+                version: d.version,
+                ...(d.requiredPermission ? { requiredPermission: d.requiredPermission } : {}),
+                ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
+                favorite: favorites.has(d.id),
+                parameters: d.parameters.length,
+                datasets: d.datasets.length,
+                blocks: d.blocks.length,
+            })),
+        };
+    }
+
+    async categories(caller: ReportsCaller): Promise<string[]> {
+        this.require(caller, P.Read);
+        return [...new Set((await this.allDefinitions()).filter((d) => !d.requiredPermission || caller.can(d.requiredPermission)).map((d) => d.category).filter((c): c is string => !!c))].sort();
+    }
+
+    async getReport(id: string, caller: ReportsCaller): Promise<ReportDefinition> {
+        const def = await this.requireDefinition(id);
+        this.requireAccess(def, caller, P.Read);
+        return def;
+    }
+
+    private stamp(def: ReportDefinition, caller: ReportsCaller, version: number, createdAt?: string): ReportDefinition {
+        const now = iso(this.now());
+        return { ...def, origin: 'ui', version, createdAt: createdAt ?? now, updatedAt: now, ...(caller.name ? { updatedBy: caller.name } : {}) };
+    }
+
+    async createReport(body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
+        this.require(caller, P.Write);
+        const def = validateDefinition(body);
+        this.assertCanUseSources(def, caller);
+        if (await this.findDefinition(def.id)) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
+        const saved = this.stamp(def, caller, 1);
+        if (!(await this.store.saveDefinition(saved))) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
+        await this.audit('reports.report.create', caller, `reports:report/${def.id}`, `Report created: ${def.title}`, { id: def.id });
+        return saved;
+    }
+
+    async updateReport(id: string, body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
+        this.require(caller, P.Write);
+        if (this.codeReports.has(id)) throw ReportError.of('code_report', `"${id}" comes from code and cannot be changed here`);
+        const current = await this.store.getDefinition(id);
+        if (!current) throw ReportError.of('not_found', `the report "${id}" does not exist`);
+        const input = body as { version?: unknown };
+        const def = validateDefinition({ ...(body as object), id });
+        if (typeof input?.version !== 'number' || input.version !== current.version) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again', { version: current.version });
+        this.assertCanUseSources(def, caller);
+        const saved = this.stamp(def, caller, current.version + 1, current.createdAt);
+        if (!(await this.store.saveDefinition(saved, current.version))) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again');
+        await this.audit('reports.report.update', caller, `reports:report/${id}`, `Report updated: ${def.title}`, { id, version: saved.version });
+        return saved;
+    }
+
+    async deleteReport(id: string, caller: ReportsCaller): Promise<void> {
+        this.require(caller, P.Write);
+        if (this.codeReports.has(id)) throw ReportError.of('code_report', `"${id}" comes from code and cannot be deleted`);
+        const def = await this.store.getDefinition(id);
+        if (!def) throw ReportError.of('not_found', `the report "${id}" does not exist`);
+        for (const s of await this.store.listSchedules(id)) {
+            this.unregisterJob(s.id);
+            await this.store.deleteSchedule(s.id);
+        }
+        await this.removeRunFiles(await this.store.deleteRuns({ reportId: id }));
+        await this.store.deleteFavorites(id);
+        await this.store.deleteDefinition(id);
+        await this.audit('reports.report.delete', caller, `reports:report/${id}`, `Report deleted: ${def.title}`, { id });
+        await this.publishChanged();
+    }
+
+    async duplicateReport(id: string, body: { id?: string; title?: string } | undefined, caller: ReportsCaller): Promise<ReportDefinition> {
+        this.require(caller, P.Write);
+        const source = await this.requireDefinition(id);
+        let newId = body?.id;
+        if (!newId) {
+            newId = `${id}-copy`.slice(0, 64);
+            for (let n = 2; await this.findDefinition(newId); n++) newId = `${id.slice(0, 58)}-copy${n}`;
+        }
+        const def = validateDefinition({ ...source, id: newId, title: body?.title ?? `${source.title} (copy)`, origin: 'ui', version: 1 });
+        this.assertCanUseSources(def, caller);
+        if (await this.findDefinition(def.id)) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
+        const saved = this.stamp(def, caller, 1);
+        await this.store.saveDefinition(saved);
+        await this.audit('reports.report.duplicate', caller, `reports:report/${def.id}`, `Report duplicated from ${id}`, { id: def.id, from: id });
+        return saved;
+    }
+
+    async importReport(body: { definition?: unknown; overwrite?: boolean } | undefined, caller: ReportsCaller): Promise<ReportDefinition> {
+        this.require(caller, P.Write);
+        const def = validateDefinition(body?.definition);
+        if (this.codeReports.has(def.id)) throw ReportError.of('code_report', `"${def.id}" comes from code and cannot be replaced`);
+        this.assertCanUseSources(def, caller);
+        const current = await this.store.getDefinition(def.id);
+        if (current && !body?.overwrite) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
+        const saved = this.stamp(def, caller, current ? current.version + 1 : 1, current?.createdAt);
+        if (!(await this.store.saveDefinition(saved, current?.version))) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
+        await this.audit('reports.report.import', caller, `reports:report/${def.id}`, `Report imported: ${def.title}`, { id: def.id, overwrite: !!current });
+        return saved;
+    }
+
+    async definitionJson(id: string, caller: ReportsCaller): Promise<ReportDefinition> {
+        return this.getReport(id, caller);
+    }
+
+    // ------------------------------------------------------------ sources, compile, preview
+
+    sources(caller: ReportsCaller): { name: string; language: string; dialect?: string; builder: boolean }[] {
+        this.require(caller, P.Write);
+        const de = this.options.dataExplorer?.();
+        if (!de) return [];
+        return de
+            .sources()
+            .filter((s) => de.canQuery(caller.explorer, s.name))
+            .map((s) => ({ name: s.name, language: s.language, ...(s.dialect ? { dialect: s.dialect } : {}), builder: !!s.dialect }));
+    }
+
+    async sourceSchema(name: string, caller: ReportsCaller) {
+        this.require(caller, P.Write);
+        const de = this.dataExplorer();
+        if (!de.canQuery(caller.explorer, name)) throw ReportError.of('source_forbidden', `you may not query the source "${name}"`, { source: name });
+        if (!de.sources().some((s) => s.name === name)) throw new ReportError(404, 'unknown_source', `unknown source "${name}"`);
+        return de.schema(name);
+    }
+
+    private dataExplorer(): ICliDataExplorerService {
+        const de = this.options.dataExplorer?.();
+        if (!de) throw ReportError.of('source_forbidden', 'the data explorer is not available on this server');
+        return de;
+    }
+
+    async compile(body: { source?: string; model?: ReportQueryModel } | undefined, caller: ReportsCaller): Promise<{ sql: string; parameters: Record<string, unknown> }> {
+        this.require(caller, P.Write);
+        const de = this.dataExplorer();
+        const source = String(body?.source ?? '');
+        if (!de.canQuery(caller.explorer, source)) throw ReportError.of('source_forbidden', `you may not query the source "${source}"`, { source });
+        const info = de.sources().find((s) => s.name === source);
+        if (!info) throw new ReportError(404, 'unknown_source', `unknown source "${source}"`);
+        if (!info.dialect) throw ReportError.of('invalid_definition', `the source "${source}" has no known SQL dialect`, { path: 'source' });
+        const schema = toSourceSchema(await de.schema(source));
+        return compileQuery(body?.model as ReportQueryModel, info.dialect, schema, {}, { maxRows: this.settings.maxRows, lenient: true });
+    }
+
+    async preview(body: { definition?: unknown; params?: Record<string, unknown>; timeZone?: string; maxRows?: number } | undefined, caller: ReportsCaller): Promise<ReportRun> {
+        this.require(caller, P.Write);
+        const def = validateDefinition(body?.definition);
+        this.assertCanUseSources(def, caller);
+        const maxRows = Math.min(200, Math.max(1, Math.floor(Number(body?.maxRows) || 200)));
+        return this.execute(def, body?.params ?? {}, body?.timeZone ?? 'UTC', caller, { trigger: 'manual', store: false, keepRows: false, maxRows });
+    }
+
+    // ------------------------------------------------------------ runs
+
+    private async execute(def: ReportDefinition, params: Record<string, unknown>, timeZone: string, caller: ReportsCaller, o: { trigger: ReportRun['trigger']; store: boolean; keepRows: boolean; maxRows?: number }): Promise<ReportRun> {
+        const settings = this.settings;
+        const timeoutMs = settings.timeoutSeconds * 1000;
+        const run = await runReport({
+            definition: def,
+            params,
+            timeZone,
+            user: caller.name,
+            trigger: o.trigger,
+            now: this.now(),
+            maxRows: o.maxRows ?? settings.maxRows,
+            timeoutMs,
+            executeDataset: createDatasetExecutor({ dataExplorer: () => this.options.dataExplorer?.(), handlers: () => this.handlers, services: this.options.services }, timeoutMs),
+        });
+        if (o.store) await this.store.saveRun(toStoredRun(run, o.keepRows));
+        return run;
+    }
+
+    async runReportById(id: string, body: { params?: Record<string, unknown>; timeZone?: string } | undefined, caller: ReportsCaller): Promise<ReportRun> {
+        const def = await this.requireDefinition(id);
+        this.requireAccess(def, caller, P.Run);
+        return this.execute(def, body?.params ?? {}, body?.timeZone ?? 'UTC', caller, { trigger: 'manual', store: true, keepRows: false });
+    }
+
+    async listRuns(reportId: string, query: { page?: number; size?: number }, caller: ReportsCaller): Promise<{ items: Omit<ReportRun, 'datasets' | 'charts' | 'texts'>[]; total: number }> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Read);
+        const size = Math.min(100, Math.max(1, query.size ?? 25));
+        const page = Math.max(1, query.page ?? 1);
+        const { items, total } = await this.store.listRuns(reportId, (page - 1) * size, size);
+        return {
+            total,
+            items: items.map((s) => {
+                const { datasets: _d, charts: _c, texts: _t, ...rest } = fromStoredRun(s);
+                return { ...rest, stats: s.summary.stats };
+            }),
+        };
+    }
+
+    async getRun(reportId: string, runId: string, caller: ReportsCaller): Promise<ReportRun> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Read);
+        return fromStoredRun(await this.requireStoredRun(reportId, runId));
+    }
+
+    private async requireStoredRun(reportId: string, runId: string): Promise<StoredRun> {
+        const stored = SAFE_ID.test(runId) ? await this.store.getRun(runId) : undefined;
+        if (!stored || stored.reportId !== reportId) throw ReportError.of('not_found', `the run "${runId}" does not exist`);
+        return stored;
+    }
+
+    // ------------------------------------------------------------ files and exports
+
+    private fileDir(runId: string): string {
+        return join(this.options.filesDir, runId);
+    }
+
+    private async writeFile(runId: string, name: string, bytes: Buffer): Promise<void> {
+        await fs.mkdir(this.fileDir(runId), { recursive: true });
+        await fs.writeFile(join(this.fileDir(runId), name), bytes);
+    }
+
+    private async readFile(runId: string, name: string): Promise<Buffer | undefined> {
+        if (!SAFE_ID.test(name) || name.startsWith('.')) return undefined;
+        try {
+            return await fs.readFile(join(this.fileDir(runId), name));
+        } catch {
+            return undefined;
+        }
+    }
+
+    private async removeRunFiles(ids: string[]): Promise<void> {
+        for (const id of ids) {
+            if (SAFE_ID.test(id)) await fs.rm(this.fileDir(id), { recursive: true, force: true }).catch(() => undefined);
+        }
+    }
+
+    /** Makes the file of a format for a run; with `persist` it is kept next to the run (`files`). */
+    private async makeFile(run: ReportRun, def: ReportDefinition, format: string, options: ReportExportOptions, persist: boolean): Promise<ExportedFile> {
+        const exporter = this.exporters.get(format);
+        if (!exporter) throw ReportError.of('format_unavailable', `the format "${format}" is not available`, { format });
+        const bytes = await exporter.export(run, def, options);
+        const d = exporter.describe?.(run, options) ?? { contentType: exporter.contentType, extension: exporter.extension };
+        const part = options.dataset ? String(options.dataset) : options.block ? String(options.block) : undefined;
+        const name = exportFileName(run, d.extension, part && SAFE_ID.test(part) ? part : undefined);
+        if (persist) {
+            await this.writeFile(run.id, name, bytes);
+            const entry = { format, name, size: bytes.length, createdAt: iso(this.now()) };
+            run.files = [...run.files.filter((f) => f.name !== name), entry];
+            await this.store.updateRun(run.id, { files: run.files });
+        }
+        return { name, contentType: d.contentType, bytes, run };
+    }
+
+    /** `GET /reports/{id}/export`: runs the report (stored with its rows and the file, trigger `export`) and answers the file. */
+    async exportReport(id: string, q: { format?: string; params?: Record<string, unknown>; timeZone?: string; dataset?: string; block?: string; separator?: string }, caller: ReportsCaller): Promise<ExportedFile> {
+        const def = await this.requireDefinition(id);
+        this.requireAccess(def, caller, P.Run);
+        const format = String(q.format ?? '');
+        if (!this.exporters.has(format)) throw ReportError.of('format_unavailable', `the format "${format}" is not available`, { format });
+        const run = await this.execute(def, q.params ?? {}, q.timeZone ?? 'UTC', caller, { trigger: 'export', store: true, keepRows: true });
+        const file = await this.makeFile(run, def, format, { dataset: q.dataset, block: q.block, separator: q.separator }, true);
+        await this.audit('reports.export', caller, `reports:report/${id}`, `Report exported as ${format}`, { format, runId: run.id });
+        return file;
+    }
+
+    /** Exports a stored run whose rows were kept; the file is made once and cached with the run. */
+    async exportStoredRun(reportId: string, runId: string, q: { format?: string; dataset?: string; block?: string; separator?: string }, caller: ReportsCaller): Promise<ExportedFile> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Run);
+        const stored = await this.requireStoredRun(reportId, runId);
+        const format = String(q.format ?? '');
+        if (!this.exporters.has(format)) throw ReportError.of('format_unavailable', `the format "${format}" is not available`, { format });
+        const run = fromStoredRun(stored);
+        const options = { dataset: q.dataset, block: q.block, separator: q.separator };
+        const exporter = this.exporters.get(format)!;
+        const d = exporter.describe?.(run, options) ?? { contentType: exporter.contentType, extension: exporter.extension };
+        const part = options.dataset ? String(options.dataset) : options.block ? String(options.block) : undefined;
+        const cachedName = exportFileName(run, d.extension, part && SAFE_ID.test(part) ? part : undefined);
+        const cached = await this.readFile(run.id, cachedName);
+        if (cached && run.files.some((f) => f.name === cachedName)) return { name: cachedName, contentType: d.contentType, bytes: cached, run };
+        if (!run.rowsKept) throw ReportError.of('not_found', 'the rows of this run were not kept, so it cannot be exported; run the report again');
+        const file = await this.makeFile(run, def, format, options, true);
+        await this.audit('reports.export', caller, `reports:report/${reportId}`, `Run exported as ${format}`, { format, runId });
+        return file;
+    }
+
+    // ------------------------------------------------------------ signed links
+
+    private sign(payload: string): string {
+        return b64u(createHmac('sha256', this.options.linkSecret).update(payload).digest());
+    }
+
+    makeToken(runId: string, format: string, expiresAtSeconds: number): string {
+        const payload = b64u(`${runId}.${format}.${expiresAtSeconds}`);
+        return `${payload}.${this.sign(payload)}`;
+    }
+
+    /** `POST /reports/{id}/runs/{runId}/link`: a signed link to the run's file in `format` (made when missing and the rows were kept). */
+    async createLink(reportId: string, runId: string, body: { format?: string; expiresInHours?: number } | undefined, caller: ReportsCaller): Promise<{ url: string; token: string; expiresAt: string; name: string }> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Run);
+        const stored = await this.requireStoredRun(reportId, runId);
+        const format = String(body?.format ?? '');
+        const file = await this.fileOfRun(stored, def, format);
+        const maxHours = this.settings.runRetentionDays * 24;
+        const hours = body?.expiresInHours === undefined ? Math.min(24, maxHours) : Number(body.expiresInHours);
+        if (!Number.isFinite(hours) || hours <= 0 || hours > maxHours) throw ReportError.of('invalid_parameter', `expiresInHours is from 1 to ${maxHours}`, { parameter: 'expiresInHours' });
+        const expiry = Math.floor(this.now().getTime() / 1000 + hours * 3600);
+        const token = this.makeToken(runId, format, expiry);
+        await this.audit('reports.link.create', caller, `reports:report/${reportId}`, `Download link made for ${file.name}`, { runId, format, expiresAt: new Date(expiry * 1000).toISOString() });
+        return { url: this.linkUrl(token), token, expiresAt: new Date(expiry * 1000).toISOString(), name: file.name };
+    }
+
+    linkUrl(token: string): string {
+        return `${(this.options.publicBaseUrl ?? '').replace(/\/+$/, '')}/api/qcli/reports/files/${token}`;
+    }
+
+    private async fileOfRun(stored: StoredRun, def: ReportDefinition, format: string): Promise<{ name: string; bytes: Buffer }> {
+        const existing = stored.files.find((f) => f.format === format);
+        if (existing) {
+            const bytes = await this.readFile(stored.id, existing.name);
+            if (bytes) return { name: existing.name, bytes };
+        }
+        if (!this.exporters.has(format)) throw ReportError.of('format_unavailable', `the format "${format}" is not available`, { format });
+        if (stored.data === null) throw ReportError.of('not_found', 'the rows of this run were not kept, so no file can be made; run the report again');
+        const file = await this.makeFile(fromStoredRun(stored), def, format, {}, true);
+        return { name: file.name, bytes: file.bytes };
+    }
+
+    /** Verifies a token of `GET /api/qcli/reports/files/{token}` and returns the file. */
+    async fileByToken(token: string): Promise<{ name: string; contentType: string; bytes: Buffer }> {
+        const bad = () => ReportError.of('not_found', 'this link is not valid');
+        const parts = String(token).split('.');
+        if (parts.length !== 2) throw bad();
+        const expected = Buffer.from(this.sign(parts[0]));
+        const given = Buffer.from(parts[1]);
+        if (expected.length !== given.length || !timingSafeEqual(expected, given)) throw bad();
+        const [runId, format, expiry] = Buffer.from(parts[0], 'base64url').toString('utf8').split('.');
+        if (!runId || !format || !/^\d+$/.test(expiry ?? '') || !SAFE_ID.test(runId)) throw bad();
+        if (Number(expiry) * 1000 < this.now().getTime()) throw new ReportError(410, 'link_expired', 'this link has expired');
+        const stored = await this.store.getRun(runId);
+        const def = stored ? await this.findDefinition(stored.reportId) : undefined;
+        if (!stored || !def) throw bad();
+        const file = await this.fileOfRun(stored, def, format);
+        return { name: file.name, contentType: contentTypeOfFile(file.name), bytes: file.bytes };
+    }
+
+    // ------------------------------------------------------------ favorites
+
+    async setFavorite(id: string, favorite: boolean, caller: ReportsCaller): Promise<void> {
+        const def = await this.requireDefinition(id);
+        this.requireAccess(def, caller, P.Read);
+        const key = this.favoriteKey(caller);
+        if (!key) throw new ReportError(403, 'forbidden', 'favorites need a signed-in user');
+        await this.store.setFavorite(key, id, favorite);
+    }
+
+    // ------------------------------------------------------------ schedules
+
+    private requireJobs(): ReportsJobScheduler {
+        if (!this.options.scheduler) throw ReportError.of('jobs_unavailable', 'schedules need the jobs plugin');
+        return this.options.scheduler;
+    }
+
+    private async validateSchedule(def: ReportDefinition, body: Record<string, unknown>, current?: ReportSchedule): Promise<Omit<ReportSchedule, 'id' | 'reportId' | 'lastRunAt' | 'lastRunId' | 'lastStatus' | 'createdAt' | 'updatedAt'>> {
+        const bad = (message: string, field: string) => ReportError.of('invalid_definition', message, { path: field });
+        const name = String(body.name ?? current?.name ?? '').trim();
+        if (!name || name.length > 200) throw bad('name is required (up to 200 characters)', 'name');
+        const cron = String(body.cron ?? current?.cron ?? '').trim();
+        if (cron.split(/\s+/).length !== 5) throw bad('cron needs five fields (minute hour day month weekday)', 'cron');
+        try {
+            CronExpressionParser.parse(cron);
+        } catch {
+            throw bad('cron is not a valid expression', 'cron');
+        }
+        const timeZone = String(body.timeZone ?? current?.timeZone ?? 'UTC');
+        if (!isValidTimeZone(timeZone)) throw bad(`unknown time zone "${timeZone}"`, 'timeZone');
+        const params = (body.params ?? current?.params ?? {}) as Record<string, unknown>;
+        if (!params || typeof params !== 'object' || Array.isArray(params)) throw bad('params must be an object', 'params');
+        resolveParams(def, params, timeZone, this.now());
+        const formats = (body.formats ?? current?.formats ?? ['html']) as unknown;
+        if (!Array.isArray(formats) || formats.length === 0 || formats.some((f) => typeof f !== 'string')) throw bad('formats must be a list of format names', 'formats');
+        for (const f of formats as string[]) if (!this.exporters.has(f)) throw ReportError.of('format_unavailable', `the format "${f}" is not available`, { format: f });
+        const rawDelivery = body.delivery === undefined ? current?.delivery ?? null : body.delivery;
+        let delivery: ScheduleDelivery = null;
+        if (rawDelivery !== null) {
+            const d = rawDelivery as { kind?: string; channel?: string; to?: unknown; attach?: unknown };
+            if (d.kind === 'hook') delivery = { kind: 'hook' };
+            else if (d.kind === 'messaging') {
+                if (!['email', 'sms', 'push', 'chat'].includes(String(d.channel))) throw bad('channel is email, sms, push or chat', 'delivery.channel');
+                if (!Array.isArray(d.to) || d.to.length === 0 || d.to.length > 100 || d.to.some((t) => typeof t !== 'string' || !t.trim())) throw bad('to needs one to 100 recipients (addresses or user:<id>)', 'delivery.to');
+                delivery = { kind: 'messaging', channel: d.channel as 'email', to: (d.to as string[]).map((t) => t.trim()), attach: d.attach === true };
+            } else throw bad('delivery.kind is messaging or hook', 'delivery.kind');
+        }
+        return { name, cron, timeZone, params, formats: formats as string[], delivery, enabled: body.enabled === undefined ? current?.enabled ?? true : body.enabled === true };
+    }
+
+    async listSchedules(reportId: string, caller: ReportsCaller): Promise<ReportSchedule[]> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Schedule);
+        this.requireJobs();
+        return this.store.listSchedules(reportId);
+    }
+
+    async createSchedule(reportId: string, body: Record<string, unknown> | undefined, caller: ReportsCaller): Promise<ReportSchedule> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Schedule);
+        this.requireJobs();
+        const fields = await this.validateSchedule(def, body ?? {});
+        const now = iso(this.now());
+        const schedule: ReportSchedule = { id: randomUUID(), reportId, ...fields, lastRunAt: null, lastRunId: null, lastStatus: null, createdAt: now, updatedAt: now };
+        await this.store.saveSchedule(schedule);
+        this.syncJob(schedule);
+        await this.audit('reports.schedule.create', caller, `reports:schedule/${schedule.id}`, `Schedule created: ${schedule.name}`, { reportId, cron: schedule.cron });
+        await this.publishChanged();
+        return schedule;
+    }
+
+    async updateSchedule(reportId: string, scheduleId: string, body: Record<string, unknown> | undefined, caller: ReportsCaller): Promise<ReportSchedule> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Schedule);
+        this.requireJobs();
+        const current = await this.requireSchedule(reportId, scheduleId);
+        const fields = await this.validateSchedule(def, body ?? {}, current);
+        const schedule: ReportSchedule = { ...current, ...fields, updatedAt: iso(this.now()) };
+        await this.store.saveSchedule(schedule);
+        this.syncJob(schedule);
+        await this.audit('reports.schedule.update', caller, `reports:schedule/${scheduleId}`, `Schedule updated: ${schedule.name}`, { reportId });
+        await this.publishChanged();
+        return schedule;
+    }
+
+    async deleteSchedule(reportId: string, scheduleId: string, caller: ReportsCaller): Promise<void> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Schedule);
+        this.requireJobs();
+        const current = await this.requireSchedule(reportId, scheduleId);
+        await this.store.deleteSchedule(scheduleId);
+        this.unregisterJob(scheduleId);
+        await this.audit('reports.schedule.delete', caller, `reports:schedule/${scheduleId}`, `Schedule deleted: ${current.name}`, { reportId });
+        await this.publishChanged();
+    }
+
+    async runScheduleNow(reportId: string, scheduleId: string, caller: ReportsCaller): Promise<ReportRun> {
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Schedule);
+        this.requireJobs();
+        await this.requireSchedule(reportId, scheduleId);
+        await this.audit('reports.schedule.run', caller, `reports:schedule/${scheduleId}`, 'Schedule run now', { reportId });
+        return this.runSchedule(scheduleId);
+    }
+
+    private async requireSchedule(reportId: string, scheduleId: string): Promise<ReportSchedule> {
+        const s = await this.store.getSchedule(scheduleId);
+        if (!s || s.reportId !== reportId) throw ReportError.of('not_found', `the schedule "${scheduleId}" does not exist`);
+        return s;
+    }
+
+    /** Runs a schedule: the report with the schedule's parameters (presets resolved now in its time zone), its files, then the delivery. */
+    async runSchedule(scheduleId: string): Promise<ReportRun> {
+        const s = await this.store.getSchedule(scheduleId);
+        if (!s) throw ReportError.of('not_found', `the schedule "${scheduleId}" does not exist`);
+        const def = await this.findDefinition(s.reportId);
+        const finish = async (run: ReportRun | undefined, status: string) => {
+            await this.store.saveSchedule({ ...s, lastRunAt: run?.startedAt ?? iso(this.now()), lastRunId: run?.id ?? null, lastStatus: status, updatedAt: s.updatedAt });
+        };
+        if (!def) {
+            await finish(undefined, 'failed');
+            throw ReportError.of('not_found', `the report "${s.reportId}" of the schedule does not exist`);
+        }
+        const caller: ReportsCaller = { ...SYSTEM_CALLER, name: `schedule:${s.name}` };
+        const run = await this.execute(def, s.params, s.timeZone, caller, { trigger: 'schedule', store: true, keepRows: true });
+        if (run.status === 'failed') {
+            await finish(run, 'failed');
+            throw new Error(`the run failed: ${Object.values(run.datasets).find((d) => d.error)?.error?.message ?? 'no dataset ran'}`);
+        }
+        const files: DeliveredFile[] = [];
+        for (const format of s.formats) {
+            const file = await this.makeFile(run, def, format, {}, true);
+            const token = this.makeToken(run.id, format, Math.floor(this.now().getTime() / 1000 + this.settings.runRetentionDays * 86400));
+            files.push({ format, name: file.name, size: file.bytes.length, contentType: file.contentType, bytes: file.bytes, url: this.linkUrl(token) });
+        }
+        try {
+            await this.deliver(run, files, s, def);
+        } catch (err) {
+            await finish(run, 'delivery_failed');
+            throw err;
+        }
+        await finish(run, run.status);
+        return run;
+    }
+
+    private async deliver(run: ReportRun, files: DeliveredFile[], schedule: ReportSchedule, def: ReportDefinition): Promise<void> {
+        const d = schedule.delivery;
+        if (!d) return;
+        if (d.kind === 'hook') {
+            if (!this.delivery) throw new Error('no delivery hook is registered (useDelivery)');
+            await this.delivery.deliver(run, files, schedule);
+            return;
+        }
+        const messaging = this.options.messaging?.();
+        if (!messaging) throw new Error('the messaging plugin is not loaded');
+        this.ensureTemplates(messaging);
+        const attach = d.attach && messaging.supportsAttachments(d.channel);
+        const stats = def.blocks
+            .filter((b): b is Extract<ReportDefinition['blocks'][number], { type: 'stat' }> => b.type === 'stat')
+            .map((b) => ({ label: b.label ?? b.title ?? b.id, value: run.stats[b.id]?.value === null || run.stats[b.id] === undefined ? '–' : formatValue(run.stats[b.id].value, b.format) }));
+        const data = {
+            report: { id: def.id, title: def.title },
+            run: { id: run.id, date: run.startedAt.slice(0, 10), startedAt: run.startedAt, status: run.status, timeZone: run.timeZone },
+            stats,
+            files: files.map((f) => ({ format: f.format, name: f.name, size: f.size, url: attach ? '' : f.url })),
+            attached: attach,
+        };
+        const attachments = attach ? files.map((f) => ({ name: f.name, contentType: f.contentType.split(';')[0], content: f.bytes })) : undefined;
+        const addresses = d.to.filter((t) => !t.startsWith('user:'));
+        const users = d.to.filter((t) => t.startsWith('user:')).map((t) => t.slice(5));
+        const base = { channel: d.channel, template: DELIVERY_TEMPLATE, data, ...(attachments ? { attachments } : {}) };
+        if (addresses.length) await messaging.send({ ...base, to: addresses });
+        for (const userId of users) await messaging.send({ ...base, userId });
+    }
+
+    /** The default templates of `reports.run.delivered` (an admin's override wins), added once per messaging service. */
+    private ensureTemplates(messaging: ReportsMessaging): void {
+        if (this.templatesFor === messaging) return;
+        const list = '{{#each stats}}- {{ this.label }}: {{ this.value }}\n{{/each}}';
+        const files = '{{#each files}}- {{ this.name }}{{#if this.url}}: {{ this.url }}{{/if}}\n{{/each}}';
+        const text = `{{ report.title }} — {{ run.date }}\n\n${list}\n${files}`;
+        messaging.registerTemplate({ key: DELIVERY_TEMPLATE, channel: 'email', subject: '{{ report.title }} — {{ run.date }}', text, html: '<h2>{{ report.title }}</h2><p>{{ run.date }}</p><ul>{{#each stats}}<li>{{ this.label }}: <b>{{ this.value }}</b></li>{{/each}}</ul><ul>{{#each files}}<li>{{ this.name }}{{#if this.url}}: {{ this.url }}{{/if}}</li>{{/each}}</ul>' });
+        messaging.registerTemplate({ key: DELIVERY_TEMPLATE, channel: 'chat', text });
+        this.templatesFor = messaging;
+    }
+
+    // ------------------------------------------------------------ schedule jobs
+
+    private syncJob(s: ReportSchedule): void {
+        const scheduler = this.options.scheduler;
+        if (!scheduler || this.options.background === false) return;
+        const id = scheduleJobId(s.id);
+        const known = this.jobs.get(s.id);
+        const state = `${s.cron}|${s.enabled}`;
+        if (known === state) return;
+        try {
+            if (known === undefined) {
+                scheduler.register(
+                    {
+                        executeAsync: async (context) => {
+                            const run = await this.runSchedule(s.id);
+                            Object.assign(context.properties, { runId: run.id, status: run.status });
+                            context.logger.info(`Report ${run.reportId} ran: ${run.status}`);
+                        },
+                    },
+                    { id, name: `Reports: ${s.name}`, description: `Runs the report ${s.reportId} (${s.cron})`, group: 'reports', tags: ['reports', `report:${s.reportId}`], schedule: s.cron, maxRetries: 0, overlapPolicy: 'skip', enabled: s.enabled },
+                );
+            } else {
+                const [oldCron, oldEnabled] = known.split('|');
+                if (oldCron !== s.cron) scheduler.updateOptionsAsync?.(id, { schedule: s.cron }).catch((err) => this.warn(`updating job ${id}`, err));
+                if (oldEnabled !== String(s.enabled)) (s.enabled ? scheduler.resumeAsync : scheduler.pauseAsync)?.call(scheduler, id).catch((err: { code?: string }) => !/ALREADY|NOT_PAUSED/.test(String(err?.code)) && this.warn(`toggling job ${id}`, err));
+            }
+            this.jobs.set(s.id, state);
+        } catch (err) {
+            this.warn(`registering job ${id}`, err);
+        }
+    }
+
+    private unregisterJob(scheduleId: string): void {
+        if (this.jobs.delete(scheduleId)) this.options.scheduler?.unregister?.(scheduleJobId(scheduleId));
+    }
+
+    /** Registers the jobs of the stored schedules and removes those of schedules that are gone (start, every 5 minutes, on `reports.schedules.changed`). */
+    async syncJobs(): Promise<void> {
+        if (!this.options.scheduler || this.options.background === false) return;
+        const schedules = await this.store.listSchedules();
+        const ids = new Set(schedules.map((s) => s.id));
+        for (const id of [...this.jobs.keys()]) if (!ids.has(id)) this.unregisterJob(id);
+        for (const s of schedules) this.syncJob(s);
+    }
+
+    private async publishChanged(): Promise<void> {
+        await this.options.eventBus?.()?.publish(SCHEDULES_CHANGED_EVENT, {}).catch(() => undefined);
+    }
+
+    // ------------------------------------------------------------ lifecycle
+
+    /** Deletes the runs (and their files) older than the retention. */
+    async cleanup(): Promise<number> {
+        const cutoff = iso(new Date(this.now().getTime() - this.settings.runRetentionDays * 86_400_000));
+        const ids = await this.store.deleteRuns({ before: cutoff });
+        await this.removeRunFiles(ids);
+        return ids.length;
+    }
+
+    /** Starts the background work: retention cleanup (now and hourly), the schedule jobs and their reload (event and every 5 minutes). */
+    async start(): Promise<void> {
+        await this.store.ready;
+        if (this.options.background === false) return;
+        this.cleanup().catch((err) => this.warn('cleanup failed', err));
+        this.cleanupTimer = setInterval(() => this.cleanup().catch((err) => this.warn('cleanup failed', err)), 3_600_000);
+        this.cleanupTimer.unref();
+        if (this.options.scheduler) {
+            await this.syncJobs().catch((err) => this.warn('loading schedules failed', err));
+            this.reloadTimer = setInterval(() => this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)), 300_000);
+            this.reloadTimer.unref();
+            this.unsubscribe = this.options.eventBus?.()?.subscribe(SCHEDULES_CHANGED_EVENT, () => void this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)));
+        }
+    }
+
+    dispose(): void {
+        if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+        if (this.reloadTimer) clearInterval(this.reloadTimer);
+        this.unsubscribe?.();
+    }
+
+    // ------------------------------------------------------------ capabilities
+
+    capabilities(): Record<string, unknown> {
+        const messaging = this.options.messaging?.();
+        const delivery: string[] = [];
+        if (this.delivery) delivery.push('hook');
+        if (messaging) delivery.push('messaging');
+        return {
+            reports: {
+                formats: [...this.exporters.values()].map((e) => ({ format: e.format, title: e.title, contentType: e.contentType })),
+                schedules: !!this.options.scheduler,
+                delivery,
+                builder: !!this.options.dataExplorer?.(),
+                attachments: !!messaging && (messaging.supportsAttachments('email') || messaging.supportsAttachments('chat')),
+            },
+        };
+    }
+}
