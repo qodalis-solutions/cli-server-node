@@ -27,6 +27,7 @@ describe.each(STORES)('reports API (%s store)', (kind) => {
         expect(created.status).toBe(201);
         expect(created.body).toMatchObject({ id: 'sales', origin: 'ui', version: 1, createdAt: '2026-12-19T10:30:00.000Z' });
         expect((await api('post', '/', sampleReport())).body).toMatchObject({ code: 'id_taken' });
+        expect((await api('post', '/', sampleReport({ id: 'providers' }))).body).toMatchObject({ code: 'invalid_definition', path: 'id' });
         await api('post', '/', sampleReport({ id: 'costs', title: 'Costs', category: 'Finance' }));
         await api('post', '/', sampleReport({ id: 'users', title: 'Users', category: 'Product' }));
 

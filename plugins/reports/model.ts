@@ -381,7 +381,9 @@ export type ReportErrorCode =
     | 'jobs_unavailable'
     | 'format_unavailable'
     | 'timeout'
-    | 'dataset_failed';
+    | 'dataset_failed'
+    | 'run_failed'
+    | 'delivery_failed';
 
 const STATUS: Record<string, number> = {
     not_found: 404,
@@ -400,6 +402,8 @@ const STATUS: Record<string, number> = {
     format_unavailable: 400,
     timeout: 504,
     dataset_failed: 500,
+    run_failed: 500,
+    delivery_failed: 502,
 };
 
 /** An error with an HTTP status and a code; `extra` is merged into the JSON body (`path`, `parameter`, `column`). */

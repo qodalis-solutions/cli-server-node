@@ -6,7 +6,7 @@
  * Choices (the contract leaves them open):
  * - Dates and datetimes are written as Excel dates holding the wall-clock time of the run's time zone (a workbook has
  *   no zone), so the cell shows what the report shows.
- * - `percent` values are percentages already (25 = 25%): the number stays 25 and the cell format is `0.0"%"`, so a sum
+ * - `percent` values are percentages already (25 = 25%): the number stays 25 and the cell format is `#,##0.0"%"`, so a sum
  *   or a chart in Excel works on the same numbers as the report. (`change` of a stat is a fraction and uses `0.0%`.)
  * - `duration` (milliseconds) is written as a fraction of a day with `[h]:mm:ss`; `bytes` as a plain number.
  * - A string is always a string: a value starting with `=` is stored as text, never as a formula.

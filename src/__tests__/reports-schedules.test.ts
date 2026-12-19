@@ -110,6 +110,23 @@ describe('schedules', () => {
         expect((await api('get', '/sales/schedules')).body[0]).toMatchObject({ lastStatus: 'failed' });
     });
 
+    it('run-now answers 500 run_failed for a failed run and 502 delivery_failed for a failed delivery, and still records lastStatus', async () => {
+        const { h, api } = await start();
+        const failing = (await api('post', '/sales/schedules', schedule())).body;
+        h.explorer.answer = () => ({ success: false, error: 'db down' } as never);
+        const run = await api('post', `/sales/schedules/${failing.id}/run-now`);
+        expect([run.status, run.body.code]).toEqual([500, 'run_failed']);
+        expect(run.body.error).toMatch(/db down/);
+        expect((await api('get', '/sales/schedules')).body[0]).toMatchObject({ lastStatus: 'failed' });
+
+        h.explorer.answer = () => ({ columns: ['day', 'amount'], rows: [['2026-12-14T10:00:00Z', 10]] });
+        const undelivered = (await api('post', '/sales/schedules', schedule({ name: 'Hooked', delivery: { kind: 'hook' } }))).body;
+        const delivery = await api('post', `/sales/schedules/${undelivered.id}/run-now`);
+        expect([delivery.status, delivery.body.code]).toEqual([502, 'delivery_failed']);
+        expect(delivery.body.error).toMatch(/delivery hook/);
+        expect((await api('get', '/sales/schedules')).body.find((x: { id: string }) => x.id === undelivered.id)).toMatchObject({ lastStatus: 'delivery_failed' });
+    });
+
     it('hook delivery: the host gets the run, the files (bytes, signed links) and the schedule', async () => {
         const delivered: Array<{ run: ReportRun; files: DeliveredFile[]; schedule: ReportSchedule }> = [];
         const { h, api } = await start({ configure: (b) => b.useDelivery({ deliver: (run, files, schedule) => void delivered.push({ run, files, schedule }) }).publicBaseUrl('https://qcli.test') });

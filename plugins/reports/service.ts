@@ -785,7 +785,7 @@ export class ReportsService implements ICliReports {
         const run = await this.execute(def, s.params, s.timeZone, caller, { trigger: 'schedule', store: true, keepRows: true });
         if (run.status === 'failed') {
             await finish(run, 'failed');
-            throw new Error(`the run failed: ${Object.values(run.datasets).find((d) => d.error)?.error?.message ?? 'no dataset ran'}`);
+            throw ReportError.of('run_failed', `the run failed: ${Object.values(run.datasets).find((d) => d.error)?.error?.message ?? 'no dataset ran'}`);
         }
         const files: DeliveredFile[] = [];
         for (const format of s.formats) {
@@ -797,7 +797,7 @@ export class ReportsService implements ICliReports {
             await this.deliver(run, files, s, def);
         } catch (err) {
             await finish(run, 'delivery_failed');
-            throw err;
+            throw ReportError.of('delivery_failed', err instanceof Error ? err.message : String(err));
         }
         await finish(run, run.status);
         return run;
