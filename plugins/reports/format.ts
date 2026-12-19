@@ -1,5 +1,5 @@
 /** Display formatting of cell values (tables of the HTML export, axis labels). Locale-neutral: en-US digits. */
-import type { ColumnFormat, ReportColumn } from './model';
+import type { ColumnFormat, ReportBlock, ReportColumn, ReportDefinition, ReportRun } from './model';
 import { localParts } from './time';
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
@@ -80,4 +80,22 @@ export function compactNumber(n: number): string {
     if (a >= 1e6) return `${formatNumber(n / 1e6, 1).replace(/\.0$/, '')}M`;
     if (a >= 1e4) return `${formatNumber(n / 1e3, 1).replace(/\.0$/, '')}k`;
     return formatNumber(n);
+}
+
+/**
+ * The display text of a stat block, as the Console shows it: the block's format over its column's, the column's decimals and
+ * currency (else the first row's value of its `currencyColumn`). `–` without a value.
+ */
+export function formatStat(block: Extract<ReportBlock, { type: 'stat' }>, run: ReportRun, definition: ReportDefinition): string {
+    const stat = run.stats[block.id];
+    if (!stat || stat.value === null || stat.value === undefined) return '–';
+    const result = run.datasets[block.dataset];
+    const column = result?.columns.find((c) => c.key === block.value) ?? definition.datasets.find((d) => d.id === block.dataset)?.columns?.find((c) => c.key === block.value);
+    let currency = column?.currency;
+    if (!currency && column?.currencyColumn && result) {
+        const at = result.columns.findIndex((c) => c.key === column.currencyColumn);
+        const code = at >= 0 ? result.rows[0]?.[at] : undefined;
+        if (code !== null && code !== undefined && String(code) !== '') currency = String(code);
+    }
+    return formatValue(stat.value, block.format, column, run.timeZone, currency);
 }
