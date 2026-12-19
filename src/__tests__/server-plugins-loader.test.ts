@@ -327,7 +327,7 @@ describe('server plugins: official entries through the loader', () => {
         expect(missing).toEqual([['settings.connectionString']]);
         await createPlugin(context({ connectionString: 'postgres://u:p@db:5432/app', name: 'app', readOnly: false, maxRows: 50 }));
         expect(added).toHaveLength(1);
-        expect(added[0].options).toEqual({ name: 'app', description: 'PostgreSQL database', language: 'sql', defaultOutputFormat: 'table', readOnly: false, timeout: 30000, maxRows: 50 });
+        expect(added[0].options).toEqual({ name: 'app', description: 'PostgreSQL database', language: 'sql', dialect: 'postgres', defaultOutputFormat: 'table', readOnly: false, timeout: 30000, maxRows: 50 });
     });
 });
 

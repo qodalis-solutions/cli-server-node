@@ -43,7 +43,7 @@ All endpoints are mounted at the path you choose (typically `/api/v1/qcli/data-e
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/sources` | The sources the caller may use, with language, output format, templates, `readOnly` and `canExport` |
+| GET | `/sources` | The sources the caller may use, with language, `dialect` (SQL sources: `postgres`, `mssql`, `mysql`, `sqlite`), output format, templates, `readOnly` and `canExport` |
 | GET | `/schema?source=<name>` | A source's schema: allowed tables only, without dropped columns (403 without the source's permissions) |
 | POST | `/execute` | Execute a query against a named source (403 without the source's permissions, 429 over its rate limit) |
 
@@ -57,6 +57,30 @@ All endpoints are mounted at the path you choose (typically `/api/v1/qcli/data-e
 }
 ```
 
+A SQL query can use named parameters: `"query": "SELECT * FROM orders WHERE region IN (@regions) AND placed >= @from"`, `"parameters": { "regions": ["north", "south"], "from": "2026-12-01" }`. `@name` outside strings, quoted names and comments is bound as a value (never pasted into the text); an array expands to a list (an empty one to `NULL`); a name without a value fails with `errorCode: "missing_parameter"`. The Postgres, SQL Server, MySQL and SQLite sources bind them; a query sent without `parameters` runs as written.
+
+## Plugins: the `data-explorer` service
+
+A plugin queries the sources through the service the server shares as `data-explorer` (`context.services.get('data-explorer')`, an `ICliDataExplorerService` of `@qodalis/cli-server-abstractions`). It exists from the start, whatever the plugin's load order, and reads the sources when called, so sources added later (the `SOURCE` phase) are seen.
+
+```ts
+const explorer = context.services.get<ICliDataExplorerService>('data-explorer')!;
+explorer.sources();                       // [{ name, language, dialect?, readOnly: true, description }]
+await explorer.schema('shop');            // allowed tables, without dropped columns (throws: unknown source, no schema support)
+explorer.canQuery(caller, 'shop');        // the API's check: data:query and the source's requiredPermissions
+const result = await explorer.execute({
+    source: 'shop',
+    query: 'SELECT region, SUM(amount) AS total FROM sales WHERE sold_at >= @from GROUP BY region',
+    parameters: { from: '2026-12-01' },
+    maxRows: 500,                         // lowers the source's cap, never raises it
+    timeoutMs: 10_000,                    // lowers the source's timeout; `signal` aborts too
+    caller,                               // permissions, rate limit and audit
+    origin: 'reports',                    // in the audit entry's metadata
+});
+```
+
+`execute` goes through the same executor as the API (permissions, rate limit, allowed objects, masked columns, row cap, audit) and is always read-only, whatever the source's own `readOnly`: a write answers `errorCode: "read_only"`. It never throws for a refused or failed query: see `success`, `error` and `errorCode`.
+
 ## Provider Options
 
 | Option | Type | Default | Description |
@@ -64,6 +88,7 @@ All endpoints are mounted at the path you choose (typically `/api/v1/qcli/data-e
 | `name` | `string` | Required | Unique data source name |
 | `description` | `string` | -- | Human-readable description |
 | `language` | `DataExplorerLanguage` | Required | Query language (e.g. `sql`, `mongodb`, `redis`, `elasticsearch`) |
+| `dialect` | `'postgres' \| 'mssql' \| 'mysql' \| 'sqlite'` | -- | The SQL dialect of a `sql` source (set by the Postgres, SQL Server, MySQL and SQLite plugins; listed in `/sources`) |
 | `defaultOutputFormat` | `DataExplorerOutputFormat` | Required | Default output format (`table` or `json`) |
 | `timeout` | `number` | `30000` | Query timeout in milliseconds |
 | `maxRows` | `number` | -- | Maximum rows to return (excess rows are truncated) |

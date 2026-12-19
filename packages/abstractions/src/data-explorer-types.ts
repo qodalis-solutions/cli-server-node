@@ -8,6 +8,9 @@ export enum DataExplorerLanguage {
     Elasticsearch = 'elasticsearch',
 }
 
+/** The SQL dialect of a `sql` source (what a query builder or report compiles to). */
+export type DataExplorerDialect = 'postgres' | 'mssql' | 'mysql' | 'sqlite';
+
 /** Output format for data explorer query results. */
 export enum DataExplorerOutputFormat {
     Table = 'table',
@@ -48,6 +51,8 @@ export interface DataExplorerProviderOptions {
     description: string;
     /** Query language used by this provider. */
     language: DataExplorerLanguage;
+    /** The SQL dialect, for `sql` sources whose database is known (set by the Postgres, SQL Server, MySQL and SQLite plugins). */
+    dialect?: DataExplorerDialect;
     /** Default output format for query results. */
     defaultOutputFormat: DataExplorerOutputFormat;
     /** Parameters accepted by this provider. */
@@ -100,7 +105,8 @@ export type DataExplorerErrorCode =
     | 'read_only'
     | 'object_not_allowed'
     | 'masked_column'
-    | 'unknown_source';
+    | 'unknown_source'
+    | 'missing_parameter';
 
 /** Rate limit of a data source: at most `maxQueries` per caller per `windowSeconds`. */
 export interface DataExplorerRateLimit {
@@ -194,6 +200,8 @@ export interface DataExplorerSourceInfo {
     description: string;
     /** Query language used by this source. */
     language: DataExplorerLanguage;
+    /** The SQL dialect, when the source's plugin says it. */
+    dialect?: DataExplorerDialect;
     /** Default output format. */
     defaultOutputFormat: DataExplorerOutputFormat;
     /** Available query templates. */

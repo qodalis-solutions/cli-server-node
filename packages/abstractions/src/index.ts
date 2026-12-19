@@ -42,6 +42,7 @@ export {
 } from './jobs';
 export {
     DataExplorerLanguage,
+    DataExplorerDialect,
     DataExplorerOutputFormat,
     DataExplorerTemplate,
     DataExplorerParameterDescriptor,
@@ -60,6 +61,12 @@ export {
     isReadOnlySource,
 } from './data-explorer-types';
 export { IDataExplorerProvider } from './data-explorer-provider';
+export {
+    DATA_EXPLORER_SERVICE,
+    CliDataExplorerSource,
+    CliDataExplorerRequest,
+    ICliDataExplorerService,
+} from './data-explorer-service';
 export { ICliProcessorFilter } from './cli-processor-filter';
 export { ICliStreamCommandProcessor, isStreamCapable } from './cli-stream-command-processor';
 export {

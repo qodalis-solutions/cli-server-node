@@ -4,7 +4,7 @@
  * connection as settings (the connection string a `secret` setting: kept server-side, never returned). Read-only
  * by default. Nothing is added until it is configured (then a restart).
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerDialect, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
 import { PostgresDataExplorerProvider } from './postgres-data-explorer-provider';
 
 /**
@@ -41,6 +41,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         name: text('name') || 'postgres',
         description: text('description') || 'PostgreSQL database',
         language: 'sql' as DataExplorerLanguage,
+        dialect: 'postgres' as DataExplorerDialect,
         defaultOutputFormat: 'table' as DataExplorerOutputFormat,
         readOnly: provider.value('settings', 'readOnly') !== false,
         timeout: Number(provider.value('settings', 'timeoutMs') ?? 30000),

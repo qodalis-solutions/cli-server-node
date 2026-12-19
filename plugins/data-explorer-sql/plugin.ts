@@ -5,7 +5,7 @@
  * by default. Nothing is added until it is configured (then a restart).
  */
 import { isAbsolute, join } from 'path';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerDialect, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
 import { SqlDataExplorerProvider } from './sql-data-explorer-provider';
 
 /**
@@ -45,6 +45,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         name: text('name') || 'sql',
         description: text('description') || 'SQL (SQLite, PostgreSQL, MySQL) database',
         language: 'sql' as DataExplorerLanguage,
+        dialect: type as DataExplorerDialect,
         defaultOutputFormat: 'table' as DataExplorerOutputFormat,
         readOnly: provider.value('settings', 'readOnly') !== false,
         timeout: Number(provider.value('settings', 'timeoutMs') ?? 30000),
