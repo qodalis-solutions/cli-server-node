@@ -5,12 +5,13 @@ import { CHANNELS, maskAddress, ProviderError, ProviderSettingsError, type ICliM
 class ConsoleProvider implements ICliMessageProvider {
     readonly type = 'console';
     readonly channels = CHANNELS;
+    readonly attachments = true;
     constructor(
         readonly id: string,
         private readonly deps: ProviderDeps,
     ) {}
     async send(m: OutboundMessage): Promise<ProviderSendResult> {
-        this.deps.logger?.info(`messaging[${this.id}]: ${m.channel} to ${m.to.map(maskAddress).join(', ')}: ${m.subject ?? ''} ${(m.text ?? '').slice(0, 200)}`.trim());
+        this.deps.logger?.info(`messaging[${this.id}]: ${m.channel} to ${m.to.map(maskAddress).join(', ')}: ${m.subject ?? ''} ${(m.text ?? '').slice(0, 200)}${m.attachments?.length ? ` [attachments: ${m.attachments.map((a) => `${a.name} (${a.size} bytes)`).join(', ')}]` : ''}`.trim());
         return { providerMessageId: `console-${m.id}`, status: 'delivered' };
     }
 }
@@ -19,6 +20,7 @@ class ConsoleProvider implements ICliMessageProvider {
 class CaptureProvider implements ICliMessageProvider {
     readonly type = 'capture';
     readonly channels = CHANNELS;
+    readonly attachments = true;
     constructor(
         readonly id: string,
         private readonly deps: ProviderDeps,
@@ -33,6 +35,7 @@ class CaptureProvider implements ICliMessageProvider {
 class WebhookProvider implements ICliMessageProvider {
     readonly type = 'webhook';
     readonly channels = ['chat'] as const;
+    readonly attachments = true;
     constructor(
         readonly id: string,
         private readonly url: string,
@@ -40,7 +43,7 @@ class WebhookProvider implements ICliMessageProvider {
         private readonly deps: ProviderDeps,
     ) {}
     async send(m: OutboundMessage): Promise<ProviderSendResult> {
-        const body = JSON.stringify({ id: m.id, channel: m.channel, to: m.to, subject: m.subject ?? null, text: m.text ?? null, html: m.html ?? null, data: m.data ?? null });
+        const body = JSON.stringify({ id: m.id, channel: m.channel, to: m.to, subject: m.subject ?? null, text: m.text ?? null, html: m.html ?? null, data: m.data ?? null, ...(m.attachments?.length ? { attachments: m.attachments.map(({ name, contentType, size, content }) => ({ name, contentType, size, content })) } : {}) });
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (this.secret) headers['X-Qcli-Signature'] = `sha256=${createHmac('sha256', this.secret).update(body).digest('hex')}`;
         let res: { ok: boolean; status: number; headers: { get(name: string): string | null } };

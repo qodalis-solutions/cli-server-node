@@ -2,6 +2,7 @@ import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abs
 import {
     CliMigrationRunner,
     codeSource,
+    columnExists,
     quoteIdent,
     quoteTable,
     tableExists,
@@ -12,14 +13,14 @@ import {
 } from '@qodalis/cli-server-plugin-databases';
 import { isUniqueViolation } from './db-errors';
 import { DuplicateIdempotencyKeyError } from './store';
-import { newId, toIso, type CaptureRecord, type Channel, type MessageEvent, type MessageQuery, type MessageRecord, type MessageStatus, type ProviderRecord, type SuppressionRecord, type TemplateRecord } from './model';
+import { newId, toIso, type AttachmentInfo, type CaptureRecord, type MessageAttachment, type Channel, type MessageEvent, type MessageQuery, type MessageRecord, type MessageStatus, type ProviderRecord, type SuppressionRecord, type TemplateRecord } from './model';
 import type { MessageStats, MessagingStore } from './store';
 
 /** The migration source of the messaging tables (`qcli-messaging`). */
 export const MESSAGING_MIGRATION_SOURCE = 'qcli-messaging';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Messages`, `MessageEvents`, ... */
-export const MESSAGING_TABLES = ['Messages', 'MessageEvents', 'MessageRecipients', 'MessageTemplates', 'MessageSuppressions', 'MessageProviders', 'MessageCapture'] as const;
+export const MESSAGING_TABLES = ['Messages', 'MessageEvents', 'MessageRecipients', 'MessageTemplates', 'MessageSuppressions', 'MessageProviders', 'MessageCapture', 'MessageAttachments'] as const;
 type TableBase = (typeof MESSAGING_TABLES)[number];
 
 export interface MessagingTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -116,6 +117,33 @@ export function messagingMigrations(options: MessagingTableOptions = {}): CliMig
                 }
             },
         },
+        {
+            id: '2',
+            name: 'attachments',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                // The record keeps name, type and size (listed in the Console); the content is a table of its own, deleted with its owner
+                for (const base of ['Messages', 'MessageCapture'] as const) {
+                    if (await columnExists(db, names[base], 'Attachments', schema)) continue;
+                    await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${q('Attachments')} ${t.long} NULL`);
+                }
+                if (!(await tableExists(db, names.MessageAttachments, schema))) {
+                    const col = (name: string, type: string) => `${q(name)} ${type} NOT NULL`;
+                    await db.exec(
+                        `CREATE TABLE ${quoteTable(d, names.MessageAttachments, schema)} (${[col('OwnerId', t.key), col('Position', t.int), col('Name', t.short), col('ContentType', t.short), col('Size', t.int), col('Content', t.long), `CONSTRAINT ${q(`PK_${names.MessageAttachments}`)} PRIMARY KEY (${q('OwnerId')}, ${q('Position')})`].join(', ')})`,
+                    );
+                }
+            },
+            down: async (db) => {
+                const d = db.dialect;
+                if (await tableExists(db, names.MessageAttachments, schema)) await db.exec(`DROP TABLE ${quoteTable(d, names.MessageAttachments, schema)}`);
+                for (const base of ['Messages', 'MessageCapture'] as const) {
+                    if ((await tableExists(db, names[base], schema)) && (await columnExists(db, names[base], 'Attachments', schema))) await db.exec(`ALTER TABLE ${quoteTable(d, names[base], schema)} DROP COLUMN ${quoteIdent(d, 'Attachments')}`);
+                }
+            },
+        },
     ]);
 }
 
@@ -203,7 +231,7 @@ export class SqlMessagingStore implements MessagingStore {
             ['Data', m.data ? JSON.stringify(m.data) : null], ['Language', m.language], ['Category', m.category], ['Tags', JSON.stringify(m.tags)], ['Priority', m.priority],
             ['SendAt', m.sendAt], ['IdempotencyKey', m.idempotencyKey], ['ProviderForced', m.providerForced], ['Provider', m.provider], ['ProviderMessageId', m.providerMessageId],
             ['Status', m.status], ['Attempts', m.attempts], ['ProviderAttempts', m.providerAttempts], ['NextAttemptAt', m.nextAttemptAt],
-            ['Error', m.error ? m.error.slice(0, 500) : null], ['CreatedAt', m.createdAt], ['UpdatedAt', m.updatedAt], ['CreatedBy', m.createdBy], ['ClaimToken', m.claimToken], ['LeaseUntil', m.leaseUntil],
+            ['Error', m.error ? m.error.slice(0, 500) : null], ['Attachments', m.attachments?.length ? JSON.stringify(m.attachments) : null], ['CreatedAt', m.createdAt], ['UpdatedAt', m.updatedAt], ['CreatedBy', m.createdBy], ['ClaimToken', m.claimToken], ['LeaseUntil', m.leaseUntil],
         ];
     }
 
@@ -232,6 +260,7 @@ export class SqlMessagingStore implements MessagingStore {
             providerAttempts: num(r.ProviderAttempts),
             nextAttemptAt: toIso(r.NextAttemptAt),
             error: str(r.Error),
+            attachments: json<AttachmentInfo[]>(r.Attachments, []),
             createdAt: toIso(r.CreatedAt) ?? '',
             updatedAt: toIso(r.UpdatedAt) ?? '',
             createdBy: str(r.CreatedBy),
@@ -254,9 +283,9 @@ export class SqlMessagingStore implements MessagingStore {
         });
     }
 
-    async insertMessage(m: MessageRecord, event: MessageEvent) {
+    async insertMessage(m: MessageRecord, event: MessageEvent, attachments?: MessageAttachment[]) {
         try {
-            await this.insertMessageOnce(m, event);
+            await this.insertMessageOnce(m, event, attachments);
         } catch (err) {
             // The unique index on the idempotency key: another send with the same key got there first
             if (m.idempotencyKey && isUniqueViolation(err)) throw new DuplicateIdempotencyKeyError(m.idempotencyKey);
@@ -264,10 +293,10 @@ export class SqlMessagingStore implements MessagingStore {
         }
     }
 
-    async insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent }>) {
+    async insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent; attachments?: MessageAttachment[] }>) {
         try {
             await this.tx(async (db, t, q) => {
-                for (const { message, event } of items) await this.insertInto(db, t, q, message, event);
+                for (const { message, event, attachments } of items) await this.insertInto(db, t, q, message, event, attachments);
             });
         } catch (err) {
             const key = items.find((i) => i.message.idempotencyKey)?.message.idempotencyKey;
@@ -276,16 +305,29 @@ export class SqlMessagingStore implements MessagingStore {
         }
     }
 
-    private async insertMessageOnce(m: MessageRecord, event: MessageEvent) {
-        await this.tx(async (db, t, q) => this.insertInto(db, t, q, m, event));
+    private async insertMessageOnce(m: MessageRecord, event: MessageEvent, attachments?: MessageAttachment[]) {
+        await this.tx(async (db, t, q) => this.insertInto(db, t, q, m, event, attachments));
     }
 
-    private async insertInto(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, m: MessageRecord, event: MessageEvent) {
+    private static async putAttachments(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, ownerId: string, attachments?: MessageAttachment[]) {
+        for (const [position, a] of (attachments ?? []).entries()) {
+            await db.query(`INSERT INTO ${t('MessageAttachments')} (${q('OwnerId')}, ${q('Position')}, ${q('Name')}, ${q('ContentType')}, ${q('Size')}, ${q('Content')}) VALUES (?, ?, ?, ?, ?, ?)`, [ownerId, position, a.name, a.contentType, a.size, a.content]);
+        }
+    }
+
+    async getAttachments(ownerId: string) {
+        return this.session(async (db, t, q) =>
+            (await db.query<Row>(`SELECT * FROM ${t('MessageAttachments')} WHERE ${q('OwnerId')} = ? ORDER BY ${q('Position')}`, [ownerId])).map((r) => ({ name: String(r.Name), contentType: String(r.ContentType), content: String(r.Content), size: num(r.Size) })),
+        );
+    }
+
+    private async insertInto(db: CliSqlSession, t: (b: TableBase) => string, q: (n: string) => string, m: MessageRecord, event: MessageEvent, attachments?: MessageAttachment[]) {
         const fields = SqlMessagingStore.fields(m);
         await db.query(`INSERT INTO ${t('Messages')} (${q('Id')}, ${fields.map(([n]) => q(n)).join(', ')}) VALUES (?, ${marks(fields.length)})`, [m.id, ...fields.map(([, v]) => v)]);
         for (const address of new Set(m.to.map((a) => a.toLowerCase()))) {
             await db.query(`INSERT INTO ${t('MessageRecipients')} (${q('MessageId')}, ${q('Address')}, ${q('Channel')}, ${q('CreatedAt')}) VALUES (?, ?, ?, ?)`, [m.id, address, m.channel, m.createdAt]);
         }
+        await SqlMessagingStore.putAttachments(db, t, q, m.id, attachments);
         await SqlMessagingStore.event(db, t, q, event, this.nextEventId(event.at));
     }
 
@@ -427,6 +469,7 @@ export class SqlMessagingStore implements MessagingStore {
     async deleteMessage(id: string) {
         await this.tx(async (db, t, q) => {
             for (const table of ['MessageEvents', 'MessageRecipients'] as const) await db.query(`DELETE FROM ${t(table)} WHERE ${q('MessageId')} = ?`, [id]);
+            await db.query(`DELETE FROM ${t('MessageAttachments')} WHERE ${q('OwnerId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('Messages')} WHERE ${q('Id')} = ?`, [id]);
         });
     }
@@ -440,6 +483,7 @@ export class SqlMessagingStore implements MessagingStore {
                 for (const table of ['MessageEvents', 'MessageRecipients'] as const) {
                     await db.query(`DELETE FROM ${t(table)} WHERE ${q('MessageId')} IN (${marks(part.length)})`, part);
                 }
+                await db.query(`DELETE FROM ${t('MessageAttachments')} WHERE ${q('OwnerId')} IN (${marks(part.length)})`, part);
                 await db.query(`DELETE FROM ${t('Messages')} WHERE ${q('Id')} IN (${marks(part.length)})`, part);
             }
             return ids.length;
@@ -577,12 +621,35 @@ export class SqlMessagingStore implements MessagingStore {
 
     // -------------------------------------------------------------- capture
 
-    async addCapture(r: CaptureRecord) {
+    async addCapture(r: CaptureRecord, attachments?: MessageAttachment[]) {
         await this.tx(async (db, t, q) => {
             await db.query(
-                `INSERT INTO ${t('MessageCapture')} (${q('Id')}, ${q('MessageId')}, ${q('Channel')}, ${q('To')}, ${q('Subject')}, ${q('Text')}, ${q('Html')}, ${q('Data')}, ${q('CreatedAt')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [r.id, r.messageId, r.channel, JSON.stringify(r.to), r.subject, r.text, r.html, r.data ? JSON.stringify(r.data) : null, r.createdAt],
+                `INSERT INTO ${t('MessageCapture')} (${q('Id')}, ${q('MessageId')}, ${q('Channel')}, ${q('To')}, ${q('Subject')}, ${q('Text')}, ${q('Html')}, ${q('Data')}, ${q('Attachments')}, ${q('CreatedAt')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [r.id, r.messageId, r.channel, JSON.stringify(r.to), r.subject, r.text, r.html, r.data ? JSON.stringify(r.data) : null, r.attachments?.length ? JSON.stringify(r.attachments) : null, r.createdAt],
             );
+            await SqlMessagingStore.putAttachments(db, t, q, r.id, attachments);
+        });
+    }
+
+    private static captureRecord(r: Row): CaptureRecord {
+        return {
+            id: String(r.Id),
+            messageId: String(r.MessageId),
+            channel: String(r.Channel) as Channel,
+            to: json<string[]>(r.To, []),
+            subject: str(r.Subject),
+            text: str(r.Text),
+            html: str(r.Html),
+            data: json<Record<string, unknown> | null>(r.Data, null),
+            attachments: json<AttachmentInfo[]>(r.Attachments, []),
+            createdAt: toIso(r.CreatedAt) ?? '',
+        };
+    }
+
+    async getCapture(id: string) {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('MessageCapture')} WHERE ${q('Id')} = ?`, [id]);
+            return rows[0] ? SqlMessagingStore.captureRecord(rows[0]) : undefined;
         });
     }
 
@@ -590,17 +657,7 @@ export class SqlMessagingStore implements MessagingStore {
         return this.session(async (db, t, q) => {
             const page = SqlMessagingStore.page(db.dialect, skip, take);
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('MessageCapture')}`))[0]?.N);
-            const items = (await db.query<Row>(`SELECT * FROM ${t('MessageCapture')} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${page.sql}`, page.params)).map((r) => ({
-                id: String(r.Id),
-                messageId: String(r.MessageId),
-                channel: String(r.Channel) as Channel,
-                to: json<string[]>(r.To, []),
-                subject: str(r.Subject),
-                text: str(r.Text),
-                html: str(r.Html),
-                data: json<Record<string, unknown> | null>(r.Data, null),
-                createdAt: toIso(r.CreatedAt) ?? '',
-            }));
+            const items = (await db.query<Row>(`SELECT * FROM ${t('MessageCapture')} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${page.sql}`, page.params)).map((r) => SqlMessagingStore.captureRecord(r));
             return { items, total };
         });
     }
@@ -608,13 +665,17 @@ export class SqlMessagingStore implements MessagingStore {
     async deleteCaptureOlderThan(before: string) {
         return this.tx(async (db, t, q) => {
             const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('MessageCapture')} WHERE ${q('CreatedAt')} < ?`, [before]))[0]?.N);
-            if (n > 0) await db.query(`DELETE FROM ${t('MessageCapture')} WHERE ${q('CreatedAt')} < ?`, [before]);
+            if (n > 0) {
+                await db.query(`DELETE FROM ${t('MessageAttachments')} WHERE ${q('OwnerId')} IN (SELECT ${q('Id')} FROM ${t('MessageCapture')} WHERE ${q('CreatedAt')} < ?)`, [before]);
+                await db.query(`DELETE FROM ${t('MessageCapture')} WHERE ${q('CreatedAt')} < ?`, [before]);
+            }
             return n;
         });
     }
 
     async clearCapture() {
-        await this.session(async (db, t) => {
+        await this.session(async (db, t, q) => {
+            await db.query(`DELETE FROM ${t('MessageAttachments')} WHERE ${q('OwnerId')} IN (SELECT ${q('Id')} FROM ${t('MessageCapture')})`);
             await db.query(`DELETE FROM ${t('MessageCapture')}`);
         });
     }

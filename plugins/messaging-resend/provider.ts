@@ -29,6 +29,7 @@ const REPLAY_MEMORY_MS = 10 * 60_000;
 export class ResendProvider implements ICliMessageProvider {
     readonly type = 'resend';
     readonly channels = ['email'] as const;
+    readonly attachments = true;
 
     constructor(
         readonly id: string,
@@ -45,7 +46,7 @@ export class ResendProvider implements ICliMessageProvider {
     }
 
     async send(m: OutboundMessage): Promise<ProviderSendResult> {
-        const body = { from: this.settings.from, to: m.to, subject: m.subject, text: m.text, html: m.html, ...(m.headers ? { headers: m.headers } : {}), ...(m.tags.length ? { tags: m.tags.slice(0, 5).map((t) => ({ name: 'tag', value: t.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 256) })) } : {}) };
+        const body = { from: this.settings.from, to: m.to, subject: m.subject, text: m.text, html: m.html, ...(m.attachments?.length ? { attachments: m.attachments.map((a) => ({ filename: a.name, content: a.content, content_type: a.contentType })) } : {}), ...(m.headers ? { headers: m.headers } : {}), ...(m.tags.length ? { tags: m.tags.slice(0, 5).map((t) => ({ name: 'tag', value: t.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 256) })) } : {}) };
         const res = await this.call('/emails', { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': m.id } });
         const text = await res.text();
         let payload: { id?: string; name?: string; message?: string } = {};

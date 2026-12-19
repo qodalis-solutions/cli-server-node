@@ -1,5 +1,6 @@
 import type {
     CaptureRecord,
+    MessageAttachment,
     Channel,
     MessageEvent,
     MessageQuery,
@@ -22,13 +23,15 @@ export interface MessagingStore {
     readonly ready: Promise<void>;
 
     /** Saves a new message with its first event and the recipients (for the rate limit and the `to` filter), together. */
-    insertMessage(message: MessageRecord, event: MessageEvent): Promise<void>;
+    insertMessage(message: MessageRecord, event: MessageEvent, attachments?: MessageAttachment[]): Promise<void>;
     /** Removes a message with its events and recipients (the loser of a concurrent duplicate send). */
     deleteMessage(id: string): Promise<void>;
     /** Saves several new messages (the split recipients of one push or chat send) together, or none; a duplicate idempotency key refuses all. */
-    insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent }>): Promise<void>;
+    insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent; attachments?: MessageAttachment[] }>): Promise<void>;
     /** Frees idempotency keys held by messages created before `before` (older than the 24 h window), so the key can be used again. */
     releaseIdempotencyKeys(keys: string[], before: string): Promise<void>;
+    /** The content of a message's (or a capture item's) attachments, in order; empty when it has none or they are gone. */
+    getAttachments(ownerId: string): Promise<MessageAttachment[]>;
     getMessage(id: string): Promise<MessageRecord | undefined>;
     /** The message with this idempotency key created at or after `since`. */
     findByIdempotencyKey(key: string, since: string): Promise<MessageRecord | undefined>;
@@ -72,7 +75,8 @@ export interface MessagingStore {
     saveProvider(provider: ProviderRecord): Promise<void>;
     deleteProvider(id: string): Promise<boolean>;
 
-    addCapture(record: CaptureRecord): Promise<void>;
+    addCapture(record: CaptureRecord, attachments?: MessageAttachment[]): Promise<void>;
+    getCapture(id: string): Promise<CaptureRecord | undefined>;
     listCapture(skip: number, take: number): Promise<{ items: CaptureRecord[]; total: number }>;
     clearCapture(): Promise<void>;
     /** Deletes capture items created before `before`; the count. */

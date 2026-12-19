@@ -25,6 +25,8 @@ export type Outcome = ProviderSendResult | ProviderError | Error;
 /** A provider that answers from a script (one outcome per attempt; the last repeats) and records what it was given. */
 export class FakeProvider implements ICliMessageProvider {
     readonly type = 'fake';
+    /** Set to true for a provider that sends attachments. */
+    attachments?: boolean;
     readonly sent: OutboundMessage[] = [];
     webhookEvents: ProviderWebhookEvent[] = [];
     webhookRequests: ProviderWebhookRequest[] = [];

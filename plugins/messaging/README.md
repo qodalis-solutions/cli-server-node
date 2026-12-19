@@ -51,6 +51,7 @@ builder.addPlugin(smtpEntry); // registers the provider type smtp (likewise rese
 | `publicUrl` | empty | The server's public URL: marketing email carries `List-Unsubscribe` and `List-Unsubscribe-Post` with a signed link under it |
 | `perRecipientPerHour` | 20 | Per channel and address; transactional `high` priority is exempt; 0 turns it off |
 | `retentionDays` | 90 | The daily cleanup deletes delivered, sent, failed (and other finished) messages older than this |
+| `maxAttachmentBytes` | 10485760 | The most decoded bytes of attachments one message takes (10 MB); a send over it is a 400 `attachments_too_large` |
 | `devProvider` | empty | `console` (log every message) or `capture` (the capture inbox): a code provider of last resort |
 
 ## Sending
@@ -62,13 +63,35 @@ the message as `queued` and returns `{ id, status }`. `suppressed` and `rate_lim
 ```
 Message { channel: email|sms|push|chat, to: [address | device token | chat id], userId?, subject?, text?, html?,
           template?, data?, language?, category: transactional|marketing, tags[], priority: normal|high, sendAt?,
-          idempotencyKey?, provider? }
+          idempotencyKey?, provider?, attachments? }
 Status  queued → sending → sent → delivered | bounced | complained | failed;  suppressed, rate_limited, cancelled
 ```
 
 A message needs `text` or `html` (or a template); email needs a subject. Addresses of email are lowercased; up to 50
 recipients, 20 tags (64 characters), 1 MB of content. Every status change adds an event `{ status, at, detail }` to the
 message's timeline.
+
+### Attachments
+
+`attachments: [{ name, contentType, content }]` sends files with a message (`MessageAttachment` is `{ name, contentType,
+content, size }`). `content` is base64 text, or (calling `send` from code) a `Buffer`/`Uint8Array`; the service keeps it as
+base64 and sets `size` from the decoded bytes: a `size` you pass is ignored. Rules, each a 400 with `{ error, code, field:
+'attachments' }`: at most 10 attachments (`too_many_attachments`); together at most `maxAttachmentBytes` decoded
+(`attachments_too_large`); `name` 1 to 200 characters without `/`, `\` or control characters, `contentType` a media type
+(default `application/octet-stream`), `content` valid base64 (`invalid_attachment`).
+
+Only providers with `attachments: true` get them: `console`, `capture`, `webhook`, `smtp`, `resend` and `telegram`; `fcm`
+does not. A message with attachments goes through the failover chain of the capable providers only. When providers exist
+for the channel and none supports attachments (or the named `provider` does not), the send fails with `attachments_unsupported`
+(400); the caller decides what to do instead (the reports plugin sends links). Check first with
+`service.supportsAttachments(channel, provider?)`; `GET /providers` reports `attachments` per provider.
+
+A message record and the log keep `attachments: [{ name, contentType, size }]` only. The content is stored apart (the
+`QcliMessageAttachments` table, or memory), with the message's retention, so every retry, also after a restart, sends the
+files again; for push and chat, which split a send into one message per recipient, each message keeps its own copy. `POST /send`
+reads its request body up to 16 MB, inside the messaging router and so only after the server's authentication let the request
+through (an anonymous request is a 401 before any body is read); the server's other JSON routes stop at 1 MB. Base64
+adds a third, so a `maxAttachmentBytes` above about 11 MB cannot be reached through the API.
 
 ## Delivery
 
@@ -93,15 +116,18 @@ A provider has an `id` (its instance name), a `type`, channels, a priority and s
 answer (`••••` and the last four characters; sending the masked value back keeps the secret). Providers made in code
 (`addProvider`) are read-only in the Console; stored ones are created, edited, tested and deleted there. Built in:
 
-* `console`: logs the message, `delivered`. `capture`: keeps it in the capture inbox (`GET /capture`, a Console tab), `delivered`
-  (development and tests). `webhook` (chat): POSTs `{ id, channel, to, subject, text, html, data }` with the header
-  `X-Qcli-Signature: sha256=<hex HMAC of the body with the secret>`.
+* `console`: logs the message (attachments by name and size only), `delivered`. `capture`: keeps it in the capture inbox
+  (`GET /capture`, a Console tab) with its attachments (`attachments: [{ name, contentType, size }]` in the list; the bytes
+  at `GET /capture/{id}/attachments/{index}`, `messaging:manage`), `delivered` (development and tests). `webhook` (chat):
+  POSTs `{ id, channel, to, subject, text, html, data, attachments? }` (each attachment `{ name, contentType, size, content
+  }`, base64, inside the signed body) with the header `X-Qcli-Signature: sha256=<hex HMAC of the body with the secret>`.
 * Packages: [`smtp`](../messaging-smtp/README.md), [`resend`](../messaging-resend/README.md), [`fcm`](../messaging-fcm/README.md),
   [`telegram`](../messaging-telegram/README.md). A provider package registers its type with `registerProviderType` (or its
   plugin entry does, on the shared service).
 
 A provider type is `{ type, title, channels, settings[], create(id, settings, deps) }`; the provider it creates implements
-`ICliMessageProvider { id, type, channels, send(message), parseWebhook?(request), test?() }`. Its HTTP calls go through
+`ICliMessageProvider { id, type, channels, attachments?, send(message), parseWebhook?(request), test?() }` (`attachments: true`
+says `send` handles `message.attachments`). Its HTTP calls go through
 `deps.fetch`, which tests replace with recorded responses. Throw `ProviderError(message, permanent, code, retryAfterSeconds?,
 invalidAddresses?)`.
 
@@ -129,7 +155,7 @@ with `{ "ok": true }`.
 ## API (`/api/v1/qcli/messaging`)
 
 ```
-POST /send                                     messaging:send    (202 { id, status })
+POST /send                                     messaging:send    (202 { id, status }); `attachments` accepted
 GET  /messages?status=&channel=&to=&template=&tag=&since=&until=&page=&size=   messaging:read   { items, total }
 GET  /messages/{id}                            messaging:read    message + events
 POST /messages/{id}/retry   /cancel            messaging:manage
@@ -139,12 +165,13 @@ POST /templates/preview  /templates/test       messaging:manage
 GET|POST /providers  PUT|DELETE /providers/{id}  POST /providers/{id}/test   messaging:admin
 GET|POST /suppressions  DELETE /suppressions/{channel}/{address}             messaging:admin
 GET /capture                                   messaging:read    DELETE /capture   messaging:manage
+GET /capture/{id}/attachments/{index}          messaging:manage  the attachment's bytes
 POST /api/qcli/messaging/webhooks/{providerId}      anonymous, signature-checked by the provider (401 bad signature, 404 unknown provider)
 GET|POST /api/qcli/messaging/unsubscribe?t=         anonymous
 ```
 
 Without `messaging:manage` addresses are masked (`j***@example.com`) and subject, text, html, data and `rendered` are `null`; event
-details are hidden too. `to` filters by a recipient substring. A `PUT /providers/{id}` keeps a secret that is omitted, empty or masked. Errors are `{ error, field?, position? }`. The anonymous endpoints are the plugin's `assetRoutes`
+details are hidden too. `to` filters by a recipient substring. A `PUT /providers/{id}` keeps a secret that is omitted, empty or masked. Errors are `{ error, code?, field?, position? }`. The anonymous endpoints are the plugin's `assetRoutes`
 under `/api/qcli/messaging` (open on a protected server; the server keeps the raw body of JSON requests in `req.rawBody`
 for signatures). The event `messaging:status` `{ id, channel, status }` goes to holders of `messaging:read` (the
 Console's live updates). Audit events: `messaging.send` (the id only, never an address), `messaging.template.save|reset`,
@@ -161,6 +188,6 @@ list|preview <key> --channel --language --data`, `messaging suppress list|add|rm
 
 `QcliMessages`, `QcliMessageEvents`, `QcliMessageRecipients` (address per message: the rate limit and the `to` filter),
 `QcliMessageTemplates`, `QcliMessageSuppressions`, `QcliMessageProviders` (settings as JSON, secrets encrypted with
-`secret`), `QcliMessageCapture`, created by the migration source `qcli-messaging` (PostgreSQL, MySQL, SQL Server, SQLite;
+`secret`), `QcliMessageCapture`, `QcliMessageAttachments` (the content of attachments, by message or capture id), created by the migration source `qcli-messaging` (PostgreSQL, MySQL, SQL Server, SQLite;
 device tokens, template keys and provider message ids compare case-sensitively in every dialect). Set `MESSAGING_TEST_PG` and
 `MESSAGING_TEST_MYSQL` to connection strings to run this repo's messaging tests on PostgreSQL and MySQL too.

@@ -38,6 +38,7 @@ export function smtpSettingsOf(settings: Record<string, unknown>): SmtpSettings 
 export class SmtpProvider implements ICliMessageProvider {
     readonly type = 'smtp';
     readonly channels = ['email'] as const;
+    readonly attachments = true;
     /** False when the server's certificate is not verified (`rejectUnauthorized` off): shown in the provider list. */
     readonly certificateVerified: boolean;
 
@@ -93,6 +94,7 @@ export class SmtpProvider implements ICliMessageProvider {
                 messageId: `<${randomUUID()}@${fromDomain(this.settings.from)}>`,
                 text: m.text,
                 html: m.html,
+                attachments: m.attachments?.map((a) => ({ filename: a.name, content: Buffer.from(a.content, 'base64'), contentType: a.contentType })),
                 // Sent as given (a plain `<url>`), never folded or RFC 2047-encoded by the library
                 headers: m.headers ? Object.fromEntries(Object.entries(m.headers).map(([k, v]) => [k, { prepared: true, value: v }])) : undefined,
             });

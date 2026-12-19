@@ -34,6 +34,8 @@ export class MessagingError extends Error {
         readonly position?: number,
         readonly line?: number,
         readonly column?: number,
+        /** A machine-readable code the API adds to its answer (`attachments_too_large`, `attachments_unsupported`, ...). */
+        readonly code?: string,
     ) {
         super(message);
         this.name = 'MessagingError';
@@ -63,6 +65,35 @@ export class ProviderError extends Error {
     }
 }
 
+/** The most attachments one message takes. */
+export const MAX_ATTACHMENTS = 10;
+/** The default of the `maxAttachmentBytes` setting: 10 MB of decoded content in all. */
+export const DEFAULT_MAX_ATTACHMENT_BYTES = 10_485_760;
+
+/** A file sent with a message: `content` is base64, `size` the decoded byte count (computed by the service, never trusted from the caller). */
+export interface MessageAttachment {
+    name: string;
+    contentType: string;
+    /** Base64. */
+    content: string;
+    size: number;
+}
+
+/** What a caller may pass: `content` as base64 text or bytes, `size` is ignored. */
+export interface AttachmentInput {
+    name: string;
+    contentType?: string;
+    content: string | Uint8Array;
+    size?: number;
+}
+
+/** What a message record keeps of an attachment (the content lives in the store's attachment content, not in the record). */
+export interface AttachmentInfo {
+    name: string;
+    contentType: string;
+    size: number;
+}
+
 export interface MessageRecord {
     id: string;
     /** Set by a claim (a ULID) while the message is `sending`: only its holder may write the result. */
@@ -90,6 +121,8 @@ export interface MessageRecord {
     provider: string | null;
     providerMessageId: string | null;
     status: MessageStatus;
+    /** Name, type and size of the attachments (their content is kept apart, for the retries). */
+    attachments?: AttachmentInfo[];
     /** Attempts in all. */
     attempts: number;
     /** The attempts on the current provider (`provider` is its id: reordering the providers never moves a message in flight). */
@@ -147,6 +180,8 @@ export interface CaptureRecord {
     text: string | null;
     html: string | null;
     data: Record<string, unknown> | null;
+    /** Name, type and size of the attachments; the content is fetched with the store's `getAttachments(id)`. */
+    attachments?: AttachmentInfo[];
     createdAt: string;
 }
 
@@ -176,6 +211,8 @@ export interface OutboundMessage {
     priority: MessagePriority;
     /** Headers a provider that sends mail should add (`List-Unsubscribe`, ...). */
     headers?: Record<string, string>;
+    /** Files to send along (base64 content): only given to a provider with `attachments: true`. */
+    attachments?: MessageAttachment[];
 }
 
 export interface ProviderSendResult {
@@ -237,6 +274,8 @@ export interface ICliMessageProvider {
     /** The kind (`resend`, `smtp`, `console`). */
     readonly type: string;
     readonly channels: readonly Channel[];
+    /** True when the provider sends `OutboundMessage.attachments`; a message with attachments only goes to such providers. */
+    readonly attachments?: boolean;
     send(message: OutboundMessage): Promise<ProviderSendResult>;
     /** Verifies the signature and returns the events; throws {@link MessagingError} 401 for a bad signature. */
     parseWebhook?(request: ProviderWebhookRequest): ProviderWebhookEvent[];

@@ -137,7 +137,7 @@ describe.each(STORES)('providers (%s)', (kind) => {
         const list = (await api('get', '/providers')).body;
         expect(list.items.map((p: any) => [p.id, p.readOnly])).toEqual([['mine', false], ['p1', true]]);
         expect(Object.keys(list)).toEqual(['items', 'total']);
-        expect(Object.keys(list.items[0]).sort()).toEqual(['channels', 'enabled', 'id', 'priority', 'readOnly', 'settings', 'type']);
+        expect(Object.keys(list.items[0]).sort()).toEqual(['attachments', 'channels', 'enabled', 'id', 'priority', 'readOnly', 'settings', 'type']);
         expect(JSON.stringify(list)).not.toContain('secret-abcd1234');
         // updating with the masked value keeps the secret
         const upd = await api('put', '/providers/mine', { settings: { token: '••••1234', label: 'L' }, enabled: false });
@@ -281,7 +281,7 @@ describe.each(STORES)('webhooks, unsubscribe and capture (%s)', (kind) => {
         const inbox = (await api('get', '/capture')).body.items;
         expect(inbox.map((c: any) => [c.channel, c.to, c.subject, c.text])).toEqual([['chat', ['42'], null, 'Hello chat'], ['email', ['a@example.com'], 'Inbox', 'Body']]);
         expect(inbox[1]).toMatchObject({ html: '<b>Body</b>', data: { n: 1 } });
-        expect(Object.keys(inbox[0]).sort()).toEqual(['channel', 'createdAt', 'data', 'html', 'id', 'subject', 'text', 'to']);
+        expect(Object.keys(inbox[0]).sort()).toEqual(['attachments', 'channel', 'createdAt', 'data', 'html', 'id', 'subject', 'text', 'to']);
         expect((await api('get', '/messages')).body.items.map((m: any) => m.status)).toEqual(['delivered', 'delivered']);
         expect((await api('delete', '/capture')).status).toBe(204);
         expect((await api('get', '/capture')).body.items).toEqual([]);
@@ -381,7 +381,7 @@ describe('permissions and masking', () => {
         expect(JSON.stringify(masked)).not.toContain('Secret');
         const full = (await call('get', `/messages/${sent.id}`, tokens.manager)).body;
         expect(full).toMatchObject({ to: ['jane@example.com'], subject: 'Secret subject', text: 'Secret body', html: '<p>x</p>', data: { k: 'v' }, rendered: { subject: 'Secret subject', text: 'Secret body', html: '<p>x</p>' } });
-        expect(Object.keys(full).sort()).toEqual(['attempts', 'category', 'channel', 'createdAt', 'createdBy', 'data', 'error', 'events', 'html', 'id', 'idempotencyKey', 'language', 'nextAttemptAt', 'priority', 'provider', 'providerMessageId', 'rendered', 'sendAt', 'status', 'subject', 'tags', 'template', 'text', 'to', 'updatedAt', 'userId']);
+        expect(Object.keys(full).sort()).toEqual(['attachments', 'attempts', 'category', 'channel', 'createdAt', 'createdBy', 'data', 'error', 'events', 'html', 'id', 'idempotencyKey', 'language', 'nextAttemptAt', 'priority', 'provider', 'providerMessageId', 'rendered', 'sendAt', 'status', 'subject', 'tags', 'template', 'text', 'to', 'updatedAt', 'userId']);
         expect((await call('get', '/messages?to=jane@example.com', tokens.reader)).body.total).toBe(1);
     });
 

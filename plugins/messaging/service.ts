@@ -6,6 +6,8 @@ import {
     BACKOFF_SECONDS,
     CATEGORIES,
     CHANNELS,
+    DEFAULT_MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS,
     MESSAGE_STATUSES,
     MessagingError,
     MessagingPermissions,
@@ -20,8 +22,11 @@ import {
     maskAddress,
     maskSecret,
     newId,
+    type AttachmentInfo,
+    type AttachmentInput,
     type CaptureRecord,
     type Channel,
+    type MessageAttachment,
     type ICliMessageProvider,
     type MessageEvent,
     type MessageQuery,
@@ -68,6 +73,8 @@ export interface SendInput {
     sendAt?: string | Date;
     idempotencyKey?: string;
     provider?: string;
+    /** Files to send along (base64 text or bytes): up to 10, together up to the `maxAttachmentBytes` setting; the channel's provider must support them. */
+    attachments?: AttachmentInput[];
 }
 
 export interface SendResult {
@@ -81,6 +88,8 @@ export interface SendResult {
 /** The public face of the plugin for other plugins and the host (`context.services.get('messaging')`). */
 export interface ICliMessaging {
     send(message: SendInput, caller?: MessagingCaller): Promise<SendResult>;
+    /** True when a provider that would send on this channel (the named one, when given) supports attachments. */
+    supportsAttachments(channel: Channel, provider?: string): boolean;
     /** Adds a default template (an admin override wins). */
     registerTemplate(template: TemplateDefault): void;
 }
@@ -127,6 +136,8 @@ export interface MessagingServiceOptions {
     sendDeadlineMs?: number;
     /** How long shutdown waits for sends in flight (default 30000). */
     drainMs?: number;
+    /** The most decoded bytes of attachments one message takes (default 10485760, 10 MB). */
+    maxAttachmentBytes?: number;
 }
 
 /** Settings that say where a provider connects: changing one of a stored provider needs its secrets again. */
@@ -492,6 +503,50 @@ export class MessagingService implements ICliMessaging {
         return a;
     }
 
+    /** True when a provider that would send on this channel (the named one, when given) supports attachments. */
+    supportsAttachments(channel: Channel, provider?: string): boolean {
+        return this.chainFor({ channel, providerForced: provider ?? null, attachments: [{ name: '', contentType: '', size: 0 }] } as MessageRecord).length > 0;
+    }
+
+    /** Checks the attachments of a send and returns them as base64 with the size taken from the decoded bytes. */
+    private normalizeAttachments(raw: unknown): MessageAttachment[] {
+        if (raw === undefined || raw === null) return [];
+        if (!Array.isArray(raw)) throw new MessagingError('attachments must be a list', 400, 'attachments', undefined, undefined, undefined, 'invalid_attachment');
+        if (raw.length > MAX_ATTACHMENTS) throw new MessagingError(`attachments: at most ${MAX_ATTACHMENTS}`, 400, 'attachments', undefined, undefined, undefined, 'too_many_attachments');
+        const max = this.options.maxAttachmentBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES;
+        const bad = (message: string, n: number) => new MessagingError(`attachments[${n}]: ${message}`, 400, 'attachments', undefined, undefined, undefined, 'invalid_attachment');
+        let total = 0;
+        return raw.map((item: unknown, n) => {
+            if (!isObject(item)) throw bad('must be an object', n);
+            const { name, content } = item;
+            // A name is shown and saved by receivers: a path or a control character would let a sender choose where it lands
+            if (typeof name !== 'string' || name.length < 1 || name.length > 200 || /[\\/\u0000-\u001f\u007f]/.test(name) || name === '.' || name === '..') {
+                throw bad('name: 1 to 200 characters, no path separators or control characters', n);
+            }
+            const contentType = item.contentType === undefined || item.contentType === null || item.contentType === '' ? 'application/octet-stream' : item.contentType;
+            if (typeof contentType !== 'string' || contentType.length > 255 || !/^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*(\s*;[ -~]*)?$/.test(contentType)) {
+                throw bad('contentType must be a media type such as application/pdf', n);
+            }
+            let bytes: Buffer;
+            if (typeof content === 'string') {
+                const b64 = content.replace(/\s+/g, '');
+                if (b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) throw bad('content must be base64', n);
+                // Refused from the length alone, before decoding a huge text
+                if (Math.floor((b64.length * 3) / 4) - 2 > max - total) throw this.tooLarge(max);
+                bytes = Buffer.from(b64, 'base64');
+            } else if (content instanceof Uint8Array) {
+                bytes = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+            } else throw bad('content must be base64 text or bytes', n);
+            total += bytes.length;
+            if (total > max) throw this.tooLarge(max);
+            return { name, contentType: contentType.trim(), content: bytes.toString('base64'), size: bytes.length };
+        });
+    }
+
+    private tooLarge(max: number): MessagingError {
+        return new MessagingError(`attachments: at most ${max} bytes in all`, 400, 'attachments', undefined, undefined, undefined, 'attachments_too_large');
+    }
+
     async send(input: SendInput, caller: MessagingCaller = SYSTEM_CALLER): Promise<SendResult> {
         this.require(caller, MessagingPermissions.Send);
         return this.enqueue(input, caller);
@@ -570,6 +625,12 @@ export class MessagingService implements ICliMessaging {
         if (channel === 'email' && !subject) throw new MessagingError('subject is required for email', 400, 'subject');
         if ((subject?.length ?? 0) > 500) throw new MessagingError('subject is too long (500 characters)', 400, 'subject');
         if ((text?.length ?? 0) + (html?.length ?? 0) > 1_000_000) throw new MessagingError('the message is too large', 400, 'text');
+        const attachments = this.normalizeAttachments(input.attachments);
+        // Providers exist for the channel but none sends files: the caller decides what to do (the reports plugin sends links)
+        if (attachments.length > 0 && !this.supportsAttachments(channel, input.provider) && this.providersFor(channel, input.provider).length > 0) {
+            throw new MessagingError(`no ${channel} provider${input.provider ? ` named ${input.provider}` : ''} supports attachments`, 400, 'attachments', undefined, undefined, undefined, 'attachments_unsupported');
+        }
+        const attachmentInfo: AttachmentInfo[] = attachments.map(({ name, contentType, size }) => ({ name, contentType, size }));
 
         // Suppression and the rate limit, per recipient
         const dropped: string[] = [];
@@ -611,6 +672,7 @@ export class MessagingService implements ICliMessaging {
             provider: null,
             providerMessageId: null,
             status: 'queued',
+            attachments: attachmentInfo,
             attempts: 0,
             providerAttempts: 0,
             nextAttemptAt: null,
@@ -636,6 +698,8 @@ export class MessagingService implements ICliMessaging {
         const made = groups.map((to, n) => ({
             message: { ...base, id: n === 0 ? base.id : newId(now.getTime()), to, idempotencyKey: base.idempotencyKey && n > 0 ? `${base.idempotencyKey}#${n + 1}` : base.idempotencyKey } as MessageRecord,
             event: { messageId: '', status: 'queued' as MessageStatus, at: createdAt, detail: n === 0 && dropped.length ? `dropped: ${dropped.join('; ')}` : null },
+            // The content is kept per message (a retry, even after a restart, sends it again) and goes with the message's retention
+            ...(attachments.length ? { attachments } : {}),
         }));
         for (const item of made) item.event.messageId = item.message.id;
         try {
@@ -864,8 +928,14 @@ export class MessagingService implements ICliMessaging {
         await this.store.requeueStuck(this.iso());
     }
 
+    /** The enabled providers of a channel (the named one only, when given). */
+    private providersFor(channel: Channel, forced?: string | null): ICliMessageProvider[] {
+        return [...this.providers.values()].filter((p) => (p.record ? p.record.enabled : true) && p.provider.channels.includes(channel) && (!forced || p.provider.id === forced)).map((p) => p.provider);
+    }
+
     private chainFor(message: MessageRecord): Array<{ provider: ICliMessageProvider; priority: number }> {
-        const enabled = [...this.providers.values()].filter((p) => (p.record ? p.record.enabled : true) && p.provider.channels.includes(message.channel));
+        // A message with attachments goes only to providers that send them
+        const enabled = [...this.providers.values()].filter((p) => (p.record ? p.record.enabled : true) && p.provider.channels.includes(message.channel) && (!message.attachments?.length || p.provider.attachments === true));
         if (message.providerForced) return enabled.filter((p) => p.provider.id === message.providerForced);
         return enabled.sort((a, b) => a.priority - b.priority || (a.provider.id < b.provider.id ? -1 : 1));
     }
@@ -920,11 +990,21 @@ export class MessagingService implements ICliMessaging {
             message.providerAttempts = 0;
         }
         if (index >= chain.length) {
-            message.error = chain.length === 0 ? `no provider for the ${message.channel} channel${message.providerForced ? ` named ${message.providerForced}` : ''}` : 'every provider failed';
+            message.error = chain.length === 0 ? `no provider for the ${message.channel} channel${message.providerForced ? ` named ${message.providerForced}` : ''}${message.attachments?.length ? ' that supports attachments' : ''}` : 'every provider failed';
             await this.move(message, 'failed', message.error);
             return;
         }
         const { provider } = chain[index];
+        // The content of the attachments is read from the store on every attempt: a retry never depends on memory
+        let attachments: MessageAttachment[] = [];
+        if (message.attachments?.length) {
+            attachments = await this.store.getAttachments(message.id);
+            if (attachments.length !== message.attachments.length) {
+                message.error = 'the attachments of this message are no longer stored';
+                await this.move(message, 'failed', message.error);
+                return;
+            }
+        }
         message.provider = provider.id;
         message.attempts += 1;
         message.providerAttempts += 1;
@@ -940,6 +1020,7 @@ export class MessagingService implements ICliMessaging {
             tags: message.tags,
             priority: message.priority,
             ...(this.headersFor(message) ? { headers: this.headersFor(message) } : {}),
+            ...(attachments.length ? { attachments } : {}),
         };
         try {
             const result = await this.sendWithDeadline(provider, outbound);
@@ -1040,6 +1121,8 @@ export class MessagingService implements ICliMessaging {
             attempts: message.attempts,
             nextAttemptAt: message.nextAttemptAt,
             error: full ? message.error : null,
+            // Name, type and size only, never the content
+            attachments: message.attachments ?? [],
             createdAt: message.createdAt,
             updatedAt: message.updatedAt,
             createdBy: message.createdBy,
@@ -1218,6 +1301,7 @@ export class MessagingService implements ICliMessaging {
             id,
             type: entry?.provider.type ?? record?.type,
             channels: entry?.provider.channels ?? record?.channels,
+            attachments: entry?.provider.attachments === true,
             settings,
             priority: entry?.priority ?? record?.priority ?? 100,
             enabled: record ? record.enabled : true,
@@ -1417,8 +1501,18 @@ export class MessagingService implements ICliMessaging {
     // -------------------------------------------------------------- capture
 
     private async capture(m: OutboundMessage): Promise<void> {
-        const record: CaptureRecord = { id: newId(this.now().getTime()), messageId: m.id, channel: m.channel, to: m.to, subject: m.subject ?? null, text: m.text ?? null, html: m.html ?? null, data: m.data ?? null, createdAt: this.iso() };
-        await this.store.addCapture(record);
+        const attachments = (m.attachments ?? []).map(({ name, contentType, size }) => ({ name, contentType, size }));
+        const record: CaptureRecord = { id: newId(this.now().getTime()), messageId: m.id, channel: m.channel, to: m.to, subject: m.subject ?? null, text: m.text ?? null, html: m.html ?? null, data: m.data ?? null, attachments, createdAt: this.iso() };
+        await this.store.addCapture(record, m.attachments);
+    }
+
+    /** One attachment of a capture item (`messaging:manage`, like the bodies): its bytes and type. */
+    async getCaptureAttachment(caller: MessagingCaller, id: string, index: number): Promise<{ name: string; contentType: string; content: Buffer }> {
+        this.require(caller, MessagingPermissions.Manage);
+        const item = await this.store.getCapture(id);
+        const a = item && Number.isInteger(index) && index >= 0 ? (await this.store.getAttachments(id))[index] : undefined;
+        if (!item || !a) throw new MessagingError('not found', 404);
+        return { name: a.name, contentType: a.contentType, content: Buffer.from(a.content, 'base64') };
     }
 
     async listCapture(caller: MessagingCaller, query: Record<string, unknown> = {}) {
@@ -1426,7 +1520,7 @@ export class MessagingService implements ICliMessaging {
         const { skip, size } = pageParams(query);
         const { items, total } = await this.store.listCapture(skip, size);
         const full = caller.can(MessagingPermissions.Manage);
-        return { items: items.map((c) => ({ id: c.id, channel: c.channel, to: full ? c.to : c.to.map(maskAddress), subject: full ? c.subject : null, text: full ? c.text : null, html: full ? c.html : null, data: full ? c.data : null, createdAt: c.createdAt })), total };
+        return { items: items.map((c) => ({ id: c.id, channel: c.channel, to: full ? c.to : c.to.map(maskAddress), subject: full ? c.subject : null, text: full ? c.text : null, html: full ? c.html : null, data: full ? c.data : null, attachments: c.attachments ?? [], createdAt: c.createdAt })), total };
     }
 
     async clearCapture(caller: MessagingCaller): Promise<void> {
