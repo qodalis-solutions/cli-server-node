@@ -212,9 +212,9 @@ describe.each(STORES)('reports API (%s store)', (kind) => {
         const runId = (await api('get', '/sales/runs')).body.items[0].id;
         const made = await api('post', `/sales/runs/${runId}/link`, { format: 'html', expiresInHours: 2 });
         expect(made.status).toBe(201);
-        expect(made.body.url).toMatch(new RegExp(`^${FILES}/[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$`));
+        expect(new URL(made.body.url).pathname).toMatch(new RegExp(`^${FILES}/[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$`));
         expect(made.body.expiresAt).toBe('2026-12-19T12:30:00.000Z');
-        const ok = await request(h.cli.app).get(made.body.url);
+        const ok = await request(h.cli.app).get(new URL(made.body.url).pathname);
         expect(ok.status).toBe(200);
         expect(ok.headers['content-disposition']).toContain('attachment');
         expect(ok.text).toContain('<title>Sales</title>');
@@ -225,7 +225,7 @@ describe.each(STORES)('reports API (%s store)', (kind) => {
         expect((await request(h.cli.app).get(`${FILES}/garbage`)).status).toBe(404);
         expect((await api('post', `/sales/runs/${runId}/link`, { format: 'html', expiresInHours: 24 * 31 })).body).toMatchObject({ code: 'invalid_parameter', parameter: 'expiresInHours' });
         h.clock.now = new Date('2026-12-19T13:00:00.000Z');
-        const expired = await request(h.cli.app).get(made.body.url);
+        const expired = await request(h.cli.app).get(new URL(made.body.url).pathname);
         expect([expired.status, expired.body.code]).toEqual([410, 'link_expired']);
         expect(h.audit.some((a) => a.event === 'reports.link.create')).toBe(true);
     });

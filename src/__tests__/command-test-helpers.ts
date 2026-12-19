@@ -35,7 +35,7 @@ export interface CommandResult {
  * other words positionals (and `value`), `--name value` / `-n value` args, a lone `--flag` true. `outputVersion: 2`
  * asks for the v2 blocks (`body.outputs`); without it the outputs are v1.
  */
-export async function runCommand(cli: CliServerResult, line: string, token?: string, options: { outputVersion?: number } = {}): Promise<CommandResult> {
+export async function runCommand(cli: CliServerResult, line: string, token?: string, options: { outputVersion?: number; headers?: Record<string, string> } = {}): Promise<CommandResult> {
     const [command, ...words] = splitShellWords(line);
     const chainCommands: string[] = [];
     const positionals: string[] = [];
@@ -64,6 +64,7 @@ export async function runCommand(cli: CliServerResult, line: string, token?: str
     }
     const req = request(cli.app).post(`${V1}/execute`);
     if (token) req.set('Authorization', `Bearer ${token}`);
+    for (const [k, v] of Object.entries(options.headers ?? {})) req.set(k, v);
     const res = await req.send({
         command,
         chainCommands,

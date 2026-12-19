@@ -112,7 +112,7 @@ describe('reports MCP tools', () => {
         const exported = await call('reports_export', { id: 'sales', format: 'csv', dataset: 'daily' });
         expect(exported.isError).toBe(false);
         const url = exported.structuredContent.url as string;
-        expect((await request(h.cli.app).get(url)).status).toBe(200);
+        expect((await request(h.cli.app).get(new URL(url).pathname)).status).toBe(200);
         expect((await call('reports_export', { id: 'sales', format: 'pdf' })).isError).toBe(true);
     });
 
