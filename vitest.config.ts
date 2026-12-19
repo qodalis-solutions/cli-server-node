@@ -44,6 +44,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/reports-xlsx/index.ts',
             ),
+            '@qodalis/cli-server-plugin-reports-pdf': path.resolve(
+                __dirname,
+                'plugins/reports-pdf/index.ts',
+            ),
             '@qodalis/cli-server-plugin-messaging': path.resolve(
                 __dirname,
                 'plugins/messaging/index.ts',
