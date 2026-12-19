@@ -24,6 +24,8 @@ export const REPORTS_CONSOLE_MODULE: CliConsoleModuleInfo = {
     group: 'insights',
     order: 10,
     permission: ReportsPermissions.Read,
+    /** The pinned stat and chart blocks card on the Console's Overview. */
+    widgets: ['overview'],
 };
 
 /**

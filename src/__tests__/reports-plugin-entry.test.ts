@@ -194,6 +194,6 @@ describe('reports plugin entry', () => {
         const page = await request(cli.app).get('/qcli/reports/extension.js');
         expect(page.status).toBe(200);
         expect(page.text).toContain('export default');
-        expect(cli.builder.consoleExtensions.find((e) => e.id === 'reports')).toMatchObject({ group: 'insights', permission: 'reports:read', entry: expect.stringMatching(/^\/qcli\/reports\/extension\.js/) });
+        expect(cli.builder.consoleExtensions.find((e) => e.id === 'reports')).toMatchObject({ group: 'insights', permission: 'reports:read', widgets: ['overview'], entry: expect.stringMatching(/^\/qcli\/reports\/extension\.js/) });
     });
 });
