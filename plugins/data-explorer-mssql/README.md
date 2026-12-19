@@ -44,6 +44,8 @@ app.use('/api/v1/qcli/data-explorer', createDataExplorerController(deBuilder.reg
 
 ## Features
 
+- Reports its `dialect` (`mssql`) in the data explorer's source list.
+- Named parameters: `@name` in a query is bound from the request's `parameters` (kept as `@name` and passed by name (`request.input`; an array becomes `@ids_0, @ids_1, ...`)). An array expands to a list for `IN (@ids)`, an empty one to `NULL`; a missing name fails with `errorCode: "missing_parameter"`; `@@` stays. Without parameters the query runs as written.
 - Execute any T-SQL query and receive tabular results.
 - Schema introspection lists all tables and views in the `dbo` schema with column names, data types, nullability, and identity column detection.
 

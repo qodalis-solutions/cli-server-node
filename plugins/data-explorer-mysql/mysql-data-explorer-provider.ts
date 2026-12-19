@@ -5,6 +5,8 @@ import {
     DataExplorerSchemaResult,
     DataExplorerSchemaTable,
     DataExplorerProviderOptions,
+    bindNamedParameters,
+    hasParameters,
 } from '@qodalis/cli-server-abstractions';
 import * as mysql from 'mysql2/promise';
 import type { FieldPacket, RowDataPacket } from 'mysql2/promise';
@@ -42,7 +44,11 @@ export class MysqlDataExplorerProvider implements IDataExplorerProvider {
             let rows: RowDataPacket[];
             let fields: FieldPacket[];
             try {
-                [rows, fields] = await connection.execute<RowDataPacket[]>(context.query);
+                // `@name` parameters bound as `?` (a query without parameters runs as it is)
+                const bound = hasParameters(context.parameters) ? bindNamedParameters(context.query, context.parameters, 'question') : undefined;
+                [rows, fields] = bound
+                    ? await connection.execute<RowDataPacket[]>(bound.sql, bound.values as any[])
+                    : await connection.execute<RowDataPacket[]>(context.query);
             } finally {
                 if (readOnly) await connection.query('ROLLBACK').catch(() => undefined);
             }
@@ -75,6 +81,7 @@ export class MysqlDataExplorerProvider implements IDataExplorerProvider {
                 rowCount: 0,
                 truncated: false,
                 error: error instanceof Error ? error.message : String(error),
+                ...((error as { code?: string })?.code === 'missing_parameter' ? { errorCode: 'missing_parameter' as const } : {}),
             };
         } finally {
             await connection.end();
