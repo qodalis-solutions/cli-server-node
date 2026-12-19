@@ -135,6 +135,7 @@ export {
 } from './permission-aliases';
 export * from './table-names';
 export { CliCaller, getCliCaller, runAsCliCaller } from './cli-caller';
+export { getRequestOrigin, runWithRequestOrigin } from './request-origin';
 export * from './config';
 export {
     CLI_SERVER_RESTART_PERMISSION,

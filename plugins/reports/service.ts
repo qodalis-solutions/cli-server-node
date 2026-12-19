@@ -6,7 +6,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { promises as fs } from 'fs';
 import { join } from 'path';
 import { CronExpressionParser } from 'cron-parser';
-import type { AuditEntry, ICliDataExplorerService, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { getRequestOrigin, type AuditEntry, type ICliDataExplorerService, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { createDatasetExecutor, toSourceSchema } from './data-adapter';
 import { BUILTIN_EXPORTERS, exportFileName } from './exporters';
 import { formatValue } from './format';
@@ -141,6 +141,13 @@ export class ReportsService implements ICliReports {
     private now(): Date {
         return this.options.now?.() ?? new Date();
     }
+    private readonly warned = new Set<string>();
+    private warnOnce(key: string, message: string): void {
+        if (this.warned.has(key)) return;
+        this.warned.add(key);
+        this.warn(message);
+    }
+
     private warn(message: string, err?: unknown): void {
         this.options.logger?.warn(`reports: ${message}${err ? `: ${err instanceof Error ? err.message : String(err)}` : ''}`);
     }
@@ -562,8 +569,13 @@ export class ReportsService implements ICliReports {
         return { url: this.linkUrl(token), token, expiresAt: new Date(expiry * 1000).toISOString(), name: file.name };
     }
 
+    /** The link's base: `publicBaseUrl`, else the origin of the request being handled (API, terminal, MCP); empty outside a request. */
+    private linkBase(): string {
+        return (this.options.publicBaseUrl || getRequestOrigin() || '').replace(/\/+$/, '');
+    }
+
     linkUrl(token: string): string {
-        return `${(this.options.publicBaseUrl ?? '').replace(/\/+$/, '')}/api/qcli/reports/files/${token}`;
+        return `${this.linkBase()}/api/qcli/reports/files/${token}`;
     }
 
     private async fileOfRun(stored: StoredRun, def: ReportDefinition, format: string): Promise<{ name: string; bytes: Buffer }> {
@@ -753,6 +765,9 @@ export class ReportsService implements ICliReports {
         if (!messaging) throw new Error('the messaging plugin is not loaded');
         this.ensureTemplates(messaging);
         const attach = d.attach && messaging.supportsAttachments(d.channel);
+        // Without a request, links need publicBaseUrl: files are attached when possible, else the text has no links
+        const linkable = !!this.linkBase();
+        if (!attach && !linkable) this.warnOnce('links', 'scheduled deliveries need publicBaseUrl to link files: the messages are sent without download links');
         const stats = def.blocks
             .filter((b): b is Extract<ReportDefinition['blocks'][number], { type: 'stat' }> => b.type === 'stat')
             .map((b) => ({ label: b.label ?? b.title ?? b.id, value: run.stats[b.id]?.value === null || run.stats[b.id] === undefined ? '–' : formatValue(run.stats[b.id].value, b.format) }));
@@ -760,7 +775,7 @@ export class ReportsService implements ICliReports {
             report: { id: def.id, title: def.title },
             run: { id: run.id, date: run.startedAt.slice(0, 10), startedAt: run.startedAt, status: run.status, timeZone: run.timeZone },
             stats,
-            files: files.map((f) => ({ format: f.format, name: f.name, size: f.size, url: attach ? '' : f.url })),
+            files: files.map((f) => ({ format: f.format, name: f.name, size: f.size, url: attach || !linkable ? '' : f.url })),
             attached: attach,
         };
         const attachments = attach ? files.map((f) => ({ name: f.name, contentType: f.contentType.split(';')[0], content: f.bytes })) : undefined;

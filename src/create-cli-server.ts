@@ -21,7 +21,8 @@ import {
     trustedProxyHops,
     authHasPermission,
 } from './auth/cli-server-auth';
-import { DATA_EXPLORER_SERVICE, DataExplorerCaller, hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { DATA_EXPLORER_SERVICE, DataExplorerCaller, hasCliPermission, runWithRequestOrigin } from '@qodalis/cli-server-abstractions';
+import { requestOrigin } from './auth/cli-server-auth';
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
 import { getCliCaller } from './auth/cli-caller';
 import { createServerAuthGate, isUnderPrefix, normalizePath, type CliRoutePermission } from './auth/cli-server-auth-gate';
@@ -418,6 +419,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     if (proxyHops > 0) {
         app.set('trust proxy', proxyHops);
     }
+    // The request's origin for code without the request (terminal commands, MCP tools): getRequestOrigin()
+    app.use((req, _res, next) => {
+        const origin = requestOrigin(req);
+        if (!origin) return next();
+        // Links read better without the default port (https://host, not https://host:443)
+        runWithRequestOrigin(origin.replace(/^(https:\/\/.+):443$/, '$1').replace(/^(http:\/\/.+):80$/, '$1'), next);
+    });
 
     if (corsOption === true) {
         app.use(cors());

@@ -111,7 +111,9 @@ booleans are written as they are). An XLSX exporter writes such a value as a **s
 cells: numbers as numbers, dates as dates, everything else as strings, and no cell is ever created from text as a formula).
 
 File names are `<report-id>-<yyyy-MM-dd-HHmm>.<ext>` in the run's time zone (`<report-id>-<dataset|block>-…` for one part).
-Downloads answer `Content-Disposition: attachment` with `filename` and `filename*`. A signed link
+Links are absolute: `publicBaseUrl` when set, else the origin of the request that made them (the API, `reports export` in the
+terminal, the MCP tool), read like the server's other absolute URLs (`Host`, and `X-Forwarded-*` only behind a trusted proxy,
+`trustProxy`). Downloads answer `Content-Disposition: attachment` with `filename` and `filename*`. A signed link
 (`base64url(runId.format.expiry).hmac`, HMAC-SHA256 with `linkSecret`, at most `runRetentionDays`) serves a stored file
 without sign-in: `POST /{id}/runs/{runId}/link { format, expiresInHours? }`.
 
@@ -126,7 +128,7 @@ in the schedule's time zone, keeps its rows, makes each format's file and delive
 - `{ kind: 'messaging', channel, to: [address | 'user:<id>'], attach }`: the messaging plugin sends the template
   `reports.run.delivered` (defaults for email and chat; an admin's template wins): subject `{{ report.title }} — {{ run.date }}`,
   the stats, the files. With `attach` and a provider that supports attachments the files are attached, else the message holds signed links
-  (set `publicBaseUrl` so they are absolute);
+  (a scheduled delivery has no request, so it needs `publicBaseUrl` for links: without it the files are attached when the provider can, else the message has no links and a warning is logged once);
 - `null`: stored only.
 
 The job's cron is evaluated in the schedule's `timeZone` (the jobs plugin's `timeZone` option, across daylight saving changes); the same zone applies to presets, file names and dates.

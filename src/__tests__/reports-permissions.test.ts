@@ -137,7 +137,7 @@ describe('reports permissions', () => {
         await call('get', '/sales/export?format=html', tokens.runner);
         const runId = (await call('get', '/sales/runs', tokens.reader)).body.items[0].id;
         const link = (await call('post', `/sales/runs/${runId}/link`, tokens.runner, { format: 'html' })).body;
-        expect((await request(h.cli.app).get(link.url)).status).toBe(200);
+        expect((await request(h.cli.app).get(new URL(link.url).pathname)).status).toBe(200);
         expect((await request(h.cli.app).get(`${ADMIN}/sales`)).status).toBe(401);
         expect((await request(h.cli.app).get(`${FILES}/x.y`)).status).toBe(404);
         // making a link needs reports:run
