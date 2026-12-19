@@ -9,7 +9,7 @@ import { CronExpressionParser } from 'cron-parser';
 import { getRequestOrigin, type AuditEntry, type ICliDataExplorerService, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { createDatasetExecutor } from './dataset-executor';
 import { BUILTIN_EXPORTERS, exportFileName } from './exporters';
-import { formatValue } from './format';
+import { formatStat } from './format';
 import {
     ReportError,
     type ICliReports,
@@ -820,7 +820,7 @@ export class ReportsService implements ICliReports {
         if (!attach && !linkable) this.warnOnce('links', 'scheduled deliveries need publicBaseUrl to link files: the messages are sent without download links');
         const stats = def.blocks
             .filter((b): b is Extract<ReportDefinition['blocks'][number], { type: 'stat' }> => b.type === 'stat')
-            .map((b) => ({ label: b.label ?? b.title ?? b.id, value: run.stats[b.id]?.value === null || run.stats[b.id] === undefined ? '–' : formatValue(run.stats[b.id].value, b.format) }));
+            .map((b) => ({ label: b.label ?? b.title ?? b.id, value: formatStat(b, run, def) }));
         const data = {
             report: { id: def.id, title: def.title },
             run: { id: run.id, date: run.startedAt.slice(0, 10), startedAt: run.startedAt, status: run.status, timeZone: run.timeZone },

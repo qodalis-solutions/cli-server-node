@@ -242,7 +242,10 @@ function addSummarySheet(wb: ExcelJS.Workbook, name: string, run: ReportRun, def
             if (s && s.value !== null && s.value !== undefined) {
                 const cell = row.getCell(2);
                 cell.value = s.value;
-                const format = numberFormat({ ...(col ?? { type: 'number' as const }), ...(b.format ? { format: b.format } : {}) });
+                const result = run.datasets[b.dataset];
+                const at = col?.currencyColumn && result ? result.columns.findIndex((c) => c.key === col.currencyColumn) : -1;
+                const code = at >= 0 ? String(result!.rows[0]?.[at] ?? '') || undefined : undefined;
+                const format = numberFormat({ ...(col ?? { type: 'number' as const }), ...(b.format ? { format: b.format } : {}) }, col?.currency ? undefined : code);
                 if (format && format !== 'General') cell.numFmt = format;
                 cell.alignment = { horizontal: 'left' };
             }

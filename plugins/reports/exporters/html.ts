@@ -1,4 +1,4 @@
-import { formatValue } from '../format';
+import { formatStat, formatValue } from '../format';
 import { toNumber } from '../chart-data';
 import { renderMarkdown } from '../markdown';
 import type { ColumnFormat, IReportExporter, ReportBlock, ReportColumn, ReportDatasetResult, ReportDefinition, ReportRun } from '../model';
@@ -91,9 +91,7 @@ function block(b: ReportBlock, run: ReportRun, def: ReportDefinition): string {
             return `<section class="block" ${span}>${title}${renderMarkdown(run.texts[b.id] ?? b.markdown)}</section>`;
         case 'stat': {
             const s = run.stats[b.id];
-            const ds = def.datasets.find((d) => d.id === b.dataset);
-            const col = run.datasets[b.dataset]?.columns.find((c) => c.key === b.value) ?? ds?.columns?.find((c) => c.key === b.value);
-            const value = s && s.value !== null ? formatValue(s.value, b.format, col, tz) : '–';
+            const value = formatStat(b, run, def);
             const change = s?.change !== undefined && s.change !== null ? `<div class="change ${s.change >= 0 ? 'up' : 'down'}">${esc(percent(s.change))} vs previous period</div>` : '';
             const err = run.datasets[b.dataset]?.error ? `<div class="err">${esc(run.datasets[b.dataset].error!.message)}</div>` : '';
             return `<section class="block stat" ${span}>${title}<div class="muted">${esc(b.label ?? b.value)}</div><div class="value">${esc(value)}</div>${change}${err}</section>`;
