@@ -3,7 +3,7 @@ export { MessagingService, MessagingServiceOptions, MessagingCaller, SYSTEM_CALL
 export type { MessagingStore, MessageStats } from './store';
 export { MemoryMessagingStore } from './memory-store';
 export { SqlMessagingStore, SqlMessagingStoreOptions, MessagingTableOptions, messagingMigrations, MESSAGING_MIGRATION_SOURCE, MESSAGING_TABLES } from './sql-store';
-export { compileTemplate, renderTemplate, TemplateSyntaxError, CompiledTemplate } from './template';
+export { compileTemplate, renderTemplate, TemplateSyntaxError, CompiledTemplate, RenderOptions } from './template';
 export { BUILTIN_PROVIDER_TYPES, consoleProviderType, captureProviderType, webhookProviderType } from './builtin-providers';
 export {
     BACKOFF_SECONDS,

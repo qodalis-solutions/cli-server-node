@@ -12,6 +12,7 @@ interface Vector {
     expected?: string;
     error?: boolean;
     position?: number;
+    timeZone?: string;
 }
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'messaging', 'template-vectors.json'), 'utf8')) as { cases: Vector[] };
 
@@ -31,7 +32,7 @@ describe('template vectors', () => {
                 expect(error).toBeInstanceOf(TemplateSyntaxError);
                 expect((error as TemplateSyntaxError).position).toBe(v.position);
             } else {
-                expect(renderTemplate(v.template, v.data, v.mode)).toBe(v.expected);
+                expect(renderTemplate(v.template, v.data, v.mode, { timeZone: v.timeZone })).toBe(v.expected);
             }
         });
     }
