@@ -201,16 +201,18 @@ export async function runReport(options: RunReportOptions): Promise<ReportRun> {
 
     const datasets: Record<string, ReportDatasetResult> = {};
     const finish = async (): Promise<ReportRun> => {
-        await pool(
-            def.datasets.map((ds) => async () => {
+        const results = await pool(
+            def.datasets.map((ds) => async (): Promise<ReportDatasetResult> => {
                 try {
-                    datasets[ds.id] = await execute(ds, bindParams(def, ds, resolved));
+                    return await execute(ds, bindParams(def, ds, resolved));
                 } catch (e) {
-                    datasets[ds.id] = { columns: [], rows: [], rowCount: 0, truncated: false, error: errorOf(e) };
+                    return { columns: [], rows: [], rowCount: 0, truncated: false, error: errorOf(e) };
                 }
             }),
             MAX_PARALLEL_DATASETS,
         );
+        // The definition's order, never the order the datasets finished in
+        for (const [i, ds] of def.datasets.entries()) datasets[ds.id] = results[i];
 
         const ranges = def.parameters.filter((p) => p.type === 'dateRange');
         const range = ranges.length === 1 && isRange(resolved[ranges[0].key]) ? (resolved[ranges[0].key] as { from: string; to: string }) : undefined;
@@ -281,7 +283,7 @@ export async function runReport(options: RunReportOptions): Promise<ReportRun> {
         for (const b of def.blocks) {
             if (b.type !== 'text') continue;
             try {
-                texts[b.id] = renderTemplate(b.markdown, textData, 'text');
+                texts[b.id] = renderTemplate(b.markdown, textData, 'text', { timeZone });
             } catch (e) {
                 texts[b.id] = `[template error: ${e instanceof Error ? e.message : String(e)}]`;
             }

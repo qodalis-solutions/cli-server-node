@@ -1,5 +1,5 @@
 import { ReportError, type IReportExporter, type ReportColumn, type ReportDatasetResult, type ReportRun } from '../model';
-import { exportFileName, requireDataset, visibleColumns } from './common';
+import { exportFileName, orderedDatasets, requireDataset, visibleColumns } from './common';
 import { zipStore } from './zip';
 
 /** One CSV field (RFC 4180): quoted when it holds the separator, a quote, CR or LF; quotes doubled. */
@@ -45,9 +45,9 @@ export const csvExporter: IReportExporter = {
     describe(run, options) {
         return options.dataset || Object.values(run.datasets).filter(usable).length === 1 ? { contentType: 'text/csv; charset=utf-8', extension: 'csv' } : { contentType: 'application/zip', extension: 'zip' };
     },
-    export(run: ReportRun, _definition, options) {
+    export(run: ReportRun, definition, options) {
         const sep = separatorOf(options);
-        const ids = Object.keys(run.datasets).filter((id) => usable(run.datasets[id]));
+        const ids = orderedDatasets(run, definition).filter(([, d]) => usable(d)).map(([id]) => id);
         const one = options.dataset ? String(options.dataset) : ids.length === 1 ? ids[0] : undefined;
         if (one) {
             const ds = requireDataset(run, one);

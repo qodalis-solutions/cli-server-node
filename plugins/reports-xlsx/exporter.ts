@@ -12,7 +12,7 @@
  * - A string is always a string: a value starting with `=` is stored as text, never as a formula.
  */
 import ExcelJS from 'exceljs';
-import { formatValue, type IReportExporter, type ReportBlock, type ReportColumn, type ReportDatasetResult, type ReportDefinition, type ReportRun } from '@qodalis/cli-server-plugin-reports';
+import { formatValue, orderedDatasets, type IReportExporter, type ReportBlock, type ReportColumn, type ReportDatasetResult, type ReportDefinition, type ReportRun } from '@qodalis/cli-server-plugin-reports';
 
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -269,7 +269,7 @@ export async function buildWorkbook(run: ReportRun, definition: ReportDefinition
     wb.created = new Date(run.startedAt);
     const used = new Set<string>();
     addSummarySheet(wb, sheetName('Summary', used), run, definition);
-    for (const [id, ds] of Object.entries(run.datasets)) addDatasetSheet(wb, sheetName(id, used), ds, run.timeZone);
+    for (const [id, ds] of orderedDatasets(run, definition)) addDatasetSheet(wb, sheetName(id, used), ds, run.timeZone);
     return wb;
 }
 
