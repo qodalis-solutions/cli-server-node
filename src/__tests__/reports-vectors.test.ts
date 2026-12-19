@@ -2,14 +2,19 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { compileQuery, computeChartData, csvText, niceRange, niceScale, resolvePreset, ReportError } from '../../plugins/reports/index';
+import { compileQuery, computeChartData, csvText, niceRange, niceScale, resolvePreset, resolveParams, ReportError } from '../../plugins/reports/index';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, '..', '..', 'plugins', 'reports', 'test', 'fixtures', '2026-12-19-reports-vectors.json'), 'utf8'));
 
 describe('reports vectors', () => {
     it('has at least 80 cases', () => {
-        const total = ['presets', 'chartData', 'builder', 'csv', 'niceScale', 'niceRange'].reduce((n, k) => n + vectors[k].length, 0);
+        const total = ['presets', 'dateRanges', 'chartData', 'builder', 'csv', 'niceScale', 'niceRange'].reduce((n, k) => n + vectors[k].length, 0);
         expect(total).toBeGreaterThanOrEqual(80);
+    });
+
+    describe('dateRanges', () => {
+        const def = { parameters: [{ key: 'range', label: 'Range', type: 'dateRange' as const }] };
+        for (const c of vectors.dateRanges) it(c.name, () => expect(resolveParams(def, { range: c.value }, c.timeZone, Date.parse('2026-12-19T10:30:00Z')).range).toEqual(c.expected));
     });
 
     describe('presets', () => {

@@ -60,7 +60,11 @@ A report has parameters (`string`, `number`, `integer`, `boolean`, `date`, `date
 datasets and blocks on a 12-column grid (`stat`, `table`, `chart`, `text`). A dataset is a SQL **query** on a data explorer
 source (`@name` parameters; a `dateRange` `range` is bound as `@range_from` and `@range_to`), a **builder** model
 (compiled to SQL for the source's dialect: postgres, mssql, mysql, sqlite) or a code **handler**
-(`addDataSource(id, (params, ctx) => rows | { columns, rows })`). A run reads sources with the plugin's access, not the
+(`addDataSource(id, (params, ctx) => rows | { columns, rows })`). A `dateRange` value is a preset, a `{ from, to }` object (`to` exclusive) or the text `from..to` that people type (terminal
+`--param range=2026-01-01..2026-01-31`, Console share links): there a date-only `to` is the last day **included** (the range ends at
+the start of the next day in the run's time zone), while a `to` with a time stays exclusive.
+
+A run reads sources with the plugin's access, not the
 caller's (`reports:run` is enough to see the result), through the `data-explorer` service with origin `reports`.
 
 Chart data (bucketing in the run's time zone, aggregation, split, top-N, percent) is computed by the server, so the
