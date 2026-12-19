@@ -267,6 +267,7 @@ export class CliReportsBuilder {
             capabilities: () => service.capabilities(),
             setEventBus: (bus) => {
                 this.bus = bus;
+                service.attachEventBus(bus);
             },
             dispose: () => service.dispose(),
         };
