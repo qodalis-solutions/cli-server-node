@@ -1,0 +1,37 @@
+import type { ReportDefinition } from './model';
+import type { ReportSchedule, StoredRun } from './records';
+
+/** The reports plugin's storage: in memory (default) or a database's tables (`QcliReports*`, contract section 9). */
+export interface ReportsStore {
+    readonly kind: 'memory' | 'database';
+    /** Resolves once the store is usable (the tables exist). */
+    readonly ready: Promise<void>;
+
+    // UI report definitions
+    listDefinitions(): Promise<ReportDefinition[]>;
+    getDefinition(id: string): Promise<ReportDefinition | undefined>;
+    /** Inserts (`expectedVersion` undefined) or updates when the stored version is `expectedVersion`; false when it is not (stale) or the id exists on insert. */
+    saveDefinition(definition: ReportDefinition, expectedVersion?: number): Promise<boolean>;
+    deleteDefinition(id: string): Promise<boolean>;
+
+    // Runs
+    saveRun(run: StoredRun): Promise<void>;
+    /** Replaces the files list of a stored run (and its rows when given). */
+    updateRun(id: string, changes: { files?: StoredRun['files']; data?: StoredRun['data'] }): Promise<void>;
+    getRun(id: string): Promise<StoredRun | undefined>;
+    /** A report's runs, newest first. */
+    listRuns(reportId: string, skip: number, take: number): Promise<{ items: StoredRun[]; total: number }>;
+    /** Deletes the runs started before `iso` (or all of a report's with `reportId`); returns their ids (for their files). */
+    deleteRuns(filter: { before?: string; reportId?: string }): Promise<string[]>;
+
+    // Schedules
+    listSchedules(reportId?: string): Promise<ReportSchedule[]>;
+    getSchedule(id: string): Promise<ReportSchedule | undefined>;
+    saveSchedule(schedule: ReportSchedule): Promise<void>;
+    deleteSchedule(id: string): Promise<boolean>;
+
+    // Favorites
+    listFavorites(userId: string): Promise<string[]>;
+    setFavorite(userId: string, reportId: string, favorite: boolean): Promise<void>;
+    deleteFavorites(reportId: string): Promise<void>;
+}

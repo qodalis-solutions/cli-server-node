@@ -35,6 +35,9 @@ const str = (v: unknown, path: string, max = 500, required = true): string | und
     return v;
 };
 
+/** Paths of the API that stand where a report id would. */
+export const RESERVED_IDS = ['categories', 'preview', 'compile', 'sources', 'import', 'files'];
+
 const AGGREGATES = ['sum', 'avg', 'count', 'min', 'max'];
 const STAT_AGGREGATES = [...AGGREGATES, 'first', 'last'];
 const CHART_KINDS = ['line', 'area', 'bar', 'donut', 'scatter', 'combo'];
@@ -127,6 +130,7 @@ export function validateDefinition(input: unknown): ReportDefinition {
     const def = input as unknown as ReportDefinition;
     const id = str(def.id, 'id', 64)!;
     if (!ID_PATTERN.test(id)) throw bad('the id must match ^[a-z0-9][a-z0-9._-]{0,63}$', 'id');
+    if (RESERVED_IDS.includes(id)) throw bad(`"${id}" is reserved (it is a path of the reports API)`, 'id');
     str(def.title, 'title', 200);
     str(def.description, 'description', 4000, false);
     str(def.category, 'category', 100, false);
