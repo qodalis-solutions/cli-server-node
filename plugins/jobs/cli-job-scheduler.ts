@@ -80,6 +80,13 @@ export interface JobDto {
     currentExecutionId: string | null;
     /** The executing attempts' executions, oldest first (a run in its retry delay has none; empty when idle). */
     runningExecutionIds: string[];
+    /**
+     * The runs holding a concurrency slot now (>= 0): from the moment a slot is taken (before the first attempt
+     * has an execution id), through every attempt and retry delay, until the slot is released. A queued run is
+     * not counted. Includes runs `runningExecutionIds` omits; a due run starts only when this is below `maxConcurrentRuns`.
+     * Optional for a scheduler written outside this package; the built-in one always sets it.
+     */
+    activeRuns?: number;
     /** A run is queued and starts when a slot frees. */
     queued: boolean;
     nextRunAt?: string;
@@ -913,6 +920,7 @@ export class CliJobScheduler implements ICliJobScheduler {
             maxConcurrentRuns: maxConcurrentRunsOf(reg.options),
             currentExecutionId: reg.currentExecutionId ?? null,
             runningExecutionIds: Array.from(reg.runs.values()).map((r) => r.executionId).filter(Boolean),
+            activeRuns: reg.runs.size,
             queued: reg.queued,
             nextRunAt: reg.nextRunAt,
             lastRunAt: reg.lastRunAt,
