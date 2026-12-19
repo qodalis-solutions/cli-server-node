@@ -265,3 +265,10 @@ kept in memory; a storage provider needs the builder in code.
 ## License
 
 MIT
+
+## Time zone of a cron schedule
+
+`timeZone` (an IANA name such as `Europe/Chisinau`) in the job options is the zone the `schedule` cron is evaluated in, across daylight
+saving changes: `0 9 * * *` with `America/New_York` runs at 09:00 New York time all year. Default: the server's time zone. It applies to
+the next run, the missed-run check at start, `updateOptionsAsync` and validation; job info (`GET /jobs`) shows `timeZone` for a cron job,
+and `PUT /jobs/:id { "timeZone": "Europe/Chisinau" }` sets it like `schedule` (an unknown zone answers 400 `INVALID_TIME_ZONE`; `null` goes back to the server's zone).

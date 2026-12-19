@@ -42,11 +42,11 @@ describe('schedules', () => {
         expect(created.status).toBe(201);
         const id = created.body.id;
         const job = h.scheduler!.jobs.get(scheduleJobId(id))!;
-        expect(job.options).toMatchObject({ id: `reports:schedule:${id}`, group: 'reports', tags: ['reports', 'report:sales'], schedule: '0 9 * * 1', overlapPolicy: 'skip', maxRetries: 0, enabled: true });
+        expect(job.options).toMatchObject({ id: `reports:schedule:${id}`, group: 'reports', tags: ['reports', 'report:sales'], schedule: '0 9 * * 1', timeZone: 'Europe/Chisinau', overlapPolicy: 'skip', maxRetries: 0, enabled: true });
         expect((await api('get', '/sales/schedules')).body).toHaveLength(1);
 
         await api('put', `/sales/schedules/${id}`, { cron: '30 8 * * *' });
-        expect(h.scheduler!.updates).toEqual([[`reports:schedule:${id}`, { schedule: '30 8 * * *' }]]);
+        expect(h.scheduler!.updates).toEqual([[`reports:schedule:${id}`, { schedule: '30 8 * * *', timeZone: 'Europe/Chisinau' }]]);
         await api('put', `/sales/schedules/${id}`, { enabled: false });
         expect(job.paused).toBe(true);
         await api('put', `/sales/schedules/${id}`, { enabled: true });

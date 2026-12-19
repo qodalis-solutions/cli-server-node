@@ -789,7 +789,7 @@ export class ReportsService implements ICliReports {
         if (!scheduler || this.options.background === false) return;
         const id = scheduleJobId(s.id);
         const known = this.jobs.get(s.id);
-        const state = `${s.cron}|${s.enabled}`;
+        const state = `${s.cron}|${s.enabled}|${s.timeZone}`;
         if (known === state) return;
         try {
             if (known === undefined) {
@@ -801,11 +801,11 @@ export class ReportsService implements ICliReports {
                             context.logger.info(`Report ${run.reportId} ran: ${run.status}`);
                         },
                     },
-                    { id, name: `Reports: ${s.name}`, description: `Runs the report ${s.reportId} (${s.cron})`, group: 'reports', tags: ['reports', `report:${s.reportId}`], schedule: s.cron, maxRetries: 0, overlapPolicy: 'skip', enabled: s.enabled },
+                    { id, name: `Reports: ${s.name}`, description: `Runs the report ${s.reportId} (${s.cron})`, group: 'reports', tags: ['reports', `report:${s.reportId}`], schedule: s.cron, timeZone: s.timeZone, maxRetries: 0, overlapPolicy: 'skip', enabled: s.enabled },
                 );
             } else {
-                const [oldCron, oldEnabled] = known.split('|');
-                if (oldCron !== s.cron) scheduler.updateOptionsAsync?.(id, { schedule: s.cron }).catch((err) => this.warn(`updating job ${id}`, err));
+                const [oldCron, oldEnabled, oldZone] = known.split('|');
+                if (oldCron !== s.cron || oldZone !== s.timeZone) scheduler.updateOptionsAsync?.(id, { schedule: s.cron, timeZone: s.timeZone }).catch((err) => this.warn(`updating job ${id}`, err));
                 if (oldEnabled !== String(s.enabled)) (s.enabled ? scheduler.resumeAsync : scheduler.pauseAsync)?.call(scheduler, id).catch((err: { code?: string }) => !/ALREADY|NOT_PAUSED/.test(String(err?.code)) && this.warn(`toggling job ${id}`, err));
             }
             this.jobs.set(s.id, state);

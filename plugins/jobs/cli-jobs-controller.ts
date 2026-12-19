@@ -251,12 +251,13 @@ export function createCliJobsController(
 
     router.put('/:id', async (req, res) => {
         try {
-            const { description, group, tags, schedule, interval, maxRetries, retryDelay, retryStrategy, timeout, overlapPolicy, maxConcurrentRuns } = req.body ?? {};
+            const { description, group, tags, schedule, timeZone, interval, maxRetries, retryDelay, retryStrategy, timeout, overlapPolicy, maxConcurrentRuns } = req.body ?? {};
             await scheduler.updateOptionsAsync(req.params.id, {
                 description,
                 group,
                 tags,
                 schedule,
+                timeZone,
                 interval,
                 maxRetries,
                 retryDelay,

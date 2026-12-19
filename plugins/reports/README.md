@@ -129,7 +129,7 @@ in the schedule's time zone, keeps its rows, makes each format's file and delive
   (set `publicBaseUrl` so they are absolute);
 - `null`: stored only.
 
-The cron runs in the jobs plugin's time zone (the server's); the schedule's `timeZone` applies to presets, file names and dates.
+The job's cron is evaluated in the schedule's `timeZone` (the jobs plugin's `timeZone` option, across daylight saving changes); the same zone applies to presets, file names and dates.
 **Split API and worker**: register the plugin in both processes with the same database; give the API `background: false` so only
 the worker (whose jobs plugin has a scheduler) registers jobs and cleans up. A schedule change publishes `reports.schedules.changed`
 on the server's event bus, the worker reloads on it and every 5 minutes.
