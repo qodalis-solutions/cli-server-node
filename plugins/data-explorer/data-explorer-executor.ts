@@ -37,6 +37,28 @@ export interface DataExplorerExecutorOptions {
     rateLimiter?: DataExplorerRateLimiter;
 }
 
+/**
+ * What a trusted caller (a plugin, through the `data-explorer` service) adds to a request: it can only make the
+ * run stricter than the source's own rules, never looser. Kept apart from the request, which the API takes from a client.
+ */
+export interface DataExplorerRunOptions {
+    /** Refuse writes whatever the source's own `readOnly` (the source's read-only transaction applies too). */
+    readOnly?: boolean;
+    /** At most this many rows (lowers the source's `maxRows`). */
+    maxRows?: number;
+    /** Gives up after this long (lowers the source's `timeout`). */
+    timeoutMs?: number;
+    /** Aborts the query. */
+    signal?: AbortSignal;
+    /**
+     * Trusted code with no caller (a plugin's own access): not rate-limited, so it neither shares the anonymous bucket
+     * with API callers nor starves on it. Set by the `data-explorer` service only, never from an API request.
+     */
+    trusted?: boolean;
+    /** Who runs it: `origin` in the audit entry's metadata. */
+    origin?: string;
+}
+
 /** Longest query text kept in an audit entry. */
 export const AUDIT_QUERY_MAX_LENGTH = 2000;
 
@@ -65,38 +87,52 @@ export class DataExplorerExecutor {
      * @param caller - Who runs it (permissions, rate limit, audit); absent for trusted code.
      * @returns The query result. Never throws; errors (and refusals, with `errorCode`) are in the result.
      */
-    async executeAsync(request: DataExplorerExecuteRequest, caller?: DataExplorerCaller): Promise<DataExplorerResult> {
+    async executeAsync(request: DataExplorerExecuteRequest, caller?: DataExplorerCaller, run: DataExplorerRunOptions = {}): Promise<DataExplorerResult> {
         const entry = this.registry.get(request.source);
         if (!entry) {
             return this.failure(request.source, undefined, `Unknown data source: '${request.source}'`, 0, 'unknown_source');
         }
-        const { provider, options } = entry;
+        const { provider } = entry;
+        // A trusted caller's limits only tighten the source's own
+        let options = entry.options;
+        if (run.readOnly && !isReadOnly(options)) options = { ...options, readOnly: true };
+        if (run.maxRows !== undefined && run.maxRows > 0 && (!options.maxRows || run.maxRows < options.maxRows)) {
+            options = { ...options, maxRows: Math.floor(run.maxRows) };
+        }
         const startTime = Date.now();
 
         const missing = missingPermissions(options.requiredPermissions, caller);
         if (missing.length) {
-            return this.refuse(request, options, caller, `forbidden: missing permission ${missing.join(', ')}`, 'forbidden');
+            return this.refuse(request, options, caller, `forbidden: missing permission ${missing.join(', ')}`, 'forbidden', run.origin);
         }
-        if (!this.rateLimiter.tryAcquire(options, caller)) {
+        if (!run.trusted && !this.rateLimiter.tryAcquire(options, caller)) {
             const limit = options.rateLimit!;
-            return this.refuse(request, options, caller, `Too many queries: at most ${limit.maxQueries} per ${limit.windowSeconds} s`, 'rate_limited');
+            return this.refuse(request, options, caller, `Too many queries: at most ${limit.maxQueries} per ${limit.windowSeconds} s`, 'rate_limited', run.origin);
         }
-        const timeoutMs = options.timeout ?? 30000;
+        let timeoutMs = options.timeout ?? 30000;
+        if (run.timeoutMs !== undefined && run.timeoutMs > 0 && run.timeoutMs < timeoutMs) timeoutMs = run.timeoutMs;
         const readOnly = isReadOnly(options);
         let query = request.query;
         let result: DataExplorerResult;
         for (let fixes = 0; ; fixes++) {
             if (readOnly && !provider.readOnlyQueries) {
                 const error = readOnlyError(options.language, query);
-                if (error) return this.refuse(request, options, caller, error, 'read_only');
+                if (error) return this.refuse(request, options, caller, error, 'read_only', run.origin);
             }
             const objects = objectsError(options, query);
-            if (objects) return this.refuse(request, options, caller, objects, 'object_not_allowed');
+            if (objects) return this.refuse(request, options, caller, objects, 'object_not_allowed', run.origin);
             const masked = maskedColumnError(options, query);
-            if (masked) return this.refuse(request, options, caller, masked, 'masked_column');
+            if (masked) return this.refuse(request, options, caller, masked, 'masked_column', run.origin);
 
             const abortController = new AbortController();
             const timer = setTimeout(() => abortController.abort(), timeoutMs);
+            const onCallerAbort = () => abortController.abort();
+            const aborted = new Promise<never>((_, reject) =>
+                abortController.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }),
+            );
+            if (run.signal?.aborted) abortController.abort();
+            else run.signal?.addEventListener('abort', onCallerAbort, { once: true });
+            aborted.catch(() => undefined);
             const context: DataExplorerExecutionContext = {
                 query,
                 parameters: request.parameters ?? {},
@@ -105,8 +141,10 @@ export class DataExplorerExecutor {
             };
 
             try {
-                result = await provider.executeAsync(context);
+                // Most drivers ignore the signal: the run is given up on when it fires
+                result = await Promise.race([provider.executeAsync(context), aborted]);
                 clearTimeout(timer);
+                run.signal?.removeEventListener('abort', onCallerAbort);
                 if (query !== request.query) result.executedQuery = query;
 
                 // Enforce maxRows
@@ -125,10 +163,14 @@ export class DataExplorerExecutor {
                 }
             } catch (err: any) {
                 clearTimeout(timer);
+                run.signal?.removeEventListener('abort', onCallerAbort);
                 const message = abortController.signal.aborted
-                    ? `Query timed out after ${timeoutMs}ms`
+                    ? run.signal?.aborted
+                        ? 'Query cancelled'
+                        : `Query timed out after ${timeoutMs}ms`
                     : err.message ?? String(err);
-                result = this.failure(request.source, options, message, Date.now() - startTime);
+                const code = err?.code === 'missing_parameter' ? ('missing_parameter' as const) : undefined;
+                result = this.failure(request.source, options, message, Date.now() - startTime, code);
                 if (abortController.signal.aborted) break;
             }
             // A missing table or column that the shown schema has with capitals (SQL sources answer
@@ -147,7 +189,7 @@ export class DataExplorerExecutor {
             if (hint) result.error = `${result.error.trimEnd()}\n${hint}`;
             break;
         }
-        this.audit(request, options, caller, result, Date.now() - startTime);
+        this.audit(request, options, caller, result, Date.now() - startTime, run.origin);
         return result;
     }
 
@@ -170,9 +212,10 @@ export class DataExplorerExecutor {
         caller: DataExplorerCaller | undefined,
         error: string,
         code: DataExplorerErrorCode,
+        origin?: string,
     ): DataExplorerResult {
         const result = this.failure(request.source, options, error, 0, code);
-        this.audit(request, options, caller, result, 0);
+        this.audit(request, options, caller, result, 0, origin);
         return result;
     }
 
@@ -205,6 +248,7 @@ export class DataExplorerExecutor {
         caller: DataExplorerCaller | undefined,
         result: DataExplorerResult,
         durationMs: number,
+        origin?: string,
     ): void {
         if (options.audit === false) return;
         const sink = this.options.audit?.();
@@ -222,6 +266,7 @@ export class DataExplorerExecutor {
                 success: result.success,
                 rowCount: result.rowCount,
                 durationMs,
+                ...(origin ? { origin } : {}),
                 ...(result.error ? { error: result.error } : {}),
                 ...(result.executedQuery ? { executedQuery: truncate(result.executedQuery) } : {}),
                 ...(caller?.remoteAddress ? { remoteAddress: caller.remoteAddress } : {}),

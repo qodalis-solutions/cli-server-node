@@ -4,7 +4,7 @@
  * connection as settings (the connection string a `secret` setting: kept server-side, never returned). Read-only
  * by default. Nothing is added until it is configured (then a restart).
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
+import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerDialect, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
 import { MysqlDataExplorerProvider } from './mysql-data-explorer-provider';
 
 /**
@@ -41,6 +41,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         name: text('name') || 'mysql',
         description: text('description') || 'MySQL database',
         language: 'sql' as DataExplorerLanguage,
+        dialect: 'mysql' as DataExplorerDialect,
         defaultOutputFormat: 'table' as DataExplorerOutputFormat,
         readOnly: provider.value('settings', 'readOnly') !== false,
         timeout: Number(provider.value('settings', 'timeoutMs') ?? 30000),

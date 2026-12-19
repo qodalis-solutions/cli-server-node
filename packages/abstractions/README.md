@@ -100,6 +100,15 @@ Then register the processor with the server package. See [`@qodalis/cli-server-n
 | `CONSOLE_EXTENSION_GROUPS`, `CONSOLE_MODULES_PREFIX` | The navigation groups of a Console page; `/qcli/modules`, where module files are served |
 | `CONSOLE_MODULE_PACKAGE_PREFIX`, `LEGACY_CONSOLE_MODULE_PACKAGE_PREFIX` | `@qodalis/console-module-` and the old `@qodalis/cli-dashboard-module-` |
 
+### Data explorer service and SQL parameters
+
+| Name | Description |
+|---|---|
+| `ICliDataExplorerService`, `DATA_EXPLORER_SERVICE` (`'data-explorer'`) | What the server shares with plugins (`context.services.get('data-explorer')`): `sources()` (name, language, `dialect?`, `readOnly`, description), `schema(name)`, read-only `execute({ source, query, parameters?, maxRows?, timeoutMs?, signal?, caller?, origin? })` through the API's executor (policy, read-only check, masking, row cap, audit with `origin`), `canQuery(caller, source)`. See the [data explorer plugin](../../plugins/data-explorer/README.md#plugins-the-data-explorer-service) |
+| `DataExplorerDialect` | `'postgres' \| 'mssql' \| 'mysql' \| 'sqlite'`: the optional `dialect` of a source's options and info |
+| `bindNamedParameters(query, parameters, style)` | `@name` parameters of a SQL query bound for a driver: `'dollar'` (`$1`, Postgres), `'question'` (`?`, MySQL), `'named'` (`@name` kept, `values` by name; SQL Server, SQLite). Skips strings, quoted names and comments; `@@x` stays; arrays expand (empty: `NULL`); throws `MissingParameterError` (`code: 'missing_parameter'`) for a name without a value |
+| `hasParameters(parameters)` | Whether there is anything to bind (a query without parameters is not rewritten) |
+
 ### Functions
 
 | Function | Description |

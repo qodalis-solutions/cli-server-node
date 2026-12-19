@@ -34,6 +34,7 @@ export class DataExplorerRegistry {
             name: options.name,
             description: options.description,
             language: options.language,
+            ...(options.dialect ? { dialect: options.dialect } : {}),
             defaultOutputFormat: options.defaultOutputFormat,
             templates: options.templates ?? [],
             parameters: options.parameters ?? [],

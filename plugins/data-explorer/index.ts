@@ -1,7 +1,9 @@
 export { DataExplorerRegistry } from './data-explorer-registry';
 export type { DataExplorerRegistryEntry } from './data-explorer-registry';
 export { DataExplorerExecutor, AUDIT_QUERY_MAX_LENGTH, MAX_NAME_FIXES } from './data-explorer-executor';
-export type { DataExplorerAuditSink, DataExplorerExecutorOptions } from './data-explorer-executor';
+export type { DataExplorerAuditSink, DataExplorerExecutorOptions, DataExplorerRunOptions } from './data-explorer-executor';
+export { DataExplorerService } from './data-explorer-service';
+export type { DataExplorerServiceHost } from './data-explorer-service';
 export { createDataExplorerController } from './data-explorer-controller';
 export type { DataExplorerControllerOptions } from './data-explorer-controller';
 export { DataExplorerBuilder } from './data-explorer-builder';
