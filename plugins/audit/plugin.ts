@@ -5,6 +5,7 @@
  */
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import { CliAuditBuilder } from './cli-audit-builder';
+import { registerAuditReports, type ShippedReports } from './reports';
 import { DEFAULT_MAX_AUDIT_ENTRIES, InMemoryAuditStore } from './in-memory-audit-store';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
@@ -22,5 +23,11 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         settings,
     });
     const max = Number(provider.value('settings', 'maxEntries') ?? DEFAULT_MAX_AUDIT_ENTRIES);
-    return new CliAuditBuilder().setStore(new InMemoryAuditStore(max)).build();
+    const store = new InMemoryAuditStore(max);
+    // Reports for the reports plugin: it calls this once it loads (it loads after this plugin); when it is already there, add them now
+    const register = (reports: ShippedReports) => registerAuditReports(reports, store);
+    context.services.set('reports.definitions:audit', register);
+    const loaded = context.services.get<ShippedReports>('reports');
+    if (loaded) register(loaded);
+    return new CliAuditBuilder().setStore(store).build();
 }

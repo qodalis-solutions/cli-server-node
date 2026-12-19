@@ -1,48 +1,151 @@
 # @qodalis/cli-server-plugin-reports
 
 Reports for the Qodalis CLI server: define a report once (datasets from the data explorer, the visual query builder or
-code, parameters, stats, tables and charts), view it in the Qodalis Console, export it (CSV, JSON, HTML, SVG; XLSX and
-PDF with the `reports-xlsx` and `reports-pdf` store plugins) and send it on a schedule. The contract shared with the
-Python and .NET servers is `web-cli/docs/superpowers/specs/2026-12-19-reports-plugin-design.md`.
+code; parameters; stats, tables and charts), view it in the Qodalis Console (a Reports page), download it (CSV, JSON, HTML,
+SVG; XLSX and PDF with the `reports-xlsx` and `reports-pdf` store plugins) and send it on a schedule. Managed from the
+Console, the web terminal (`reports`), MCP and the admin API. The contract shared with the Python and .NET servers is
+`web-cli/docs/superpowers/specs/2026-12-19-reports-plugin-design.md`.
 
 ```bash
 npm install @qodalis/cli-server-plugin-reports
 ```
 
-> **Status: the engine.** This package so far holds the pure logic, with no HTTP, storage or plugin entry (those come
-> next): definition validation, parameter resolution, the visual query compiler, the run engine, chart data, the SVG
-> renderer and the exporters. The plugin entry, routes, storage, schedules, commands and MCP tools complete this README.
+## Use
 
-## The engine
+From the plugin loader, next to the databases and jobs plugins (it picks the database, the scheduler, the data explorer
+and messaging services from the server):
 
 ```ts
-import { validateDefinition, runReport, compileQuery, computeChartData, renderChartSvg, htmlExporter, csvExporter } from '@qodalis/cli-server-plugin-reports';
-
-const definition = validateDefinition({ id: 'sales', title: 'Sales', parameters: [...], datasets: [...], blocks: [...] });
-
-const run = await runReport({
-    definition,
-    params: { range: 'last-30-days' },
-    timeZone: 'Europe/Chisinau',
-    trigger: 'manual',
-    maxRows: 50_000,
-    timeoutMs: 60_000,
-    // the engine knows no data source: the host runs the dataset (data explorer, a code handler, ...)
-    executeDataset: async (dataset, boundParams, signal) => ({ columns: ['day', 'amount'], rows: await query(dataset, boundParams, signal) }),
+builder.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'app.db', name: 'main' });
+builder.addPlugin(jobsEntry);
+builder.addPlugin(reportsEntry, {
+    database: 'main',
+    publicBaseUrl: 'https://example.com', // links in messages
+    dataSources: { 'app.stats': async (params, ctx) => ({ columns: ['plan', 'n'], rows: await statsFor(params.range) }) },
+    reports: [{ id: 'app.plans', title: 'Plans', parameters: [], datasets: [{ id: 'plans', source: { kind: 'handler', handler: 'app.stats' } }], blocks: [{ id: 'by', type: 'chart', dataset: 'plans', chart: { kind: 'donut', x: 'plan', series: [{ column: 'n' }] } }] }],
+    delivery: { deliver: (run, files, schedule) => myMailer.send(run, files) }, // for schedules with delivery { kind: 'hook' }
 });
-
-const html = await htmlExporter.export(run, definition, {});
 ```
 
-| Module | What it does |
-|---|---|
-| `model.ts` | Every type of the contract, `ICliReports`, `IReportExporter`, `ReportError` (`status`, `code`, `message`, `extra`) |
-| `validation.ts` | `validateDefinition` (`invalid_definition` with a `path`), `resolveParams` (types, required, min/max, enums, dateRange presets in the run's time zone) |
-| `query-builder.ts` | `compileQuery(model, dialect, schema, values)`: SQL and `@p0…` parameters for postgres, mssql, mysql, sqlite |
-| `run-engine.ts` | `runReport`: parameters, datasets (4 at a time), column inference, stats with previous period and sparklines, texts, charts, the overall timeout |
-| `chart-data.ts` | `computeChartData`: bucketing in the time zone, aggregation, split, top-N and Other, percent, donut total, combo |
-| `svg.ts`, `scale.ts` | `renderChartSvg` (line, area, bar, donut, scatter, combo), `niceScale` (the Console kit's rules) |
-| `exporters/` | `csv` (single or zip), `json`, `html` (self-contained, no external URL), `svg` |
+or in code with the builder:
 
-The compiled SQL, chart data, presets, CSV text and axis scales are pinned by shared vectors
-(`test/fixtures/2026-12-19-reports-vectors.json`) that every server runs.
+```ts
+mountPlugin(
+    new CliReportsBuilder()
+        .useDatabase(databases, 'main')
+        .useJobs(jobsPlugin.scheduler)
+        .useDataExplorer(() => dataExplorerService)
+        .addDataSource('app.stats', handler)
+        .addReport(definition)
+        .useDelivery(hook)
+        .build(),
+);
+```
+
+| Setting (`reports.settings.<key>`) | Default | Meaning |
+|---|---|---|
+| `database` | `""` | A database of the databases plugin for definitions, runs, schedules and favorites (`QcliReport*` tables, migration source `qcli-reports`); empty: in memory (lost on a restart) |
+| `maxRows` | `50000` | Rows per dataset; more and the dataset is `truncated` |
+| `timeoutSeconds` | `60` | Per run (every dataset shares it) |
+| `runRetentionDays` | `30` | Stored runs and their files are deleted after this many days (at start and every hour) |
+| `filesDir` | `""` | Export files, `<filesDir>/<runId>/<name>`; empty: `<dataDir>/reports/files` |
+| `linkSecret` | `""` | HMAC key of download links; empty: generated once and kept in `<dataDir>/plugin-data/reports/link-secret` |
+
+Code options of the same names are their defaults; `publicBaseUrl`, `dataSources`, `exporters`, `reports`, `delivery`,
+`background` (false in an API process, see below) and `configure(builder)` are read from code only.
+
+## Definitions, datasets and runs
+
+A report has parameters (`string`, `number`, `integer`, `boolean`, `date`, `datetime`, `dateRange`, `enum`, `multiEnum`),
+datasets and blocks on a 12-column grid (`stat`, `table`, `chart`, `text`). A dataset is a SQL **query** on a data explorer
+source (`@name` parameters; a `dateRange` `range` is bound as `@range_from` and `@range_to`), a **builder** model
+(compiled to SQL for the source's dialect: postgres, mssql, mysql, sqlite) or a code **handler**
+(`addDataSource(id, (params, ctx) => rows | { columns, rows })`). A run reads sources with the plugin's access, not the
+caller's (`reports:run` is enough to see the result), through the `data-explorer` service with origin `reports`.
+
+Chart data (bucketing in the run's time zone, aggregation, split, top-N, percent) is computed by the server, so the
+Console, the terminal and every export draw the same numbers. Runs are stored without rows; the rows and files are kept
+only for runs that were exported or scheduled.
+
+## API (`/api/v1/qcli/reports`)
+
+Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, ... }` with the codes `not_found`,
+`invalid_definition` (`path`), `invalid_parameter` (`parameter`), `unknown_column` (`column`), `source_forbidden`,
+`parameters_unsupported`, `stale_version`, `code_report`, `id_taken`, `jobs_unavailable`, `format_unavailable`,
+`timeout`, `forbidden`, `link_expired`.
+
+| Method | Path | Permission |
+|---|---|---|
+| GET | `/?q=&category=&origin=&favorite=true` · `/categories` · `/{id}` · `/{id}/definition` | `reports:read` (+ the report's `requiredPermission`) |
+| POST | `/` · `/import` · `/{id}/duplicate` · PUT `/{id}` (`version`, 409 when stale) · DELETE `/{id}` | `reports:write` |
+| POST | `/preview` · `/compile` · GET `/sources` · `/sources/{name}/schema` | `reports:write` (and the right to query the source) |
+| POST | `/{id}/run` · GET `/{id}/export?format=&params=&timeZone=&dataset=&block=` | `reports:run` |
+| GET | `/{id}/runs` · `/{id}/runs/{runId}` · `/{id}/runs/{runId}/export` · POST `.../link` | `reports:read` / `reports:run` |
+| GET, POST, PUT, DELETE | `/{id}/schedules[/{sid}]` · POST `/{id}/schedules/{sid}/run-now` | `reports:schedule` |
+| PUT, DELETE | `/{id}/favorite` | `reports:read` |
+| GET | `/api/qcli/reports/files/{token}` | none (signed link) |
+
+Permissions in the catalog: `reports:read`, `reports:run`, `reports:write`, `reports:schedule`, `reports:admin` (handler
+data sources in UI reports). Saving, previewing or compiling a report that uses a source needs the data explorer's right to
+query it (`source_forbidden` otherwise). Audit events: `reports.report.create|update|delete|import|duplicate`,
+`reports.export`, `reports.schedule.create|update|delete|run`, `reports.link.create`. `/capabilities` has a `reports` block:
+`{ formats, schedules, delivery, builder, attachments }`.
+
+## Exporters
+
+| Format | Content |
+|---|---|
+| `csv` | One dataset (`dataset=`), or a zip with one CSV per dataset when several are usable; UTF-8 with BOM, RFC 4180, `,` (`separator=semicolon` for `;`) |
+| `json` | The run |
+| `html` | One self-contained page (stats, tables, inline SVG charts, text); no external URL, links in text show as `text (url)` |
+| `svg` | One chart block (`block=`) |
+| `xlsx`, `pdf`, `png` | The `reports-xlsx` and `reports-pdf` plugins add them with `reports.addExporter` |
+
+**Spreadsheet formula protection (CSV and XLSX).** A cell whose column type is not `number`, `integer` or `boolean` and
+whose text starts with `=`, `+`, `-`, `@`, a tab or a carriage return is written with a leading `'` in CSV (numbers and
+booleans are written as they are). An XLSX exporter writes such a value as a **string cell**, never as a formula (typed
+cells: numbers as numbers, dates as dates, everything else as strings, and no cell is ever created from text as a formula).
+
+File names are `<report-id>-<yyyy-MM-dd-HHmm>.<ext>` in the run's time zone (`<report-id>-<dataset|block>-…` for one part).
+Downloads answer `Content-Disposition: attachment` with `filename` and `filename*`. A signed link
+(`base64url(runId.format.expiry).hmac`, HMAC-SHA256 with `linkSecret`, at most `runRetentionDays`) serves a stored file
+without sign-in: `POST /{id}/runs/{runId}/link { format, expiresInHours? }`.
+
+## Schedules and delivery
+
+A schedule is `{ name, cron (5 fields), timeZone, params, formats, delivery, enabled }`. Each enabled schedule is a job of
+the jobs plugin, `reports:schedule:<id>` (group `reports`, tags `reports`, `report:<id>`, overlap skip); without the jobs
+plugin the schedule routes answer 409 `jobs_unavailable`. A scheduled run resolves presets (`last-7-days`, ...) when it runs,
+in the schedule's time zone, keeps its rows, makes each format's file and delivers:
+
+- `{ kind: 'hook' }`: the host's `delivery.deliver(run, files, schedule)` (`ICliReportDelivery`: files carry bytes and a signed link);
+- `{ kind: 'messaging', channel, to: [address | 'user:<id>'], attach }`: the messaging plugin sends the template
+  `reports.run.delivered` (defaults for email and chat; an admin's template wins): subject `{{ report.title }} — {{ run.date }}`,
+  the stats, the files. With `attach` and a provider that supports attachments the files are attached, else the message holds signed links
+  (set `publicBaseUrl` so they are absolute);
+- `null`: stored only.
+
+The cron runs in the jobs plugin's time zone (the server's); the schedule's `timeZone` applies to presets, file names and dates.
+**Split API and worker**: register the plugin in both processes with the same database; give the API `background: false` so only
+the worker (whose jobs plugin has a scheduler) registers jobs and cleans up. A schedule change publishes `reports.schedules.changed`
+on the server's event bus, the worker reloads on it and every 5 minutes.
+
+## Other plugins' reports
+
+`context.provide('reports', service)` shares `ICliReports` (`add`, `addDataSource`, `addExporter`, `run`). A plugin that loads
+**after** reports (order above 70) calls it from its `createPlugin`. A plugin that loads **before** it shares a function under
+`reports.definitions:<id>` (`context.services.set('reports.definitions:jobs', (reports) => { ... })`); reports calls it once when it
+loads. The jobs ("Runs by outcome per day", "Failed runs by job"), audit ("Actions per user and day") and users ("Sign-ups per week")
+plugins ship reports this way.
+
+## Terminal and MCP
+
+`reports list|show|run|export|runs|schedules|schedule run`: `reports run <id> --param range=last-30-days --tz Europe/Chisinau` shows
+stats, tables and charts through output v2; `reports export <id> --format csv --dataset daily` answers a signed link to the file
+(output v2 has no file block, so the web terminal opens the link). MCP, read-only: `reports_list`, `reports_get`,
+`reports_run` (summary and the first 50 rows per dataset), `reports_export` (a signed link).
+
+## Console page
+
+The Console's Reports page (`@qodalis/console-module-reports`, group `insights`) is copied into the package by `npm run copy-console`
+and served at `/qcli/reports`; a server without the build has no page.
