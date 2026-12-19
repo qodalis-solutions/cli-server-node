@@ -5,6 +5,8 @@ import {
     DataExplorerSchemaResult,
     DataExplorerSchemaTable,
     DataExplorerProviderOptions,
+    bindNamedParameters,
+    hasParameters,
 } from '@qodalis/cli-server-abstractions';
 import { CLI_INSTALLED_PLUGIN, dataExplorerSqlInstalledPlugin } from './package-info';
 
@@ -52,6 +54,7 @@ export class SqlDataExplorerProvider implements IDataExplorerProvider {
                 rowCount: 0,
                 truncated: false,
                 error: error instanceof Error ? error.message : String(error),
+                ...((error as { code?: string })?.code === 'missing_parameter' ? { errorCode: 'missing_parameter' as const } : {}),
             };
         }
     }
@@ -97,9 +100,23 @@ export class SqlDataExplorerProvider implements IDataExplorerProvider {
         try {
             // Read-only sources: SQLite refuses every write on this connection
             if ((context.options as { readOnly?: boolean }).readOnly !== false) db.pragma('query_only = ON');
-            const stmt = db.prepare(context.query);
+            // `@name` parameters: an array expands to a list, a missing one is an error (`:name` and `$name` keep
+            // working as before); a query without parameters runs as it is
+            let text = context.query;
+            let parameters: Record<string, unknown> = context.parameters ?? {};
+            if (hasParameters(parameters)) {
+                const bound = bindNamedParameters(context.query, parameters, 'named');
+                text = bound.sql;
+                parameters = Object.fromEntries(
+                    Object.entries({ ...parameters, ...bound.values })
+                        .filter(([, v]) => !Array.isArray(v))
+                        // SQLite binds numbers, strings, bigints, buffers and null only
+                        .map(([k, v]) => [k, v instanceof Date ? v.toISOString() : typeof v === 'boolean' ? (v ? 1 : 0) : v]),
+                );
+            }
+            const stmt = db.prepare(text);
             if (stmt.reader) {
-                const rows = stmt.all(context.parameters ?? {});
+                const rows = stmt.all(parameters);
                 const columns =
                     rows.length > 0
                         ? Object.keys(rows[0] as Record<string, unknown>)
@@ -116,7 +133,7 @@ export class SqlDataExplorerProvider implements IDataExplorerProvider {
                     error: null,
                 };
             } else {
-                const info = stmt.run(context.parameters ?? {});
+                const info = stmt.run(parameters);
                 return {
                     success: true,
                     columns: ['changes', 'lastInsertRowid'],

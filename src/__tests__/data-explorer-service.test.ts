@@ -92,10 +92,11 @@ describe('the data-explorer service in the server', () => {
         const listed = (await request(cli.app).get('/api/qcli/data-explorer/sources')).body;
         expect(listed).toEqual([expect.objectContaining({ name: 'shop', dialect: 'sqlite' })]);
 
-        // A query through the same executor as the API
+        // A parameterized query (array expanded, named values), through the same executor as the API
         const result = await service.execute({
             source: 'shop',
-            query: "SELECT region, SUM(amount) AS total FROM sales WHERE region IN ('north', 'south') AND sold_at >= '2026-12-02' GROUP BY region ORDER BY region",
+            query: 'SELECT region, SUM(amount) AS total FROM sales WHERE region IN (@regions) AND sold_at >= @from GROUP BY region ORDER BY region',
+            parameters: { regions: ['north', 'south'], from: '2026-12-02' },
         });
         expect(result.success).toBe(true);
         expect(result.columns).toEqual(['region', 'total']);
@@ -107,7 +108,7 @@ describe('the data-explorer service in the server', () => {
         await expect(service.schema('nope')).rejects.toThrow(/Unknown data source/);
     });
 
-    it('refuses writes even when the source allows them', async () => {
+    it('refuses writes even when the source allows them, and an injection attempt stays a value', async () => {
         const dir = tempDir();
         const file = seed(dir);
         const cli = createCliServer({
@@ -128,12 +129,32 @@ describe('the data-explorer service in the server', () => {
         const check = new Database(file, { readonly: true });
         expect(check.prepare('SELECT COUNT(*) AS n FROM sales').get()).toEqual({ n: 5 });
 
+        const attack = await service.execute({ source: 'shop', query: 'SELECT COUNT(*) AS n FROM sales WHERE region = @r', parameters: { r: "'; DROP TABLE sales; --" } });
+        expect(attack.success).toBe(true);
+        expect(attack.rows).toEqual([[0]]);
         expect(check.prepare('SELECT COUNT(*) AS n FROM sales').get()).toEqual({ n: 5 });
         check.close();
 
         // The API still writes on that source (the service's read-only is its own)
         const viaApi = await request(cli.app).post('/api/qcli/data-explorer/execute').send({ source: 'shop', query: "INSERT INTO sales (region, amount) VALUES ('x', 1)" });
         expect(viaApi.status).toBe(200);
+    });
+
+    it('answers missing_parameter and unknown sources in the result', async () => {
+        const dir = tempDir();
+        const file = seed(dir);
+        const cli = createCliServer({
+            dataDir: dir,
+            allowAnonymousAdmin: true,
+            configure: (b) => b.addPlugin(sqlEntry, { name: 'shop', type: 'sqlite', filename: file }),
+        });
+        servers.push(cli);
+        await cli.serverPlugins.ready();
+        const service = cli.builder.pluginServices.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE)!;
+        const missing = await service.execute({ source: 'shop', query: 'SELECT @a, @b', parameters: { a: 1 } });
+        expect(missing).toMatchObject({ success: false, errorCode: 'missing_parameter' });
+        expect(missing.error).toContain('@b');
+        expect(await service.execute({ source: 'nope', query: 'SELECT 1' })).toMatchObject({ success: false, errorCode: 'unknown_source' });
     });
 
     it('exists on a server with no data explorer source at all', async () => {

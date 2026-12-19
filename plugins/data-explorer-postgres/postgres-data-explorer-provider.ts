@@ -5,6 +5,8 @@ import {
     DataExplorerSchemaResult,
     DataExplorerSchemaTable,
     DataExplorerProviderOptions,
+    bindNamedParameters,
+    hasParameters,
 } from '@qodalis/cli-server-abstractions';
 import { Client, QueryConfig } from 'pg';
 import { CLI_INSTALLED_PLUGIN, dataExplorerPostgresInstalledPlugin } from './package-info';
@@ -36,8 +38,14 @@ export class PostgresDataExplorerProvider implements IDataExplorerProvider {
             if (readOnly) await client.query('BEGIN READ ONLY');
             let result;
             try {
+                // `@name` parameters bound as $1, $2… (a query without parameters runs as it is)
+                const bound = hasParameters(context.parameters) ? bindNamedParameters(context.query, context.parameters, 'dollar') : undefined;
                 // The extended protocol runs one statement, so a `COMMIT; …` cannot end the transaction
-                result = await client.query({ text: context.query, queryMode: 'extended' } as QueryConfig);
+                result = await client.query({
+                    text: bound?.sql ?? context.query,
+                    ...(bound ? { values: bound.values } : {}),
+                    queryMode: 'extended',
+                } as QueryConfig);
             } finally {
                 if (readOnly) await client.query('ROLLBACK').catch(() => undefined);
             }
@@ -67,6 +75,7 @@ export class PostgresDataExplorerProvider implements IDataExplorerProvider {
                 rowCount: 0,
                 truncated: false,
                 error: error instanceof Error ? error.message : String(error),
+                ...((error as { code?: string })?.code === 'missing_parameter' ? { errorCode: 'missing_parameter' as const } : {}),
             };
         } finally {
             await client.end();

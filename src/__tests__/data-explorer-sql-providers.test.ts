@@ -97,6 +97,7 @@ vi.mock('mssql', () => ({
     }),
     Request: vi.fn(function (this: any) {
         this.query = mockMssqlQuery;
+        this.input = mockRequest.input;
     }),
 }));
 
@@ -681,5 +682,102 @@ describe('SQL providers on read-only sources', () => {
         expect(mockMssqlBegin).toHaveBeenCalledTimes(1);
         expect(mockMssqlRollback).toHaveBeenCalledTimes(1);
         expect(mockPool.request).not.toHaveBeenCalled();
+    });
+});
+
+// ===========================================================================
+// Named @parameters (a query without parameters runs untouched: the tests above)
+// ===========================================================================
+
+describe('SQL providers bind @name parameters', () => {
+    const withParams = (query: string, parameters: Record<string, unknown>, readOnly = false): DataExplorerExecutionContext =>
+        ({ query, parameters, options: { name: 'test-db', language: 'sql', defaultOutputFormat: 'table', readOnly } }) as DataExplorerExecutionContext;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockPgConnect.mockResolvedValue(undefined);
+        mockPgEnd.mockResolvedValue(undefined);
+        mockMysqlEnd.mockResolvedValue(undefined);
+        mockMssqlPoolClose.mockResolvedValue(undefined);
+        mockMssqlBegin.mockResolvedValue(undefined);
+        mockMssqlRollback.mockResolvedValue(undefined);
+        mockRequest.input.mockReturnThis();
+    });
+
+    it('Postgres sends $1, $2 with the values (array expanded, name reused)', async () => {
+        mockPgQuery.mockResolvedValue({ fields: [{ name: 'id' }], rows: [{ id: 1 }] });
+        const provider = new PostgresDataExplorerProvider({ connectionString: 'postgresql://x' });
+        const from = new Date('2026-12-01T00:00:00Z');
+        const result = await provider.executeAsync(withParams('SELECT id FROM t WHERE a = @a AND id IN (@ids) AND d >= @d AND b = @a', { a: 'x', ids: [1, 2], d: from }, true));
+        expect(result.success).toBe(true);
+        expect(mockPgQuery.mock.calls.map((c) => c[0])).toEqual([
+            'BEGIN READ ONLY',
+            { text: 'SELECT id FROM t WHERE a = $1 AND id IN ($2, $3) AND d >= $4 AND b = $1', values: ['x', 1, 2, from], queryMode: 'extended' },
+            'ROLLBACK',
+        ]);
+    });
+
+    it('Postgres keeps an injection attempt a value', async () => {
+        mockPgQuery.mockResolvedValue({ fields: [], rows: [] });
+        const provider = new PostgresDataExplorerProvider({ connectionString: 'postgresql://x' });
+        await provider.executeAsync(withParams('SELECT 1 WHERE n = @n', { n: "'; DROP TABLE x; --" }));
+        expect(mockPgQuery.mock.calls[0][0]).toEqual({ text: 'SELECT 1 WHERE n = $1', values: ["'; DROP TABLE x; --"], queryMode: 'extended' });
+    });
+
+    it('Postgres answers a missing parameter with its code, without running anything', async () => {
+        const provider = new PostgresDataExplorerProvider({ connectionString: 'postgresql://x' });
+        const result = await provider.executeAsync(withParams('SELECT @a, @b', { a: 1 }));
+        expect(result.success).toBe(false);
+        expect(result.errorCode).toBe('missing_parameter');
+        expect(result.error).toContain('@b');
+        expect(mockPgQuery).not.toHaveBeenCalled();
+    });
+
+    it('MySQL sends ? with the values repeated per occurrence', async () => {
+        mockMysqlQuery.mockResolvedValue([[], []]);
+        mockMysqlExecute.mockResolvedValue([[{ id: 1 }], [{ name: 'id' }]]);
+        const provider = new MysqlDataExplorerProvider({ connectionString: 'mysql://x' });
+        const result = await provider.executeAsync(withParams("SELECT id FROM t WHERE a = @a AND b IN (@ids) OR c = @a AND e = 'x@y.z'", { a: 'x', ids: [1, 2] }, true));
+        expect(result.success).toBe(true);
+        expect(mockMysqlExecute).toHaveBeenCalledWith("SELECT id FROM t WHERE a = ? AND b IN (?, ?) OR c = ? AND e = 'x@y.z'", ['x', 1, 2, 'x']);
+    });
+
+    it('MySQL answers a missing parameter with its code', async () => {
+        const provider = new MysqlDataExplorerProvider({ connectionString: 'mysql://x' });
+        const result = await provider.executeAsync(withParams('SELECT @a', { b: 1 }));
+        expect(result.errorCode).toBe('missing_parameter');
+        expect(mockMysqlExecute).not.toHaveBeenCalled();
+    });
+
+    it('SQL Server keeps @name and passes the values by name, in the read-only transaction too', async () => {
+        mockMssqlQuery.mockResolvedValue({ recordset: Object.assign([{ id: 1 }], { columns: { id: {} } }) });
+        const provider = new MssqlDataExplorerProvider({ connectionString: 'mssql://x' });
+        const result = await provider.executeAsync(withParams('SELECT @@ROWCOUNT, id FROM t WHERE a = @a AND id IN (@ids)', { a: 'x', ids: [1, 2] }, true));
+        expect(result.success).toBe(true);
+        expect(mockMssqlQuery).toHaveBeenCalledWith('SELECT @@ROWCOUNT, id FROM t WHERE a = @a AND id IN (@ids_0, @ids_1)');
+        expect(mockRequest.input.mock.calls).toEqual([['a', 'x'], ['ids_0', 1], ['ids_1', 2]]);
+        expect(mockMssqlBegin).toHaveBeenCalledTimes(1);
+    });
+
+    it('SQL Server on a writable source binds on the pool request', async () => {
+        mockMssqlQuery.mockResolvedValue({ recordset: Object.assign([], { columns: {} }) });
+        const provider = new MssqlDataExplorerProvider({ connectionString: 'mssql://x' });
+        await provider.executeAsync(withParams('SELECT @a', { a: 1 }));
+        expect(mockPool.request).toHaveBeenCalledTimes(1);
+        expect(mockRequest.input).toHaveBeenCalledWith('a', 1);
+    });
+
+    it('SQL Server answers a missing parameter with its code', async () => {
+        const provider = new MssqlDataExplorerProvider({ connectionString: 'mssql://x' });
+        const result = await provider.executeAsync(withParams('SELECT @a', { b: 1 }));
+        expect(result.errorCode).toBe('missing_parameter');
+        expect(mockMssqlQuery).not.toHaveBeenCalled();
+    });
+
+    it('runs queries without parameters as they are (no rewriting)', async () => {
+        mockMysqlExecute.mockResolvedValue([[], []]);
+        const provider = new MysqlDataExplorerProvider({ connectionString: 'mysql://x' });
+        await provider.executeAsync(withParams('SELECT @x := 1, @@version', {}));
+        expect(mockMysqlExecute).toHaveBeenCalledWith('SELECT @x := 1, @@version');
     });
 });

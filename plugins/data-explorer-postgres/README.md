@@ -44,6 +44,8 @@ app.use('/api/v1/qcli/data-explorer', createDataExplorerController(deBuilder.reg
 
 ## Features
 
+- Reports its `dialect` (`postgres`) in the data explorer's source list.
+- Named parameters: `@name` in a query is bound from the request's `parameters` (sent as `$1, $2, ...`). An array expands to a list for `IN (@ids)`, an empty one to `NULL`; a missing name fails with `errorCode: "missing_parameter"`; `@@` stays. Without parameters the query runs as written.
 - Execute any SQL query and receive tabular results.
 - Schema introspection lists all tables and views in the `public` schema with column names, data types, nullability, and primary key detection via table constraints.
 

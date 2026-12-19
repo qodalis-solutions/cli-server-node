@@ -67,6 +67,13 @@ export {
     CliDataExplorerRequest,
     ICliDataExplorerService,
 } from './data-explorer-service';
+export {
+    SqlParameterStyle,
+    BoundSqlQuery,
+    MissingParameterError,
+    hasParameters,
+    bindNamedParameters,
+} from './sql-parameters';
 export { ICliProcessorFilter } from './cli-processor-filter';
 export { ICliStreamCommandProcessor, isStreamCapable } from './cli-stream-command-processor';
 export {
