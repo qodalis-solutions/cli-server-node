@@ -101,11 +101,14 @@ export function createReportsController(service: ReportsService): Router {
     router.post('/import', wrap(async (req, res) => {
         res.status(201).json(await service.importReport(req.body, caller(req)));
     }));
-    router.get('/sources', wrap(async (req, res) => {
-        res.json(service.sources(caller(req)));
+    router.get('/providers', wrap(async (req, res) => {
+        res.json(service.listProviders(caller(req)));
     }));
-    router.get('/sources/:name/schema', wrap(async (req, res) => {
-        res.json(await service.sourceSchema(req.params.name, caller(req)));
+    router.get('/sources', wrap(async (req, res) => {
+        res.json(await service.sources(text(req.query.provider), caller(req)));
+    }));
+    router.get('/sources/:provider/:source/schema', wrap(async (req, res) => {
+        res.json(await service.sourceSchema(req.params.provider, req.params.source, caller(req)));
     }));
 
     router.get('/:id', wrap(async (req, res) => {

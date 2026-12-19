@@ -54,7 +54,7 @@ export function registerJobsReports(reports: ShippedReports, scheduler: Pick<ICl
         icon: '⏱️',
         requiredPermission: 'jobs:read',
         parameters: [range],
-        datasets: [{ id: 'runs', source: { kind: 'handler', handler: 'jobs.runs-by-outcome' }, columns: [{ key: 'day', type: 'date', label: 'Day' }, { key: 'outcome', type: 'string', label: 'Outcome', format: 'badge' }, { key: 'runs', type: 'integer', label: 'Runs' }] }],
+        datasets: [{ id: 'runs', source: { provider: 'code', source: 'jobs.runs-by-outcome' }, columns: [{ key: 'day', type: 'date', label: 'Day' }, { key: 'outcome', type: 'string', label: 'Outcome', format: 'badge' }, { key: 'runs', type: 'integer', label: 'Runs' }] }],
         blocks: [
             { id: 'total', type: 'stat', dataset: 'runs', value: 'runs', aggregate: 'sum', label: 'Runs', width: 4 },
             { id: 'by-day', type: 'chart', dataset: 'runs', title: 'Runs per day', width: 12, chart: { kind: 'bar', x: 'day', bucket: 'day', stacked: true, splitBy: 'outcome', series: [{ column: 'runs', aggregate: 'sum', label: 'Runs' }] } },
@@ -69,7 +69,7 @@ export function registerJobsReports(reports: ShippedReports, scheduler: Pick<ICl
         icon: '⏱️',
         requiredPermission: 'jobs:read',
         parameters: [range],
-        datasets: [{ id: 'failures', source: { kind: 'handler', handler: 'jobs.failed-by-job' }, columns: [{ key: 'jobId', type: 'string', label: 'Job id' }, { key: 'job', type: 'string', label: 'Job' }, { key: 'failures', type: 'integer', label: 'Failed runs' }, { key: 'lastFailure', type: 'datetime', label: 'Last failure' }] }],
+        datasets: [{ id: 'failures', source: { provider: 'code', source: 'jobs.failed-by-job' }, columns: [{ key: 'jobId', type: 'string', label: 'Job id' }, { key: 'job', type: 'string', label: 'Job' }, { key: 'failures', type: 'integer', label: 'Failed runs' }, { key: 'lastFailure', type: 'datetime', label: 'Last failure' }] }],
         blocks: [
             { id: 'total', type: 'stat', dataset: 'failures', value: 'failures', aggregate: 'sum', label: 'Failed runs', width: 4 },
             { id: 'by-job', type: 'chart', dataset: 'failures', title: 'Failures per job', chart: { kind: 'bar', x: 'job', horizontal: true, limit: 10, series: [{ column: 'failures', aggregate: 'sum', label: 'Failed runs' }] } },

@@ -7,20 +7,26 @@ import { promises as fs } from 'fs';
 import { join } from 'path';
 import { CronExpressionParser } from 'cron-parser';
 import { getRequestOrigin, type AuditEntry, type ICliDataExplorerService, type ICliEventBus } from '@qodalis/cli-server-abstractions';
-import { createDatasetExecutor, toSourceSchema } from './data-adapter';
+import { createDatasetExecutor } from './dataset-executor';
 import { BUILTIN_EXPORTERS, exportFileName } from './exporters';
 import { formatValue } from './format';
 import {
     ReportError,
     type ICliReports,
     type IReportExporter,
+    type CompiledQuery,
+    type IReportDataProvider,
     type ReportDataSourceHandler,
+    type ReportDataSourceMeta,
     type ReportDefinition,
     type ReportExportOptions,
     type ReportQueryModel,
     type ReportRun,
+    type ReportSourceInfo,
+    type SourceSchema,
+    ID_PATTERN,
 } from './model';
-import { compileQuery } from './query-builder';
+import { CODE_PROVIDER, createCodeProvider, createDataExplorerProvider, DATA_EXPLORER_PROVIDER, type CodeProvider } from './providers';
 import { fromStoredRun, ReportsPermissions as P, SYSTEM_CALLER, toStoredRun, type DeliveredFile, type ICliReportDelivery, type ReportSchedule, type ReportsCaller, type ScheduleDelivery, type StoredRun } from './records';
 import { runReport } from './run-engine';
 import type { ReportsStore } from './store';
@@ -32,9 +38,12 @@ export type { ReportsCaller };
 
 /** The part of the messaging service the reports use (`context.services.get('messaging')`). */
 export interface ReportsMessaging {
-    send(message: Record<string, unknown>, caller?: unknown): Promise<unknown>;
-    supportsAttachments(channel: string, provider?: string): boolean;
-    registerTemplate(template: { key: string; language?: string; channel: string; subject?: string; text: string; html?: string }): void;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    send(message: any, caller?: any): Promise<unknown>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    supportsAttachments(channel: any, provider?: string): boolean;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerTemplate(template: any): void;
 }
 
 /** The job scheduler a schedule's job is registered on (the jobs plugin's `CliJobScheduler`, structurally). */
@@ -120,7 +129,8 @@ export interface ExportedFile {
 export class ReportsService implements ICliReports {
     readonly store: ReportsStore;
     private readonly codeReports = new Map<string, ReportDefinition>();
-    private readonly handlers = new Map<string, ReportDataSourceHandler>();
+    private readonly providers = new Map<string, IReportDataProvider>();
+    private readonly codeProvider: CodeProvider = createCodeProvider();
     private readonly exporters = new Map<string, IReportExporter>();
     private readonly jobs = new Map<string, string>();
     private templatesFor?: ReportsMessaging;
@@ -133,6 +143,8 @@ export class ReportsService implements ICliReports {
         this.store = options.store;
         this.delivery = options.delivery;
         for (const e of BUILTIN_EXPORTERS) this.exporters.set(e.format, e);
+        this.providers.set(DATA_EXPLORER_PROVIDER, createDataExplorerProvider({ dataExplorer: () => options.dataExplorer?.(), maxRows: () => this.settings.maxRows }));
+        this.providers.set(CODE_PROVIDER, this.codeProvider);
     }
 
     private get settings(): ReportsSettings {
@@ -165,9 +177,20 @@ export class ReportsService implements ICliReports {
         this.codeReports.set(def.id, { ...def, origin: 'code' });
     }
 
-    addDataSource(id: string, handler: ReportDataSourceHandler): void {
-        if (!id || typeof handler !== 'function') throw new Error('addDataSource needs an id and a function');
-        this.handlers.set(id, handler);
+    addDataSource(id: string, handler: ReportDataSourceHandler, info?: ReportDataSourceMeta): void {
+        this.codeProvider.add(id, handler, info);
+    }
+
+    addDataProvider(provider: IReportDataProvider): void {
+        if (!provider || typeof provider.id !== 'string' || !ID_PATTERN.test(provider.id)) throw new Error('a data provider needs an id matching ^[a-z0-9][a-z0-9._-]{0,63}$');
+        if (typeof provider.sources !== 'function' || typeof provider.execute !== 'function' || typeof provider.canUse !== 'function') throw new Error('a data provider needs sources(), canUse() and execute()');
+        if (this.providers.has(provider.id)) this.warn(`the data provider "${provider.id}" is replaced by a later one`);
+        this.providers.set(provider.id, provider);
+    }
+
+    /** The data providers by id (the built-in `data-explorer` and `code`, and the ones added). */
+    dataProviders(): ReadonlyMap<string, IReportDataProvider> {
+        return this.providers;
     }
 
     addExporter(exporter: IReportExporter): void {
@@ -209,17 +232,39 @@ export class ReportsService implements ICliReports {
         if (def.requiredPermission && !caller.can(def.requiredPermission)) throw new ReportError(403, 'forbidden', `forbidden: missing permission ${def.requiredPermission}`);
     }
 
-    /** Writing a UI report (save, preview, compile) needs the right to query its sources; handler datasets need reports:admin. */
-    private assertCanUseSources(def: Pick<ReportDefinition, 'datasets'>, caller: ReportsCaller): void {
-        const de = this.options.dataExplorer?.();
-        for (const ds of def.datasets) {
-            if (ds.source.kind === 'handler') {
-                if (!caller.can(P.Admin)) throw ReportError.of('source_forbidden', `handler data sources need ${P.Admin}`, { dataset: ds.id });
-            } else if (!de) {
-                throw ReportError.of('source_forbidden', 'the data explorer is not available on this server', { dataset: ds.id });
-            } else if (!de.canQuery(caller.explorer, ds.source.source)) {
-                throw ReportError.of('source_forbidden', `you may not query the source "${ds.source.source}"`, { source: ds.source.source });
+    private requireProvider(id: string): IReportDataProvider {
+        const provider = this.providers.get(id);
+        if (!provider) throw ReportError.of('unknown_source', `unknown data provider "${id}"`, { provider: id });
+        return provider;
+    }
+
+    /** Throws `source_forbidden` when the caller may not write reports on the source, `unknown_source` when it does not exist. */
+    private async requireSource(provider: IReportDataProvider, source: string, caller: ReportsCaller): Promise<ReportSourceInfo> {
+        if (!provider.canUse(caller, source)) throw ReportError.of('source_forbidden', `you may not use the source "${source}" of ${provider.id}`, { provider: provider.id, source });
+        const info = (await provider.sources()).find((s) => s.id === source);
+        if (!info) throw ReportError.of('unknown_source', `unknown source "${source}" of the provider "${provider.id}"`, { provider: provider.id, source });
+        return info;
+    }
+
+    /**
+     * Writing a UI report (save, preview, import, duplicate) needs the right to use each dataset's source (`canUse` of its
+     * provider; `source_forbidden` otherwise) and a known provider and source (`unknown_source`); a model needs a provider that
+     * compiles (`builder_unsupported`), a query one that takes queries (`query_unsupported`); then the provider's own `validate`.
+     */
+    private async assertCanUseSources(def: Pick<ReportDefinition, 'datasets'>, caller: ReportsCaller): Promise<void> {
+        const seen = new Map<string, ReportSourceInfo>();
+        for (const [i, ds] of def.datasets.entries()) {
+            const path = `datasets[${i}].source`;
+            const { provider: providerId, source, query, model } = ds.source;
+            const provider = this.requireProvider(providerId);
+            let info = seen.get(`${providerId}\u0000${source}`);
+            if (!info) {
+                info = await this.requireSource(provider, source, caller);
+                seen.set(`${providerId}\u0000${source}`, info);
             }
+            if (model !== undefined && (!provider.compile || !info.capabilities.builder)) throw ReportError.of('builder_unsupported', `the source "${source}" of ${providerId} does not support the visual builder`, { path: `${path}.model`, dataset: ds.id });
+            if (query !== undefined && !info.capabilities.query) throw ReportError.of('query_unsupported', `the source "${source}" of ${providerId} does not take queries`, { path: `${path}.query`, dataset: ds.id });
+            await provider.validate?.(ds, caller);
         }
     }
 
@@ -294,7 +339,7 @@ export class ReportsService implements ICliReports {
     async createReport(body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
         this.require(caller, P.Write);
         const def = validateDefinition(body);
-        this.assertCanUseSources(def, caller);
+        await this.assertCanUseSources(def, caller);
         if (await this.findDefinition(def.id)) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
         const saved = this.stamp(def, caller, 1);
         if (!(await this.store.saveDefinition(saved))) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
@@ -310,7 +355,7 @@ export class ReportsService implements ICliReports {
         const input = body as { version?: unknown };
         const def = validateDefinition({ ...(body as object), id });
         if (typeof input?.version !== 'number' || input.version !== current.version) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again', { version: current.version });
-        this.assertCanUseSources(def, caller);
+        await this.assertCanUseSources(def, caller);
         const saved = this.stamp(def, caller, current.version + 1, current.createdAt);
         if (!(await this.store.saveDefinition(saved, current.version))) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again');
         await this.audit('reports.report.update', caller, `reports:report/${id}`, `Report updated: ${def.title}`, { id, version: saved.version });
@@ -342,7 +387,7 @@ export class ReportsService implements ICliReports {
             for (let n = 2; await this.findDefinition(newId); n++) newId = `${id.slice(0, 58)}-copy${n}`;
         }
         const def = validateDefinition({ ...source, id: newId, title: body?.title ?? `${source.title} (copy)`, origin: 'ui', version: 1 });
-        this.assertCanUseSources(def, caller);
+        await this.assertCanUseSources(def, caller);
         if (await this.findDefinition(def.id)) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
         const saved = this.stamp(def, caller, 1);
         await this.store.saveDefinition(saved);
@@ -354,7 +399,7 @@ export class ReportsService implements ICliReports {
         this.require(caller, P.Write);
         const def = validateDefinition(body?.definition);
         if (this.codeReports.has(def.id)) throw ReportError.of('code_report', `"${def.id}" comes from code and cannot be replaced`);
-        this.assertCanUseSources(def, caller);
+        await this.assertCanUseSources(def, caller);
         const current = await this.store.getDefinition(def.id);
         if (current && !body?.overwrite) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
         const saved = this.stamp(def, caller, current ? current.version + 1 : 1, current?.createdAt);
@@ -369,46 +414,51 @@ export class ReportsService implements ICliReports {
 
     // ------------------------------------------------------------ sources, compile, preview
 
-    sources(caller: ReportsCaller): { name: string; language: string; dialect?: string; builder: boolean }[] {
+    /** `GET /reports/providers`. */
+    listProviders(caller: ReportsCaller): { id: string; title: string }[] {
         this.require(caller, P.Write);
-        const de = this.options.dataExplorer?.();
-        if (!de) return [];
-        return de
-            .sources()
-            .filter((s) => de.canQuery(caller.explorer, s.name))
-            .map((s) => ({ name: s.name, language: s.language, ...(s.dialect ? { dialect: s.dialect } : {}), builder: !!s.dialect }));
+        return [...this.providers.values()].map((p) => ({ id: p.id, title: p.title }));
     }
 
-    async sourceSchema(name: string, caller: ReportsCaller) {
+    /** `GET /reports/sources?provider=`: the sources of every provider (or one) the caller may use, each with its provider. */
+    async sources(provider: string | undefined, caller: ReportsCaller): Promise<(ReportSourceInfo & { provider: string })[]> {
         this.require(caller, P.Write);
-        const de = this.dataExplorer();
-        if (!de.canQuery(caller.explorer, name)) throw ReportError.of('source_forbidden', `you may not query the source "${name}"`, { source: name });
-        if (!de.sources().some((s) => s.name === name)) throw new ReportError(404, 'unknown_source', `unknown source "${name}"`);
-        return de.schema(name);
+        const list = provider ? [this.requireProvider(provider)] : [...this.providers.values()];
+        const out: (ReportSourceInfo & { provider: string })[] = [];
+        for (const p of list) {
+            try {
+                for (const s of await p.sources(caller)) out.push({ provider: p.id, ...s });
+            } catch (err) {
+                if (provider) throw err;
+                this.warn(`the provider "${p.id}" could not list its sources`, err);
+            }
+        }
+        return out;
     }
 
-    private dataExplorer(): ICliDataExplorerService {
-        const de = this.options.dataExplorer?.();
-        if (!de) throw ReportError.of('source_forbidden', 'the data explorer is not available on this server');
-        return de;
+    /** `GET /reports/sources/{provider}/{source}/schema`. */
+    async sourceSchema(provider: string, source: string, caller: ReportsCaller): Promise<SourceSchema> {
+        this.require(caller, P.Write);
+        const p = this.requireProvider(provider);
+        const info = await this.requireSource(p, source, caller);
+        if (!p.schema || !info.capabilities.schema) throw new ReportError(400, 'schema_unsupported', `the source "${source}" of ${provider} has no schema`, { provider });
+        return p.schema(source, caller);
     }
 
-    async compile(body: { source?: string; model?: ReportQueryModel } | undefined, caller: ReportsCaller): Promise<{ sql: string; parameters: Record<string, unknown> }> {
+    /** `POST /reports/compile { provider, source, model }`: what the visual builder turns into (the Console's "Show query"). */
+    async compile(body: { provider?: string; source?: string; model?: ReportQueryModel } | undefined, caller: ReportsCaller): Promise<CompiledQuery> {
         this.require(caller, P.Write);
-        const de = this.dataExplorer();
+        const p = this.requireProvider(String(body?.provider ?? ''));
         const source = String(body?.source ?? '');
-        if (!de.canQuery(caller.explorer, source)) throw ReportError.of('source_forbidden', `you may not query the source "${source}"`, { source });
-        const info = de.sources().find((s) => s.name === source);
-        if (!info) throw new ReportError(404, 'unknown_source', `unknown source "${source}"`);
-        if (!info.dialect) throw ReportError.of('invalid_definition', `the source "${source}" has no known SQL dialect`, { path: 'source' });
-        const schema = toSourceSchema(await de.schema(source));
-        return compileQuery(body?.model as ReportQueryModel, info.dialect, schema, {}, { maxRows: this.settings.maxRows, lenient: true });
+        await this.requireSource(p, source, caller);
+        if (!p.compile) throw ReportError.of('builder_unsupported', `the provider "${p.id}" does not support the visual builder`);
+        return p.compile(source, body?.model as ReportQueryModel, {}, { lenient: true });
     }
 
     async preview(body: { definition?: unknown; params?: Record<string, unknown>; timeZone?: string; maxRows?: number } | undefined, caller: ReportsCaller): Promise<ReportRun> {
         this.require(caller, P.Write);
         const def = validateDefinition(body?.definition);
-        this.assertCanUseSources(def, caller);
+        await this.assertCanUseSources(def, caller);
         const maxRows = Math.min(200, Math.max(1, Math.floor(Number(body?.maxRows) || 200)));
         return this.execute(def, body?.params ?? {}, body?.timeZone ?? 'UTC', caller, { trigger: 'manual', store: false, keepRows: false, maxRows });
     }
@@ -427,7 +477,7 @@ export class ReportsService implements ICliReports {
             now: this.now(),
             maxRows: o.maxRows ?? settings.maxRows,
             timeoutMs,
-            executeDataset: createDatasetExecutor({ dataExplorer: () => this.options.dataExplorer?.(), handlers: () => this.handlers, services: this.options.services }, timeoutMs),
+            executeDataset: createDatasetExecutor({ providers: () => this.providers, services: this.options.services }, timeoutMs),
         });
         if (o.store) await this.store.saveRun(toStoredRun(run, o.keepRows));
         return run;

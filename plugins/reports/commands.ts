@@ -122,7 +122,7 @@ class ShowProcessor extends ReportsProcessor {
                 out.table(def.parameters.map((p) => [p.key, p.type, p.required ? 'yes' : '', p.label, p.default === undefined ? '' : typeof p.default === 'object' ? JSON.stringify(p.default) : String(p.default)]), [col.code('Key'), col.text('Type'), col.text('Required'), col.text('Label'), col.text('Default')]);
             }
             out.heading('Datasets', { level: 2 });
-            out.table(def.datasets.map((d) => [d.id, d.source.kind, d.source.kind === 'handler' ? d.source.handler : d.source.source]), [col.code('Id'), col.text('Kind'), col.text('Source')]);
+            out.table(def.datasets.map((d) => [d.id, d.source.provider, d.source.source]), [col.code('Id'), col.text('Provider'), col.text('Source')]);
             out.heading('Blocks', { level: 2 });
             out.table(def.blocks.map((b) => [b.id, b.type, 'dataset' in b ? b.dataset : '', b.title ?? '']), [col.code('Id'), col.text('Type'), col.text('Dataset'), col.text('Title')]);
             out.actions([{ label: 'Run it', command: `reports run ${def.id}` }]);

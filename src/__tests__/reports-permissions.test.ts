@@ -30,7 +30,7 @@ async function protectedServer() {
         configure: (b) =>
             b
                 .addDataSource('app.h', async () => ({ columns: ['a'], rows: [[1]] }))
-                .addReport({ id: 'app.secret', title: 'Secret', requiredPermission: 'billing.view', parameters: [], datasets: [{ id: 'd', source: { kind: 'handler', handler: 'app.h' } }], blocks: [{ id: 't', type: 'table', dataset: 'd' }] }),
+                .addReport({ id: 'app.secret', title: 'Secret', requiredPermission: 'billing.view', parameters: [], datasets: [{ id: 'd', source: { provider: 'code', source: 'app.h' } }], blocks: [{ id: 't', type: 'table', dataset: 'd' }] }),
     });
     harnesses.push(h);
     const { plugin, tokens } = await protect(h.cli, ROLES);
@@ -70,9 +70,9 @@ describe('reports permissions', () => {
             ['post', '/sales/run', {}, run],
             ['get', '/sales/export?format=json', undefined, run],
             ['post', '/preview', { definition: sampleReport({ id: 'p' }) }, write],
-            ['post', '/compile', { source: 'main', model: { from: { table: 'orders' }, columns: [{ column: 'id' }] } }, write],
+            ['post', '/compile', { provider: 'data-explorer', source: 'main', model: { from: { table: 'orders' }, columns: [{ column: 'id' }] } }, write],
             ['get', '/sources', undefined, holders('reports:write')],
-            ['get', '/sources/main/schema', undefined, write],
+            ['get', '/sources/data-explorer/main/schema', undefined, write],
             ['post', '/', sampleReport({ id: 'created-by-role' }), write],
             ['post', '/import', { definition: sampleReport({ id: 'imported-by-role' }) }, write],
             ['post', '/sales/duplicate', {}, write],
@@ -103,7 +103,7 @@ describe('reports permissions', () => {
 
     it('writing, previewing and compiling need the right to query the source (403 source_forbidden), handler datasets need reports:admin', async () => {
         const { tokens, call } = await protectedServer();
-        const onSecret = sampleReport({ id: 'on-secret', datasets: [{ id: 'daily', source: { kind: 'query', source: 'secret', query: 'select 1' } }], blocks: [] });
+        const onSecret = sampleReport({ id: 'on-secret', datasets: [{ id: 'daily', source: { provider: 'data-explorer', source: 'secret', query: 'select 1' } }], blocks: [] });
         const onMain = sampleReport({ id: 'on-main' });
         for (const [route, secretBody, mainBody] of [['/', onSecret, onMain], ['/preview', { definition: onSecret }, { definition: onMain }], ['/import', { definition: onSecret }, { definition: onMain }]] as const) {
             const refused = await call('post', route, tokens.writer, secretBody);
@@ -111,12 +111,14 @@ describe('reports permissions', () => {
             expect((await call('post', route, tokens.writerNoData, mainBody)).body.code, route).toBe('source_forbidden');
         }
         expect((await call('post', '/', tokens.writerSecret, onSecret)).status).toBe(201);
-        expect((await call('post', '/compile', tokens.writer, { source: 'secret', model: { from: { table: 'orders' }, columns: [{ column: 'id' }] } })).body.code).toBe('source_forbidden');
-        expect((await call('get', '/sources', tokens.writer)).body.map((s: any) => s.name)).toEqual(['main', 'cache']);
-        expect((await call('get', '/sources/secret/schema', tokens.writer)).body.code).toBe('source_forbidden');
-        expect((await call('get', '/sources', tokens.writerSecret)).body.map((s: any) => s.name)).toEqual(['main', 'secret', 'cache']);
+        expect((await call('post', '/compile', tokens.writer, { provider: 'data-explorer', source: 'secret', model: { from: { table: 'orders' }, columns: [{ column: 'id' }] } })).body.code).toBe('source_forbidden');
+        expect((await call('get', '/sources', tokens.writer)).body.map((s: any) => [s.provider, s.id])).toEqual([['data-explorer', 'main'], ['data-explorer', 'cache']]);
+        expect((await call('get', '/sources/data-explorer/secret/schema', tokens.writer)).body.code).toBe('source_forbidden');
+        expect((await call('get', '/sources', tokens.writerSecret)).body.map((s: any) => [s.provider, s.id])).toEqual([['data-explorer', 'main'], ['data-explorer', 'secret'], ['data-explorer', 'cache']]);
+        expect((await call('get', '/sources?provider=code', tokens.admin)).body.map((s: any) => [s.provider, s.id])).toEqual([['code', 'app.h']]);
+        expect((await call('get', '/sources?provider=code', tokens.writer)).body).toEqual([]);
 
-        const handler = sampleReport({ id: 'by-handler', datasets: [{ id: 'd', source: { kind: 'handler', handler: 'app.h' } }], blocks: [] });
+        const handler = sampleReport({ id: 'by-handler', datasets: [{ id: 'd', source: { provider: 'code', source: 'app.h' } }], blocks: [] });
         expect((await call('post', '/', tokens.writer, handler)).body.code).toBe('source_forbidden');
         expect((await call('post', '/', tokens.admin, handler)).status).toBe(201);
     });

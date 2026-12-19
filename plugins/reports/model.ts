@@ -3,6 +3,8 @@
  * Contract: web-cli/docs/superpowers/specs/2026-12-19-reports-plugin-design.md (sections 2-8, 11).
  */
 
+import type { ReportsCaller } from './records';
+
 export type Bucket = 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year';
 export type Aggregate = 'sum' | 'avg' | 'count' | 'min' | 'max';
 export type ColumnType = 'string' | 'number' | 'integer' | 'boolean' | 'date' | 'datetime' | 'duration';
@@ -55,10 +57,19 @@ export interface ReportColumn {
     hidden?: boolean;
 }
 
-export type ReportDatasetSource =
-    | { kind: 'query'; source: string; query: string }
-    | { kind: 'builder'; source: string; model: ReportQueryModel }
-    | { kind: 'handler'; handler: string };
+/** Where a dataset reads from (contract sections 3 and 5a): a data provider, one of its sources, and a query or a builder model. */
+export interface ReportDatasetSource {
+    /** A data provider id: `data-explorer`, `code`, or one a plugin adds. */
+    provider: string;
+    /** A source of that provider (a data explorer source name, a code handler id, ...). */
+    source: string;
+    /** A free query in the provider's language. At most one of `query` and `model`. */
+    query?: string;
+    /** The visual builder model. */
+    model?: ReportQueryModel;
+    /** Provider-specific settings, validated by the provider. */
+    options?: Record<string, unknown>;
+}
 
 export interface ReportDataset {
     id: string;
@@ -227,6 +238,78 @@ export interface ReportRun {
     rowsKept?: boolean;
 }
 
+// --- Data providers (section 5a) ---
+
+/** The query a builder model compiles to (`POST /reports/compile`). */
+export interface CompiledQuery {
+    query: string;
+    /** The query language (`sql`, ...). */
+    language: string;
+    /** Parameter name (without `@`) -> value. */
+    parameters: Record<string, unknown>;
+}
+
+export interface ReportSourceInfo {
+    id: string;
+    title: string;
+    description?: string;
+    /** The query language for the editor: `sql`, `json`, `mongo`, `promql`, `text`, ... */
+    language?: string;
+    /** SQL sources: `postgres`, `mssql`, `mysql` or `sqlite`. */
+    dialect?: string;
+    capabilities: {
+        query: boolean;
+        builder: boolean;
+        schema: boolean;
+        parameters: boolean;
+        /** The parameters a source (a code handler) understands, offered to the report in the builder. */
+        params?: ReportParameter[];
+    };
+}
+
+export interface ReportDataRequest {
+    source: string;
+    query?: string;
+    model?: ReportQueryModel;
+    options?: Record<string, unknown>;
+    /** Every report parameter (dateRange as `<key>_from`/`<key>_to`) plus the dataset's `params` mappings. */
+    parameters: Record<string, unknown>;
+    /** The resolved report parameters (dateRange as `{ from, to }`), for providers that prefer them. */
+    resolved: Record<string, unknown>;
+    maxRows: number;
+    /** The time left of the run. */
+    timeoutMs: number;
+    signal: AbortSignal;
+    timeZone: string;
+    user?: string;
+    caller?: ReportsCaller;
+    services: unknown;
+    origin: 'reports';
+}
+
+export interface ReportDataResult {
+    columns?: (string | (Partial<ReportColumn> & { key: string }))[];
+    rows: unknown[][] | Record<string, unknown>[];
+    truncated?: boolean;
+}
+
+/** A pluggable source of datasets. The reports plugin knows no data source itself: it calls providers through this. */
+export interface IReportDataProvider {
+    /** `^[a-z0-9][a-z0-9._-]{0,63}$`. */
+    id: string;
+    /** Shown in the Console's source picker. */
+    title: string;
+    /** The sources this caller may use for writing reports; without a caller: all of them (the plugin's own access). */
+    sources(caller?: ReportsCaller): Promise<ReportSourceInfo[]> | ReportSourceInfo[];
+    schema?(source: string, caller?: ReportsCaller): Promise<SourceSchema>;
+    compile?(source: string, model: ReportQueryModel, params: Record<string, unknown>, options: { lenient: boolean }): CompiledQuery | Promise<CompiledQuery>;
+    /** Provider-specific checks of a dataset's query and options; throws a ReportError. */
+    validate?(dataset: ReportDataset, caller?: ReportsCaller): void | Promise<void>;
+    /** Whether the caller may write reports on this source (`source_forbidden` otherwise). */
+    canUse(caller: ReportsCaller, source: string): boolean;
+    execute(request: ReportDataRequest): Promise<ReportDataResult>;
+}
+
 // --- Data sources and exporters (sections 2, 8) ---
 
 export interface ReportHandlerContext {
@@ -238,6 +321,14 @@ export interface ReportHandlerContext {
 }
 
 export type ReportHandlerResult = unknown[][] | Record<string, unknown>[] | { columns: (string | Partial<ReportColumn>)[]; rows: unknown[][] | Record<string, unknown>[] };
+
+/** What the `code` provider says about a handler (`addDataSource(id, handler, info)`). */
+export interface ReportDataSourceMeta {
+    title?: string;
+    description?: string;
+    /** The parameters the handler understands, offered to the report in the builder. */
+    params?: ReportParameter[];
+}
 
 /** A code data source (`addDataSource`): `(params, context) => rows | { columns, rows }`. */
 export type ReportDataSourceHandler = (params: Record<string, unknown>, context: ReportHandlerContext) => ReportHandlerResult | Promise<ReportHandlerResult>;
@@ -265,7 +356,9 @@ export interface IReportExporter {
 export interface ICliReports {
     /** Adds (or replaces) a code report. */
     add(definition: Omit<ReportDefinition, 'origin' | 'version'> & Partial<Pick<ReportDefinition, 'origin' | 'version'>>): void;
-    addDataSource(id: string, handler: ReportDataSourceHandler): void;
+    addDataSource(id: string, handler: ReportDataSourceHandler, info?: ReportDataSourceMeta): void;
+    /** Adds a data provider; one with the same id replaces the earlier (logged). */
+    addDataProvider(provider: IReportDataProvider): void;
     addExporter(exporter: IReportExporter): void;
     run(id: string, params: Record<string, unknown>, user?: string): Promise<ReportRun>;
 }
@@ -279,6 +372,9 @@ export type ReportErrorCode =
     | 'unknown_column'
     | 'source_forbidden'
     | 'parameters_unsupported'
+    | 'unknown_source'
+    | 'builder_unsupported'
+    | 'query_unsupported'
     | 'stale_version'
     | 'code_report'
     | 'id_taken'
@@ -294,6 +390,9 @@ const STATUS: Record<string, number> = {
     unknown_column: 400,
     source_forbidden: 403,
     parameters_unsupported: 400,
+    unknown_source: 400,
+    builder_unsupported: 400,
+    query_unsupported: 400,
     stale_version: 409,
     code_report: 409,
     id_taken: 409,

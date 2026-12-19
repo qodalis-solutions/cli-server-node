@@ -68,7 +68,7 @@ describe('reports plugin entry', () => {
         expect(caps.reports).toMatchObject({ schedules: true, builder: true });
         expect(caps.jobs.filters).toHaveLength(6);
 
-        const def = sampleReport({ id: 'plans', title: 'Plans', datasets: [{ id: 'd', source: { kind: 'handler', handler: 'app.h' } }], blocks: [{ id: 't', type: 'table', dataset: 'd' }] });
+        const def = sampleReport({ id: 'plans', title: 'Plans', datasets: [{ id: 'd', source: { provider: 'code', source: 'app.h' } }], blocks: [{ id: 't', type: 'table', dataset: 'd' }] });
         expect((await request(first.app).post(`${V1}/reports`).send(def)).status).toBe(201);
         const schedule = (await request(first.app).post(`${V1}/reports/plans/schedules`).send({ name: 'Daily', cron: '0 9 * * *', formats: ['json'] })).body;
         const jobs = (await request(first.app).get(`${V1}/jobs`)).body.map((j: any) => j.id);
@@ -115,7 +115,7 @@ describe('reports plugin entry', () => {
             createPlugin: async (context) => {
                 context.services.set(`${REPORTS_DEFINITIONS_PREFIX}jobs`, (reports: ICliReports) => {
                     reports.addDataSource('jobs.runs', async () => ({ columns: ['n'], rows: [[1]] }));
-                    reports.add({ id: 'jobs.runs', title: 'Runs', parameters: [], datasets: [{ id: 'd', source: { kind: 'handler', handler: 'jobs.runs' } }], blocks: [] });
+                    reports.add({ id: 'jobs.runs', title: 'Runs', parameters: [], datasets: [{ id: 'd', source: { provider: 'code', source: 'jobs.runs' } }], blocks: [] });
                 });
             },
         };

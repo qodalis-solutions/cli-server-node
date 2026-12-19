@@ -15,10 +15,12 @@ import {
     type ReportBlock,
     type ReportChart,
     type ReportDataset,
+    type ReportDatasetSource,
     type ReportDefinition,
     type ReportParameter,
 } from './model';
 import { checkQueryModel, outputName, referencedParams } from './query-builder';
+import { upgradeDefinition } from './upgrade';
 import { compileTemplate, TemplateSyntaxError } from './template';
 import { DATE_RANGE_PRESETS, isDateOnly, isValidTimeZone, parseInstant, resolvePreset, startOfLocalDay } from './time';
 
@@ -45,8 +47,28 @@ const CHART_KINDS = ['line', 'area', 'bar', 'donut', 'scatter', 'combo'];
 /** The output column names of a dataset when the definition knows them (declared columns, or a builder model); else undefined. */
 function knownColumns(ds: ReportDataset): Set<string> | undefined {
     if (ds.columns && ds.columns.length > 0) return new Set(ds.columns.map((c) => c.key));
-    if (ds.source.kind === 'builder') return new Set(ds.source.model.columns.map((c) => outputName(c)));
+    if (ds.source.model) return new Set(ds.source.model.columns.map((c) => outputName(c)));
     return undefined;
+}
+
+/** The shape of a dataset's source: provider and source ids, at most one of query and model, a valid model, options an object. */
+function validateSource(src: ReportDatasetSource, path: string, params: Map<string, ReportParameter>): void {
+    const provider = str(src.provider, `${path}.provider`, 64)!;
+    if (!ID_PATTERN.test(provider)) throw bad('the provider id must match ^[a-z0-9][a-z0-9._-]{0,63}$', `${path}.provider`);
+    str(src.source, `${path}.source`, 200);
+    str(src.query, `${path}.query`, 100_000, false);
+    if (src.query !== undefined && src.model !== undefined) throw bad('give a query or a model, not both', path);
+    if (src.options !== undefined && !isObject(src.options)) throw bad('options must be an object', `${path}.options`);
+    if (src.model === undefined) return;
+    const model = src.model;
+    checkQueryModel(model, `${path}.model`);
+    for (const name of referencedParams(model)) if (!params.has(name)) throw bad(`the parameter "${name}" does not exist`, `${path}.model`);
+    for (const [j, w] of (model.where ?? []).entries()) {
+        if (w.op === 'inRange') {
+            const p = params.get((w.value as { param: string }).param);
+            if (p && p.type !== 'dateRange') throw bad('inRange needs a dateRange parameter', `${path}.model.where[${j}]`);
+        }
+    }
 }
 
 function validateParameter(p: unknown, i: number): ReportParameter {
@@ -125,8 +147,10 @@ function validateChart(chart: unknown, ds: ReportDataset, cols: Set<string> | un
  * Validates a definition (shape, ids, references between parameters, datasets and blocks, chart options, builder
  * models) and returns it with `origin` ('ui') and `version` (1) defaulted. Throws `invalid_definition` with the `path` of the fault.
  */
-export function validateDefinition(input: unknown): ReportDefinition {
-    if (!isObject(input)) throw bad('the definition must be an object', '');
+export function validateDefinition(rawInput: unknown): ReportDefinition {
+    if (!isObject(rawInput)) throw bad('the definition must be an object', '');
+    // Definitions saved before data providers existed (`source.kind`) are accepted and upgraded
+    const input = upgradeDefinition(rawInput);
     const def = input as unknown as ReportDefinition;
     const id = str(def.id, 'id', 64)!;
     if (!ID_PATTERN.test(id)) throw bad('the id must match ^[a-z0-9][a-z0-9._-]{0,63}$', 'id');
@@ -170,22 +194,7 @@ export function validateDefinition(input: unknown): ReportDefinition {
         if (byId.has(did)) throw bad(`duplicate dataset "${did}"`, `${path}.id`);
         const src = ds.source as ReportDataset['source'] | undefined;
         if (!isObject(src)) throw bad('source is required', `${path}.source`);
-        if (src.kind === 'query') {
-            str(src.source, `${path}.source.source`, 200);
-            str(src.query, `${path}.source.query`, 100_000);
-        } else if (src.kind === 'builder') {
-            str(src.source, `${path}.source.source`, 200);
-            checkQueryModel(src.model, `${path}.source.model`);
-            for (const name of referencedParams(src.model)) if (!params.has(name)) throw bad(`the parameter "${name}" does not exist`, `${path}.source.model`);
-            for (const [j, w] of (src.model.where ?? []).entries()) {
-                if (w.op === 'inRange') {
-                    const p = params.get((w.value as { param: string }).param);
-                    if (p && p.type !== 'dateRange') throw bad('inRange needs a dateRange parameter', `${path}.source.model.where[${j}]`);
-                }
-            }
-        } else if (src.kind === 'handler') {
-            str(src.handler, `${path}.source.handler`, 200);
-        } else throw bad(`unknown source kind "${String((src as { kind?: unknown }).kind)}"`, `${path}.source.kind`);
+        validateSource(src, `${path}.source`, params);
         if (ds.params !== undefined) {
             if (!isObject(ds.params)) throw bad('params must be an object', `${path}.params`);
             for (const [k, v] of Object.entries(ds.params)) {

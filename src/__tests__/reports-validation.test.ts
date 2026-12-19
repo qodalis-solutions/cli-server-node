@@ -5,7 +5,7 @@ const base = (): Record<string, any> => ({
     id: 'sales.weekly',
     title: 'Sales',
     parameters: [{ key: 'range', label: 'Range', type: 'dateRange', default: 'last-7-days' }],
-    datasets: [{ id: 'daily', source: { kind: 'query', source: 'main', query: 'select 1' }, columns: [{ key: 'day', type: 'datetime' }, { key: 'amount', type: 'number' }] }],
+    datasets: [{ id: 'daily', source: { provider: 'data-explorer', source: 'main', query: 'select 1' }, columns: [{ key: 'day', type: 'datetime' }, { key: 'amount', type: 'number' }] }],
     blocks: [
         { id: 'total', type: 'stat', dataset: 'daily', value: 'amount', aggregate: 'sum', compare: 'previous-period' },
         { id: 'trend', type: 'chart', dataset: 'daily', width: 6, chart: { kind: 'line', x: 'day', bucket: 'day', series: [{ column: 'amount' }] } },
@@ -79,7 +79,7 @@ describe('validateDefinition', () => {
 
     it('knows the output columns of a builder dataset', () => {
         const d = base();
-        d.datasets = [{ id: 'b', source: { kind: 'builder', source: 'main', model: { from: { table: 'orders' }, columns: [{ column: 'total', aggregate: 'sum' }] } } }];
+        d.datasets = [{ id: 'b', source: { provider: 'data-explorer', source: 'main', model: { from: { table: 'orders' }, columns: [{ column: 'total', aggregate: 'sum' }] } } }];
         d.blocks = [{ id: 's', type: 'stat', dataset: 'b', value: 'sum_total' }];
         expect(() => validateDefinition(d)).not.toThrow();
         d.blocks[0].value = 'total';
@@ -164,7 +164,7 @@ describe('validateDefinition', () => {
     describe('builder models', () => {
         const model = (m: Record<string, any>) => {
             const d = base();
-            d.datasets = [{ id: 'b', source: { kind: 'builder', source: 'main', model: { from: { table: 'orders' }, columns: [{ column: 'id' }], ...m } } }];
+            d.datasets = [{ id: 'b', source: { provider: 'data-explorer', source: 'main', model: { from: { table: 'orders' }, columns: [{ column: 'id' }], ...m } } }];
             d.blocks = [];
             return d;
         };

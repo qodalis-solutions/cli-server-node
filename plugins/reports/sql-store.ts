@@ -1,6 +1,7 @@
 import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
 import { CliMigrationRunner, codeSource, quoteIdent, quoteTable, tableExists, type CliMigrationSource, type CliSqlConnection, type CliSqlDialect, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import type { ReportDefinition } from './model';
+import { upgradeDefinition } from './upgrade';
 import type { ReportSchedule, StoredRun } from './records';
 import type { ReportsStore } from './store';
 
@@ -79,6 +80,8 @@ const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: strin
 type Row = Record<string, unknown>;
 const str = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 const num = (v: unknown): number => Number(v) || 0;
+/** A stored definition in the current shape (saved before data providers existed: upgraded). */
+const definitionOf = (v: unknown): ReportDefinition => upgradeDefinition(json<ReportDefinition>(v, undefined as never));
 const json = <T>(v: unknown, fallback: T): T => {
     try {
         return v === null || v === undefined ? fallback : (JSON.parse(String(v)) as T);
@@ -145,13 +148,13 @@ export class SqlReportsStore implements ReportsStore {
     // ------------------------------------------------------------ definitions
 
     async listDefinitions(): Promise<ReportDefinition[]> {
-        return this.session(async (db, t, q) => (await db.query<Row>(`SELECT ${q('Definition')} FROM ${t('Reports')} ORDER BY ${q('Id')}`)).map((r) => json<ReportDefinition>(r.Definition, undefined as never)).filter(Boolean));
+        return this.session(async (db, t, q) => (await db.query<Row>(`SELECT ${q('Definition')} FROM ${t('Reports')} ORDER BY ${q('Id')}`)).map((r) => definitionOf(r.Definition)).filter(Boolean));
     }
 
     async getDefinition(id: string): Promise<ReportDefinition | undefined> {
         return this.session(async (db, t, q) => {
             const rows = await db.query<Row>(`SELECT ${q('Definition')} FROM ${t('Reports')} WHERE ${q('Id')} = ?`, [id]);
-            return rows[0] ? json<ReportDefinition>(rows[0].Definition, undefined as never) : undefined;
+            return rows[0] ? definitionOf(rows[0].Definition) : undefined;
         });
     }
 

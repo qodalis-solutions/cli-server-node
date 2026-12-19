@@ -68,7 +68,7 @@ describe.each(STORES)('reports API (%s store)', (kind) => {
                         id: 'app.plans',
                         title: 'Plans',
                         parameters: [{ key: 'country', label: 'Country', type: 'string' }],
-                        datasets: [{ id: 'plans', source: { kind: 'handler', handler: 'app.stats' } }],
+                        datasets: [{ id: 'plans', source: { provider: 'code', source: 'app.stats' } }],
                         blocks: [{ id: 'by', type: 'chart', dataset: 'plans', chart: { kind: 'donut', x: 'plan', series: [{ column: 'n' }] } }],
                     }),
         });
@@ -133,28 +133,30 @@ describe.each(STORES)('reports API (%s store)', (kind) => {
     it('a builder dataset is compiled for the source dialect and run with its bound values; compile shows the SQL', async () => {
         const { h, api } = await start(kind);
         const model = { from: { table: 'orders' }, columns: [{ column: 'created_at', bucket: 'day', as: 'day' }, { column: 'total', aggregate: 'sum', as: 'amount' }], where: [{ column: 'created_at', op: 'inRange', value: { param: 'range' } }] };
-        await api('post', '/', sampleReport({ id: 'built', datasets: [{ id: 'daily', source: { kind: 'builder', source: 'main', model } }], blocks: [{ id: 'total', type: 'stat', dataset: 'daily', value: 'amount' }] }));
+        await api('post', '/', sampleReport({ id: 'built', datasets: [{ id: 'daily', source: { provider: 'data-explorer', source: 'main', model } }], blocks: [{ id: 'total', type: 'stat', dataset: 'daily', value: 'amount' }] }));
         const run = (await api('post', '/built/run', { params: { range: { from: '2026-12-01', to: '2026-12-08' } } })).body;
         expect(run.status).toBe('completed');
         const call = h.explorer.calls[0];
         expect(call.query).toContain(`date("orders"."created_at") AS "day"`);
         expect(call.query).toContain('"orders"."created_at" >= @p0 AND "orders"."created_at" < @p1');
         expect(call.parameters).toEqual({ p0: '2026-12-01T00:00:00.000Z', p1: '2026-12-08T00:00:00.000Z' });
-        const compiled = await api('post', '/compile', { source: 'secret', model });
+        const compiled = await api('post', '/compile', { provider: 'data-explorer', source: 'secret', model });
         expect(compiled.status).toBe(200);
+        expect(compiled.body.language).toBe('sql');
         // timestamptz column in a postgres source: bucketed in UTC
-        expect(compiled.body.sql).toContain(`date_trunc('day', "orders"."created_at", 'UTC')`);
+        expect(compiled.body.query).toContain(`date_trunc('day', "orders"."created_at", 'UTC')`);
         expect(compiled.body.parameters).toEqual({ p0: null, p1: null });
-        expect((await api('post', '/compile', { source: 'main', model: { ...model, columns: [{ column: 'nope' }] } })).body).toMatchObject({ code: 'unknown_column', column: 'nope' });
-        expect((await api('post', '/compile', { source: 'cache', model })).body.code).toBe('invalid_definition');
-        expect((await api('post', '/compile', { source: 'zzz', model })).status).toBe(404);
+        expect((await api('post', '/compile', { provider: 'data-explorer', source: 'main', model: { ...model, columns: [{ column: 'nope' }] } })).body).toMatchObject({ code: 'unknown_column', column: 'nope' });
+        expect((await api('post', '/compile', { provider: 'data-explorer', source: 'cache', model })).body.code).toBe('builder_unsupported');
+        expect((await api('post', '/compile', { provider: 'data-explorer', source: 'zzz', model })).body.code).toBe('unknown_source');
     });
 
     it('lists the sources (with builder support) and a source schema; previews without storing', async () => {
         const { h, api } = await start(kind);
         const sources = (await api('get', '/sources')).body;
-        expect(sources.map((s: any) => [s.name, s.dialect, s.builder])).toEqual([['main', 'sqlite', true], ['secret', 'postgres', true], ['cache', undefined, false]]);
-        expect((await api('get', '/sources/main/schema')).body.tables[0].columns[0]).toMatchObject({ name: 'id' });
+        expect(sources.map((s: any) => [s.provider, s.id, s.dialect, s.capabilities.builder])).toEqual([['data-explorer', 'main', 'sqlite', true], ['data-explorer', 'secret', 'postgres', true], ['data-explorer', 'cache', undefined, false]]);
+        expect((await api('get', '/providers')).body).toEqual([{ id: 'data-explorer', title: 'Data explorer' }, { id: 'code', title: 'Code' }]);
+        expect((await api('get', '/sources/data-explorer/main/schema')).body.tables[0].columns[0]).toMatchObject({ name: 'id' });
         const preview = await api('post', '/preview', { definition: sampleReport({ id: 'draft' }), params: { range: 'today' }, maxRows: 5000 });
         expect(preview.status).toBe(200);
         expect(preview.body.status).toBe('completed');

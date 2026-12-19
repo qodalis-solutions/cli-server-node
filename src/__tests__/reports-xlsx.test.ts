@@ -13,7 +13,7 @@ const def: ReportDefinition = {
         { key: 'range', label: 'Range', type: 'dateRange' },
         { key: 'plan', label: 'Plan', type: 'string' },
     ],
-    datasets: [{ id: 'orders', source: { kind: 'handler', handler: 'h' } }],
+    datasets: [{ id: 'orders', source: { provider: 'code', source: 'h' } }],
     blocks: [
         { id: 'total', type: 'stat', dataset: 'orders', value: 'amount', aggregate: 'sum', label: 'Revenue' },
         { id: 'trend', type: 'chart', dataset: 'orders', title: 'Revenue per day', chart: { kind: 'line', x: 'at', series: [{ column: 'amount' }] } },
