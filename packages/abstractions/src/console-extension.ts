@@ -15,7 +15,7 @@ export interface CliConsoleExtension {
     /** One emoji, or an http(s) or root-relative image URL. */
     icon?: string;
     /**
-     * Navigation group: `overview`, `operations`, `data`, `access`, `system` (default; unknown values become it), or
+     * Navigation group: `overview`, `operations`, `data`, `insights`, `access`, `system` (default; unknown values become it), or
      * `account`: listed in the Console's account menu (the signed-in user's menu) instead of the sidebar.
      */
     group?: string;
@@ -47,7 +47,7 @@ export interface CliConsoleExtension {
     search?: string;
 }
 
-export const CONSOLE_EXTENSION_GROUPS = ['overview', 'operations', 'data', 'access', 'system', 'account'] as const;
+export const CONSOLE_EXTENSION_GROUPS = ['overview', 'operations', 'data', 'insights', 'access', 'system', 'account'] as const;
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;

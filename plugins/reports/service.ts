@@ -852,8 +852,14 @@ export class ReportsService implements ICliReports {
             await this.syncJobs().catch((err) => this.warn('loading schedules failed', err));
             this.reloadTimer = setInterval(() => this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)), 300_000);
             this.reloadTimer.unref();
-            this.unsubscribe = this.options.eventBus?.()?.subscribe(SCHEDULES_CHANGED_EVENT, () => void this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)));
         }
+    }
+
+    /** Reloads the schedule jobs when another process (the API) publishes `reports.schedules.changed` on the server's event bus. */
+    attachEventBus(bus: ICliEventBus): void {
+        this.unsubscribe?.();
+        if (!this.options.scheduler || this.options.background === false) return;
+        this.unsubscribe = bus.subscribe(SCHEDULES_CHANGED_EVENT, () => void this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)));
     }
 
     dispose(): void {
