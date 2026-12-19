@@ -21,3 +21,5 @@ the body, `data` is sent as FCM data (values as strings, objects as JSON), `high
 `UNREGISTERED` and an `INVALID_ARGUMENT` about the token are permanent and the token is suppressed (`invalid`); an
 `INVALID_ARGUMENT` about the payload is permanent only; `UNAVAILABLE`, quota (429, `Retry-After`) and network errors are
 temporary. With several tokens, the live ones are sent and the dead ones are suppressed.
+
+Attachments are not supported (a push carries no files): a send with attachments to a `push` channel served only by this provider fails with `attachments_unsupported`.

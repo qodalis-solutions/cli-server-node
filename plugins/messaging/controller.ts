@@ -19,7 +19,7 @@ export function callerOf(req: Request): MessagingCaller {
 /** Answers a {@link MessagingError} as `{ error, field?, position? }`; a bad JSON body as 400. */
 export function messagingErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
     if (err instanceof MessagingError) {
-        res.status(err.status).json({ error: err.message, ...(err.field ? { field: err.field } : {}), ...(err.position !== undefined ? { position: err.position, line: err.line, column: err.column } : {}) });
+        res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}), ...(err.position !== undefined ? { position: err.position, line: err.line, column: err.column } : {}) });
         return;
     }
     const type = err && typeof err === 'object' ? (err as { type?: string }).type : undefined;
@@ -45,10 +45,11 @@ export const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req
  */
 export function createMessagingController(service: MessagingService): Router {
     const router = Router();
-    // Bodies are read by the server's JSON parser (1 MB); this one only covers a router mounted alone
-    router.use(json({ limit: '1mb' }));
+    // Bodies are read by the server's JSON parser (1 MB; 16 MB on the send routes, for attachments); this one only covers a router mounted alone
+    router.use(json({ limit: '16mb' }));
     const caller = callerOf;
 
+    // Takes `attachments` (base64 `content`, up to the maxAttachmentBytes setting)
     router.post('/send', wrap(async (req, res) => {
         res.status(202).json(await service.send(req.body, caller(req)));
     }));
@@ -118,6 +119,13 @@ export function createMessagingController(service: MessagingService): Router {
 
     router.get('/capture', wrap(async (req, res) => {
         res.json(await service.listCapture(caller(req), req.query));
+    }));
+    router.get('/capture/:id/attachments/:index', wrap(async (req, res) => {
+        const a = await service.getCaptureAttachment(caller(req), req.params.id, /^\d+$/.test(req.params.index) ? Number(req.params.index) : -1);
+        res.setHeader('Content-Type', a.contentType);
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(a.name)}`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.send(a.content);
     }));
     router.delete('/capture', wrap(async (req, res) => {
         await service.clearCapture(caller(req));

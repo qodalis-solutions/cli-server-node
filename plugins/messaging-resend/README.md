@@ -27,3 +27,5 @@ Webhook: set the endpoint to `https://<server>/api/qcli/messaging/webhooks/<prov
 5 minute tolerance) is checked on the raw body; a bad one is 401. `email.delivered` sets `delivered`; `email.bounced`
 `bounced` (a `Permanent` bounce suppresses the address); `email.complained` `complained` (suppresses); `email.failed`
 `failed`; `email.delivery_delayed` adds an event only; others are ignored.
+
+Attachments are supported (Resend's `attachments: [{ filename, content (base64), content_type }]`); the messaging plugin's `maxAttachmentBytes` setting (10 MB) limits their size (Resend itself takes up to 40 MB per email).

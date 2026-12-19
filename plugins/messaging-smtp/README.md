@@ -25,3 +25,5 @@ a network error and a refused login are temporary (a login error is the settings
 Recipients the server rejects while others are accepted are suppressed and the message counts as sent. `test` runs the SMTP
 `verify` (connect, TLS, login). Marketing mail gets the `List-Unsubscribe` headers from the messaging plugin. Tested against
 an in-process fake SMTP server (`smtp-server`).
+
+Attachments are supported (nodemailer `attachments`: `filename`, the decoded bytes and `contentType`); the messaging plugin's `maxAttachmentBytes` setting (10 MB) limits their size, and your SMTP server may limit the message more.

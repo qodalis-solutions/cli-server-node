@@ -20,6 +20,7 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'publicUrl', label: 'Public URL', description: 'https://api.example.com: the unsubscribe links of marketing email start with it', type: 'string', default: '', validation: { max: 500 } },
     { key: 'perRecipientPerHour', label: 'Messages per recipient per hour', description: 'Per channel and address; transactional high-priority messages are exempt; 0 turns the limit off', type: 'number', default: 20, validation: { min: 0, max: 100000 } },
     { key: 'retentionDays', label: 'Retention (days)', description: 'Delivered, sent and failed messages older than this are deleted daily', type: 'number', default: 90, validation: { min: 1, max: 3650 } },
+    { key: 'maxAttachmentBytes', label: 'Largest attachments (bytes)', description: 'The most decoded bytes of attachments one message takes (10485760 = 10 MB); a send over it is refused with attachments_too_large', type: 'number', default: 10485760, validation: { min: 1, max: 104857600 } },
     { key: 'devProvider', label: 'Development provider', description: 'console: log every message; capture: keep it in the capture inbox; empty: none (add providers in the Console or code)', type: 'string', default: '', validation: { max: 20 } },
 ];
 
@@ -39,6 +40,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     if (Number.isFinite(perHour)) builder.perRecipientPerHour(perHour);
     const days = Number(provider.value('settings', 'retentionDays'));
     if (Number.isFinite(days) && days > 0) builder.retentionDays(days);
+    const maxAttachmentBytes = Number(provider.value('settings', 'maxAttachmentBytes'));
+    if (Number.isFinite(maxAttachmentBytes) && maxAttachmentBytes > 0) builder.maxAttachmentBytes(maxAttachmentBytes);
     builder.setAudit((entry) => context.audit(entry)).setLogger(context.logger).useJobs(context.services.get<MessagingJobScheduler>('jobs.scheduler'));
     const dev = text('devProvider');
     const resolver = context.options.recipientResolver;

@@ -177,6 +177,12 @@ export class CliMessagingBuilder {
         return this;
     }
 
+    /** The most decoded bytes of attachments one message takes (default 10 MB). */
+    maxAttachmentBytes(bytes: number): this {
+        this.options.maxAttachmentBytes = bytes;
+        return this;
+    }
+
     retentionDays(days: number): this {
         this.options.retentionDays = days;
         return this;

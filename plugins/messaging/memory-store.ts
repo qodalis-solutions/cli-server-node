@@ -1,4 +1,4 @@
-import type { CaptureRecord, Channel, MessageEvent, MessageQuery, MessageRecord, MessageStatus, ProviderRecord, SuppressionRecord, TemplateRecord } from './model';
+import type { CaptureRecord, MessageAttachment, Channel, MessageEvent, MessageQuery, MessageRecord, MessageStatus, ProviderRecord, SuppressionRecord, TemplateRecord } from './model';
 import { COUNTS_FOR_RATE_LIMIT, DuplicateIdempotencyKeyError, type MessageStats, type MessagingStore } from './store';
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -13,18 +13,25 @@ export class MemoryMessagingStore implements MessagingStore {
     private suppressions = new Map<string, SuppressionRecord>();
     private providers = new Map<string, ProviderRecord>();
     private capture: CaptureRecord[] = [];
+    /** Attachment content by owner (a message or a capture item). */
+    private attachments = new Map<string, MessageAttachment[]>();
 
-    async insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent }>) {
+    async insertMessages(items: Array<{ message: MessageRecord; event: MessageEvent; attachments?: MessageAttachment[] }>) {
         for (const { message } of items) {
             if (message.idempotencyKey) for (const m of this.messages.values()) if (m.idempotencyKey === message.idempotencyKey) throw new DuplicateIdempotencyKeyError(message.idempotencyKey);
         }
-        for (const { message, event } of items) await this.insertMessage(message, event);
+        for (const { message, event, attachments } of items) await this.insertMessage(message, event, attachments);
     }
 
-    async insertMessage(message: MessageRecord, event: MessageEvent) {
+    async insertMessage(message: MessageRecord, event: MessageEvent, attachments?: MessageAttachment[]) {
         if (message.idempotencyKey) for (const m of this.messages.values()) if (m.idempotencyKey === message.idempotencyKey) throw new DuplicateIdempotencyKeyError(message.idempotencyKey);
         this.messages.set(message.id, clone(message));
         this.events.push(clone(event));
+        if (attachments?.length) this.attachments.set(message.id, clone(attachments));
+    }
+
+    async getAttachments(ownerId: string) {
+        return clone(this.attachments.get(ownerId) ?? []);
     }
 
     async getMessage(id: string) {
@@ -129,6 +136,7 @@ export class MemoryMessagingStore implements MessagingStore {
 
     async deleteMessage(id: string) {
         this.messages.delete(id);
+        this.attachments.delete(id);
         this.events = this.events.filter((e) => e.messageId !== id);
     }
 
@@ -137,6 +145,7 @@ export class MemoryMessagingStore implements MessagingStore {
         for (const [id, m] of this.messages) {
             if (m.updatedAt < before && m.status !== 'queued' && m.status !== 'sending') {
                 this.messages.delete(id);
+                this.attachments.delete(id);
                 n++;
             }
         }
@@ -199,9 +208,15 @@ export class MemoryMessagingStore implements MessagingStore {
         return this.providers.delete(id);
     }
 
-    async addCapture(r: CaptureRecord) {
+    async addCapture(r: CaptureRecord, attachments?: MessageAttachment[]) {
         this.capture.push(clone(r));
-        if (this.capture.length > 500) this.capture.splice(0, this.capture.length - 500);
+        if (attachments?.length) this.attachments.set(r.id, clone(attachments));
+        if (this.capture.length > 500) for (const old of this.capture.splice(0, this.capture.length - 500)) this.attachments.delete(old.id);
+    }
+
+    async getCapture(id: string) {
+        const c = this.capture.find((x) => x.id === id);
+        return c ? clone(c) : undefined;
     }
 
     async listCapture(skip: number, take: number) {
@@ -210,11 +225,13 @@ export class MemoryMessagingStore implements MessagingStore {
     }
 
     async clearCapture() {
+        for (const c of this.capture) this.attachments.delete(c.id);
         this.capture = [];
     }
 
     async deleteCaptureOlderThan(before: string) {
         const n = this.capture.length;
+        for (const c of this.capture) if (c.createdAt < before) this.attachments.delete(c.id);
         this.capture = this.capture.filter((c) => c.createdAt >= before);
         return n - this.capture.length;
     }
