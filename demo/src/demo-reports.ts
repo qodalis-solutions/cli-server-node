@@ -58,7 +58,7 @@ export const demoReports = [
         datasets: [
             {
                 id: 'totals',
-                source: { kind: 'query', source: 'demo-sqlite', query: `SELECT SUM(o.amount) AS revenue, COUNT(*) AS orders, AVG(o.amount) AS average FROM orders o WHERE o.status = 'paid' AND ${IN_RANGE}` },
+                source: { provider: 'data-explorer', source: 'demo-sqlite', query: `SELECT SUM(o.amount) AS revenue, COUNT(*) AS orders, AVG(o.amount) AS average FROM orders o WHERE o.status = 'paid' AND ${IN_RANGE}` },
                 columns: [
                     { key: 'revenue', type: 'number', format: 'currency', currency: 'USD', label: 'Revenue' },
                     { key: 'orders', type: 'integer', label: 'Orders' },
@@ -67,17 +67,17 @@ export const demoReports = [
             },
             {
                 id: 'daily',
-                source: { kind: 'query', source: 'demo-sqlite', query: `SELECT substr(o.created_at, 1, 10) AS day, SUM(o.amount) AS revenue, COUNT(*) AS orders FROM orders o WHERE o.status = 'paid' AND ${IN_RANGE} GROUP BY day ORDER BY day` },
+                source: { provider: 'data-explorer', source: 'demo-sqlite', query: `SELECT substr(o.created_at, 1, 10) AS day, SUM(o.amount) AS revenue, COUNT(*) AS orders FROM orders o WHERE o.status = 'paid' AND ${IN_RANGE} GROUP BY day ORDER BY day` },
                 columns: [{ key: 'day', type: 'date', label: 'Day' }, { key: 'revenue', type: 'number', format: 'currency', currency: 'USD', label: 'Revenue' }, { key: 'orders', type: 'integer', label: 'Orders' }],
             },
             {
                 id: 'byCountry',
-                source: { kind: 'query', source: 'demo-sqlite', query: `SELECT c.country AS country, SUM(o.amount) AS revenue FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' AND ${IN_RANGE} GROUP BY c.country ORDER BY revenue DESC` },
+                source: { provider: 'data-explorer', source: 'demo-sqlite', query: `SELECT c.country AS country, SUM(o.amount) AS revenue FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' AND ${IN_RANGE} GROUP BY c.country ORDER BY revenue DESC` },
                 columns: [{ key: 'country', type: 'string', label: 'Country' }, { key: 'revenue', type: 'number', format: 'currency', currency: 'USD', label: 'Revenue' }],
             },
             {
                 id: 'top',
-                source: { kind: 'query', source: 'demo-sqlite', query: `SELECT c.name AS customer, c.plan AS plan, COUNT(*) AS orders, SUM(o.amount) AS revenue FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' AND ${IN_RANGE} GROUP BY c.id ORDER BY revenue DESC LIMIT 10` },
+                source: { provider: 'data-explorer', source: 'demo-sqlite', query: `SELECT c.name AS customer, c.plan AS plan, COUNT(*) AS orders, SUM(o.amount) AS revenue FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' AND ${IN_RANGE} GROUP BY c.id ORDER BY revenue DESC LIMIT 10` },
                 columns: [
                     { key: 'customer', type: 'string', label: 'Customer' },
                     { key: 'plan', type: 'string', label: 'Plan', format: 'badge' },
@@ -106,16 +106,16 @@ export const demoReports = [
         datasets: [
             {
                 id: 'byStatus',
-                source: { kind: 'query', source: 'demo-sqlite', query: `SELECT o.status AS status, COUNT(*) AS orders FROM orders o WHERE ${IN_RANGE} AND o.amount >= @minAmount GROUP BY o.status` },
+                source: { provider: 'data-explorer', source: 'demo-sqlite', query: `SELECT o.status AS status, COUNT(*) AS orders FROM orders o WHERE ${IN_RANGE} AND o.amount >= @minAmount GROUP BY o.status` },
             },
             {
                 id: 'daily',
-                source: { kind: 'query', source: 'demo-sqlite', query: `SELECT substr(o.created_at, 1, 10) AS day, o.status AS status, COUNT(*) AS orders FROM orders o WHERE ${IN_RANGE} AND o.amount >= @minAmount GROUP BY day, o.status ORDER BY day` },
+                source: { provider: 'data-explorer', source: 'demo-sqlite', query: `SELECT substr(o.created_at, 1, 10) AS day, o.status AS status, COUNT(*) AS orders FROM orders o WHERE ${IN_RANGE} AND o.amount >= @minAmount GROUP BY day, o.status ORDER BY day` },
                 columns: [{ key: 'day', type: 'date' }, { key: 'status', type: 'string' }, { key: 'orders', type: 'integer' }],
             },
             {
                 id: 'latest',
-                source: { kind: 'query', source: 'demo-sqlite', query: `SELECT o.id AS id, o.created_at AS created, c.name AS customer, o.status AS status, o.amount AS amount FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${IN_RANGE} AND o.amount >= @minAmount ORDER BY o.created_at DESC LIMIT 50` },
+                source: { provider: 'data-explorer', source: 'demo-sqlite', query: `SELECT o.id AS id, o.created_at AS created, c.name AS customer, o.status AS status, o.amount AS amount FROM orders o JOIN customers c ON c.id = o.customer_id WHERE ${IN_RANGE} AND o.amount >= @minAmount ORDER BY o.created_at DESC LIMIT 50` },
                 columns: [
                     { key: 'id', type: 'integer', label: '#' },
                     { key: 'created', type: 'datetime', label: 'Created' },

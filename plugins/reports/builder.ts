@@ -8,7 +8,7 @@ import { reportsConsolePage } from './console-page';
 import { REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES, REPORTS_PREFIX, createReportsController, createReportsFilesRouter } from './controller';
 import { ReportsMcpToolProvider } from './mcp';
 import { MemoryReportsStore } from './memory-store';
-import type { ICliReports, IReportExporter, ReportDataSourceHandler } from './model';
+import type { ICliReports, IReportDataProvider, IReportExporter, ReportDataSourceHandler, ReportDataSourceMeta } from './model';
 import { reportsInstalledPlugin } from './package-info';
 import type { ICliReportDelivery } from './records';
 import { DEFAULT_SETTINGS, ReportsService, type ReportsJobScheduler, type ReportsMessaging, type ReportsSettings } from './service';
@@ -19,6 +19,8 @@ export { REPORTS_PREFIX, REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES };
 
 /** Plugins that load before reports share `reports.definitions:<id>` (a function taking `ICliReports`); reports calls it once it exists. */
 export const REPORTS_DEFINITIONS_PREFIX = 'reports.definitions:';
+/** Plugins that load before reports share a data provider as `reports.providers:<providerId>` (an `IReportDataProvider`, or a function taking `ICliReports` and returning one). */
+export const REPORTS_PROVIDERS_PREFIX = 'reports.providers:';
 
 export interface CliReportsPluginResult {
     /** The admin API (`/api/v1/qcli/reports`). */
@@ -56,7 +58,7 @@ export interface CliReportsPluginResult {
  *         .useDatabase(databases, 'main')
  *         .useJobs(jobsPlugin.scheduler)
  *         .addDataSource('app.stats', async (params, ctx) => rows)
- *         .addReport({ id: 'app.users', title: 'Users', parameters: [], datasets: [{ id: 'd', source: { kind: 'handler', handler: 'app.stats' } }], blocks: [] })
+ *         .addReport({ id: 'app.users', title: 'Users', parameters: [], datasets: [{ id: 'd', source: { provider: 'code', source: 'app.stats' } }], blocks: [] })
  *         .build(),
  * );
  * ```
@@ -64,7 +66,8 @@ export interface CliReportsPluginResult {
 export class CliReportsBuilder {
     private store?: ReportsStore;
     private readonly reports: Array<Parameters<ICliReports['add']>[0]> = [];
-    private readonly dataSources = new Map<string, ReportDataSourceHandler>();
+    private readonly dataSources = new Map<string, { handler: ReportDataSourceHandler; info?: ReportDataSourceMeta }>();
+    private readonly dataProviders: IReportDataProvider[] = [];
     private readonly exporters: IReportExporter[] = [];
     private delivery?: ICliReportDelivery;
     private settingsFn: () => ReportsSettings = () => DEFAULT_SETTINGS;
@@ -120,9 +123,15 @@ export class CliReportsBuilder {
         return this;
     }
 
-    /** A code data source for `{ kind: 'handler', handler: id }` datasets. */
-    addDataSource(id: string, handler: ReportDataSourceHandler): this {
-        this.dataSources.set(id, handler);
+    /** A code data source: datasets with `source: { provider: 'code', source: id }`. `info` names it and declares the parameters it understands. */
+    addDataSource(id: string, handler: ReportDataSourceHandler, info?: ReportDataSourceMeta): this {
+        this.dataSources.set(id, { handler, info });
+        return this;
+    }
+
+    /** A data provider (contract section 5a); one with the same id as an earlier replaces it. */
+    addDataProvider(provider: IReportDataProvider): this {
+        this.dataProviders.push(provider);
         return this;
     }
 
@@ -236,7 +245,8 @@ export class CliReportsBuilder {
             delivery: this.delivery,
             publicBaseUrl: this.baseUrl,
         });
-        for (const [id, handler] of this.dataSources) service.addDataSource(id, handler);
+        for (const [id, s] of this.dataSources) service.addDataSource(id, s.handler, s.info);
+        for (const p of this.dataProviders) service.addDataProvider(p);
         for (const e of this.exporters) service.addExporter(e);
         for (const r of this.reports) service.add(r);
         for (const fn of this.startups) fn(service);

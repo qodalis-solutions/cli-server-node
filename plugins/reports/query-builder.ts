@@ -5,7 +5,7 @@
  */
 import { BUCKETS, DIALECTS, QUERY_OPS, ReportError, type Bucket, type Dialect, type ReportQueryCondition, type ReportQueryModel, type SourceSchema } from './model';
 
-export interface CompiledQuery {
+export interface CompiledSql {
     sql: string;
     /** Parameter name (without `@`) -> value. */
     parameters: Record<string, unknown>;
@@ -186,7 +186,7 @@ interface TableInfo {
 }
 
 /** Compiles `model` for `dialect`; identifiers must exist in `schema`; `paramValues` are the resolved report parameters. */
-export function compileQuery(model: ReportQueryModel, dialect: Dialect, schema: SourceSchema, paramValues: Record<string, unknown> = {}, options: CompileOptions = {}): CompiledQuery {
+export function compileQuery(model: ReportQueryModel, dialect: Dialect, schema: SourceSchema, paramValues: Record<string, unknown> = {}, options: CompileOptions = {}): CompiledSql {
     if (!DIALECTS.includes(dialect)) throw invalid(`unknown dialect "${String(dialect)}"`, 'dialect');
     checkQueryModel(model, 'model', options.maxRows);
     const q = (name: string) => quoteIdentifier(dialect, name);

@@ -82,7 +82,7 @@ export const sampleReport = (over: Partial<ReportDefinition> & Record<string, un
     title: 'Sales',
     category: 'Finance',
     parameters: [{ key: 'range', label: 'Range', type: 'dateRange', default: 'last-30-days' }],
-    datasets: [{ id: 'daily', source: { kind: 'query', source: 'main', query: 'select day, amount from sales where day >= @range_from and day < @range_to' }, columns: [{ key: 'day', type: 'datetime', label: 'Day' }, { key: 'amount', type: 'number', label: 'Amount' }] }],
+    datasets: [{ id: 'daily', source: { provider: 'data-explorer', source: 'main', query: 'select day, amount from sales where day >= @range_from and day < @range_to' }, columns: [{ key: 'day', type: 'datetime', label: 'Day' }, { key: 'amount', type: 'number', label: 'Amount' }] }],
     blocks: [
         { id: 'total', type: 'stat', dataset: 'daily', value: 'amount', aggregate: 'sum', title: 'Total' },
         { id: 'trend', type: 'chart', dataset: 'daily', title: 'Trend', chart: { kind: 'bar', x: 'day', bucket: 'day', series: [{ column: 'amount' }] } },

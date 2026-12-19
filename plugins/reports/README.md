@@ -1,7 +1,6 @@
 # @qodalis/cli-server-plugin-reports
 
-Reports for the Qodalis CLI server: define a report once (datasets from the data explorer, the visual query builder or
-code; parameters; stats, tables and charts), view it in the Qodalis Console (a Reports page), download it (CSV, JSON, HTML,
+Reports for the Qodalis CLI server: define a report once (datasets from pluggable data providers (the data explorer, code, or any a plugin adds), with a visual query builder; parameters; stats, tables and charts), view it in the Qodalis Console (a Reports page), download it (CSV, JSON, HTML,
 SVG; XLSX and PDF with the `reports-xlsx` and `reports-pdf` store plugins) and send it on a schedule. Managed from the
 Console, the web terminal (`reports`), MCP and the admin API. The contract shared with the Python and .NET servers is
 `web-cli/docs/superpowers/specs/2026-12-19-reports-plugin-design.md`.
@@ -22,7 +21,7 @@ builder.addPlugin(reportsEntry, {
     database: 'main',
     publicBaseUrl: 'https://example.com', // links in messages
     dataSources: { 'app.stats': async (params, ctx) => ({ columns: ['plan', 'n'], rows: await statsFor(params.range) }) },
-    reports: [{ id: 'app.plans', title: 'Plans', parameters: [], datasets: [{ id: 'plans', source: { kind: 'handler', handler: 'app.stats' } }], blocks: [{ id: 'by', type: 'chart', dataset: 'plans', chart: { kind: 'donut', x: 'plan', series: [{ column: 'n' }] } }] }],
+    reports: [{ id: 'app.plans', title: 'Plans', parameters: [], datasets: [{ id: 'plans', source: { provider: 'code', source: 'app.stats' } }], blocks: [{ id: 'by', type: 'chart', dataset: 'plans', chart: { kind: 'donut', x: 'plan', series: [{ column: 'n' }] } }] }],
     delivery: { deliver: (run, files, schedule) => myMailer.send(run, files) }, // for schedules with delivery { kind: 'hook' }
 });
 ```
@@ -57,10 +56,24 @@ Code options of the same names are their defaults; `publicBaseUrl`, `dataSources
 ## Definitions, datasets and runs
 
 A report has parameters (`string`, `number`, `integer`, `boolean`, `date`, `datetime`, `dateRange`, `enum`, `multiEnum`),
-datasets and blocks on a 12-column grid (`stat`, `table`, `chart`, `text`). A dataset is a SQL **query** on a data explorer
-source (`@name` parameters; a `dateRange` `range` is bound as `@range_from` and `@range_to`), a **builder** model
-(compiled to SQL for the source's dialect: postgres, mssql, mysql, sqlite) or a code **handler**
-(`addDataSource(id, (params, ctx) => rows | { columns, rows })`). A `dateRange` value is a preset, a `{ from, to }` object (`to` exclusive) or the text `from..to` that people type (terminal
+datasets and blocks on a 12-column grid (`stat`, `table`, `chart`, `text`). A dataset reads through a **data provider**:
+`source: { provider, source, query?, model?, options? }`, with at most one of `query` (a query in the provider's language)
+and `model` (the visual builder; the provider compiles it). Two providers are built in:
+
+- `data-explorer`: every source of the data explorer service. A **query** is SQL (or the source's language) with `@name`
+  parameters (a `dateRange` `range` is bound as `@range_from` and `@range_to`); a **builder** model is compiled to SQL for the
+  source's dialect (postgres, mssql, mysql, sqlite).
+- `code`: a handler registered with `addDataSource(id, (params, ctx) => rows | { columns, rows }, info?)` (`info`: `title`,
+  `description` and the `params` it understands). Writing reports on it needs `reports:admin`.
+
+Any plugin or host adds more (an HTTP endpoint, Prometheus, a spreadsheet, ...) with `addDataProvider(provider)`, an
+`IReportDataProvider`: `id`, `title`, `sources(caller?)`, `canUse(caller, source)`, `execute(request)` and optionally
+`schema`, `compile` (builder), `validate`. It is added through the builder (`builder.addDataProvider`), the shared service
+(`reports.addDataProvider`), the plugin option `dataProviders`, or, for a plugin that loads before reports, shared as
+`reports.providers:<providerId>` (the provider, or a function taking `ICliReports` and returning it). A provider id
+registered twice: the later replaces the earlier (logged). A provider removed after a report was saved fails only that dataset
+(`unknown_source`). Reports saved before providers existed (`source.kind` `query`, `builder`, `handler`) are upgraded when read
+and imported. `run.datasets` and every export follow the order of the definition. A `dateRange` value is a preset, a `{ from, to }` object (`to` exclusive) or the text `from..to` that people type (terminal
 `--param range=2026-01-01..2026-01-31`, Console share links): there a date-only `to` is the last day **included** (the range ends at
 the start of the next day in the run's time zone), while a `to` with a time stays exclusive.
 
@@ -75,14 +88,14 @@ only for runs that were exported or scheduled.
 
 Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, ... }` with the codes `not_found`,
 `invalid_definition` (`path`), `invalid_parameter` (`parameter`), `unknown_column` (`column`), `source_forbidden`,
-`parameters_unsupported`, `stale_version`, `code_report`, `id_taken`, `jobs_unavailable`, `format_unavailable`,
+`parameters_unsupported`, `unknown_source`, `builder_unsupported`, `query_unsupported`, `stale_version`, `code_report`, `id_taken`, `jobs_unavailable`, `format_unavailable`,
 `timeout`, `forbidden`, `link_expired`.
 
 | Method | Path | Permission |
 |---|---|---|
 | GET | `/?q=&category=&origin=&favorite=true` · `/categories` · `/{id}` · `/{id}/definition` | `reports:read` (+ the report's `requiredPermission`) |
 | POST | `/` · `/import` · `/{id}/duplicate` · PUT `/{id}` (`version`, 409 when stale) · DELETE `/{id}` | `reports:write` |
-| POST | `/preview` · `/compile` · GET `/sources` · `/sources/{name}/schema` | `reports:write` (and the right to query the source) |
+| POST | `/preview` · `/compile` `{ provider, source, model }` → `{ query, language, parameters }` · GET `/providers` · `/sources?provider=` · `/sources/{provider}/{source}/schema` | `reports:write` (and the provider's right to use the source) |
 | POST | `/{id}/run` · GET `/{id}/export?format=&params=&timeZone=&dataset=&block=` | `reports:run` |
 | GET | `/{id}/runs` · `/{id}/runs/{runId}` · `/{id}/runs/{runId}/export` · POST `.../link` | `reports:read` / `reports:run` |
 | GET, POST, PUT, DELETE | `/{id}/schedules[/{sid}]` · POST `/{id}/schedules/{sid}/run-now` | `reports:schedule` |
@@ -90,8 +103,8 @@ Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, 
 | GET | `/api/qcli/reports/files/{token}` | none (signed link) |
 
 Permissions in the catalog: `reports:read`, `reports:run`, `reports:write`, `reports:schedule`, `reports:admin` (handler
-data sources in UI reports). Saving, previewing or compiling a report that uses a source needs the data explorer's right to
-query it (`source_forbidden` otherwise). Audit events: `reports.report.create|update|delete|import|duplicate`,
+data sources in UI reports). Saving, previewing, importing or compiling a report that uses a source needs the provider's right
+to use it (`canUse`: for `data-explorer` the data explorer's right to query it; for `code` `reports:admin`; `source_forbidden` otherwise). Audit events: `reports.report.create|update|delete|import|duplicate`,
 `reports.export`, `reports.schedule.create|update|delete|run`, `reports.link.create`. `/capabilities` has a `reports` block:
 `{ formats, schedules, delivery, builder, attachments }`.
 
@@ -138,7 +151,7 @@ on the server's event bus, the worker reloads on it and every 5 minutes.
 
 ## Other plugins' reports
 
-`context.provide('reports', service)` shares `ICliReports` (`add`, `addDataSource`, `addExporter`, `run`). A plugin that loads
+`context.provide('reports', service)` shares `ICliReports` (`add`, `addDataSource`, `addDataProvider`, `addExporter`, `run`). A plugin that loads
 **after** reports (order above 70) calls it from its `createPlugin`. A plugin that loads **before** it shares a function under
 `reports.definitions:<id>` (`context.services.set('reports.definitions:jobs', (reports) => { ... })`); reports calls it once when it
 loads. The jobs ("Runs by outcome per day", "Failed runs by job"), audit ("Actions per user and day") and users ("Sign-ups per week")

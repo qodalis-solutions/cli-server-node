@@ -11,8 +11,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { DATA_EXPLORER_SERVICE, type CliConfigSettingDefinition, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
-import { CliReportsBuilder, REPORTS_DEFINITIONS_PREFIX } from './builder';
-import type { ICliReports, IReportExporter, ReportDataSourceHandler } from './model';
+import { CliReportsBuilder, REPORTS_DEFINITIONS_PREFIX, REPORTS_PROVIDERS_PREFIX } from './builder';
+import type { ICliReports, IReportDataProvider, IReportExporter, ReportDataSourceHandler } from './model';
 import type { ICliReportDelivery } from './records';
 import { DEFAULT_SETTINGS, type ReportsJobScheduler, type ReportsMessaging } from './service';
 
@@ -87,10 +87,22 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     for (const exporter of (context.options.exporters as IReportExporter[] | undefined) ?? []) builder.addExporter(exporter);
     for (const report of (context.options.reports as Array<Parameters<ICliReports['add']>[0]> | undefined) ?? []) builder.addReport(report);
     // Plugins that loaded before reports share a registration function; the ones after it use the shared service
-    for (const id of ['jobs', 'audit', 'users']) {
-        const register = context.services.get<(reports: ICliReports) => void>(`${REPORTS_DEFINITIONS_PREFIX}${id}`);
+    // (`names` lists what is shared under a prefix; a services object without it only has the plugins this package ships)
+    const shared = (prefix: string, known: string[]): string[] => [...new Set([...known.map((id) => `${prefix}${id}`), ...((context.services as { names?(prefix: string): string[] }).names?.(prefix) ?? [])])];
+    for (const name of shared(REPORTS_DEFINITIONS_PREFIX, ['jobs', 'audit', 'users'])) {
+        const register = context.services.get<(reports: ICliReports) => void>(name);
         if (typeof register === 'function') builder.onStart((reports) => register(reports));
     }
+    // Data providers other plugins share as `reports.providers:<providerId>`: the provider, or a function taking `ICliReports` that returns it
+    for (const name of shared(REPORTS_PROVIDERS_PREFIX, [])) {
+        const value = context.services.get<IReportDataProvider | ((reports: ICliReports) => IReportDataProvider | void)>(name);
+        if (typeof value === 'function') builder.onStart((reports) => {
+            const provider = value(reports);
+            if (provider) reports.addDataProvider(provider);
+        });
+        else if (value && typeof value === 'object') builder.onStart((reports) => reports.addDataProvider(value));
+    }
+    for (const provider of (context.options.dataProviders as IReportDataProvider[] | undefined) ?? []) builder.addDataProvider(provider);
     const configure = context.options.configure as ((builder: CliReportsBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();

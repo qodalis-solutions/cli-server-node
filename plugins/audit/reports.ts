@@ -29,7 +29,7 @@ export function registerAuditReports(reports: ShippedReports, store: Pick<ICliAu
         icon: '📋',
         requiredPermission: 'audit:read',
         parameters: [{ key: 'range', label: 'Range', type: 'dateRange', default: 'last-30-days' }],
-        datasets: [{ id: 'actions', source: { kind: 'handler', handler: 'audit.actions-per-user' }, columns: [{ key: 'day', type: 'date', label: 'Day' }, { key: 'user', type: 'string', label: 'User' }, { key: 'actions', type: 'integer', label: 'Actions' }] }],
+        datasets: [{ id: 'actions', source: { provider: 'code', source: 'audit.actions-per-user' }, columns: [{ key: 'day', type: 'date', label: 'Day' }, { key: 'user', type: 'string', label: 'User' }, { key: 'actions', type: 'integer', label: 'Actions' }] }],
         blocks: [
             { id: 'total', type: 'stat', dataset: 'actions', value: 'actions', aggregate: 'sum', label: 'Actions', width: 4 },
             { id: 'by-day', type: 'chart', dataset: 'actions', title: 'Actions per day', chart: { kind: 'bar', x: 'day', bucket: 'day', stacked: true, splitBy: 'user', series: [{ column: 'actions', aggregate: 'sum', label: 'Actions' }] } },

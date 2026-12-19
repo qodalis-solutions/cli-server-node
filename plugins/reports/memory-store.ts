@@ -1,8 +1,11 @@
 import type { ReportDefinition } from './model';
 import type { ReportSchedule, StoredRun } from './records';
 import type { ReportsStore } from './store';
+import { upgradeDefinition } from './upgrade';
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+/** A copy in the current shape (definitions saved before data providers existed are upgraded). */
+const read = (d: ReportDefinition): ReportDefinition => upgradeDefinition(clone(d));
 
 /** Keeps everything in memory (lost on a restart). */
 export class MemoryReportsStore implements ReportsStore {
@@ -14,11 +17,11 @@ export class MemoryReportsStore implements ReportsStore {
     private readonly favorites = new Map<string, Set<string>>();
 
     async listDefinitions() {
-        return [...this.definitions.values()].map(clone);
+        return [...this.definitions.values()].map(read);
     }
     async getDefinition(id: string) {
         const d = this.definitions.get(id);
-        return d ? clone(d) : undefined;
+        return d ? read(d) : undefined;
     }
     async saveDefinition(definition: ReportDefinition, expectedVersion?: number) {
         const current = this.definitions.get(definition.id);

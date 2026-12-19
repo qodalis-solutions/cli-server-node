@@ -79,6 +79,10 @@ class CliPluginServices implements ICliPluginServices {
     has(name: string): boolean {
         return this.map.has(name);
     }
+    /** The names shared so far (those starting with `prefix`): how a plugin finds what others share under `<prefix><id>`. */
+    names(prefix = ''): string[] {
+        return [...this.map.keys()].filter((n) => n.startsWith(prefix));
+    }
 }
 
 /**

@@ -28,7 +28,7 @@ export function registerUsersReports(reports: ShippedReports, users: Pick<ICliUs
         icon: '👥',
         requiredPermission: 'users:read',
         parameters: [{ key: 'range', label: 'Range', type: 'dateRange', default: 'last-90-days' }],
-        datasets: [{ id: 'signups', source: { kind: 'handler', handler: 'users.signups' }, columns: [{ key: 'day', type: 'date', label: 'Day' }, { key: 'signups', type: 'integer', label: 'Sign-ups' }] }],
+        datasets: [{ id: 'signups', source: { provider: 'code', source: 'users.signups' }, columns: [{ key: 'day', type: 'date', label: 'Day' }, { key: 'signups', type: 'integer', label: 'Sign-ups' }] }],
         blocks: [
             { id: 'total', type: 'stat', dataset: 'signups', value: 'signups', aggregate: 'sum', label: 'Sign-ups', width: 4, compare: 'previous-period' },
             { id: 'by-week', type: 'chart', dataset: 'signups', title: 'Sign-ups per week', chart: { kind: 'bar', x: 'day', bucket: 'week', series: [{ column: 'signups', aggregate: 'sum', label: 'Sign-ups' }] } },

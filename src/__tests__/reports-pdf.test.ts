@@ -11,7 +11,7 @@ const def: ReportDefinition = {
     origin: 'code',
     version: 1,
     parameters: [],
-    datasets: [{ id: 'orders', source: { kind: 'handler', handler: 'h' } }],
+    datasets: [{ id: 'orders', source: { provider: 'code', source: 'h' } }],
     blocks: [
         { id: 'trend', type: 'chart', dataset: 'orders', title: 'Orders per day', chart: { kind: 'bar', x: 'day', series: [{ column: 'n' }] } },
         { id: 'table', type: 'table', dataset: 'orders' },
