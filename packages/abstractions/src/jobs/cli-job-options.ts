@@ -30,6 +30,11 @@ export interface CliJobOptions {
     /** Cron expression for scheduling. Mutually exclusive with `interval`. */
     schedule?: string;
     /**
+     * IANA time zone (`Europe/Chisinau`) the `schedule` cron is evaluated in, across daylight saving changes.
+     * Default: the server's time zone. Ignored without a `schedule`.
+     */
+    timeZone?: string;
+    /**
      * Simple interval string: "30s", "5m", "1h", "1d". Mutually exclusive with `schedule`.
      * Across restarts and pauses the rhythm is kept: the next run is the last run plus
      * the interval (right away when that has passed).

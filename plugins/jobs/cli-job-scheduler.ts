@@ -67,6 +67,8 @@ export interface JobDto {
     tags: string[];
     status: JobStatus;
     schedule?: string;
+    /** The IANA time zone the cron `schedule` is evaluated in; undefined: the server's. */
+    timeZone?: string;
     interval?: string;
     enabled: boolean;
     maxRetries: number;
@@ -158,7 +160,7 @@ function hasHistoryLimit(rule: JobHistoryRule): boolean {
 type BroadcastFn = (message: Record<string, unknown>) => void;
 
 /** Options of a job that `updateOptionsAsync` may change. */
-export type CliJobOptionsUpdate = Partial<Pick<CliJobOptions, 'description' | 'group' | 'tags' | 'schedule' | 'interval' | 'maxRetries' | 'retryDelay' | 'retryStrategy' | 'timeout' | 'overlapPolicy' | 'maxConcurrentRuns'>>;
+export type CliJobOptionsUpdate = Partial<Pick<CliJobOptions, 'description' | 'group' | 'tags' | 'schedule' | 'timeZone' | 'interval' | 'maxRetries' | 'retryDelay' | 'retryStrategy' | 'timeout' | 'overlapPolicy' | 'maxConcurrentRuns'>>;
 
 /** The interrupted-run error: runs a previous process left `running` are finished with it on start. */
 export const INTERRUPTED_RUN_ERROR = 'Interrupted: the server stopped during the run';
@@ -213,12 +215,24 @@ function isValidMaxConcurrentRuns(value: unknown): value is number {
  * The cron occurrence after `fired` (exclusive), or after `now` when there is no fired
  * occurrence or the next one is already past (the process was busy or the clock jumped).
  */
-export function nextCronOccurrence(schedule: string, fired: Date | undefined, now: number): Date {
+export function nextCronOccurrence(schedule: string, fired: Date | undefined, now: number, timeZone?: string): Date {
+    const tz = timeZone ? { tz: timeZone } : {};
     if (fired) {
-        const next = CronExpressionParser.parse(schedule, { currentDate: fired }).next().toDate();
+        const next = CronExpressionParser.parse(schedule, { currentDate: fired, ...tz }).next().toDate();
         if (next.getTime() > now) return next;
     }
-    return CronExpressionParser.parse(schedule, { currentDate: new Date(now) }).next().toDate();
+    return CronExpressionParser.parse(schedule, { currentDate: new Date(now), ...tz }).next().toDate();
+}
+
+/** True for an IANA time zone name the runtime knows. */
+export function isValidTimeZone(timeZone: unknown): timeZone is string {
+    if (typeof timeZone !== 'string' || !timeZone.trim()) return false;
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone });
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** Waits `ms` unless `signal` aborts first; resolves true when the wait completed. */
@@ -401,6 +415,9 @@ export class CliJobScheduler implements ICliJobScheduler {
             const baseId = name.replace(new RegExp(UNSAFE_ID_CHARS.source, 'g'), '-');
             id = baseId;
             for (let n = 2; this._registrations.has(id); n++) id = `${baseId}-${n}`;
+        }
+        if (options.timeZone !== undefined && !isValidTimeZone(options.timeZone)) {
+            throw new Error(`Job '${id}': timeZone must be an IANA time zone such as Europe/Chisinau`);
         }
         if (options.maxConcurrentRuns !== undefined && !isValidMaxConcurrentRuns(options.maxConcurrentRuns)) {
             throw new Error(`Job '${id}': maxConcurrentRuns must be an integer >= 1`);
@@ -591,7 +608,7 @@ export class CliJobScheduler implements ICliJobScheduler {
         const now = Date.now();
         if (reg.options.schedule) {
             try {
-                const missed = CronExpressionParser.parse(reg.options.schedule, { currentDate: new Date(lastRun) }).next().toDate();
+                const missed = CronExpressionParser.parse(reg.options.schedule, { currentDate: new Date(lastRun), ...(reg.options.timeZone ? { tz: reg.options.timeZone } : {}) }).next().toDate();
                 return missed.getTime() <= now;
             } catch {
                 return false;
@@ -830,10 +847,15 @@ export class CliJobScheduler implements ICliJobScheduler {
             throw new JobError('Cannot provide both schedule and interval', 'SCHEDULE_CONFLICT', 400);
         }
 
-        // Validate schedule if provided
+        if (updates.timeZone !== undefined && updates.timeZone !== null && !isValidTimeZone(updates.timeZone)) {
+            throw new JobError('Invalid time zone (an IANA name such as Europe/Chisinau)', 'INVALID_TIME_ZONE', 400);
+        }
+
+        // Validate schedule if provided (in the zone it will run in)
         if (updates.schedule !== undefined && updates.schedule !== null) {
             try {
-                CronExpressionParser.parse(updates.schedule);
+                const zone = updates.timeZone !== undefined ? updates.timeZone : reg.options.timeZone;
+                CronExpressionParser.parse(updates.schedule, zone ? { tz: zone } : {});
             } catch {
                 throw new JobError('Invalid cron expression', 'INVALID_SCHEDULE', 400);
             }
@@ -869,6 +891,8 @@ export class CliJobScheduler implements ICliJobScheduler {
         if (updates.overlapPolicy !== undefined) reg.options.overlapPolicy = updates.overlapPolicy;
         // Lowering it cancels nothing: new runs start once the count is below the limit
         if (updates.maxConcurrentRuns !== undefined) reg.options.maxConcurrentRuns = updates.maxConcurrentRuns;
+
+        if (updates.timeZone !== undefined) reg.options.timeZone = updates.timeZone === null ? undefined : updates.timeZone;
 
         // Handle schedule/interval changes (setting one clears the other)
         if (updates.schedule !== undefined) {
@@ -910,6 +934,7 @@ export class CliJobScheduler implements ICliJobScheduler {
             tags: [...(reg.options.tags ?? [])],
             status: reg.status,
             schedule: reg.options.schedule,
+            timeZone: reg.options.schedule ? reg.options.timeZone : undefined,
             interval: reg.options.interval,
             enabled: reg.options.enabled !== false,
             maxRetries: reg.options.maxRetries ?? 1,
@@ -943,7 +968,7 @@ export class CliJobScheduler implements ICliJobScheduler {
             if (!this._running || reg.status !== 'active') return;
 
             try {
-                const nextDate = nextCronOccurrence(reg.options.schedule!, fired, Date.now());
+                const nextDate = nextCronOccurrence(reg.options.schedule!, fired, Date.now(), reg.options.timeZone);
                 reg.nextRunAt = nextDate.toISOString();
 
                 const delay = nextDate.getTime() - Date.now();

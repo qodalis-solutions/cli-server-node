@@ -34,7 +34,7 @@
     },
     "dependencies": {
         "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "cron-parser": "^5.5.0",
+        "cron-parser": "^5.10.7",
         "express": "^4.21.0"
     },
     "devDependencies": {
