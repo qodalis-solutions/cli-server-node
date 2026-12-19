@@ -61,6 +61,7 @@ jobs:
           cd ../content && npx tsc
           cd ../reports && npx tsc
           cd ../reports-xlsx && npx tsc
+          cd ../reports-pdf && npx tsc
           cd ../messaging && npx tsc
           cd ../messaging-smtp && npx tsc
           cd ../messaging-resend && npx tsc
