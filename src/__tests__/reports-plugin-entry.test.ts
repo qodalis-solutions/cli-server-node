@@ -12,6 +12,8 @@ import type { CliPluginEntry, CliServerPluginRecord } from '@qodalis/cli-server-
 import * as databasesEntry from '../../plugins/databases/plugin';
 import * as jobsEntry from '../../plugins/jobs/plugin';
 import * as reportsEntry from '../../plugins/reports/plugin';
+import * as auditEntry from '../../plugins/audit/plugin';
+import * as usersEntry from '../../plugins/users/plugin';
 import { REPORTS_DEFINITIONS_PREFIX, type ICliReports } from '../../plugins/reports/index';
 import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
 import { runCommand } from './command-test-helpers';
@@ -134,6 +136,42 @@ describe('reports plugin entry', () => {
         const list = (await request(cli.app).get(`${V1}/reports`)).body.items;
         expect(list.map((i: any) => [i.id, i.origin])).toEqual([['late.report', 'code'], ['jobs.runs', 'code']]);
         expect((await request(cli.app).post(`${V1}/reports/jobs.runs/run`).send({})).body.datasets.d.rows).toEqual([[1]]);
+    });
+
+    it('the jobs, audit and users plugins ship their reports (before and after reports loads)', async () => {
+        const dir = dataDir();
+        const cli = await start(dir, (b) => {
+            b.addPlugin(jobsEntry);
+            b.addPlugin(auditEntry);
+            b.addPlugin(reportsEntry);
+        });
+        const ids = (await request(cli.app).get(`${V1}/reports`)).body.items.map((i: any) => i.id);
+        expect(ids).toEqual(['audit.actions-per-user', 'jobs.failed-by-job', 'jobs.runs-by-outcome']);
+        // a failing job, then the reports read the scheduler's history and the audit log
+        const scheduler = cli.builder.pluginServices.get('jobs.scheduler') as any;
+        scheduler.register({ executeAsync: async () => { throw new Error('boom'); } }, { id: 'flaky', name: 'Flaky', maxRetries: 0 });
+        await scheduler.triggerAsync('flaky').catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 100));
+        const failed = (await request(cli.app).post(`${V1}/reports/jobs.failed-by-job/run`).send({ params: { range: 'today' } })).body;
+        expect(failed.status).toBe('completed');
+        expect(failed.datasets.failures.rows.map((r: any[]) => [r[0], r[2]])).toEqual([['flaky', 1]]);
+        expect(failed.stats.total.value).toBe(1);
+        expect(failed.charts['by-job'].categories).toEqual(['Flaky']);
+        const byOutcome = (await request(cli.app).post(`${V1}/reports/jobs.runs-by-outcome/run`).send({})).body;
+        expect(byOutcome.datasets.runs.rows.some((r: any[]) => r[1] === 'failed')).toBe(true);
+        const audit = (await request(cli.app).post(`${V1}/reports/audit.actions-per-user/run`).send({})).body;
+        expect(audit.status).toBe('completed');
+
+        const withUsers = await start(dataDir(), (b) => {
+            b.addPlugin(usersEntry, { defaultAdminPassword: 'rootpass1', protectServer: false });
+            b.addPlugin(reportsEntry);
+        });
+        expect(withUsers.serverPlugins.states().map((s) => s.status)).toEqual(['loaded', 'loaded']);
+        const login = await request(withUsers.app).post(`${V1}/sessions`).send({ username: 'root', password: 'rootpass1' });
+        const signups = (await request(withUsers.app).post(`${V1}/reports/users.signups-per-week/run`).set('Authorization', `Bearer ${login.body.token}`).send({ params: { range: 'last-7-days' }, timeZone: 'UTC' })).body;
+        expect(signups.status).toBe('completed');
+        expect(signups.stats.total.value).toBe(1);
+        expect(signups.charts['by-week'].series[0].values.some((v: number) => v === 1)).toBe(true);
     });
 
     it('an installed copy (the store) adds the routes, the commands and the Console page', async () => {

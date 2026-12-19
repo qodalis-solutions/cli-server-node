@@ -10,6 +10,7 @@
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import { CliUsersBuilder } from './cli-users-builder';
 import type { UsersModuleOptions } from './models';
+import { registerUsersReports, type ShippedReports } from './reports';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
 export const plugin: CliPluginEntryInfo = { id: 'users', package: '@qodalis/cli-server-plugin-users', title: 'Users', icon: '👥' };
@@ -67,5 +68,10 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     const users = builder.build(context.eventBus);
     await users.ready;
     context.services.set('users', users);
+    // Reports for the reports plugin: it calls this once it loads (it loads after this plugin); when it is already there, add them now
+    const register = (reports: ShippedReports) => registerUsersReports(reports, users.userStore);
+    context.services.set('reports.definitions:users', register);
+    const loaded = context.services.get<ShippedReports>('reports');
+    if (loaded) register(loaded);
     return users;
 }

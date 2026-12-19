@@ -6,6 +6,7 @@
  */
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import { CliJobsBuilder } from './cli-jobs-builder';
+import { registerJobsReports, type ShippedReports } from './reports';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
 export const plugin: CliPluginEntryInfo = { id: 'jobs', package: '@qodalis/cli-server-plugin-jobs', title: 'Jobs', icon: '⏱️' };
@@ -14,5 +15,11 @@ export const plugin: CliPluginEntryInfo = { id: 'jobs', package: '@qodalis/cli-s
 export const settings: CliConfigSettingDefinition[] = [];
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    return new CliJobsBuilder().build(context.eventBus);
+    const result = new CliJobsBuilder().build(context.eventBus);
+    // Reports for the reports plugin: it calls this once it loads (it loads after this plugin); when it is already there, add them now
+    const register = (reports: ShippedReports) => registerJobsReports(reports, result.scheduler);
+    context.services.set('reports.definitions:jobs', register);
+    const loaded = context.services.get<ShippedReports>('reports');
+    if (loaded) register(loaded);
+    return result;
 }

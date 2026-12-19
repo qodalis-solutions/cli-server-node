@@ -140,6 +140,7 @@ jobs:
           publish_pkg plugins/users
           publish_pkg plugins/databases
           publish_pkg plugins/content
+          publish_pkg plugins/reports
           publish_pkg plugins/messaging
           publish_pkg plugins/messaging-smtp
           publish_pkg plugins/messaging-resend
