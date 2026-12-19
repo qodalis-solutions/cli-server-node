@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
 import type { CliPromptAnswer } from '@qodalis/cli-server-abstractions';
 import { ADMIN, sampleReport, startReports, type Harness } from './reports/reports-test-helpers';
+import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
 import { protect, runCommand, runInteractive } from './command-test-helpers';
 import {
     flagGroups,
@@ -470,7 +471,7 @@ describe('import, definition, duplicate, rm, preview', () => {
         expect((await runCommand(h.cli, `reports import --json '${copy}'`)).plain).toMatch(/taken/);
         await ok(h, `reports import --json '${JSON.stringify({ ...def, id: 'sales-copy', title: 'Copy 2' })}' --overwrite`);
         expect((await get(h, 'sales-copy')).title).toBe('Copy 2');
-        expect((await runCommand(h.cli, 'reports import')).plain).toMatch(/--json .* or --url/);
+        expect((await runCommand(h.cli, 'reports import')).plain).toMatch(/--json .*--url .* or --file/);
         expect((await runCommand(h.cli, 'reports import --url http://example.com/r.json')).plain).toMatch(/https/);
         expect((await runCommand(h.cli, 'reports import --url https://localhost/r.json')).plain).toMatch(/local or private/);
         expect((await runCommand(h.cli, 'reports import --json not-json')).plain).toMatch(/not valid JSON/);
@@ -499,6 +500,29 @@ describe('import, definition, duplicate, rm, preview', () => {
     });
 });
 
+describe('reports import --file', () => {
+    const files = new InMemoryFileStorageProvider();
+
+    it('reads the definition through the server\'s file storage; a missing file and a server without storage are refused', async () => {
+        await files.mkdir('/reports');
+        await files.writeFile('/reports/imp.json', JSON.stringify(sampleReport({ id: 'from-file', title: 'From file' })));
+        const h = await start({ configure: (b) => b.useFileReader(() => (path) => files.readFile(path)) });
+        await ok(h, 'reports import --file /reports/imp.json');
+        expect((await get(h, 'from-file')).title).toBe('From file');
+        expect((await runCommand(h.cli, 'reports import --file /reports/imp.json')).plain).toMatch(/taken/);
+        await ok(h, 'reports import --file /reports/imp.json --overwrite');
+        const missing = await runCommand(h.cli, 'reports import --file /reports/none.json');
+        expect(missing.exitCode).toBe(1);
+        expect(missing.plain).toContain('--file: the file "/reports/none.json" does not exist in the file storage');
+
+        const bare = await start();
+        const refused = await runCommand(bare.cli, 'reports import --file /reports/imp.json');
+        expect(refused.exitCode).toBe(1);
+        expect(refused.plain).toContain("--file needs the server's file storage and there is no file storage");
+        expect((await request(bare.cli.app).get(`${ADMIN}/from-file`)).status).toBe(404);
+    });
+});
+
 describe('reports schedules add and manage', () => {
     it('flags only: cron, time zone, params, formats, delivery with recipients and attach; enable, disable, run, rm', async () => {
         const h = await start({ scheduler: true, messaging: FAKE_MESSAGING });
@@ -517,6 +541,19 @@ describe('reports schedules add and manage', () => {
         await ok(h, `reports schedules rm ${s.id} --yes`);
         expect((await request(h.cli.app).get(`${ADMIN}/sales/schedules`)).body).toEqual([]);
         expect((await runCommand(h.cli, 'reports schedules rm nope --yes')).plain).toMatch(/no schedule/);
+    });
+
+    it('both forms run a schedule now: reports schedules run <schedule-id> and reports schedule run <report-id> <schedule-id>', async () => {
+        const h = await start({ scheduler: true });
+        await request(h.cli.app).post(ADMIN).send(sampleReport());
+        const s = (await request(h.cli.app).post(`${ADMIN}/sales/schedules`).send({ name: 'Daily', cron: '0 9 * * *', formats: ['json'] })).body;
+        for (const line of [`reports schedules run ${s.id}`, `reports schedules run sales ${s.id}`, `reports schedule run sales ${s.id}`]) {
+            const r = await runCommand(h.cli, line);
+            expect(r.exitCode, line).toBe(0);
+            expect(r.plain, line).toContain('completed');
+        }
+        expect((await runCommand(h.cli, 'reports schedules run nope')).plain).toMatch(/no schedule/);
+        expect((await runCommand(h.cli, 'reports schedule run sales nope')).exitCode).toBe(1);
     });
 
     it('usage errors name the flag; bad cron and time zone are definition errors with their path', async () => {
