@@ -23,6 +23,7 @@ import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
 import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
 import { DATA_EXPLORER_SERVICE, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
 import { demoReports, seedDemoSalesData } from './demo-reports';
+import { RestJsonProvider } from './demo-rest-provider';
 import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
 import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
 import { fcmProviderType } from '@qodalis/cli-server-plugin-messaging-fcm';
@@ -499,7 +500,32 @@ mountPlugin(messagingPlugin);
 // -----------------------------------------------------------
 const pdfSettings = { chromiumPath: process.env.QCLI_DEMO_CHROMIUM ?? '', pageSize: 'A4' as const, landscape: false, maxConcurrent: 2 };
 const pdfPool = new BrowserPool(() => pdfSettings);
+// A custom data provider: the REST/JSON provider of the docs, reading JSON this demo serves itself (no external network).
+// `GET /demo-data/signups?from=&to=` answers { data: { items: [{ day, signups }] } } for the last 120 days, filtered by the range.
+app.get('/demo-data/signups', (req, res) => {
+    const from = typeof req.query.from === 'string' ? req.query.from.slice(0, 10) : '0000-00-00';
+    const to = typeof req.query.to === 'string' ? req.query.to.slice(0, 10) : '9999-99-99';
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    const items: { day: string; signups: number }[] = [];
+    for (let d = 120; d >= 0; d--) {
+        const day = new Date(today.getTime() - d * 86_400_000).toISOString().slice(0, 10);
+        if (day >= from && day < to) items.push({ day, signups: 3 + ((d * 7) % 11) + (d % 7 === 0 ? 0 : 2) });
+    }
+    res.json({ data: { items } });
+});
+const restSources = {
+    signups: {
+        title: 'Sign-ups API',
+        url: `http://localhost:${port}/demo-data/signups`,
+        rows: 'data.items',
+        fields: [{ name: 'day', type: 'date' as const }, { name: 'signups', type: 'integer' as const }],
+        query: { from: 'range_from', to: 'range_to' },
+        params: [{ key: 'range', label: 'Period', type: 'dateRange' as const, default: 'last-30-days' }],
+    },
+};
 let reportsBuilder = new CliReportsBuilder()
+    .addDataProvider(new RestJsonProvider(restSources))
     .useDatabase(databasesPlugin, 'demo')
     .useJobs(jobsPlugin.scheduler)
     .useDataExplorer(() => builder.pluginServices.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE))
