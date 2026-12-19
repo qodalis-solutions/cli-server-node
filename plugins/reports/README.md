@@ -159,10 +159,50 @@ plugins ship reports this way.
 
 ## Terminal and MCP
 
-`reports list|show|run|export|runs|schedules|schedule run`: `reports run <id> --param range=last-30-days --tz Europe/Chisinau` shows
-stats, tables and charts through output v2; `reports export <id> --format csv --dataset daily` answers a signed link to the file
-(output v2 has no file block, so the web terminal opens the link). MCP, read-only: `reports_list`, `reports_get`,
-`reports_run` (summary and the first 50 rows per dataset), `reports_export` (a signed link).
+**Reading**: `reports list|show|run|export|runs|schedules <id>`: `reports run <id> --param range=last-30-days --tz Europe/Chisinau`
+shows stats, tables and charts through output v2; `reports export <id> --format csv --dataset daily` answers a signed link to the
+file (output v2 has no file block, so the web terminal opens the link).
+
+**Creating and editing** (`reports:write`, the same validation and source rights as the API). Every step is an output v2 prompt
+with a flag of the same name: the web terminal runs a wizard, a script, job or MCP client passes the flags, and a missing required
+value without prompts is a usage error naming the flag. A definition error prints `path: message`.
+
+| Command | What it does |
+|---|---|
+| `reports create` | The wizard: id, title, category (select), description, `requiredPermission` (a select from the server's permission catalog; a value outside it only through `--required-permission`), parameters, datasets, blocks, summary and confirm (`--yes`) |
+| `reports edit <id>` | A menu: details, parameters, datasets, blocks, layout (width, order); saved once |
+| `reports set <id> --title --category --description --icon --required-permission` | Details |
+| `reports params add <id> --param-def key:type[:default]` / `rm <id> <key>` | Parameters (`key*` is required; `--param-options key=a,b=Label` for enum and multiEnum) |
+| `reports datasets add\|edit\|rm <id> [<dataset>]` | Datasets (flags below) |
+| `reports blocks add\|edit\|rm\|move <id> [<block>]` | Blocks (flags below); `move` takes `--to <position>`, `--before <block>` or `--after <block>` |
+| `reports import --json '<definition>'` / `--url <https url>` (`--overwrite`) | Imports a definition (https only, no private hosts) |
+| `reports definition <id>` / `duplicate <id> [--id] [--title]` / `rm <id>` (confirm, `--yes`) / `preview <id> [--param k=v] [--tz]` | Print the JSON, copy, delete, run the current definition without storing the run |
+| `reports schedules add <id>` | Wizard: cron (preset select), time zone (select), parameters, formats (multiselect), delivery channel and recipients, `--attach`; flags `--name --cron --tz --param k=v --formats --channel email\|sms\|push\|chat\|none --to --attach --disabled` |
+| `reports schedules rm\|enable\|disable\|run <schedule-id>` | Manage a schedule (`rm` confirms, `--yes`) |
+
+Dataset flags (`--dataset <id>` starts a dataset; the flags after it belong to it, repeat for more; flags before the first
+`--dataset` make one dataset): `--provider --source`, then `--query` / `--query-file <path>` (read through the filesystem
+storage when the host has one) or the visual builder `--table <schema.table> --column column[:aggregate|bucket][:name]`
+(repeat) `--where "column op value|@param"` (repeat) `--order column[:desc] --limit N`, and `--map queryParam=reportParam`.
+`--no-preview` skips the first 10 rows shown after each dataset. Block flags (`--block <id>` starts a block): `--type
+stat|table|chart|text --on <dataset>`, chart `--kind --x --y column[:aggregate] --split --bucket --format --stacked --horizontal
+--percent`, stat `--value --aggregate --label --format --compare`, table `--columns --sort`, text `--markdown`, and
+`--block-title --width`. Without `--block`, blocks are suggested from the datasets (a stat for a single value, a line or bar
+chart for a date or category with a number, a table each): accepted as they are without prompts, accepted, edited, replaced or
+skipped one by one in a terminal; `--no-blocks` adds none.
+
+```
+reports create --id sales --title Sales --param-def range*:dateRange:last-30-days --provider data-explorer --source main \
+  --table orders --column created_at:day:day --column total:sum:revenue --where "created_at inRange @range" --yes
+```
+
+**MCP** (`/api/qcli/mcp`). Read-only tools: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first
+50 rows per dataset), `reports_export` (a signed link) (`reports:run`), `reports_providers`, `reports_sources`
+(optional `provider`), `reports_schema` (`provider`, `source`) (`reports:write`, as the API). Not offered in read-only mode:
+`reports_create` (`definition`), `reports_update` (`id`, `definition` with its `version`), `reports_delete`, `reports_preview`
+(`definition`, `params`, `timeZone`, `maxRows`), `reports_compile` (`provider`, `source`, `model`) (`reports:write`) and
+`reports_schedule_create|update|delete` (`reports:schedule`). A failed call is an error result with the message (prefixed by the
+`path` of a definition error) and, as structured content, `{ error, code, path?, ... }`, so an AI client can fix its definition.
 
 ## Console page
 

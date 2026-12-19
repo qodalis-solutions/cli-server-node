@@ -78,6 +78,8 @@ export class Cancelled extends Error {
 type Opt = { label: string; value: string };
 const opts = (values: readonly string[]): Opt[] => values.map((v) => ({ label: v, value: v }));
 const usage = (message: string) => ReportError.of('invalid_parameter', message);
+/** The values of a list for a message: all of them, or the first few of a long one. */
+const shown = (options: Opt[]) => (options.length > 20 ? `${options.slice(0, 12).map((x) => x.value).join(', ')}, ... (${options.length} in all)` : options.map((x) => x.value).join(', '));
 const DATASET_FLAGS = ['provider', 'source', 'query', 'query-file', 'table', 'column', 'where', 'order', 'limit', 'map'];
 
 /** Asks, or reads the flag of the same name. */
@@ -151,13 +153,13 @@ export class Wizard {
     async choose(name: string, message: string, options: Opt[], o: { default?: string; required?: boolean; any?: boolean; single?: boolean } = {}): Promise<string | undefined> {
         const given = this.value(name);
         if (given !== undefined) {
-            if (!o.any && options.length > 0 && !options.some((x) => x.value === given)) throw usage(`--${name} must be one of: ${options.map((x) => x.value).join(', ')}`);
+            if (!o.any && options.length > 0 && !options.some((x) => x.value === given)) throw usage(`--${name} must be one of: ${shown(options)}`);
             return given;
         }
         if (o.single !== false && options.length === 1 && o.required) return options[0].value;
         if (!this.interactive) {
             if (o.default !== undefined) return o.default;
-            if (o.required) throw usage(`--${name} is required (${message}); one of: ${options.map((x) => x.value).join(', ')}`);
+            if (o.required) throw usage(`--${name} is required (${message}); one of: ${shown(options)}`);
             return undefined;
         }
         return this.prompt(() => this.out.select(message, options, o.default !== undefined ? { default: o.default } : {}));
@@ -169,12 +171,12 @@ export class Wizard {
         if (given !== undefined) {
             const list = listOf(given);
             const bad = o.any || options.length === 0 ? undefined : list.find((v) => !options.some((x) => x.value === v));
-            if (bad) throw usage(`--${name}: "${bad}" is not one of ${options.map((x) => x.value).join(', ')}`);
+            if (bad) throw usage(`--${name}: "${bad}" is not one of ${shown(options)}`);
             return list;
         }
         if (!this.interactive) {
             if (o.default !== undefined) return o.default;
-            if (o.required) throw usage(`--${name} is required (${message}); some of: ${options.map((x) => x.value).join(', ')}`);
+            if (o.required) throw usage(`--${name} is required (${message}); some of: ${shown(options)}`);
             return undefined;
         }
         return this.prompt(() => this.out.multiSelect(message, options, o.default !== undefined ? { default: o.default } : {}));
@@ -412,8 +414,8 @@ async function conditionPrompts(w: Wizard, columns: { name: string; type?: strin
 }
 
 /** Runs the dataset on its own (10 rows) and shows them; remembers its columns for the block steps. Query problems stop the command; a failing source only warns. */
-export async function previewDataset(w: Wizard, d: Draft, ds: ReportDataset): Promise<void> {
-    const show = !hasFlag(flagsOf(w.command), 'no-preview');
+export async function previewDataset(w: Wizard, d: Draft, ds: ReportDataset, o: { silent?: boolean } = {}): Promise<void> {
+    const show = !o.silent && !hasFlag(flagsOf(w.command), 'no-preview');
     const definition = { id: d.id ?? 'preview', title: d.title ?? 'Preview', parameters: d.parameters, datasets: [ds], blocks: [{ id: 'preview', type: 'table', dataset: ds.id }] };
     const run = await w.service.preview({ definition, params: {}, maxRows: 10 }, w.caller);
     const res = run.datasets[ds.id];
@@ -423,7 +425,12 @@ export async function previewDataset(w: Wizard, d: Draft, ds: ReportDataset): Pr
         w.columns.set(ds.id, known);
         return;
     }
-    w.columns.set(ds.id, res.columns.map((c: ReportColumn) => ({ key: c.key, type: c.type, label: c.label, hidden: c.hidden })));
+    const model = ds.source.model;
+    if (model) {
+        // a builder dataset names its columns itself (the source's own column names and types are the table's)
+        const seen = new Map(res.columns.map((c: ReportColumn) => [c.key, c.type as string | undefined]));
+        w.columns.set(ds.id, modelColumns(model, Object.fromEntries(model.columns.map((c) => [c.column, seen.get(c.column)]))));
+    } else w.columns.set(ds.id, res.columns.map((c: ReportColumn) => ({ key: c.key, type: c.type, label: c.label, hidden: c.hidden })));
     w.rowCounts.set(ds.id, res.rowCount);
     if (!show) return;
     w.out.heading(`${ds.id}: the first ${Math.min(10, res.rows.length)} rows`, { level: 2 });
@@ -439,7 +446,7 @@ export async function columnsOf(w: Wizard, d: Draft, datasetId: string): Promise
     const ds = d.datasets.find((x) => x.id === datasetId);
     if (!ds) return [];
     try {
-        await previewDataset(w.scoped([{ name: 'no-preview', value: true }]), d, ds);
+        await previewDataset(w, d, ds, { silent: true });
     } catch (err) {
         if (!(err instanceof ReportError)) throw err;
         w.columns.set(datasetId, (ds.columns ?? []).map((c) => ({ key: c.key, type: c.type, label: c.label })));

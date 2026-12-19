@@ -694,7 +694,7 @@ class ScheduleAddProcessor extends AuthoringProcessor {
                 cron = preset === CUSTOM ? await w.text('cron', 'Cron (minute hour day month weekday)', { required: true }) : preset;
             }
             const zones = ['UTC', ...(Intl as unknown as { supportedValuesOf(key: string): string[] }).supportedValuesOf('timeZone').filter((z) => z !== 'UTC')];
-            const timeZone = await w.choose('tz', 'Time zone', zones.map((z) => ({ label: z, value: z })), { default: 'UTC', required: false, single: false });
+            const timeZone = await w.choose('tz', 'Time zone', zones.map((z) => ({ label: z, value: z })), { default: 'UTC', required: false, single: false, any: true });
             const name = await w.text('name', 'Name', { default: `${def.title} schedule`, required: true });
             const params: Record<string, unknown> = {};
             for (const pair of allFlags(w.flags, 'param')) {
