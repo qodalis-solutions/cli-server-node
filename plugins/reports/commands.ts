@@ -12,10 +12,12 @@ import {
     type ICliCommandProcessor,
     type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
+import { authoringProcessors, fail, scheduleSubProcessors, type AuthoringDeps } from './commands-authoring';
 import { formatValue } from './format';
 import { ReportError, type ReportChartData, type ReportDefinition, type ReportRun } from './model';
 import { ReportsPermissions as P, type ReportsCaller } from './records';
 import { SYSTEM_CALLER, type ReportsService } from './service';
+import type { ReportsTerminalEnv } from './wizard';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) one who may do everything. */
 export function terminalCaller(): ReportsCaller {
@@ -23,13 +25,6 @@ export function terminalCaller(): ReportsCaller {
     if (!caller) return SYSTEM_CALLER;
     const can = (p: string) => hasCliPermission(caller.permissions, p);
     return { name: caller.userName, userId: caller.userId, signedIn: true, can, explorer: { userId: caller.userId, userName: caller.userName, hasPermission: can } };
-}
-
-const errorText = (err: unknown) => (err instanceof ReportError || err instanceof Error ? err.message : String(err));
-
-function fail(out: ICliOutput, err: unknown): number {
-    out.error(`Error: ${errorText(err)}`);
-    return 1;
 }
 
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
@@ -276,10 +271,16 @@ class RunsProcessor extends ReportsProcessor {
 
 class SchedulesProcessor extends ReportsProcessor {
     command = 'schedules';
-    description = 'The schedules of a report';
+    description = 'The schedules of a report (reports schedules <id>), and add, rm, enable, disable, run';
     acceptsValue = true;
     requiredPermissions = [P.Schedule];
     parameters = [jsonParam];
+    processors: ICliCommandProcessor[];
+
+    constructor(service: ReportsService, deps: AuthoringDeps) {
+        super(service);
+        this.processors = scheduleSubProcessors(service, deps);
+    }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
@@ -335,7 +336,7 @@ class ScheduleProcessor extends ReportsProcessor {
     }
 }
 
-/** `reports`: `list`, `show`, `run`, `export`, `runs`, `schedules`, `schedule run`. */
+/** `reports`: `list`, `show`, `run`, `export`, `runs`, `schedules`, `schedule run`, and the authoring commands (`create`, `edit`, `set`, `params`, `datasets`, `blocks`, `import`, `definition`, `duplicate`, `rm`, `preview`). */
 export class CliReportsCommandProcessor extends CliCommandProcessor {
     command = 'reports';
     description = 'Reports: run, export and schedule reports';
@@ -344,10 +345,11 @@ export class CliReportsCommandProcessor extends CliCommandProcessor {
     processors: ICliCommandProcessor[];
     private readonly list: ListProcessor;
 
-    constructor(service: ReportsService) {
+    constructor(service: ReportsService, env: ReportsTerminalEnv = {}) {
         super();
+        const deps: AuthoringDeps = { caller: terminalCaller, env, writeRun };
         this.list = new ListProcessor(service);
-        this.processors = [this.list, new ShowProcessor(service), new RunProcessor(service), new ExportProcessor(service), new RunsProcessor(service), new SchedulesProcessor(service), new ScheduleProcessor(service)];
+        this.processors = [this.list, new ShowProcessor(service), new RunProcessor(service), new ExportProcessor(service), new RunsProcessor(service), new SchedulesProcessor(service, deps), new ScheduleProcessor(service), ...authoringProcessors(service, deps)];
     }
 
     handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

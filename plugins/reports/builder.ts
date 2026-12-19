@@ -4,6 +4,7 @@ import type { Router } from 'express';
 import type { AuditEntry, CliConsoleModulePage, CliInstalledPlugin, ICliDataExplorerService, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { CliReportsCommandProcessor } from './commands';
+import type { ReportsTerminalEnv, TerminalPermission } from './wizard';
 import { reportsConsolePage } from './console-page';
 import { REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES, REPORTS_PREFIX, createReportsController, createReportsFilesRouter } from './controller';
 import { ReportsMcpToolProvider } from './mcp';
@@ -44,6 +45,8 @@ export interface CliReportsPluginResult {
     /** Fields of `GET /capabilities`. */
     capabilities(): Record<string, unknown>;
     setEventBus(eventBus: ICliEventBus): void;
+    /** The server's permission catalog, offered by `reports create` for `requiredPermission`. */
+    setPermissionCatalog(catalog: { all(): TerminalPermission[] }): void;
     dispose(): void;
 }
 
@@ -76,6 +79,7 @@ export class CliReportsBuilder {
     private baseUrl?: string;
     private scheduler?: ReportsJobScheduler;
     private deFn: () => ICliDataExplorerService | undefined = () => undefined;
+    private fileReader: () => ((path: string) => Promise<string>) | undefined = () => undefined;
     private messagingFn: () => ReportsMessaging | undefined = () => undefined;
     private servicesFn?: () => Record<string, unknown> | undefined;
     private auditFn?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
@@ -182,6 +186,12 @@ export class CliReportsBuilder {
         return this;
     }
 
+    /** Reads a file of the server's filesystem storage (`reports create --query-file`); the getter answers undefined when there is none, and that flag is refused. */
+    useFileReader(reader: () => ((path: string) => Promise<string>) | undefined): this {
+        this.fileReader = reader;
+        return this;
+    }
+
     /** The messaging service, read when a schedule delivers. */
     useMessaging(service: ReportsMessaging | (() => ReportsMessaging | undefined) | undefined): this {
         this.messagingFn = typeof service === 'function' ? service : () => service;
@@ -252,6 +262,8 @@ export class CliReportsBuilder {
         for (const fn of this.startups) fn(service);
         const ready = service.start();
         ready.catch((err) => this.logger?.warn(`reports: startup failed: ${String(err)}`));
+        let catalog: { all(): TerminalPermission[] } | undefined;
+        const terminalEnv: ReportsTerminalEnv = { permissions: () => catalog?.all(), readFile: this.fileReader };
         const page = reportsConsolePage(this.consoleDir);
         return {
             prefix: REPORTS_PREFIX,
@@ -265,7 +277,7 @@ export class CliReportsBuilder {
                 description: 'Reports: run, export and schedule reports',
                 author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
                 icon: '📊',
-                processors: [new CliReportsCommandProcessor(service)],
+                processors: [new CliReportsCommandProcessor(service, terminalEnv)],
             },
             permissions: REPORTS_PERMISSION_ENTRIES,
             installedPlugin: reportsInstalledPlugin,
@@ -275,6 +287,9 @@ export class CliReportsBuilder {
             store,
             ready,
             capabilities: () => service.capabilities(),
+            setPermissionCatalog: (c) => {
+                catalog = c;
+            },
             setEventBus: (bus) => {
                 this.bus = bus;
                 service.attachEventBus(bus);
