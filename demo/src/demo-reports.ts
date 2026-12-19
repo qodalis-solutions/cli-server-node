@@ -132,4 +132,17 @@ export const demoReports = [
             { id: 'latest', type: 'table', dataset: 'latest', title: 'Latest orders', pageSize: 10 },
         ],
     },
+    {
+        id: 'demo.signups',
+        title: 'Sign-ups (REST provider)',
+        description: 'Daily sign-ups read from a REST/JSON endpoint through the custom `rest` data provider',
+        category: 'Demo',
+        icon: '🧑‍💻',
+        parameters: [RANGE],
+        datasets: [{ id: 'signups', source: { provider: 'rest', source: 'signups', options: { rows: 'data.items' } } }],
+        blocks: [
+            { id: 'total', type: 'stat', dataset: 'signups', value: 'signups', aggregate: 'sum', label: 'Sign-ups', width: 4 },
+            { id: 'weekly', type: 'chart', dataset: 'signups', title: 'Sign-ups per week', width: 8, chart: { kind: 'bar', x: 'day', bucket: 'week', series: [{ column: 'signups', aggregate: 'sum', label: 'Sign-ups' }] } },
+        ],
+    },
 ];
