@@ -13,8 +13,8 @@ const def = (): ReportDefinition => ({
         { key: 'channel', label: 'Channel', type: 'string' },
     ],
     datasets: [
-        { id: 'daily', source: { kind: 'handler', handler: 'h' } },
-        { id: 'top', source: { kind: 'query', source: 'main', query: 'select ...' }, params: { start: 'range.from', end: 'range.to' } },
+        { id: 'daily', source: { provider: 'code', source: 'h' } },
+        { id: 'top', source: { provider: 'data-explorer', source: 'main', query: 'select ...' }, params: { start: 'range.from', end: 'range.to' } },
     ],
     blocks: [
         { id: 'total', type: 'stat', dataset: 'daily', value: 'amount', aggregate: 'sum', compare: 'previous-period', sparkline: { x: 'day' } },
@@ -87,7 +87,7 @@ describe('runReport', () => {
 
     it('runs at most 4 datasets at once', async () => {
         const d = def();
-        d.datasets = Array.from({ length: 10 }, (_, i) => ({ id: `d${i}`, source: { kind: 'handler', handler: 'h' } as const }));
+        d.datasets = Array.from({ length: 10 }, (_, i) => ({ id: `d${i}`, source: { provider: 'code', source: 'h' } as const }));
         d.blocks = [];
         let active = 0;
         let peak = 0;
@@ -175,11 +175,21 @@ describe('helpers', () => {
     });
 
     it('normalizes object rows (columns from the first object), declared types win, wire values', () => {
-        const ds = { id: 'd', source: { kind: 'handler' as const, handler: 'h' }, columns: [{ key: 'n', type: 'number' as const, label: 'N', format: 'currency' as const }] };
+        const ds = { id: 'd', source: { provider: 'code', source: 'h' }, columns: [{ key: 'n', type: 'number' as const, label: 'N', format: 'currency' as const }] };
         const r = normalizeDataset(ds, { rows: [{ n: 1, when: new Date('2026-12-01T00:00:00Z'), big: 2n ** 60n, none: undefined }] }, 10);
         expect(r.columns).toEqual([{ key: 'n', type: 'number', label: 'N', format: 'currency' }, { key: 'when', type: 'datetime' }, { key: 'big', type: 'string' }, { key: 'none', type: 'string' }]);
         expect(r.rows).toEqual([[1, '2026-12-01T00:00:00.000Z', '1152921504606846976', null]]);
         expect(wireValue(5n)).toBe(5);
         expect(wireValue(Number.NaN)).toBeNull();
+    });
+
+    it('text blocks render dates in the run time zone (a Europe/Chisinau local midnight shows the local day)', async () => {
+        const d = def();
+        d.datasets = [];
+        d.parameters = [{ key: 'range', label: 'Range', type: 'dateRange' }];
+        d.blocks = [{ id: 'note', type: 'text', markdown: "{{ params.range.from | date:'yyyy-MM-dd HH:mm' }} / {{ run.startedAt | date:'yyyy-MM-dd HH:mm' }}" }];
+        const run = await runReport({ definition: d, params: { range: '2026-12-19..2026-12-19' }, timeZone: 'Europe/Chisinau', now: NOW, maxRows: 10, timeoutMs: 5000, executeDataset: () => ({ rows: [] }) });
+        expect(run.params.range).toMatchObject({ from: '2026-12-18T22:00:00.000Z' });
+        expect(run.texts.note).toBe('2026-12-19 00:00 / 2026-12-19 12:30');
     });
 });

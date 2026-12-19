@@ -3,7 +3,7 @@ export { jsonExporter } from './json';
 export { htmlExporter } from './html';
 export { svgExporter } from './svg';
 export { zipStore, unzipStore, crc32 } from './zip';
-export { exportFileName } from './common';
+export { exportFileName, orderedDatasets } from './common';
 
 import { csvExporter } from './csv';
 import { htmlExporter } from './html';

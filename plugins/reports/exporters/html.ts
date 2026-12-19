@@ -3,7 +3,7 @@ import { toNumber } from '../chart-data';
 import { renderMarkdown } from '../markdown';
 import type { ColumnFormat, IReportExporter, ReportBlock, ReportColumn, ReportDatasetResult, ReportDefinition, ReportRun } from '../model';
 import { escapeXml, renderChartSvg } from '../svg';
-import { visibleColumns } from './common';
+import { orderedDatasets, visibleColumns } from './common';
 import { formatDateValue } from '../format';
 
 const esc = escapeXml;
@@ -123,7 +123,7 @@ export const htmlExporter: IReportExporter = {
         const params = definition.parameters
             .map((p) => `<span><b>${esc(p.label || p.key)}:</b> ${esc(paramText(run.params[p.key], tz))}</span>`)
             .join('');
-        const failed = Object.entries(run.datasets).filter(([, d]) => d.error);
+        const failed = orderedDatasets(run, definition).filter(([, d]) => d.error);
         const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(run.reportTitle)}</title>

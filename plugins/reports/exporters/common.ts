@@ -1,4 +1,4 @@
-import { ReportError, type ReportColumn, type ReportRun } from '../model';
+import { ReportError, type ReportColumn, type ReportDefinition, type ReportRun } from '../model';
 import { fileStamp } from '../time';
 
 /** `<report-id>-<yyyy-MM-dd-HHmm>.<ext>` in the run's time zone (contract section 8); `part` adds a dataset or block id. */
@@ -21,4 +21,10 @@ export function requireDataset(run: ReportRun, id: string) {
     const ds = run.datasets[id];
     if (!ds) throw ReportError.of('not_found', `the dataset "${id}" is not in the run`);
     return ds;
+}
+
+/** The datasets of a run in the definition's order (what the run says beyond the definition follows). */
+export function orderedDatasets(run: ReportRun, definition: Pick<ReportDefinition, 'datasets'>): [string, ReportRun['datasets'][string]][] {
+    const ids = [...definition.datasets.map((d) => d.id).filter((id) => id in run.datasets), ...Object.keys(run.datasets).filter((id) => !definition.datasets.some((d) => d.id === id))];
+    return ids.map((id) => [id, run.datasets[id]]);
 }
