@@ -96,11 +96,11 @@ describe('reports MCP tools', () => {
         return { h, tools, call };
     }
 
-    it('lists four read-only tools; list, get, run (rows capped) and export (a signed link)', async () => {
+    it('lists, gets, runs (rows capped) and exports (a signed link); the four reading tools are read-only', async () => {
         const { h, tools, call } = await mcp();
         const list = await tools();
-        expect(list.map((t) => t.name).sort()).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_run']);
-        expect(list.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
+        const readOnly = list.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name).sort();
+        expect(readOnly).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_providers', 'reports_run', 'reports_schema', 'reports_sources']);
         expect((await call('reports_list', { q: 'cost' })).structuredContent.items.map((i: any) => i.id)).toEqual(['costs']);
         expect((await call('reports_get', { id: 'sales' })).structuredContent).toMatchObject({ id: 'sales', version: 1 });
         expect((await call('reports_get', { id: 'nope' })).isError).toBe(true);

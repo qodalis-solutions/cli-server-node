@@ -27,7 +27,7 @@ export interface Flag {
 }
 
 /** Flags that never take a value (the next word is a positional). */
-export const SWITCHES = new Set(['yes', 'y', 'json', 'no-preview', 'no-blocks', 'overwrite', 'attach', 'stacked', 'horizontal', 'percent', 'compare', 'disabled', 'enabled', 'desc', 'required']);
+export const SWITCHES = new Set(['yes', 'no-preview', 'no-blocks', 'overwrite', 'attach', 'stacked', 'horizontal', 'percent', 'compare', 'disabled']);
 
 /** Every flag of the command line in order (`--name value`, `--name=value`, a lone `--name`); a switch never swallows the next word. */
 export function scanFlags(raw: string): Flag[] {

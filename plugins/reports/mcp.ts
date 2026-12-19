@@ -1,5 +1,5 @@
 import { hasCliPermission } from '@qodalis/cli-server-abstractions';
-import { ReportError } from './model';
+import { ReportError, type ReportRun } from './model';
 import { ReportsPermissions as P, type ReportsCaller } from './records';
 import { SYSTEM_CALLER, type ReportsService } from './service';
 
@@ -28,12 +28,33 @@ function callerOf(context: ToolContext): ReportsCaller {
     return { name: auth.userName, userId: auth.userId, signedIn: true, can, explorer: { userId: auth.userId, userName: auth.userName, hasPermission: can } };
 }
 
+/** A failed call: the message (with the path of a definition error, so the client can fix it) and, structured, the code and extra fields. */
+function errorResult(err: unknown): ToolResult {
+    if (err instanceof ReportError) {
+        const path = typeof err.extra.path === 'string' && err.extra.path ? `${err.extra.path}: ` : '';
+        return { text: `${path}${err.message}`, structured: err.toBody(), isError: true };
+    }
+    return { text: err instanceof Error ? err.message : String(err), isError: true };
+}
+
+const objectOf = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/** A run as the tools answer it: status, stats, texts and the first rows of each dataset. */
+function runSummary(run: ReportRun): Record<string, unknown> {
+    const datasets = Object.fromEntries(Object.entries(run.datasets).map(([id, d]) => [id, { columns: d.columns.map((c) => c.key), rowCount: d.rowCount, truncated: d.truncated, rows: d.rows.slice(0, MCP_ROWS), ...(d.error ? { error: d.error } : {}) }]));
+    return { id: run.id, status: run.status, startedAt: run.startedAt, params: run.params, stats: run.stats, texts: run.texts, datasets };
+}
+
 /** Rows each dataset of `reports_run` returns. */
 export const MCP_ROWS = 50;
 
 /**
- * Reports tools, all read-only: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first 50
- * rows of each dataset) and `reports_export` (a signed download link) (`reports:run`).
+ * Reports tools. Read-only: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first 50
+ * rows of each dataset), `reports_export` (a signed download link) (`reports:run`), and, to build reports,
+ * `reports_providers`, `reports_sources`, `reports_schema` (`reports:write`, as the API). Left out of a read-only server
+ * (they change data or run unsaved definitions): `reports_create`, `reports_update`, `reports_delete`, `reports_preview`,
+ * `reports_compile` (`reports:write`) and `reports_schedule_create|update|delete` (`reports:schedule`). A definition
+ * error comes back with its path and message so the client can fix the definition.
  */
 export class ReportsMcpToolProvider {
     readonly name = 'reports';
@@ -48,7 +69,7 @@ export class ReportsMcpToolProvider {
                 try {
                     return await fn(args, callerOf(context));
                 } catch (err) {
-                    return { text: err instanceof ReportError || err instanceof Error ? err.message : String(err), isError: true };
+                    return errorResult(err);
                 }
             };
         const paramsOf = (args: Record<string, unknown>): Record<string, unknown> => (args.params && typeof args.params === 'object' ? (args.params as Record<string, unknown>) : {});
@@ -80,8 +101,7 @@ export class ReportsMcpToolProvider {
                 annotations: { readOnlyHint: true },
                 call: guarded(async (args, caller) => {
                     const run = await s.runReportById(String(args.id ?? ''), { params: paramsOf(args), timeZone: typeof args.timeZone === 'string' ? args.timeZone : 'UTC' }, caller);
-                    const datasets = Object.fromEntries(Object.entries(run.datasets).map(([id, d]) => [id, { columns: d.columns.map((c) => c.key), rowCount: d.rowCount, truncated: d.truncated, rows: d.rows.slice(0, MCP_ROWS), ...(d.error ? { error: d.error } : {}) }]));
-                    return json({ id: run.id, status: run.status, startedAt: run.startedAt, params: run.params, stats: run.stats, texts: run.texts, datasets });
+                    return json(runSummary(run));
                 }),
             },
             {
@@ -99,6 +119,97 @@ export class ReportsMcpToolProvider {
                     const file = await s.exportReport(id, { format, params: paramsOf(args), timeZone: typeof args.timeZone === 'string' ? args.timeZone : 'UTC', dataset: typeof args.dataset === 'string' ? args.dataset : undefined, block: typeof args.block === 'string' ? args.block : undefined }, caller);
                     const link = await s.createLink(id, file.run.id, { format }, caller);
                     return json({ name: file.name, size: file.bytes.length, url: link.url, expiresAt: link.expiresAt }, `${file.name}: ${link.url} (until ${link.expiresAt})`);
+                }),
+            },
+            {
+                name: 'reports_providers',
+                description: 'The data providers a report dataset can read from (data-explorer, code, ...): id and title',
+                inputSchema: schema({}),
+                requiredPermissions: [P.Write],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (_args, caller) => json({ providers: s.listProviders(caller) })),
+            },
+            {
+                name: 'reports_sources',
+                description: 'The sources you may use in datasets, with their provider, query language, dialect and capabilities (query, builder, schema, parameters). Filter by provider',
+                inputSchema: schema({ provider: { type: 'string', description: 'A provider id; omitted: every provider' } }),
+                requiredPermissions: [P.Write],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json({ sources: await s.sources(typeof args.provider === 'string' && args.provider ? args.provider : undefined, caller) })),
+            },
+            {
+                name: 'reports_schema',
+                description: 'The tables and columns of a source (for the visual builder model and for writing queries)',
+                inputSchema: schema({ provider: { type: 'string' }, source: { type: 'string' } }, ['provider', 'source']),
+                requiredPermissions: [P.Write],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json({ ...(await s.sourceSchema(String(args.provider ?? ''), String(args.source ?? ''), caller)) })),
+            },
+            {
+                name: 'reports_create',
+                description: 'Creates a UI report from a full definition ({ id, title, parameters, datasets, blocks, ... }); the same validation as the API. A definition error answers the path and message',
+                inputSchema: schema({ definition: { type: 'object', description: 'The report definition (id, title, description?, category?, requiredPermission?, parameters, datasets, blocks)' } }, ['definition']),
+                requiredPermissions: [P.Write],
+                call: guarded(async (args, caller) => json({ ...(await s.createReport(args.definition, caller)) })),
+            },
+            {
+                name: 'reports_update',
+                description: 'Replaces a UI report with a full definition. The definition carries the `version` you read with reports_get; a stale version fails (read it again and re-apply your change)',
+                inputSchema: schema({ id: { type: 'string', description: 'The report id' }, definition: { type: 'object', description: 'The full definition, with its version' } }, ['id', 'definition']),
+                requiredPermissions: [P.Write],
+                call: guarded(async (args, caller) => json({ ...(await s.updateReport(String(args.id ?? ''), args.definition, caller)) })),
+            },
+            {
+                name: 'reports_delete',
+                description: 'Deletes a UI report with its runs and schedules (a code report cannot be deleted)',
+                inputSchema: schema({ id: { type: 'string' } }, ['id']),
+                requiredPermissions: [P.Write],
+                annotations: { destructiveHint: true },
+                call: guarded(async (args, caller) => {
+                    await s.deleteReport(String(args.id ?? ''), caller);
+                    return json({ deleted: String(args.id ?? '') });
+                }),
+            },
+            {
+                name: 'reports_preview',
+                description: `Runs a definition without saving it (at most 200 rows per dataset): the status, stats, texts and the first ${MCP_ROWS} rows of each dataset. Use it to check a definition before reports_create`,
+                inputSchema: schema({ definition: { type: 'object' }, params: { type: 'object', description: 'Parameter values by key' }, timeZone: { type: 'string', description: 'IANA time zone, default UTC' }, maxRows: { type: 'integer', description: 'Rows per dataset, up to 200' } }, ['definition']),
+                requiredPermissions: [P.Write],
+                call: guarded(async (args, caller) => {
+                    const run = await s.preview({ definition: args.definition, params: paramsOf(args), timeZone: typeof args.timeZone === 'string' ? args.timeZone : 'UTC', maxRows: Number(args.maxRows) || undefined }, caller);
+                    return json(runSummary(run));
+                }),
+            },
+            {
+                name: 'reports_compile',
+                description: 'Compiles a visual builder model to the query it runs ({ query, language, parameters })',
+                inputSchema: schema({ provider: { type: 'string' }, source: { type: 'string' }, model: { type: 'object', description: 'The builder model: from, columns, where, orderBy, limit' } }, ['provider', 'source', 'model']),
+                requiredPermissions: [P.Write],
+                call: guarded(async (args, caller) => json({ ...(await s.compile({ provider: String(args.provider ?? ''), source: String(args.source ?? ''), model: args.model as never }, caller)) })),
+            },
+            {
+                name: 'reports_schedule_create',
+                description: 'Adds a schedule to a report: { name, cron (5 fields), timeZone?, params?, formats?, delivery? ({ kind: "messaging", channel: email|sms|push|chat, to: [...], attach? }), enabled? }',
+                inputSchema: schema({ reportId: { type: 'string' }, schedule: { type: 'object' } }, ['reportId', 'schedule']),
+                requiredPermissions: [P.Schedule],
+                call: guarded(async (args, caller) => json({ ...(await s.createSchedule(String(args.reportId ?? ''), objectOf(args.schedule), caller)) })),
+            },
+            {
+                name: 'reports_schedule_update',
+                description: 'Changes a schedule: the fields given replace the current ones (name, cron, timeZone, params, formats, delivery, enabled)',
+                inputSchema: schema({ reportId: { type: 'string' }, scheduleId: { type: 'string' }, schedule: { type: 'object' } }, ['reportId', 'scheduleId', 'schedule']),
+                requiredPermissions: [P.Schedule],
+                call: guarded(async (args, caller) => json({ ...(await s.updateSchedule(String(args.reportId ?? ''), String(args.scheduleId ?? ''), objectOf(args.schedule), caller)) })),
+            },
+            {
+                name: 'reports_schedule_delete',
+                description: 'Deletes a schedule of a report',
+                inputSchema: schema({ reportId: { type: 'string' }, scheduleId: { type: 'string' } }, ['reportId', 'scheduleId']),
+                requiredPermissions: [P.Schedule],
+                annotations: { destructiveHint: true },
+                call: guarded(async (args, caller) => {
+                    await s.deleteSchedule(String(args.reportId ?? ''), String(args.scheduleId ?? ''), caller);
+                    return json({ deleted: String(args.scheduleId ?? '') });
                 }),
             },
         ];
