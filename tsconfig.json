@@ -22,6 +22,7 @@
             "@qodalis/cli-server-plugin-users-postgres": ["./plugins/users-postgres/index.ts"],
             "@qodalis/cli-server-plugin-databases": ["./plugins/databases/index.ts"],
             "@qodalis/cli-server-plugin-content": ["./plugins/content/index.ts"],
+            "@qodalis/cli-server-plugin-reports": ["./plugins/reports/index.ts"],
             "@qodalis/cli-server-plugin-messaging": ["./plugins/messaging/index.ts"],
             "@qodalis/cli-server-plugin-messaging-smtp": ["./plugins/messaging-smtp/index.ts"],
             "@qodalis/cli-server-plugin-messaging-resend": ["./plugins/messaging-resend/index.ts"],
