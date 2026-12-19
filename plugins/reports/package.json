@@ -1,0 +1,132 @@
+{
+    "name": "@qodalis/cli-server-plugin-reports",
+    "version": "1.0.0-beta.50",
+    "description": "Reports for the Qodalis CLI server: define a report once (datasets from the data explorer or code, parameters, stats, tables and charts), view it in the Console, export it (CSV, JSON, HTML, SVG, and XLSX/PDF with the store plugins) and send it on a schedule",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "console",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
+        "build": "tsc",
+        "prepublishOnly": "npm run copy-console"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "reports",
+        "charts",
+        "csv",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/reports"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29"
+    },
+    "peerDependencies": {
+        "express": "^4.18.0"
+    },
+    "devDependencies": {
+        "@types/express": "^4.17.21",
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "reports",
+        "entry": "./dist/plugin.js",
+        "order": 70,
+        "optional": {
+            "jobs": "*",
+            "messaging": "*",
+            "data-explorer": "*"
+        },
+        "provides": [
+            "reports"
+        ],
+        "title": "Reports",
+        "icon": "📊",
+        "config": {
+            "entries": [
+                {
+                    "key": "database",
+                    "label": "Database",
+                    "description": "The name of a database of the databases plugin that keeps definitions, runs, schedules and favorites; empty: in memory (lost on a restart)",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 64
+                    },
+                    "requiresRestart": true
+                },
+                {
+                    "key": "maxRows",
+                    "label": "Max rows",
+                    "description": "Rows per dataset; more and the dataset is marked truncated",
+                    "type": "number",
+                    "default": 50000,
+                    "validation": {
+                        "min": 1,
+                        "max": 1000000
+                    }
+                },
+                {
+                    "key": "timeoutSeconds",
+                    "label": "Timeout seconds",
+                    "description": "Time limit of one run (every dataset shares it)",
+                    "type": "number",
+                    "default": 60,
+                    "validation": {
+                        "min": 1,
+                        "max": 3600
+                    }
+                },
+                {
+                    "key": "runRetentionDays",
+                    "label": "Run retention days",
+                    "description": "Stored runs and their files are deleted after this many days",
+                    "type": "number",
+                    "default": 30,
+                    "validation": {
+                        "min": 1,
+                        "max": 3650
+                    }
+                },
+                {
+                    "key": "filesDir",
+                    "label": "Files directory",
+                    "description": "Where export files are kept; empty: <dataDir>/reports/files",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    },
+                    "requiresRestart": true
+                },
+                {
+                    "key": "linkSecret",
+                    "label": "Link secret",
+                    "description": "HMAC key of download links; empty: generated once and kept in the plugin state",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 200
+                    },
+                    "sensitive": true
+                }
+            ]
+        }
+    }
+}

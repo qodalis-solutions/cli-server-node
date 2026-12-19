@@ -59,6 +59,7 @@ jobs:
           cd ../weather && npx tsc
           cd ../docker && npx tsc
           cd ../content && npx tsc
+          cd ../reports && npx tsc
           cd ../messaging && npx tsc
           cd ../messaging-smtp && npx tsc
           cd ../messaging-resend && npx tsc
