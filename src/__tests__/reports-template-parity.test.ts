@@ -19,6 +19,13 @@ describe('reports template renderer', () => {
             expect(copy.renderTemplate(t, data, 'html')).toBe(original.renderTemplate(t, data, 'html'));
         });
     }
+    it('renders dates in the same time zone', () => {
+        const t = "{{ run.startedAt | date:'yyyy-MM-dd HH:mm' }}";
+        for (const timeZone of ['Europe/Chisinau', 'America/New_York', 'Nope/Zone', undefined]) {
+            expect(copy.renderTemplate(t, data, 'text', { timeZone })).toBe(original.renderTemplate(t, data, 'text', { timeZone }));
+        }
+        expect(copy.renderTemplate(t, data, 'text', { timeZone: 'Europe/Chisinau' })).toBe('2026-12-19 12:30');
+    });
     it('rejects the same syntax errors', () => {
         for (const bad of ['{{ x', '{{#if a}}', '{{ a | nope }}', '{{/if}}']) {
             expect(() => copy.compileTemplate(bad)).toThrow(copy.TemplateSyntaxError);

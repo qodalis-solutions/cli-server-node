@@ -119,6 +119,12 @@ type Scope = { item: unknown; hasItem: boolean };
 interface Budget {
     iterations: number;
     size: number;
+    timeZone?: string;
+}
+
+/** Options of one render. `timeZone` is an IANA zone for the `date` filter (default UTC; an unknown zone also falls back to UTC). */
+export interface RenderOptions {
+    timeZone?: string;
 }
 
 const own = (o: unknown, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
@@ -181,20 +187,36 @@ function formatNumber(v: unknown, decimals: number): string {
     return negative && scaled !== 0n ? `-${out}` : out;
 }
 
-function formatDate(v: unknown, format: string): string {
+/** The wall-clock parts of an instant in an IANA zone; undefined for UTC or a zone the runtime does not know. */
+function zonedParts(d: Date, timeZone: string | undefined): Record<string, string> | undefined {
+    if (!timeZone || timeZone.toUpperCase() === 'UTC') return undefined;
+    try {
+        const parts = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(d);
+        const out: Record<string, string> = {};
+        for (const part of parts) out[part.type] = part.value;
+        return out;
+    } catch {
+        return undefined;
+    }
+}
+
+function formatDate(v: unknown, format: string, timeZone?: string): string {
     const d = v instanceof Date ? v : typeof v === 'string' || typeof v === 'number' ? new Date(v) : undefined;
     if (!d || Number.isNaN(d.getTime())) return stringify(v);
     const p = (n: number, w = 2) => String(n).padStart(w, '0');
-    const tokens: Record<string, string> = { yyyy: p(d.getUTCFullYear(), 4), MM: p(d.getUTCMonth() + 1), dd: p(d.getUTCDate()), HH: p(d.getUTCHours()), mm: p(d.getUTCMinutes()), ss: p(d.getUTCSeconds()) };
+    const z = zonedParts(d, timeZone);
+    const tokens: Record<string, string> = z
+        ? { yyyy: z.year.padStart(4, '0'), MM: z.month, dd: z.day, HH: z.hour, mm: z.minute, ss: z.second }
+        : { yyyy: p(d.getUTCFullYear(), 4), MM: p(d.getUTCMonth() + 1), dd: p(d.getUTCDate()), HH: p(d.getUTCHours()), mm: p(d.getUTCMinutes()), ss: p(d.getUTCSeconds()) };
     return format.replace(/yyyy|MM|dd|HH|mm|ss/g, (t) => tokens[t]);
 }
 
-function applyFilter(value: unknown, filter: { name: string; arg?: string | number }): string {
+function applyFilter(value: unknown, filter: { name: string; arg?: string | number }, timeZone?: string): string {
     switch (filter.name) {
         case 'number':
             return formatNumber(value, Number(filter.arg));
         case 'date':
-            return formatDate(value, String(filter.arg));
+            return formatDate(value, String(filter.arg), timeZone);
         case 'upper':
             return stringify(value).toUpperCase();
         default:
@@ -212,7 +234,7 @@ function run(nodes: Node[], root: unknown, scopes: Scope[], html: boolean, out: 
         else if (node.t === 'var') {
             const value = resolve(node.path, root, scopes);
             if (value === undefined || value === null) continue;
-            const s = node.filter ? applyFilter(value, node.filter) : stringify(value);
+            const s = node.filter ? applyFilter(value, node.filter, budget.timeZone) : stringify(value);
             const piece = html && !node.raw ? escapeHtml(s) : s;
             out.push(piece);
             budget.size += piece.length;
@@ -230,10 +252,10 @@ function run(nodes: Node[], root: unknown, scopes: Scope[], html: boolean, out: 
 }
 
 /** Renders a compiled template (or source) with `data`; `html` escapes `{{ }}` output. */
-export function renderTemplate(template: string | CompiledTemplate, data: unknown, mode: 'text' | 'html' = 'text'): string {
+export function renderTemplate(template: string | CompiledTemplate, data: unknown, mode: 'text' | 'html' = 'text', options: RenderOptions = {}): string {
     const compiled = typeof template === 'string' ? compileTemplate(template) : template;
     const out: string[] = [];
-    const budget: Budget = { iterations: 0, size: 0 };
+    const budget: Budget = { iterations: 0, size: 0, timeZone: options.timeZone };
     run(compiled.nodes, data ?? {}, [], mode === 'html', out, budget);
     const result = out.join('');
     if (result.length > MAX_OUTPUT) throw new TemplateSyntaxError('the rendered text is larger than 1 MB', 0);
