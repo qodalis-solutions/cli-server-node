@@ -50,6 +50,7 @@ describe('official plugins: dependencies', () => {
             'data-explorer-sql': source,
             portal: { optional: { docs: '*', 'public-api': '*' } },
             'public-api': { optional: { users: '*' } },
+            reports: { optional: { 'data-explorer': '*', jobs: '*', messaging: '*' } },
             'users-postgres': { requires: { users: 'before:*' } },
         });
     });
