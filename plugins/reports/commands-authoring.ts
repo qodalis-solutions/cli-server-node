@@ -17,6 +17,7 @@ import { ReportError, type ReportBlock, type ReportDefinition, type ReportRun } 
 import type { ReportSchedule, ReportsCaller } from './records';
 import { ReportsPermissions as P } from './records';
 import type { ReportsService } from './service';
+import { fetchPublicText } from './url-fetch';
 import {
     blocksStep,
     buildBlock,
@@ -541,8 +542,6 @@ class BlocksMoveProcessor extends AuthoringProcessor {
 
 // ------------------------------------------------------------------------------------------------ import, definition, duplicate, rm, preview
 
-const PRIVATE_HOST = /^(localhost|.*\.local|.*\.internal|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[?::1\]?$|\[?f[cd][0-9a-f]{2}:)/i;
-
 class ImportProcessor extends AuthoringProcessor {
     command = 'import';
     description = 'Imports a report definition from JSON text, a file of the file storage or an https URL';
@@ -575,21 +574,13 @@ class ImportProcessor extends AuthoringProcessor {
     }
 }
 
-/** Downloads a definition: https only, no private hosts, 1 MB, 15 seconds. */
+/** Downloads a definition: https only, no private hosts or addresses, no redirects, 1 MB, 15 seconds. */
 async function fetchDefinition(url: string): Promise<string> {
-    let u: URL;
     try {
-        u = new URL(url);
-    } catch {
-        throw ReportError.of('invalid_parameter', `--url is not a URL: ${url}`);
+        return await fetchPublicText(url);
+    } catch (err) {
+        throw ReportError.of('invalid_parameter', `--url: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (u.protocol !== 'https:') throw ReportError.of('invalid_parameter', '--url must be an https URL');
-    if (PRIVATE_HOST.test(u.hostname)) throw ReportError.of('invalid_parameter', '--url may not point to a local or private address');
-    const res = await fetch(u, { redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { accept: 'application/json' } });
-    if (!res.ok) throw ReportError.of('invalid_parameter', `--url answered ${res.status}`);
-    const text = await res.text();
-    if (text.length > 1_000_000) throw ReportError.of('invalid_parameter', 'the definition is larger than 1 MB');
-    return text;
 }
 
 class DefinitionProcessor extends AuthoringProcessor {

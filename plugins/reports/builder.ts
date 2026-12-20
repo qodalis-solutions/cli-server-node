@@ -1,18 +1,20 @@
 import { randomBytes } from 'crypto';
 import { join } from 'path';
 import type { Router } from 'express';
-import type { AuditEntry, CliConsoleModulePage, CliInstalledPlugin, ICliDataExplorerService, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, CliAttentionItemInput, CliConsoleModulePage, CliInstalledPlugin, ICliDataExplorerService, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { CliReportsCommandProcessor } from './commands';
+import { SOURCE_ATTENTION_KIND } from './definition-manager';
+import { definitionDirectory, definitionFiles, definitionPackage, definitionsFromConfig as configSource, definitionUrl, type DefinitionSourceOptions, type DirectorySourceOptions, type FilesSourceOptions, type PackageSourceOptions, type UrlSourceOptions } from './definition-sources';
 import type { ReportsTerminalEnv, TerminalPermission } from './wizard';
 import { reportsConsolePage } from './console-page';
 import { REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES, REPORTS_PREFIX, createReportsController, createReportsFilesRouter } from './controller';
 import { ReportsMcpToolProvider } from './mcp';
 import { MemoryReportsStore } from './memory-store';
-import type { ICliReports, IReportDataProvider, IReportExporter, ReportDataSourceHandler, ReportDataSourceMeta } from './model';
+import type { ICliReports, IReportDataProvider, IReportDefinitionSource, IReportExporter, ReportDataSourceHandler, ReportDataSourceMeta } from './model';
 import { reportsInstalledPlugin } from './package-info';
 import type { ICliReportDelivery } from './records';
-import { DEFAULT_SETTINGS, ReportsService, type ReportsJobScheduler, type ReportsMessaging, type ReportsSettings } from './service';
+import { DEFAULT_SETTINGS, ReportsService, type ReportsJobScheduler, type ReportsMessaging, type ReportsSettings, type SettingsSources } from './service';
 import { SqlReportsStore, type ReportsTableOptions } from './sql-store';
 import type { ReportsStore } from './store';
 
@@ -20,6 +22,8 @@ export { REPORTS_PREFIX, REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES };
 
 /** Plugins that load before reports share `reports.definitions:<id>` (a function taking `ICliReports`); reports calls it once it exists. */
 export const REPORTS_DEFINITIONS_PREFIX = 'reports.definitions:';
+/** A plugin shares a definition source as `reports.definitionSources:<sourceId>` (an `IReportDefinitionSource`, or a function taking `ICliReports` and returning one). */
+export const REPORTS_DEFINITION_SOURCES_PREFIX = 'reports.definitionSources:';
 /** Plugins that load before reports share a data provider as `reports.providers:<providerId>` (an `IReportDataProvider`, or a function taking `ICliReports` and returning one). */
 export const REPORTS_PROVIDERS_PREFIX = 'reports.providers:';
 
@@ -38,6 +42,8 @@ export interface CliReportsPluginResult {
     installedPlugin: CliInstalledPlugin;
     consolePages: CliConsoleModulePage[];
     mcpProviders: ReportsMcpToolProvider[];
+    /** The "needs attention" contributor of definition sources that failed to load (kind `reports.source`). */
+    attentionProviders: Array<{ name: string; getAsync(): CliAttentionItemInput[] }>;
     service: ReportsService;
     store: ReportsStore;
     /** Resolves once the store is ready and the background work has started; rejects when the schema fails. */
@@ -89,6 +95,10 @@ export class CliReportsBuilder {
     private backgroundWork = true;
     private bus?: ICliEventBus;
     private startups: Array<(reports: ICliReports) => void> = [];
+    private readonly definitionSources: IReportDefinitionSource[] = [];
+    private settingsSources?: () => SettingsSources;
+    private stateDirPath?: string;
+    private debounceMs?: number;
 
     useMemory(): this {
         this.store = new MemoryReportsStore();
@@ -124,6 +134,55 @@ export class CliReportsBuilder {
     /** A code report (saved nowhere; shown with origin `code`). */
     addReport(definition: Parameters<ICliReports['add']>[0]): this {
         this.reports.push(definition);
+        return this;
+    }
+
+    /** A definition source (contract 2026-12-20): `load()` returns the whole set, the plugin diffs it. Reports of a `code`-mode source are read-only; `seed` imports new ids once as UI reports. */
+    addDefinitionSource(source: IReportDefinitionSource): this {
+        this.definitionSources.push(source);
+        return this;
+    }
+
+    /** Reports from configuration: an array of definitions, one definition, `{ definitions }`, or an object of definitions by key. A function is read again on every load. */
+    definitionsFromConfig(value: unknown | (() => unknown), options: DefinitionSourceOptions = {}): this {
+        return this.addDefinitionSource(configSource(value, options));
+    }
+
+    /** Reports from JSON files by path or glob (`*`, `**`, `?`), relative to `baseDir` (default the current directory); watched for changes. */
+    addDefinitionFiles(patterns: string | string[], options: FilesSourceOptions = {}): this {
+        return this.addDefinitionSource(definitionFiles(Array.isArray(patterns) ? patterns : [patterns], options));
+    }
+
+    /** Reports from every `*.json` file of a directory (with `recursive`, its sub-directories too); watched for changes. */
+    addDefinitionDirectory(dir: string, options: DirectorySourceOptions = {}): this {
+        return this.addDefinitionSource(definitionDirectory(dir, options));
+    }
+
+    /** Reports a package ships in its `reports/` folder (a package name), or in a directory. */
+    addPackageDefinitions(packageNameOrDir: string, options: PackageSourceOptions = {}): this {
+        return this.addDefinitionSource(definitionPackage(packageNameOrDir, options));
+    }
+
+    /** Reports at an https URL, refreshed every `refreshMinutes` (default 15); the last good copy is kept in the state directory. */
+    addDefinitionUrl(url: string, options: UrlSourceOptions = {}): this {
+        return this.addDefinitionSource(definitionUrl(url, options));
+    }
+
+    /** The sources the plugin's settings describe (`definitionFiles`, ...), asked again by `service.refreshSettingsSources()`. */
+    useSettingsSources(factory: () => SettingsSources): this {
+        this.settingsSources = factory;
+        return this;
+    }
+
+    /** The plugin's own directory for state (the url source's last good copy, the ids seeded with a database store). */
+    stateDir(dir: string): this {
+        this.stateDirPath = dir;
+        return this;
+    }
+
+    /** Milliseconds a file change waits before a source reloads (default 500). */
+    watchDebounce(ms: number): this {
+        this.debounceMs = ms;
         return this;
     }
 
@@ -254,12 +313,18 @@ export class CliReportsBuilder {
             background: this.backgroundWork,
             delivery: this.delivery,
             publicBaseUrl: this.baseUrl,
+            stateDir: this.stateDirPath,
+            watchDebounceMs: this.debounceMs,
         });
         for (const [id, s] of this.dataSources) service.addDataSource(id, s.handler, s.info);
         for (const p of this.dataProviders) service.addDataProvider(p);
         for (const e of this.exporters) service.addExporter(e);
         for (const r of this.reports) service.add(r);
-        for (const fn of this.startups) fn(service);
+        service.withSource('plugins', () => {
+            for (const fn of this.startups) fn(service);
+        });
+        for (const source of this.definitionSources) service.addDefinitionSource(source);
+        if (this.settingsSources) service.useSettingsSources(this.settingsSources);
         const ready = service.start();
         ready.catch((err) => this.logger?.warn(`reports: startup failed: ${String(err)}`));
         let catalog: { all(): TerminalPermission[] } | undefined;
@@ -283,6 +348,7 @@ export class CliReportsBuilder {
             installedPlugin: reportsInstalledPlugin,
             consolePages: page ? [page] : [],
             mcpProviders: [new ReportsMcpToolProvider(service)],
+            attentionProviders: [{ name: SOURCE_ATTENTION_KIND, getAsync: () => service.definitionSources.attention() }],
             service,
             store,
             ready,

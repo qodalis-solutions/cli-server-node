@@ -8,11 +8,14 @@ import { join } from 'path';
 import { CronExpressionParser } from 'cron-parser';
 import { getRequestOrigin, type AuditEntry, type ICliDataExplorerService, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { createDatasetExecutor } from './dataset-executor';
+import { DefinitionManager } from './definition-manager';
 import { BUILTIN_EXPORTERS, exportFileName } from './exporters';
 import { formatStat } from './format';
 import {
     ReportError,
     type ICliReports,
+    type IReportDefinitionSource,
+    type ReportDefinitionSourceInfo,
     type IReportExporter,
     type CompiledQuery,
     type IReportDataProvider,
@@ -84,6 +87,16 @@ export interface ReportsServiceOptions {
     delivery?: ICliReportDelivery;
     /** `https://example.com`: signed links in messages are this + the files path (default: a path only). */
     publicBaseUrl?: string;
+    /** The plugin's own directory for state: the url source's last good copy and the seeded ids (with a database store). */
+    stateDir?: string;
+    /** Milliseconds a file change waits before the source reloads (default 500). */
+    watchDebounceMs?: number;
+}
+
+/** The settings-made definition sources (`definitionFiles`, ...), rebuilt when a setting changes; `signature` says whether they changed. */
+export interface SettingsSources {
+    signature: string;
+    sources: IReportDefinitionSource[];
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -110,6 +123,8 @@ export interface ReportListItem {
     category?: string;
     icon?: string;
     origin: 'code' | 'ui';
+    originSource?: string;
+    originDetail?: string;
     version: number;
     requiredPermission?: string;
     updatedAt?: string;
@@ -126,9 +141,20 @@ export interface ExportedFile {
     run: ReportRun;
 }
 
+/** The definition without where it came from (an export or a copy is portable). */
+function withoutOrigin<T extends object>(def: T): T {
+    const { originSource: _source, originDetail: _detail, ...rest } = def as T & { originSource?: string; originDetail?: string };
+    return rest as T;
+}
+
 export class ReportsService implements ICliReports {
     readonly store: ReportsStore;
     private readonly codeReports = new Map<string, ReportDefinition>();
+    /** Reports added by plugins (`onStart`) are `plugins`, the others `code`. */
+    private addingSource = 'code';
+    readonly definitionSources: DefinitionManager;
+    private settingsSources?: () => SettingsSources;
+    private settingsSignature?: string;
     private readonly providers = new Map<string, IReportDataProvider>();
     private readonly codeProvider: CodeProvider = createCodeProvider();
     private readonly exporters = new Map<string, IReportExporter>();
@@ -141,6 +167,15 @@ export class ReportsService implements ICliReports {
 
     constructor(readonly options: ReportsServiceOptions) {
         this.store = options.store;
+        this.definitionSources = new DefinitionManager({
+            store: options.store,
+            logger: options.logger,
+            now: () => this.now(),
+            codeOriginOf: (id) => this.codeReports.get(id)?.originSource,
+            publish: (event, payload) => void Promise.resolve(options.eventBus?.()?.publish(event, payload)).catch(() => undefined),
+            stateDir: options.stateDir,
+            watchDebounceMs: options.watchDebounceMs,
+        });
         this.delivery = options.delivery;
         for (const e of BUILTIN_EXPORTERS) this.exporters.set(e.format, e);
         this.providers.set(DATA_EXPLORER_PROVIDER, createDataExplorerProvider({ dataExplorer: () => options.dataExplorer?.(), maxRows: () => this.settings.maxRows }));
@@ -174,7 +209,71 @@ export class ReportsService implements ICliReports {
 
     add(definition: Parameters<ICliReports['add']>[0]): void {
         const def = validateDefinition({ ...definition, origin: 'code', version: definition.version ?? 1 });
-        this.codeReports.set(def.id, { ...def, origin: 'code' });
+        this.codeReports.set(def.id, { ...def, origin: 'code', originSource: this.addingSource });
+    }
+
+    /** Runs `fn` with the reports it adds marked as coming from `source` (`plugins` for the ones other plugins ship). */
+    withSource<T>(source: string, fn: () => T): T {
+        const before = this.addingSource;
+        this.addingSource = source;
+        try {
+            return fn();
+        } finally {
+            this.addingSource = before;
+        }
+    }
+
+    /** Adds a definition source: loaded at startup (a fault stops it unless the source says `failOnError: false`), or now when the service already started. */
+    addDefinitionSource(source: IReportDefinitionSource): void {
+        if (this.definitionSources.hasStarted) {
+            void this.definitionSources.addLate(source).catch((err) => this.warn(`definition source ${source?.id}`, err));
+            return;
+        }
+        this.definitionSources.add(source);
+    }
+
+    /** The sources the settings describe (files, directory, urls); the plugin calls `refreshSettingsSources` when a setting changes. */
+    useSettingsSources(factory: () => SettingsSources): void {
+        this.settingsSources = factory;
+        const current = factory();
+        this.settingsSignature = current.signature;
+        for (const source of current.sources) this.definitionSources.add(source, 'settings');
+    }
+
+    /** Rebuilds the settings-made sources when their settings changed (a no-op when they did not). */
+    async refreshSettingsSources(): Promise<void> {
+        if (!this.settingsSources) return;
+        const next = this.settingsSources();
+        if (next.signature === this.settingsSignature) return;
+        this.settingsSignature = next.signature;
+        if (!this.definitionSources.hasStarted) {
+            this.definitionSources.removeGroup('settings');
+            for (const source of next.sources) this.definitionSources.add(source, 'settings');
+            return;
+        }
+        this.definitionSources.removeGroup('settings');
+        for (const source of next.sources) await this.definitionSources.addLate(source, 'settings').catch((err) => this.warn(`definition source ${source.id}`, err));
+    }
+
+    /** `GET /reports/definition-sources`. */
+    listDefinitionSources(caller: ReportsCaller): ReportDefinitionSourceInfo[] {
+        this.require(caller, P.Admin);
+        const count = (origin: string) => [...this.codeReports.values()].filter((d) => d.originSource === origin).length;
+        return this.definitionSources.list({ code: count('code'), plugins: count('plugins') }).map(({ reloadable: _reloadable, ...info }) => info);
+    }
+
+    /** `POST /reports/definition-sources/{id}/reload`: loads the source now; a fault answers `source_error` and keeps its previous reports. */
+    async reloadDefinitionSource(id: string, caller: ReportsCaller): Promise<ReportDefinitionSourceInfo> {
+        this.require(caller, P.Admin);
+        if (id === 'code' || id === 'plugins') throw ReportError.of('not_reloadable', `the source "${id}" has nothing to reload`);
+        const info = await this.definitionSources.reload(id);
+        const { reloadable: _reloadable, ...rest } = info as ReportDefinitionSourceInfo & { reloadable?: boolean };
+        return rest;
+    }
+
+    /** True for a report that comes from code, a plugin or a `code`-mode definition source (read-only). */
+    isCodeReport(id: string): boolean {
+        return this.codeReports.has(id) || !!this.definitionSources.find(id);
     }
 
     addDataSource(id: string, handler: ReportDataSourceHandler, info?: ReportDataSourceMeta): void {
@@ -271,7 +370,7 @@ export class ReportsService implements ICliReports {
     // ------------------------------------------------------------ definitions
 
     async findDefinition(id: string): Promise<ReportDefinition | undefined> {
-        return this.codeReports.get(id) ?? (await this.store.getDefinition(id));
+        return this.codeReports.get(id) ?? this.definitionSources.find(id) ?? (await this.store.getDefinition(id));
     }
 
     private async requireDefinition(id: string): Promise<ReportDefinition> {
@@ -282,7 +381,7 @@ export class ReportsService implements ICliReports {
 
     private async allDefinitions(): Promise<ReportDefinition[]> {
         const ui = await this.store.listDefinitions();
-        return [...this.codeReports.values(), ...ui.filter((d) => !this.codeReports.has(d.id))];
+        return [...this.codeReports.values(), ...this.definitionSources.codeReports().filter((d) => !this.codeReports.has(d.id)), ...ui.filter((d) => !this.isCodeReport(d.id))];
     }
 
     private favoriteKey(caller: ReportsCaller): string | undefined {
@@ -296,7 +395,7 @@ export class ReportsService implements ICliReports {
         const q = query.q?.trim().toLowerCase();
         const all = (await this.allDefinitions())
             .filter((d) => !d.requiredPermission || caller.can(d.requiredPermission))
-            .filter((d) => (!q || `${d.id} ${d.title} ${d.description ?? ''} ${d.category ?? ''}`.toLowerCase().includes(q)) && (!query.category || d.category === query.category) && (!query.origin || d.origin === query.origin) && (!query.favorite || favorites.has(d.id)))
+            .filter((d) => (!q || `${d.id} ${d.title} ${d.description ?? ''} ${d.category ?? ''}`.toLowerCase().includes(q)) && (!query.category || d.category === query.category) && (!query.origin || d.origin === query.origin || d.originSource === query.origin) && (!query.favorite || favorites.has(d.id)))
             .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
         const size = Math.min(100, Math.max(1, query.size ?? 25));
         const page = Math.max(1, query.page ?? 1);
@@ -309,6 +408,8 @@ export class ReportsService implements ICliReports {
                 ...(d.category ? { category: d.category } : {}),
                 ...(d.icon ? { icon: d.icon } : {}),
                 origin: d.origin,
+                ...(d.originSource ? { originSource: d.originSource } : {}),
+                ...(d.originDetail ? { originDetail: d.originDetail } : {}),
                 version: d.version,
                 ...(d.requiredPermission ? { requiredPermission: d.requiredPermission } : {}),
                 ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
@@ -338,7 +439,7 @@ export class ReportsService implements ICliReports {
 
     async createReport(body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
         this.require(caller, P.Write);
-        const def = validateDefinition(body);
+        const def = withoutOrigin(validateDefinition(body));
         await this.assertCanUseSources(def, caller);
         if (await this.findDefinition(def.id)) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
         const saved = this.stamp(def, caller, 1);
@@ -349,14 +450,14 @@ export class ReportsService implements ICliReports {
 
     async updateReport(id: string, body: unknown, caller: ReportsCaller): Promise<ReportDefinition> {
         this.require(caller, P.Write);
-        if (this.codeReports.has(id)) throw ReportError.of('code_report', `"${id}" comes from code and cannot be changed here`);
+        if (this.isCodeReport(id)) throw ReportError.of('code_report', `"${id}" comes from code and cannot be changed here`);
         const current = await this.store.getDefinition(id);
         if (!current) throw ReportError.of('not_found', `the report "${id}" does not exist`);
         const input = body as { version?: unknown };
-        const def = validateDefinition({ ...(body as object), id });
+        const def = validateDefinition({ ...withoutOrigin(body as object), id });
         if (typeof input?.version !== 'number' || input.version !== current.version) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again', { version: current.version });
         await this.assertCanUseSources(def, caller);
-        const saved = this.stamp(def, caller, current.version + 1, current.createdAt);
+        const saved = { ...this.stamp(def, caller, current.version + 1, current.createdAt), ...(current.originSource ? { originSource: current.originSource } : {}), ...(current.originDetail ? { originDetail: current.originDetail } : {}) };
         if (!(await this.store.saveDefinition(saved, current.version))) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again');
         await this.audit('reports.report.update', caller, `reports:report/${id}`, `Report updated: ${def.title}`, { id, version: saved.version });
         return saved;
@@ -364,7 +465,7 @@ export class ReportsService implements ICliReports {
 
     async deleteReport(id: string, caller: ReportsCaller): Promise<void> {
         this.require(caller, P.Write);
-        if (this.codeReports.has(id)) throw ReportError.of('code_report', `"${id}" comes from code and cannot be deleted`);
+        if (this.isCodeReport(id)) throw ReportError.of('code_report', `"${id}" comes from code and cannot be deleted`);
         const def = await this.store.getDefinition(id);
         if (!def) throw ReportError.of('not_found', `the report "${id}" does not exist`);
         for (const s of await this.store.listSchedules(id)) {
@@ -386,7 +487,7 @@ export class ReportsService implements ICliReports {
             newId = `${id}-copy`.slice(0, 64);
             for (let n = 2; await this.findDefinition(newId); n++) newId = `${id.slice(0, 58)}-copy${n}`;
         }
-        const def = validateDefinition({ ...source, id: newId, title: body?.title ?? `${source.title} (copy)`, origin: 'ui', version: 1 });
+        const def = validateDefinition({ ...withoutOrigin(source), id: newId, title: body?.title ?? `${source.title} (copy)`, origin: 'ui', version: 1 });
         await this.assertCanUseSources(def, caller);
         if (await this.findDefinition(def.id)) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
         const saved = this.stamp(def, caller, 1);
@@ -397,8 +498,8 @@ export class ReportsService implements ICliReports {
 
     async importReport(body: { definition?: unknown; overwrite?: boolean } | undefined, caller: ReportsCaller): Promise<ReportDefinition> {
         this.require(caller, P.Write);
-        const def = validateDefinition(body?.definition);
-        if (this.codeReports.has(def.id)) throw ReportError.of('code_report', `"${def.id}" comes from code and cannot be replaced`);
+        const def = withoutOrigin(validateDefinition(body?.definition));
+        if (this.isCodeReport(def.id)) throw ReportError.of('code_report', `"${def.id}" comes from code and cannot be replaced`);
         await this.assertCanUseSources(def, caller);
         const current = await this.store.getDefinition(def.id);
         if (current && !body?.overwrite) throw ReportError.of('id_taken', `the id "${def.id}" is taken`);
@@ -409,7 +510,7 @@ export class ReportsService implements ICliReports {
     }
 
     async definitionJson(id: string, caller: ReportsCaller): Promise<ReportDefinition> {
-        return this.getReport(id, caller);
+        return withoutOrigin(await this.getReport(id, caller));
     }
 
     // ------------------------------------------------------------ sources, compile, preview
@@ -909,6 +1010,7 @@ export class ReportsService implements ICliReports {
     /** Starts the background work: retention cleanup (now and hourly), the schedule jobs and their reload (event and every 5 minutes). */
     async start(): Promise<void> {
         await this.store.ready;
+        await this.definitionSources.start();
         if (this.options.background === false) return;
         this.cleanup().catch((err) => this.warn('cleanup failed', err));
         this.cleanupTimer = setInterval(() => this.cleanup().catch((err) => this.warn('cleanup failed', err)), 3_600_000);
@@ -931,6 +1033,7 @@ export class ReportsService implements ICliReports {
         if (this.cleanupTimer) clearInterval(this.cleanupTimer);
         if (this.reloadTimer) clearInterval(this.reloadTimer);
         this.unsubscribe?.();
+        this.definitionSources.dispose();
     }
 
     // ------------------------------------------------------------ capabilities

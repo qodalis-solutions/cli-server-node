@@ -130,6 +130,10 @@ export interface ReportDefinition {
     datasets: ReportDataset[];
     blocks: ReportBlock[];
     origin: 'code' | 'ui';
+    /** The definition source that provided the report (`code`, `plugins` or a source id; for a seeded report the source that created it). */
+    originSource?: string;
+    /** Where in that source: a file path relative to the base directory, a configuration key, a URL without its query. */
+    originDetail?: string;
     version: number;
     createdAt?: string;
     updatedAt?: string;
@@ -353,9 +357,51 @@ export interface IReportExporter {
     export(run: ReportRun, definition: ReportDefinition, options: ReportExportOptions): Buffer | Promise<Buffer>;
 }
 
+/** How a definition source's reports are kept (contract 2026-12-20, section 4). */
+export type ReportDefinitionMode = 'code' | 'seed';
+
+/** A definition as a source returns it; `originDetail` names its file, key or URL (for messages and the API). */
+export type ReportDefinitionInput = Omit<ReportDefinition, 'origin' | 'version'> & Partial<Pick<ReportDefinition, 'origin' | 'version'>>;
+
+export interface ReportDefinitionLoadContext {
+    signal?: AbortSignal;
+    logger: { warn(message: string): void; info?(message: string): void };
+    /** The plugin's own directory for state (the url source's last good copy); undefined when the host gave none. */
+    stateDir?: string;
+}
+
+/** A source of report definitions (contract 2026-12-20): `load` returns the whole set each time and the plugin diffs it. */
+export interface IReportDefinitionSource {
+    /** `^[a-z0-9][a-z0-9._-]{0,63}$`, unique per server. */
+    id: string;
+    /** Shown in the Console's origin badge ("From <title>"); default the id. */
+    title?: string;
+    /** `code` (default): the source owns its reports, read-only. `seed`: new ids are imported once as UI reports. */
+    mode?: ReportDefinitionMode;
+    /** What kind of source it is (`configuration`, `files`, `directory`, `embedded`, `url`, or `custom`). */
+    kind?: string;
+    /** Whether a failing load at startup stops the server (default true; false for url sources). */
+    failOnError?: boolean;
+    load(ctx: ReportDefinitionLoadContext): Promise<Array<ReportDefinitionInput & { originDetail?: string }>>;
+    /** An optional change signal; returns the unsubscribe. */
+    watch?(onChange: () => void): () => void;
+}
+
+export interface ReportDefinitionSourceInfo {
+    id: string;
+    title: string;
+    kind: string;
+    mode: ReportDefinitionMode;
+    reports: number;
+    lastLoadedAt?: string;
+    error?: string;
+}
+
 export interface ICliReports {
     /** Adds (or replaces) a code report. */
     add(definition: Omit<ReportDefinition, 'origin' | 'version'> & Partial<Pick<ReportDefinition, 'origin' | 'version'>>): void;
+    /** Adds a definition source (loaded at startup, or now when the plugin already started). */
+    addDefinitionSource(source: IReportDefinitionSource): void;
     addDataSource(id: string, handler: ReportDataSourceHandler, info?: ReportDataSourceMeta): void;
     /** Adds a data provider; one with the same id replaces the earlier (logged). */
     addDataProvider(provider: IReportDataProvider): void;
@@ -377,6 +423,8 @@ export type ReportErrorCode =
     | 'query_unsupported'
     | 'stale_version'
     | 'code_report'
+    | 'source_error'
+    | 'not_reloadable'
     | 'id_taken'
     | 'jobs_unavailable'
     | 'format_unavailable'
@@ -397,6 +445,8 @@ const STATUS: Record<string, number> = {
     query_unsupported: 400,
     stale_version: 409,
     code_report: 409,
+    source_error: 422,
+    not_reloadable: 409,
     id_taken: 409,
     jobs_unavailable: 409,
     format_unavailable: 400,
