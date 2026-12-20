@@ -3,6 +3,13 @@
 Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions`,
 `@qodalis/cli-server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## 1.0.0-beta.51
+
+- **Reports plugin** (`@qodalis/cli-server-plugin-reports`, `-reports-xlsx`, `-reports-pdf`): reports as data, built from datasets and blocks (stats, tables, charts, text) over pluggable data providers (the `data-explorer` and `code` providers are built in, custom providers can be registered), with a visual query builder next to raw queries, typed parameters with presets and a `from..to` range, every export format (CSV, JSON, HTML, SVG, Excel with typed cells, PDF and PNG), signed download links, schedules with time zones whose results are delivered by a hook or through messaging (as attachments), the `reports` terminal command (read, a `create` wizard and flag grammar, edit, import, duplicate, preview, schedules), MCP tools to author, preview and run reports, and a Console page (Console 1.0.0-beta.43). Storage: a memory store or a SQL store. The jobs, audit and users plugins ship their own reports.
+- **Prerequisites that landed with it**: a data explorer service for plugins (sources with dialect and schema, read-only execute), named `@param` binding in the data explorer SQL sources, messaging attachments (size and count limits, provider capability), a time zone for the template `date` filter, a jobs cron `timeZone` (IANA, evaluated in that zone), and plugins adding fields to `/capabilities`.
+- **Jobs**: `activeRuns` in job info, the runs holding a slot (before their first attempt, between retries), counted by the running filter (cli-server-dotnet#166).
+- **Console 1.0.0-beta.43**: the admin plugin serves it and the plugin pages embed `@qodalis/console-module-reports`.
+
 ## 1.0.0-beta.50
 
 - **Content**: comments carry the author's picture, `authorAvatarUrl` on the public and admin comment answers, resolved by an optional host hook `authorAvatars((userIds) => Map | Record)` on the content builder, called once per list with the page's distinct author ids (a throwing hook is logged and the comments are answered without pictures).

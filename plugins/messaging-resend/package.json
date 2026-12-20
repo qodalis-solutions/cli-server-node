@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-messaging-resend",
-    "version": "1.0.0-beta.50",
+    "version": "1.0.0-beta.51",
     "description": "Resend email (API and delivery webhooks) for the Qodalis CLI server messaging plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
