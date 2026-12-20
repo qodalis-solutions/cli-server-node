@@ -1261,14 +1261,17 @@ export class ReportsService implements ICliReports {
                 const source = await this.store.getRun(work.sourceRunId);
                 if (!source || source.data === null) throw ReportError.of('not_found', 'the rows of the run to export were not kept');
                 run = { ...fromStoredRun(source), id: runId, trigger: 'export', files: [] };
-                await this.store.replaceRun({ ...toStoredRun(run, true), summary: { ...toStoredRun(run, true).summary, work } });
+                await this.store.replaceRun(handedRow(run, work, 'running'));
             } else {
                 run = await this.execute(def, work.params, work.timeZone, caller, { trigger: 'export', store: false, keepRows: true, runId });
                 const failed = run.status === 'failed';
-                await this.store.replaceRun({ ...toStoredRun(run, true), summary: { ...toStoredRun(run, true).summary, work } });
+                // Stays `running` until the file exists: a poll must not see `done` without its file
+                await this.store.replaceRun(handedRow(run, work, failed ? run.status : 'running'));
                 if (failed) throw ReportError.of('run_failed', `the run failed: ${Object.values(run.datasets).find((d) => d.error)?.error?.message ?? 'no dataset ran'}`);
             }
             const file = await this.makeFile(run, def, format, { dataset: work.dataset, block: work.block, separator: work.separator }, true);
+            // The file exists: now the run takes its final status (completed/partial) with the file
+            await this.store.replaceRun(handedRow(run, work, run.status));
             await this.audit('reports.export', caller, `reports:report/${def.id}`, `Report exported as ${format} by the worker`, { format, runId });
             this.publish(EXPORT_READY_EVENT, { runId, reportId: def.id, format, user: work.user, name: file.name }, work.userId);
         } catch (err) {
@@ -1420,4 +1423,10 @@ export class ReportsService implements ICliReports {
             },
         };
     }
+}
+
+/** A handed run's stored row with its work; `status` overrides the run's own (a handed export stays `running` until its file exists). */
+function handedRow(run: ReportRun, work: ReportWork, status: StoredRun['status']): StoredRun {
+    const row = toStoredRun(run, true);
+    return { ...row, status, summary: { ...row.summary, work } };
 }
