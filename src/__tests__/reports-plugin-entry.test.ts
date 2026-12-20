@@ -99,7 +99,7 @@ describe('reports plugin entry', () => {
         expect((await request(memory.app).post(`${V1}/reports`).send(sampleReport({ datasets: [], blocks: [] }))).status).toBe(201);
         const view = await memory.config.get('reports', { hasPermission: () => true, via: 'api' } as never);
         const keys = view.sections.flatMap((s) => s.entries).map((e) => [e.key, e.value]);
-        expect(keys).toEqual([['database', ''], ['maxRows', 50000], ['timeoutSeconds', 60], ['runRetentionDays', 30], ['filesDir', ''], ['linkSecret', null]]);
+        expect(keys).toEqual([['database', ''], ['maxRows', 50000], ['timeoutSeconds', 60], ['runRetentionDays', 30], ['filesDir', ''], ['definitionFiles', []], ['definitionDirectory', ''], ['definitionUrls', []], ['definitionUrlToken', null], ['definitionMode', 'code'], ['linkSecret', null]]);
 
         const broken = await start(dataDir(), (b) => b.addPlugin(reportsEntry, { database: 'missing' }));
         const state = broken.serverPlugins.states()[0];

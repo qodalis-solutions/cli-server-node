@@ -132,7 +132,7 @@ describe('reports MCP: read-only mode and permissions', () => {
     it('read-only hides every tool that changes data or runs an unsaved definition', async () => {
         const { tools, callRaw } = await mcp({ server: { mcp: { readOnly: true } } });
         const names = (await tools()).map((t) => t.name).sort();
-        expect(names).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_providers', 'reports_run', 'reports_schema', 'reports_sources']);
+        expect(names).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_origins', 'reports_providers', 'reports_run', 'reports_schema', 'reports_sources']);
         const refused = await callRaw('reports_create', { definition: definition() });
         expect(refused.error ?? refused.result?.isError).toBeTruthy();
     });

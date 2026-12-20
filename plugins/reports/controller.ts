@@ -104,6 +104,12 @@ export function createReportsController(service: ReportsService): Router {
     router.get('/providers', wrap(async (req, res) => {
         res.json(service.listProviders(caller(req)));
     }));
+    router.get('/definition-sources', wrap(async (req, res) => {
+        res.json(service.listDefinitionSources(caller(req)));
+    }));
+    router.post('/definition-sources/:id/reload', wrap(async (req, res) => {
+        res.json(await service.reloadDefinitionSource(req.params.id, caller(req)));
+    }));
     router.get('/sources', wrap(async (req, res) => {
         res.json(await service.sources(text(req.query.provider), caller(req)));
     }));

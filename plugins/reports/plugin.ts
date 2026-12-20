@@ -8,13 +8,14 @@
  */
 import { randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { isAbsolute, join, resolve } from 'path';
 import { DATA_EXPLORER_SERVICE, type CliConfigSettingDefinition, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
-import { CliReportsBuilder, REPORTS_DEFINITIONS_PREFIX, REPORTS_PROVIDERS_PREFIX } from './builder';
-import type { ICliReports, IReportDataProvider, IReportExporter, ReportDataSourceHandler } from './model';
+import { CliReportsBuilder, REPORTS_DEFINITIONS_PREFIX, REPORTS_DEFINITION_SOURCES_PREFIX, REPORTS_PROVIDERS_PREFIX } from './builder';
+import { definitionDirectory, definitionFiles, definitionUrl, sanitizeSourceId } from './definition-sources';
+import type { ICliReports, IReportDataProvider, IReportDefinitionSource, IReportExporter, ReportDataSourceHandler, ReportDefinitionMode } from './model';
 import type { ICliReportDelivery } from './records';
-import { DEFAULT_SETTINGS, type ReportsJobScheduler, type ReportsMessaging } from './service';
+import { DEFAULT_SETTINGS, type ReportsJobScheduler, type ReportsMessaging, type SettingsSources } from './service';
 
 /** The plugin, for `builder.addPlugin(entry, options)` (the marketplace's record says it for an installed copy). */
 export const plugin: CliPluginEntryInfo = {
@@ -36,6 +37,11 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'timeoutSeconds', label: 'Timeout seconds', description: 'Time limit of one run (every dataset shares it)', type: 'number', default: 60, validation: { min: 1, max: 3600 } },
     { key: 'runRetentionDays', label: 'Run retention days', description: 'Stored runs and their files are deleted after this many days', type: 'number', default: 30, validation: { min: 1, max: 3650 } },
     { key: 'filesDir', label: 'Files directory', description: 'Where export files are kept; empty: <dataDir>/reports/files', type: 'string', default: '', requiresRestart: true, validation: { max: 500 } },
+    { key: 'definitionFiles', label: 'Definition files', description: 'Paths or globs (*, **) of JSON report definitions, relative to the server data directory; reports are reloaded when the files change', type: 'string[]', default: [], validation: { max: 100 } },
+    { key: 'definitionDirectory', label: 'Definition directory', description: 'A directory whose *.json files are report definitions (relative to the server data directory); empty: none', type: 'string', default: '', validation: { max: 500 } },
+    { key: 'definitionUrls', label: 'Definition URLs', description: 'https URLs of report definitions, refreshed every 15 minutes (no local or private addresses)', type: 'string[]', default: [], validation: { max: 50 } },
+    { key: 'definitionUrlToken', label: 'Definition URL token', description: 'Sent as Authorization: Bearer to the definition URLs', type: 'secret', default: '', validation: { max: 500 } },
+    { key: 'definitionMode', label: 'Definition mode', description: 'code: the reports of these sources are read-only and follow the source; seed: new ids are imported once as editable reports', type: 'enum', default: 'code', validation: { options: ['code', 'seed'] } },
     { key: 'linkSecret', label: 'Link secret', description: 'HMAC key of download links; empty: generated once and kept in the plugin state', type: 'string', default: '', sensitive: true, validation: { max: 200 } },
 ];
 
@@ -57,13 +63,46 @@ function storedSecret(dir: string): string {
 }
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const provider = await context.settings({ title: 'Reports', description: 'Reports: data, parameters, charts, exports and schedules', settings });
+    // A change of a definition setting rebuilds the sources (set once the service exists)
+    let onDefinitionSettings: (() => void) | undefined;
+    const apply = () => onDefinitionSettings?.();
+    const withApply = settings.map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
+    const provider = await context.settings({ title: 'Reports', description: 'Reports: data, parameters, charts, exports and schedules', settings: withApply });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const number = (key: string, fallback: number) => {
         const n = Number(provider.value('settings', key));
         return Number.isFinite(n) && n > 0 ? n : fallback;
     };
-    const builder = new CliReportsBuilder();
+    const list = (key: string): string[] => {
+        const v = provider.value('settings', key);
+        return (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
+    };
+    // The sources the settings describe; relative paths are relative to the server's data directory (a store install has no code)
+    const settingsSources = (): SettingsSources => {
+        const files = list('definitionFiles');
+        const dir = text('definitionDirectory');
+        const urls = list('definitionUrls');
+        const token = text('definitionUrlToken');
+        const mode: ReportDefinitionMode = text('definitionMode') === 'seed' ? 'seed' : 'code';
+        const sources: IReportDefinitionSource[] = [];
+        if (files.length) sources.push(definitionFiles(files, { id: 'settings.files', title: 'definition files', mode, baseDir: context.serverDataDir }));
+        if (dir) sources.push(definitionDirectory(isAbsolute(dir) ? dir : resolve(context.serverDataDir, dir), { id: 'settings.directory', title: 'definition directory', mode, baseDir: context.serverDataDir }));
+        const used = new Set<string>();
+        for (const url of urls) {
+            let host = 'url';
+            try {
+                host = new URL(url).hostname;
+            } catch {
+                // reported by the source when it loads
+            }
+            let id = `settings.url.${sanitizeSourceId(host)}`;
+            for (let n = 2; used.has(id); n++) id = `settings.url.${sanitizeSourceId(host)}-${n}`.slice(0, 64);
+            used.add(id);
+            sources.push(definitionUrl(url, { id, mode, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) }));
+        }
+        return { signature: JSON.stringify([files, dir, urls, token, mode]), sources };
+    };
+    const builder = new CliReportsBuilder().stateDir(context.dataDir).useSettingsSources(settingsSources);
     const database = text('database');
     if (database) {
         const databases = context.services.get<CliDatabases>('databases');
@@ -106,11 +145,22 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         });
         else if (value && typeof value === 'object') builder.onStart((reports) => reports.addDataProvider(value));
     }
+    // Definition sources other plugins share as `reports.definitionSources:<sourceId>`: the source, or a function taking `ICliReports` that returns it
+    for (const name of shared(REPORTS_DEFINITION_SOURCES_PREFIX, [])) {
+        const value = context.services.get<IReportDefinitionSource | ((reports: ICliReports) => IReportDefinitionSource | void)>(name);
+        if (typeof value === 'function') builder.onStart((reports) => {
+            const source = value(reports);
+            if (source) reports.addDefinitionSource(source);
+        });
+        else if (value && typeof value === 'object') builder.addDefinitionSource(value);
+    }
+    for (const source of (context.options.definitionSources as IReportDefinitionSource[] | undefined) ?? []) builder.addDefinitionSource(source);
     for (const provider of (context.options.dataProviders as IReportDataProvider[] | undefined) ?? []) builder.addDataProvider(provider);
     const configure = context.options.configure as ((builder: CliReportsBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
     await result.ready;
+    onDefinitionSettings = () => void result.service.refreshSettingsSources().catch((err) => context.logger?.warn?.(`reports: definition settings: ${err instanceof Error ? err.message : String(err)}`));
     if (typeof context.provide === 'function') context.provide('reports', result.service);
     else context.services.set('reports', result.service);
     (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('reports', () => result.dispose());

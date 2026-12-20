@@ -108,6 +108,7 @@ COPY --from=build /app/plugins/ plugins/
 COPY --from=build /app/demo/dist/ demo/dist/
 COPY --from=build /app/demo/package.json demo/
 COPY --from=build /app/demo/docs/ demo/docs/
+COPY demo/reports/ demo/reports/
 COPY --from=build /app/demo/node_modules/ demo/node_modules/
 
 ENV PORT=8047

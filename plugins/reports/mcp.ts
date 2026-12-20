@@ -77,11 +77,11 @@ export class ReportsMcpToolProvider {
             {
                 name: 'reports_list',
                 description: 'Lists reports: id, title, category, origin (code or ui). Filter by category or a text in the id, title or description',
-                inputSchema: schema({ q: { type: 'string', description: 'Text to search' }, category: { type: 'string' }, page: { type: 'integer', default: 1 }, size: { type: 'integer', description: 'Reports per page (1-100)', default: 25 } }),
+                inputSchema: schema({ q: { type: 'string', description: 'Text to search' }, category: { type: 'string' }, origin: { type: 'string', description: 'code, ui or a definition source id' }, page: { type: 'integer', default: 1 }, size: { type: 'integer', description: 'Reports per page (1-100)', default: 25 } }),
                 requiredPermissions: [P.Read],
                 annotations: { readOnlyHint: true },
                 call: guarded(async (args, caller) => {
-                    const r = await s.listReports({ q: typeof args.q === 'string' ? args.q : undefined, category: typeof args.category === 'string' ? args.category : undefined, page: Number(args.page) || 1, size: Number(args.size) || 25 }, caller);
+                    const r = await s.listReports({ q: typeof args.q === 'string' ? args.q : undefined, category: typeof args.category === 'string' ? args.category : undefined, origin: typeof args.origin === 'string' ? args.origin : undefined, page: Number(args.page) || 1, size: Number(args.size) || 25 }, caller);
                     return json({ ...r }, r.items.map((i) => `${i.id}: ${i.title}${i.category ? ` [${i.category}]` : ''}`).join('\n') || 'No reports');
                 }),
             },
@@ -92,6 +92,17 @@ export class ReportsMcpToolProvider {
                 requiredPermissions: [P.Read],
                 annotations: { readOnlyHint: true },
                 call: guarded(async (args, caller) => json({ ...(await s.getReport(String(args.id ?? ''), caller)) })),
+            },
+            {
+                name: 'reports_origins',
+                description: 'The report definition sources (code, plugins, configuration, files, directory, package, url, custom): id, title, kind, mode, number of reports, when loaded, and the error of a failed load',
+                inputSchema: schema({}),
+                requiredPermissions: [P.Admin],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (_args, caller) => {
+                    const sources = s.listDefinitionSources(caller);
+                    return json({ sources }, sources.map((o) => `${o.id} (${o.kind}, ${o.mode}): ${o.reports} report(s)${o.error ? ` - ERROR ${o.error}` : ''}`).join('\n'));
+                }),
             },
             {
                 name: 'reports_run',
