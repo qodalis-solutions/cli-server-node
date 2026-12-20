@@ -1411,6 +1411,8 @@ export class ReportsService implements ICliReports {
                 formats: [...this.exporters.values()].map((e) => ({ format: e.format, title: e.title, contentType: e.contentType })),
                 /** Formats only a live worker can make: exports in them are queued (`202`). */
                 queuedFormats: [...this.workerFormats].filter((f) => !this.exporters.has(f)),
+                /** How long a run may take (the Console waits this + 30 s for queued work). */
+                timeoutSeconds: this.settings.timeoutSeconds,
                 schedules: !!this.options.scheduler,
                 delivery,
                 builder: !!this.options.dataExplorer?.(),
