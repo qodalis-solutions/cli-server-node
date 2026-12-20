@@ -69,6 +69,41 @@ describe('exports handed to the worker', () => {
         expect([again.status, again.headers['content-type']]).toEqual([200, 'application/pdf']);
     });
 
+    it('a handed export is running while its file is made, done only once the file exists (status poll race)', async () => {
+        let release!: () => void;
+        let started!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const inExporter = new Promise<void>((r) => (started = r));
+        const slowPdf: IReportExporter = { ...fakePdf, export: async (run) => { started(); await gate; return Buffer.from(`%PDF-1.4 slow ${run.reportTitle}`); } };
+        const { worker, a } = await split();
+        (worker.plugin.service as any).exporters.set('pdf', slowPdf);
+        const fresh = (await a('get', '/sales/export?format=pdf')).body.runId as string;
+        const work = worker.plugin.service.processWork();
+        await inExporter;
+        // the rows are stored, the file is not: the poll must not say done (nor file_unavailable)
+        expect((await a('get', `/runs/${fresh}`)).body).toMatchObject({ status: 'running', kind: 'export', format: 'pdf' });
+        release();
+        await work;
+        expect((await a('get', `/runs/${fresh}`)).body).toMatchObject({ status: 'done', file: { format: 'pdf' } });
+        expect((await a('get', `/sales/runs/${fresh}`)).body).toMatchObject({ status: 'completed' });
+
+        // the same for the export of a stored run
+        await a('get', '/sales/export?format=csv');
+        const source = (await a('get', '/sales/runs')).body.items.find((r: any) => r.id !== fresh).id as string;
+        let release2!: () => void;
+        let started2!: () => void;
+        const gate2 = new Promise<void>((r) => (release2 = r));
+        const inExporter2 = new Promise<void>((r) => (started2 = r));
+        (worker.plugin.service as any).exporters.set('pdf', { ...fakePdf, export: async () => { started2(); await gate2; return Buffer.from('%PDF-1.4 again'); } });
+        const queued = (await a('get', `/sales/runs/${source}/export?format=pdf`)).body.runId as string;
+        const work2 = worker.plugin.service.processWork();
+        await inExporter2;
+        expect((await a('get', `/runs/${queued}`)).body.status).toBe('running');
+        release2();
+        await work2;
+        expect((await a('get', `/runs/${queued}`)).body).toMatchObject({ status: 'done', file: { format: 'pdf' } });
+    });
+
     it('POST /export takes the same request as a body; params are validated before queueing', async () => {
         const { worker, a } = await split();
         const queued = await a('post', '/sales/export', { format: 'pdf', params: { range: 'last-7-days' } });
