@@ -3,7 +3,7 @@ import { Router, json, type NextFunction, type Request, type Response } from 'ex
 import { isDeadlock, isUniqueViolation } from './db-errors';
 import { ReportError } from './model';
 import { ReportsPermissions as P, type ReportsCaller } from './records';
-import { SYSTEM_CALLER, type ExportedFile, type ReportsService } from './service';
+import { SYSTEM_CALLER, type ExportedFile, type QueuedWork, type ReportsService } from './service';
 
 export const REPORTS_PREFIX = '/api/v1/qcli/reports';
 export const REPORTS_FILES_PREFIX = '/api/qcli/reports/files';
@@ -45,8 +45,8 @@ export function reportsErrorHandler(err: unknown, _req: Request, res: Response, 
     next(err);
 }
 
-const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response, next: NextFunction) => {
-    fn(req, res).catch(next);
+const wrap = (fn: (req: Request, res: Response, next: NextFunction) => Promise<void>) => (req: Request, res: Response, next: NextFunction) => {
+    fn(req, res, next).catch(next);
 };
 
 const int = (v: unknown): number | undefined => (typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : undefined);
@@ -117,6 +117,18 @@ export function createReportsController(service: ReportsService): Router {
         res.json(await service.sourceSchema(req.params.provider, req.params.source, caller(req)));
     }));
 
+    // `GET /reports/runs/{runId}`: a run handed to a worker (a report whose id is `runs` falls through to its own routes)
+    router.get('/runs/:runId', wrap(async (req, res, next) => {
+        try {
+            res.json(await service.runStatus(req.params.runId, caller(req)));
+        } catch (err) {
+            if (err instanceof ReportError && err.code === 'not_found') {
+                next();
+                return;
+            }
+            throw err;
+        }
+    }));
     router.get('/:id', wrap(async (req, res) => {
         res.json(await service.getReport(req.params.id, caller(req)));
     }));
@@ -138,9 +150,20 @@ export function createReportsController(service: ReportsService): Router {
     router.post('/:id/run', wrap(async (req, res) => {
         res.json(await service.runReportById(req.params.id, req.body, caller(req)));
     }));
+    const sendOrQueue = (res: Response, result: { file: ExportedFile } | { queued: QueuedWork }) => {
+        if ('queued' in result) {
+            const { queued: _flag, ...body } = result.queued;
+            res.status(202).json(body);
+        } else sendFile(res, result.file);
+    };
     router.get('/:id/export', wrap(async (req, res) => {
         const q = req.query;
-        sendFile(res, await service.exportReport(req.params.id, { format: text(q.format), params: paramsOf(q.params), timeZone: text(q.timeZone), dataset: text(q.dataset), block: text(q.block), separator: text(q.separator) }, caller(req)));
+        sendOrQueue(res, await service.exportReportOrQueue(req.params.id, { format: text(q.format), params: paramsOf(q.params), timeZone: text(q.timeZone), dataset: text(q.dataset), block: text(q.block), separator: text(q.separator) }, caller(req)));
+    }));
+    router.post('/:id/export', wrap(async (req, res) => {
+        const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+        if (b.params !== undefined && (!b.params || typeof b.params !== 'object' || Array.isArray(b.params))) throw ReportError.of('invalid_parameter', 'params must be a JSON object', { parameter: 'params' });
+        sendOrQueue(res, await service.exportReportOrQueue(req.params.id, { format: text(b.format), params: (b.params as Record<string, unknown> | undefined) ?? {}, timeZone: text(b.timeZone), dataset: text(b.dataset), block: text(b.block), separator: text(b.separator) }, caller(req)));
     }));
     router.get('/:id/runs', wrap(async (req, res) => {
         res.json(await service.listRuns(req.params.id, { page: int(req.query.page), size: int(req.query.size) }, caller(req)));
@@ -150,7 +173,7 @@ export function createReportsController(service: ReportsService): Router {
     }));
     router.get('/:id/runs/:runId/export', wrap(async (req, res) => {
         const q = req.query;
-        sendFile(res, await service.exportStoredRun(req.params.id, req.params.runId, { format: text(q.format), dataset: text(q.dataset), block: text(q.block), separator: text(q.separator) }, caller(req)));
+        sendOrQueue(res, await service.exportStoredRunOrQueue(req.params.id, req.params.runId, { format: text(q.format), dataset: text(q.dataset), block: text(q.block), separator: text(q.separator) }, caller(req)));
     }));
     router.post('/:id/runs/:runId/link', wrap(async (req, res) => {
         res.status(201).json(await service.createLink(req.params.id, req.params.runId, req.body, caller(req)));
@@ -170,7 +193,11 @@ export function createReportsController(service: ReportsService): Router {
         res.status(204).end();
     }));
     router.post('/:id/schedules/:sid/run-now', wrap(async (req, res) => {
-        res.json(await service.runScheduleNow(req.params.id, req.params.sid, caller(req)));
+        const result = await service.runScheduleNow(req.params.id, req.params.sid, caller(req));
+        if ('queued' in result) {
+            const { runId, job } = result;
+            res.status(202).json({ queued: true, job, runId });
+        } else res.json(result);
     }));
 
     router.put('/:id/favorite', wrap(async (req, res) => {

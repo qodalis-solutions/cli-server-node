@@ -100,7 +100,7 @@ describe('reports MCP tools', () => {
         const { h, tools, call } = await mcp();
         const list = await tools();
         const readOnly = list.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name).sort();
-        expect(readOnly).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_origins', 'reports_providers', 'reports_run', 'reports_schema', 'reports_sources']);
+        expect(readOnly).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_origins', 'reports_providers', 'reports_run', 'reports_run_status', 'reports_schema', 'reports_sources']);
         expect((await call('reports_list', { q: 'cost' })).structuredContent.items.map((i: any) => i.id)).toEqual(['costs']);
         expect((await call('reports_get', { id: 'sales' })).structuredContent).toMatchObject({ id: 'sales', version: 1 });
         expect((await call('reports_get', { id: 'nope' })).isError).toBe(true);
@@ -120,8 +120,8 @@ describe('reports MCP tools', () => {
         const { h, tools, call } = await mcp();
         const { plugin, tokens } = await protect(h.cli, { reader: ['commands:execute', 'reports:read'], runner: ['commands:execute', 'reports:read', 'reports:run'] });
         disposables.push(() => plugin.dispose());
-        expect((await tools(tokens.reader)).map((t) => t.name).sort()).toEqual(['reports_get', 'reports_list']);
-        expect((await tools(tokens.runner)).map((t) => t.name).sort()).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_run']);
+        expect((await tools(tokens.reader)).map((t) => t.name).sort()).toEqual(['reports_get', 'reports_list', 'reports_run_status']);
+        expect((await tools(tokens.runner)).map((t) => t.name).sort()).toEqual(['reports_export', 'reports_get', 'reports_list', 'reports_run', 'reports_run_status']);
         expect((await call('reports_list', {}, tokens.reader)).isError).toBe(false);
     });
 });

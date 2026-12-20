@@ -50,7 +50,7 @@ export const MCP_ROWS = 50;
 
 /**
  * Reports tools. Read-only: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first 50
- * rows of each dataset), `reports_export` (a signed download link) (`reports:run`), and, to build reports,
+ * rows of each dataset), `reports_export` (a signed download link, or `{ status: 'queued', runId }` for a format only a worker makes) (`reports:run`), `reports_run_status` (`reports:read`), and, to build reports,
  * `reports_providers`, `reports_sources`, `reports_schema` (`reports:write`, as the API). Left out of a read-only server
  * (they change data or run unsaved definitions): `reports_create`, `reports_update`, `reports_delete`, `reports_preview`,
  * `reports_compile` (`reports:write`) and `reports_schedule_create|update|delete` (`reports:schedule`). A definition
@@ -127,9 +127,22 @@ export class ReportsMcpToolProvider {
                 call: guarded(async (args, caller) => {
                     const id = String(args.id ?? '');
                     const format = String(args.format ?? '');
-                    const file = await s.exportReport(id, { format, params: paramsOf(args), timeZone: typeof args.timeZone === 'string' ? args.timeZone : 'UTC', dataset: typeof args.dataset === 'string' ? args.dataset : undefined, block: typeof args.block === 'string' ? args.block : undefined }, caller);
+                    const result = await s.exportReportOrQueue(id, { format, params: paramsOf(args), timeZone: typeof args.timeZone === 'string' ? args.timeZone : 'UTC', dataset: typeof args.dataset === 'string' ? args.dataset : undefined, block: typeof args.block === 'string' ? args.block : undefined }, caller);
+                    if ('queued' in result) return json({ status: 'queued', runId: result.queued.runId }, `Queued: a worker makes the ${format} file (run ${result.queued.runId}). Ask reports_run_status for it`);
+                    const file = result.file;
                     const link = await s.createLink(id, file.run.id, { format }, caller);
                     return json({ name: file.name, size: file.bytes.length, url: link.url, expiresAt: link.expiresAt }, `${file.name}: ${link.url} (until ${link.expiresAt})`);
+                }),
+            },
+            {
+                name: 'reports_run_status',
+                description: 'How a run handed to a worker is going (an export in a format only the worker makes): queued, running, done (with the signed download link) or failed (with the error)',
+                inputSchema: schema({ runId: { type: 'string', description: 'The runId reports_export answered' } }, ['runId']),
+                requiredPermissions: [P.Read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const view = await s.runStatus(String(args.runId ?? ''), caller);
+                    return json({ ...view }, view.status === 'done' && view.file ? `${view.file.name}: ${view.file.url} (until ${view.file.expiresAt})` : `Run ${view.runId}: ${view.status}${view.error ? ` (${view.error.message})` : ''}`);
                 }),
             },
             {

@@ -60,6 +60,31 @@ export interface ICliReportDelivery {
     deliver(run: ReportRun, files: DeliveredFile[], schedule: ReportSchedule): void | Promise<void>;
 }
 
+/** The request of a run handed to a worker (contract section 18). */
+export interface ReportWork {
+    kind: 'export' | 'schedule';
+    format?: string;
+    params: Record<string, unknown>;
+    timeZone: string;
+    dataset?: string;
+    block?: string;
+    separator?: string;
+    /** An export of a stored run reuses its rows. */
+    sourceRunId?: string;
+    scheduleId?: string;
+    user?: string;
+    userId?: string;
+    queuedAt: string;
+    error?: { code: string; message: string };
+}
+
+/** A worker process alive in the shared store: the formats it can export, refreshed every minute. */
+export interface ReportWorker {
+    id: string;
+    formats: string[];
+    at: string;
+}
+
 /** What a stored run keeps besides its columns: counts, errors, stats, charts and texts (section 6: no rows). */
 export interface RunSummary {
     reportTitle: string;
@@ -67,6 +92,8 @@ export interface RunSummary {
     stats: Record<string, ReportStat>;
     charts: Record<string, ReportChartData>;
     texts: Record<string, string>;
+    /** Set while a run is handed to a worker, and kept to say how it ended. */
+    work?: ReportWork;
 }
 
 /** A run as stored: `data` (rows by dataset) only when it was exported or scheduled. */

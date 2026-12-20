@@ -788,6 +788,10 @@ class ScheduleRunNowProcessor extends ScheduleActionProcessor {
     usageText = 'reports schedules run <schedule-id>';
     async act(w: Wizard, out: ICliOutput, s: ReportSchedule) {
         const run = await this.service.runScheduleNow(s.reportId, s.id, w.caller);
+        if ('queued' in run) {
+            out.success(`Queued: runs in the worker (run ${run.runId}).`);
+            return 0;
+        }
         out.success(`Ran ${run.reportTitle}: ${run.status} (run ${run.id}).`);
         return run.status === 'failed' ? 1 : 0;
     }

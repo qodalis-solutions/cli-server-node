@@ -1,15 +1,15 @@
 import { qcliTableName, type CliTableNameOptions } from '@qodalis/cli-server-abstractions';
-import { CliMigrationRunner, codeSource, quoteIdent, quoteTable, tableExists, type CliMigrationSource, type CliSqlConnection, type CliSqlDialect, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { CliMigrationRunner, codeSource, columnExists, quoteIdent, quoteTable, tableExists, type CliMigrationSource, type CliSqlConnection, type CliSqlDialect, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import type { ReportDefinition } from './model';
 import { upgradeDefinition } from './upgrade';
-import type { ReportSchedule, StoredRun } from './records';
+import type { ReportSchedule, ReportWorker, StoredRun } from './records';
 import type { ReportsStore } from './store';
 
 /** The migration source of the reports tables (`qcli-reports`). */
 export const REPORTS_MIGRATION_SOURCE = 'qcli-reports';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Reports...`. */
-export const REPORTS_TABLES = ['Reports', 'ReportRuns', 'ReportSchedules', 'ReportFavorites'] as const;
+export const REPORTS_TABLES = ['Reports', 'ReportRuns', 'ReportSchedules', 'ReportFavorites', 'ReportWorkers'] as const;
 type TableBase = (typeof REPORTS_TABLES)[number];
 
 export interface ReportsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -65,6 +65,23 @@ export function reportsMigrations(options: ReportsTableOptions = {}): CliMigrati
                 for (const base of [...REPORTS_TABLES].reverse()) {
                     if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
                 }
+            },
+        },
+        {
+            id: '2',
+            name: 'work handed to workers',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                const runs = quoteTable(d, names.ReportRuns, schema);
+                if (!(await columnExists(db, names.ReportRuns, 'Worker', schema))) await db.exec(`ALTER TABLE ${runs} ADD ${d === 'mssql' ? '' : 'COLUMN '}${q('Worker')} ${t.key} NULL`);
+                if (!(await tableExists(db, names.ReportWorkers, schema))) {
+                    await db.exec(`CREATE TABLE ${quoteTable(d, names.ReportWorkers, schema)} (${q('Id')} ${t.key} NOT NULL, ${q('Formats')} ${t.long} NOT NULL, ${q('At')} ${t.time} NOT NULL, CONSTRAINT ${q(`PK_${names.ReportWorkers}`)} PRIMARY KEY (${q('Id')}))`);
+                }
+            },
+            down: async (db) => {
+                if (await tableExists(db, names.ReportWorkers, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.ReportWorkers, schema)}`);
             },
         },
     ]);
@@ -216,6 +233,50 @@ export class SqlReportsStore implements ReportsStore {
             if (changes.files) await db.query(`UPDATE ${t('ReportRuns')} SET ${q('Files')} = ? WHERE ${q('Id')} = ?`, [JSON.stringify(changes.files), id]);
             if (changes.data !== undefined) await db.query(`UPDATE ${t('ReportRuns')} SET ${q('Data')} = ? WHERE ${q('Id')} = ?`, [changes.data ? JSON.stringify(changes.data) : null, id]);
         });
+    }
+
+    async replaceRun(run: StoredRun): Promise<void> {
+        await this.session(async (db, t, q) => {
+            await db.query(
+                `UPDATE ${t('ReportRuns')} SET ${['ReportVersion', 'Status', 'Trigger', 'User', 'Params', 'TimeZone', 'StartedAt', 'Duration', 'Summary', 'Data', 'Files'].map((c) => `${q(c)} = ?`).join(', ')} WHERE ${q('Id')} = ?`,
+                [run.reportVersion, run.status, run.trigger, run.user, JSON.stringify(run.params), run.timeZone, run.startedAt, Math.round(run.duration), JSON.stringify(run.summary), run.data ? JSON.stringify(run.data) : null, JSON.stringify(run.files), run.id],
+            );
+        });
+    }
+
+    async listWork(statuses: Array<'queued' | 'running'>, limit: number): Promise<StoredRun[]> {
+        if (statuses.length === 0) return [];
+        return this.session(async (db, t, q) => {
+            const page = SqlReportsStore.page(db.dialect, 0, limit);
+            const rows = await db.query<Row>(`SELECT * FROM ${t('ReportRuns')} WHERE ${q('Status')} IN (${marks(statuses.length)}) ORDER BY ${q('StartedAt')}, ${q('Id')}${page.sql}`, [...statuses, ...page.params]);
+            return rows.map(SqlReportsStore.run);
+        });
+    }
+
+    async claimRun(id: string, worker: string): Promise<boolean> {
+        return this.session(async (db, t, q) => {
+            // One UPDATE decides the winner (the others find the status changed); the row says who it was
+            await db.query(`UPDATE ${t('ReportRuns')} SET ${q('Status')} = ?, ${q('Worker')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = ?`, ['running', worker, id, 'queued']);
+            const rows = await db.query<Row>(`SELECT ${q('Status')}, ${q('Worker')} FROM ${t('ReportRuns')} WHERE ${q('Id')} = ?`, [id]);
+            return rows[0]?.Status === 'running' && rows[0]?.Worker === worker;
+        });
+    }
+
+    async saveWorker(worker: ReportWorker): Promise<void> {
+        await this.tx(async (db, t, q) => {
+            await db.query(`DELETE FROM ${t('ReportWorkers')} WHERE ${q('Id')} = ?`, [worker.id]);
+            await db.query(`INSERT INTO ${t('ReportWorkers')} (${['Id', 'Formats', 'At'].map(q).join(', ')}) VALUES (${marks(3)})`, [worker.id, JSON.stringify(worker.formats), worker.at]);
+        });
+    }
+
+    async deleteWorker(id: string): Promise<void> {
+        await this.session(async (db, t, q) => {
+            await db.query(`DELETE FROM ${t('ReportWorkers')} WHERE ${q('Id')} = ?`, [id]);
+        });
+    }
+
+    async listWorkers(): Promise<ReportWorker[]> {
+        return this.session(async (db, t) => (await db.query<Row>(`SELECT * FROM ${t('ReportWorkers')}`)).map((r) => ({ id: String(r.Id), formats: json<string[]>(r.Formats, []), at: String(r.At) })));
     }
 
     async getRun(id: string): Promise<StoredRun | undefined> {

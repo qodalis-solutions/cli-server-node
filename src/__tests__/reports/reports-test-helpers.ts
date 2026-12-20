@@ -70,6 +70,15 @@ export class FakeScheduler implements ReportsJobScheduler {
     async resumeAsync(id: string) {
         this.jobs.get(id)!.paused = false;
     }
+    /** The runs `triggerAsync` started, to wait for. */
+    readonly triggered: Array<Promise<unknown>> = [];
+    triggerError?: { code: string };
+    async triggerAsync(id: string) {
+        if (this.triggerError) throw Object.assign(new Error(this.triggerError.code), this.triggerError);
+        if (!this.jobs.has(id)) throw Object.assign(new Error('Job not found'), { code: 'JOB_NOT_FOUND' });
+        this.triggered.push(this.run(id).catch(() => undefined));
+        return { queued: false };
+    }
     async run(id: string): Promise<Record<string, unknown>> {
         const properties: Record<string, unknown> = {};
         await this.jobs.get(id)!.job.executeAsync({ properties, logger: { info: () => undefined } });
