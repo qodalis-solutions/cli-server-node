@@ -38,7 +38,7 @@ const str = (v: unknown, path: string, max = 500, required = true): string | und
 };
 
 /** Paths of the API that stand where a report id would. */
-export const RESERVED_IDS = ['categories', 'preview', 'compile', 'sources', 'import', 'files', 'providers'];
+export const RESERVED_IDS = ['categories', 'preview', 'compile', 'sources', 'import', 'files', 'providers', 'definition-sources'];
 
 const AGGREGATES = ['sum', 'avg', 'count', 'min', 'max'];
 const STAT_AGGREGATES = [...AGGREGATES, 'first', 'last'];
