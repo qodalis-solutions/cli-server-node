@@ -228,6 +228,7 @@ describe('capabilities and entry points', () => {
         const caps = (await request(api.cli.app).get('/api/v1/qcli/capabilities')).body.reports;
         expect(caps.formats.map((f: any) => f.format)).not.toContain('pdf');
         expect(caps.queuedFormats).toEqual(['pdf']);
+        expect(caps.timeoutSeconds).toBe(60);
         const own = (await request(worker.cli.app).get('/api/v1/qcli/capabilities')).body.reports;
         expect(own.formats.map((f: any) => f.format)).toContain('pdf');
         expect(own.queuedFormats).toEqual([]);
