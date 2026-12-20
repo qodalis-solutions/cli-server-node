@@ -32,6 +32,7 @@ import { AwsModule } from '@qodalis/cli-server-plugin-aws';
 import { CliUsersBuilder } from '@qodalis/cli-server-plugin-users';
 import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import Database from 'better-sqlite3';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SampleHealthCheckJob } from './sample-health-check-job';
@@ -536,6 +537,9 @@ let reportsBuilder = new CliReportsBuilder()
     .addExporter(createPngExporter(pdfPool))
     .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }));
 for (const report of demoReports) reportsBuilder = reportsBuilder.addReport(report as never);
+// Definition source `files`: every *.json of demo/reports is a read-only report (edit a file, and the report reloads)
+const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '..')].find((d) => fs.existsSync(path.join(d, 'reports'))) ?? path.resolve(__dirname, '..');
+reportsBuilder = reportsBuilder.addDefinitionFiles('reports/*.json', { baseDir: demoDir });
 const reportsPlugin = reportsBuilder.build();
 mountPlugin(reportsPlugin);
 restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);

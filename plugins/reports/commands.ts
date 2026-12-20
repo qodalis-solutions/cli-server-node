@@ -336,6 +336,55 @@ class ScheduleProcessor extends ReportsProcessor {
     }
 }
 
+class OriginsReloadProcessor extends ReportsProcessor {
+    command = 'reload';
+    description = 'Reloads a definition source now (reports origins reload <id>)';
+    acceptsValue = true;
+    requiredPermissions = [P.Admin];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const id = getPositionals(command)[0];
+            if (!id) return fail(out, 'usage: reports origins reload <source-id>');
+            const info = await this.service.reloadDefinitionSource(id, terminalCaller());
+            out.success(`Reloaded ${info.id}: ${info.reports} report(s).`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class OriginsProcessor extends ReportsProcessor {
+    command = 'origins';
+    description = 'Lists the report definition sources (code, plugins, configuration, files, ...) with their state; `origins reload <id>` reloads one';
+    requiredPermissions = [P.Admin];
+    parameters = [jsonParam];
+    processors: ICliCommandProcessor[];
+    constructor(service: ReportsService) {
+        super(service);
+        this.processors = [new OriginsReloadProcessor(service)];
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const sources = this.service.listDefinitionSources(terminalCaller());
+            if (command.args?.json) {
+                out.text(JSON.stringify(sources, null, 2));
+                return 0;
+            }
+            out.table(
+                sources.map((s) => [s.id, s.title, s.kind, s.mode, String(s.reports), s.lastLoadedAt ?? '', s.error ?? '']),
+                [col.code('Id'), col.text('Title'), col.text('Kind'), col.text('Mode'), col.text('Reports'), col.text('Loaded'), col.text('Error')],
+                { rowCommand: sources.map((s) => (s.kind === 'code' || s.kind === 'plugins' ? `reports origins` : `reports origins reload ${s.id}`)) },
+            );
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
 /** `reports`: `list`, `show`, `run`, `export`, `runs`, `schedules`, `schedule run`, and the authoring commands (`create`, `edit`, `set`, `params`, `datasets`, `blocks`, `import`, `definition`, `duplicate`, `rm`, `preview`). */
 export class CliReportsCommandProcessor extends CliCommandProcessor {
     command = 'reports';
@@ -349,7 +398,7 @@ export class CliReportsCommandProcessor extends CliCommandProcessor {
         super();
         const deps: AuthoringDeps = { caller: terminalCaller, env, writeRun };
         this.list = new ListProcessor(service);
-        this.processors = [this.list, new ShowProcessor(service), new RunProcessor(service), new ExportProcessor(service), new RunsProcessor(service), new SchedulesProcessor(service, deps), new ScheduleProcessor(service), ...authoringProcessors(service, deps)];
+        this.processors = [this.list, new ShowProcessor(service), new RunProcessor(service), new ExportProcessor(service), new RunsProcessor(service), new SchedulesProcessor(service, deps), new ScheduleProcessor(service), new OriginsProcessor(service), ...authoringProcessors(service, deps)];
     }
 
     handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

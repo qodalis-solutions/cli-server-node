@@ -117,6 +117,60 @@
                     "requiresRestart": true
                 },
                 {
+                    "key": "definitionFiles",
+                    "label": "Definition files",
+                    "description": "Paths or globs (*, **) of JSON report definitions, relative to the server data directory; reports are reloaded when the files change",
+                    "type": "string[]",
+                    "default": [],
+                    "validation": {
+                        "max": 100
+                    }
+                },
+                {
+                    "key": "definitionDirectory",
+                    "label": "Definition directory",
+                    "description": "A directory whose *.json files are report definitions (relative to the server data directory); empty: none",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "definitionUrls",
+                    "label": "Definition URLs",
+                    "description": "https URLs of report definitions, refreshed every 15 minutes (no local or private addresses)",
+                    "type": "string[]",
+                    "default": [],
+                    "validation": {
+                        "max": 50
+                    }
+                },
+                {
+                    "key": "definitionUrlToken",
+                    "label": "Definition URL token",
+                    "description": "Sent as Authorization: Bearer to the definition URLs",
+                    "type": "secret",
+                    "default": null,
+                    "validation": {
+                        "max": 500
+                    },
+                    "sensitive": true
+                },
+                {
+                    "key": "definitionMode",
+                    "label": "Definition mode",
+                    "description": "code: the reports of these sources are read-only and follow the source; seed: new ids are imported once as editable reports",
+                    "type": "enum",
+                    "default": "code",
+                    "validation": {
+                        "options": [
+                            "code",
+                            "seed"
+                        ]
+                    }
+                },
+                {
                     "key": "linkSecret",
                     "label": "Link secret",
                     "description": "HMAC key of download links; empty: generated once and kept in the plugin state",

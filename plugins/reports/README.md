@@ -88,7 +88,7 @@ only for runs that were exported or scheduled.
 
 Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, ... }` with the codes `not_found`,
 `invalid_definition` (`path`), `invalid_parameter` (`parameter`), `unknown_column` (`column`), `source_forbidden`,
-`parameters_unsupported`, `unknown_source`, `builder_unsupported`, `query_unsupported`, `stale_version`, `code_report`, `id_taken`, `jobs_unavailable`, `format_unavailable`,
+`parameters_unsupported`, `unknown_source`, `builder_unsupported`, `query_unsupported`, `stale_version`, `code_report`, `source_error`, `not_reloadable`, `id_taken`, `jobs_unavailable`, `format_unavailable`,
 `timeout`, `forbidden`, `link_expired`.
 
 | Method | Path | Permission |
@@ -100,6 +100,7 @@ Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, 
 | GET | `/{id}/runs` · `/{id}/runs/{runId}` · `/{id}/runs/{runId}/export` · POST `.../link` | `reports:read` / `reports:run` |
 | GET, POST, PUT, DELETE | `/{id}/schedules[/{sid}]` · POST `/{id}/schedules/{sid}/run-now` | `reports:schedule` |
 | PUT, DELETE | `/{id}/favorite` | `reports:read` |
+| GET, POST | `/definition-sources` · `/definition-sources/{id}/reload` | `reports:admin` |
 | GET | `/api/qcli/reports/files/{token}` | none (signed link) |
 
 Permissions in the catalog: `reports:read`, `reports:run`, `reports:write`, `reports:schedule`, `reports:admin` (handler
@@ -148,6 +149,66 @@ The job's cron is evaluated in the schedule's `timeZone` (the jobs plugin's `tim
 **Split API and worker**: register the plugin in both processes with the same database; give the API `background: false` so only
 the worker (whose jobs plugin has a scheduler) registers jobs and cleans up. A schedule change publishes `reports.schedules.changed`
 on the server's event bus, the worker reloads on it and every 5 minutes.
+
+## Definition sources
+
+Reports come from `addReport` and from other plugins, and from **definition sources**: configuration, JSON files, a drop-in
+directory, a package, an https URL, or a source of your own. A source returns the whole set of definitions on each load; the
+plugin validates them like `addReport`, diffs them against the previous load and applies the difference.
+
+```ts
+new CliReportsBuilder()
+    // configuration: an array, one definition, { definitions: [...] } or an object of definitions by key (a function is read again on every reload)
+    .definitionsFromConfig(() => config.reports)
+    // files: paths or globs (*, **, ?) relative to baseDir (default the current directory); watched, reloaded 500 ms after a change
+    .addDefinitionFiles(['reports/*.json', 'shared/**/*.json'], { baseDir: __dirname })
+    // directory: every *.json in it (recursive: true for the sub-directories); the directory must exist
+    .addDefinitionDirectory('/etc/myapp/reports', { recursive: true })
+    // package: the reports/ folder of an installed package (or of a directory)
+    .addPackageDefinitions('@acme/standard-reports')
+    // url: https only, refreshed every refreshMinutes (default 15, at least 1); the last good copy is kept in the state directory
+    .addDefinitionUrl('https://reports.example.com/defs.json', { refreshMinutes: 30, headers: { Authorization: `Bearer ${token}` } })
+    // your own source: load() returns the whole set; watch() is an optional change signal
+    .addDefinitionSource({ id: 'crm', title: 'CRM', load: async () => await crm.reportDefinitions(), watch: (onChange) => crm.onChange(onChange) });
+```
+
+Every built-in takes `{ id?, title?, mode?, failOnError? }`. Default ids: `configuration`, `files`, `directory`,
+`embedded.<package>`, `url.<host>` (a `:` is not allowed in an id); several sources of one kind need distinct ids. The plugin
+option `definitionSources: [...]` and the shared service `reports.definitionSources:<id>` (a source, or a function taking
+`ICliReports` that returns one) add custom sources from other plugins.
+
+**Content** of a file, a URL answer or a configuration value: one definition (an object), a list (an array), or the export
+wrappers `{ "definition": {...} }` and `{ "definitions": [...] }`: the same JSON as `reports definition <id>` and `reports import`.
+Files are UTF-8 JSON; a `.json` file that is not a definition is an error, other extensions are ignored.
+
+**Modes.** `code` (default): the source owns its reports: they are `origin: 'code'` with `originSource` (the source id) and
+`originDetail` (the file relative to the base directory, the configuration key, the URL without its query); edit and delete
+answer 409 `code_report`, *Duplicate* makes an editable copy. A reload replaces changed reports and removes the ones no longer in
+the source. `seed`: a definition whose id does not exist yet is imported once as a UI report (`origin: 'ui'`, `originSource` kept
+for information); an existing id is never touched, and a deleted seeded report is not created again (the ids seeded per source are
+remembered, in the state directory with a database store).
+
+**Faults.** At startup an invalid definition, an unreadable file, a missing path, a source whose `load` throws, or an id two
+`code` owners share fails the start with `Reports: source <id>: <file|key|url>: <path>: <message>` (`failOnError: false`, the
+default for `url`, logs it and goes on without that source's reports; a `url` source falls back to its last good copy). A source
+loads as a whole: its first fault fails that load. On a reload the previous set of the source stays, the error is logged once per
+distinct message, shown in `GET /definition-sources` and as an attention item `reports.source:<id>` (cleared by the next good
+load), and published as the event `reports:source-error` (`{ source, message }`).
+
+**URL limits** (the same as `reports import --url`): https only; no `localhost`, `.local`, `.internal` or private, loopback,
+link-local or unique-local address, and every address the name resolves to is checked (the connection is pinned to a checked
+one); no redirects; 15 seconds; 1 MB.
+
+**Settings** (store installs; code options of the same names are the defaults), rebuilt live without a restart:
+`definitionFiles` (patterns), `definitionDirectory`, `definitionUrls`, `definitionUrlToken` (secret, sent as
+`Authorization: Bearer` to those URLs) and `definitionMode` (`code` | `seed`, for these sources). Relative paths are relative to
+the server's data directory. Their source ids are `settings.files`, `settings.directory` and `settings.url.<host>`.
+
+**API, terminal, MCP.** `GET /definition-sources` (`reports:admin`) lists `[{ id, title, kind, mode, reports, lastLoadedAt, error? }]`
+(`code` and `plugins` included); `POST /definition-sources/{id}/reload` loads one now (404 unknown, 409 `not_reloadable` for
+`code`/`plugins`, 422 `source_error` when the load fails and the previous reports stay). `GET /` takes `origin=` with `code`,
+`ui` or a source id; items and `GET /{id}` carry `originSource` and `originDetail`. Terminal: `reports origins [--json]` and
+`reports origins reload <id>`. MCP: `reports_origins` (read-only, `reports:admin`).
 
 ## Other plugins' reports
 
