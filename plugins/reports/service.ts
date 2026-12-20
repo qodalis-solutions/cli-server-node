@@ -124,6 +124,7 @@ export interface ReportListItem {
     icon?: string;
     origin: 'code' | 'ui';
     originSource?: string;
+    originTitle?: string;
     originDetail?: string;
     version: number;
     requiredPermission?: string;
@@ -143,7 +144,7 @@ export interface ExportedFile {
 
 /** The definition without where it came from (an export or a copy is portable). */
 function withoutOrigin<T extends object>(def: T): T {
-    const { originSource: _source, originDetail: _detail, ...rest } = def as T & { originSource?: string; originDetail?: string };
+    const { originSource: _source, originTitle: _title, originDetail: _detail, ...rest } = def as T & { originSource?: string; originTitle?: string; originDetail?: string };
     return rest as T;
 }
 
@@ -209,7 +210,7 @@ export class ReportsService implements ICliReports {
 
     add(definition: Parameters<ICliReports['add']>[0]): void {
         const def = validateDefinition({ ...definition, origin: 'code', version: definition.version ?? 1 });
-        this.codeReports.set(def.id, { ...def, origin: 'code', originSource: this.addingSource });
+        this.codeReports.set(def.id, { ...def, origin: 'code', originSource: this.addingSource, originTitle: this.addingSource });
     }
 
     /** Runs `fn` with the reports it adds marked as coming from `source` (`plugins` for the ones other plugins ship). */
@@ -409,6 +410,7 @@ export class ReportsService implements ICliReports {
                 ...(d.icon ? { icon: d.icon } : {}),
                 origin: d.origin,
                 ...(d.originSource ? { originSource: d.originSource } : {}),
+                ...(d.originTitle ? { originTitle: d.originTitle } : {}),
                 ...(d.originDetail ? { originDetail: d.originDetail } : {}),
                 version: d.version,
                 ...(d.requiredPermission ? { requiredPermission: d.requiredPermission } : {}),
@@ -457,7 +459,7 @@ export class ReportsService implements ICliReports {
         const def = validateDefinition({ ...withoutOrigin(body as object), id });
         if (typeof input?.version !== 'number' || input.version !== current.version) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again', { version: current.version });
         await this.assertCanUseSources(def, caller);
-        const saved = { ...this.stamp(def, caller, current.version + 1, current.createdAt), ...(current.originSource ? { originSource: current.originSource } : {}), ...(current.originDetail ? { originDetail: current.originDetail } : {}) };
+        const saved = { ...this.stamp(def, caller, current.version + 1, current.createdAt), ...(current.originSource ? { originSource: current.originSource } : {}), ...(current.originTitle ? { originTitle: current.originTitle } : {}), ...(current.originDetail ? { originDetail: current.originDetail } : {}) };
         if (!(await this.store.saveDefinition(saved, current.version))) throw ReportError.of('stale_version', 'the report was changed by someone else; reload it and apply your change again');
         await this.audit('reports.report.update', caller, `reports:report/${id}`, `Report updated: ${def.title}`, { id, version: saved.version });
         return saved;

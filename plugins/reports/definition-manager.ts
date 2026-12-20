@@ -252,7 +252,7 @@ export class DefinitionManager {
             }
             if (seen.has(def.id)) throw new SourceFault(detail ?? '', 'id', `duplicate id "${def.id}"${seen.get(def.id) ? ` (also in ${seen.get(def.id)})` : ''}`);
             seen.set(def.id, detail);
-            out.push({ ...def, origin: 'code', originSource: entry.source.id, ...(detail ? { originDetail: detail } : {}) });
+            out.push({ ...def, origin: 'code', originSource: entry.source.id, originTitle: entry.title, ...(detail ? { originDetail: detail } : {}) });
         }
         if (entry.mode === 'code') {
             for (const d of out) {
