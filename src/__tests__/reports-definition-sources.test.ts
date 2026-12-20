@@ -457,6 +457,7 @@ describe('API, terminal and MCP', () => {
         await expect(h.plugin.service.reloadDefinitionSource('configuration', nobody)).rejects.toThrow(/reports:admin/);
         // 'definition-sources' cannot be a report id
         expect((await api('post', '/', def('definition-sources'))).body).toMatchObject({ code: 'invalid_definition', path: 'id' });
+        expect((await api('post', '/', def('runs'))).body).toMatchObject({ code: 'invalid_definition', path: 'id' });
     });
 
     it('items and GET /{id} carry originTitle (the source title, or its id), also for a reader without reports:admin', async () => {
