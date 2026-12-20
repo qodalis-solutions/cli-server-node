@@ -193,7 +193,8 @@ export interface SourceSchema {
 
 // --- Runs (section 5) ---
 
-export type ReportRunStatus = 'completed' | 'failed' | 'partial';
+/** `queued` and `running` are runs handed to a worker (contract section 18); the others are finished runs. */
+export type ReportRunStatus = 'completed' | 'failed' | 'partial' | 'queued' | 'running';
 export type ReportTrigger = 'manual' | 'schedule' | 'api' | 'export';
 
 export interface ReportChartData {
@@ -433,7 +434,11 @@ export type ReportErrorCode =
     | 'timeout'
     | 'dataset_failed'
     | 'run_failed'
-    | 'delivery_failed';
+    | 'delivery_failed'
+    | 'interrupted'
+    | 'no_worker'
+    | 'schedule_running'
+    | 'file_unavailable';
 
 const STATUS: Record<string, number> = {
     not_found: 404,
@@ -453,6 +458,10 @@ const STATUS: Record<string, number> = {
     jobs_unavailable: 409,
     format_unavailable: 400,
     timeout: 504,
+    interrupted: 500,
+    no_worker: 504,
+    schedule_running: 409,
+    file_unavailable: 500,
     dataset_failed: 500,
     run_failed: 500,
     delivery_failed: 502,

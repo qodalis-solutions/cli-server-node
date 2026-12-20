@@ -228,11 +228,52 @@ class ExportProcessor extends ReportsProcessor {
             if (!id || !format) return fail(out, 'usage: reports export <id> --format csv|json|html|svg|xlsx|pdf|png [--param key=value]... [--dataset id] [--block id]');
             const caller = terminalCaller();
             const { params, timeZone } = runArgsOf(command);
-            const file = await this.service.exportReport(id, { format, params, timeZone, dataset: command.args?.dataset ? String(command.args.dataset) : undefined, block: command.args?.block ? String(command.args.block) : undefined }, caller);
+            const result = await this.service.exportReportOrQueue(id, { format, params, timeZone, dataset: command.args?.dataset ? String(command.args.dataset) : undefined, block: command.args?.block ? String(command.args.block) : undefined }, caller);
+            if ('queued' in result) {
+                // This process cannot make the format: a worker does, and the file is waited for here
+                const progress = out.progress(`Waiting for the worker to make the ${format} file`);
+                const view = await this.service.waitForRun(result.queued.runId, caller, this.service.handoffWaitMs);
+                if (view.status === 'failed') {
+                    progress.fail('The export failed');
+                    return fail(out, view.error?.message ?? 'the export failed');
+                }
+                if (view.status !== 'done' || !view.file) {
+                    progress.fail('The worker did not finish in time');
+                    out.info(`The export keeps running; its run id is ${result.queued.runId} (reports run-status ${result.queued.runId}).`);
+                    return 1;
+                }
+                progress.done('The worker made the file');
+                out.success(`Exported ${view.file.name} (${view.file.size} bytes).`);
+                out.link(view.file.url, view.file.name);
+                out.info(`The link works without signing in until ${view.file.expiresAt}.`);
+                return 0;
+            }
+            const file = result.file;
             const link = await this.service.createLink(id, file.run.id, { format }, caller);
             out.success(`Exported ${file.name} (${file.bytes.length} bytes).`);
             out.link(link.url, file.name);
             out.info(`The link works without signing in until ${link.expiresAt}.`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunStatusProcessor extends ReportsProcessor {
+    command = 'run-status';
+    description = 'How a run handed to a worker is going (queued, running, done with its link, failed)';
+    acceptsValue = true;
+    requiredPermissions = [P.Read];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const runId = getPositionals(command)[0];
+            if (!runId) return fail(out, 'usage: reports run-status <run-id>');
+            const view = await this.service.runStatus(runId, terminalCaller());
+            if (view.status === 'failed') return fail(out, view.error?.message ?? 'the run failed');
+            out.info(`Run ${view.runId}: ${view.status}.`);
+            if (view.file) out.link(view.file.url, view.file.name);
             return 0;
         } catch (err) {
             return fail(out, err);
@@ -314,6 +355,10 @@ class ScheduleRunProcessor extends ReportsProcessor {
             const [reportId, scheduleId] = getPositionals(command);
             if (!reportId || !scheduleId) return fail(out, 'usage: reports schedule run <report-id> <schedule-id>');
             const run = await this.service.runScheduleNow(reportId, scheduleId, terminalCaller());
+            if ('queued' in run) {
+                out.success(`Queued: runs in the worker (run ${run.runId}).`);
+                return 0;
+            }
             out.success(`Ran ${run.reportTitle}: ${run.status} (run ${run.id}).`);
             return 0;
         } catch (err) {
@@ -398,7 +443,7 @@ export class CliReportsCommandProcessor extends CliCommandProcessor {
         super();
         const deps: AuthoringDeps = { caller: terminalCaller, env, writeRun };
         this.list = new ListProcessor(service);
-        this.processors = [this.list, new ShowProcessor(service), new RunProcessor(service), new ExportProcessor(service), new RunsProcessor(service), new SchedulesProcessor(service, deps), new ScheduleProcessor(service), new OriginsProcessor(service), ...authoringProcessors(service, deps)];
+        this.processors = [this.list, new ShowProcessor(service), new RunProcessor(service), new ExportProcessor(service), new RunStatusProcessor(service), new RunsProcessor(service), new SchedulesProcessor(service, deps), new ScheduleProcessor(service), new OriginsProcessor(service), ...authoringProcessors(service, deps)];
     }
 
     handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

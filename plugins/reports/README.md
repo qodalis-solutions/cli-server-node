@@ -89,15 +89,15 @@ only for runs that were exported or scheduled.
 Lists answer `{ items, total }` (`page`, `size`). Errors answer `{ error, code, ... }` with the codes `not_found`,
 `invalid_definition` (`path`), `invalid_parameter` (`parameter`), `unknown_column` (`column`), `source_forbidden`,
 `parameters_unsupported`, `unknown_source`, `builder_unsupported`, `query_unsupported`, `stale_version`, `code_report`, `source_error`, `not_reloadable`, `id_taken`, `jobs_unavailable`, `format_unavailable`,
-`timeout`, `forbidden`, `link_expired`.
+`timeout`, `forbidden`, `link_expired`, `interrupted`, `no_worker`, `schedule_running`, `file_unavailable`.
 
 | Method | Path | Permission |
 |---|---|---|
 | GET | `/?q=&category=&origin=&favorite=true` · `/categories` · `/{id}` · `/{id}/definition` | `reports:read` (+ the report's `requiredPermission`) |
 | POST | `/` · `/import` · `/{id}/duplicate` · PUT `/{id}` (`version`, 409 when stale) · DELETE `/{id}` | `reports:write` |
 | POST | `/preview` · `/compile` `{ provider, source, model }` → `{ query, language, parameters }` · GET `/providers` · `/sources?provider=` · `/sources/{provider}/{source}/schema` | `reports:write` (and the provider's right to use the source) |
-| POST | `/{id}/run` · GET `/{id}/export?format=&params=&timeZone=&dataset=&block=` | `reports:run` |
-| GET | `/{id}/runs` · `/{id}/runs/{runId}` · `/{id}/runs/{runId}/export` · POST `.../link` | `reports:read` / `reports:run` |
+| POST | `/{id}/run` · GET `/{id}/export?format=&params=&timeZone=&dataset=&block=` · POST `/{id}/export` `{ format, params, timeZone, dataset, block }` (202 when handed to a worker) | `reports:run` |
+| GET | `/{id}/runs` · `/{id}/runs/{runId}` · `/{id}/runs/{runId}/export` · POST `.../link` · GET `/runs/{runId}` (a run handed to a worker) | `reports:read` / `reports:run` |
 | GET, POST, PUT, DELETE | `/{id}/schedules[/{sid}]` · POST `/{id}/schedules/{sid}/run-now` | `reports:schedule` |
 | PUT, DELETE | `/{id}/favorite` | `reports:read` |
 | GET, POST | `/definition-sources` · `/definition-sources/{id}/reload` | `reports:admin` |
@@ -107,7 +107,7 @@ Permissions in the catalog: `reports:read`, `reports:run`, `reports:write`, `rep
 data sources in UI reports). Saving, previewing, importing or compiling a report that uses a source needs the provider's right
 to use it (`canUse`: for `data-explorer` the data explorer's right to query it; for `code` `reports:admin`; `source_forbidden` otherwise). Audit events: `reports.report.create|update|delete|import|duplicate`,
 `reports.export`, `reports.schedule.create|update|delete|run`, `reports.link.create`. `/capabilities` has a `reports` block:
-`{ formats, schedules, delivery, builder, attachments }`.
+`{ formats, queuedFormats, schedules, delivery, builder, attachments }`.
 
 ## Exporters
 
@@ -148,7 +148,39 @@ in the schedule's time zone, keeps its rows, makes each format's file and delive
 The job's cron is evaluated in the schedule's `timeZone` (the jobs plugin's `timeZone` option, across daylight saving changes); the same zone applies to presets, file names and dates.
 **Split API and worker**: register the plugin in both processes with the same database; give the API `background: false` so only
 the worker (whose jobs plugin has a scheduler) registers jobs and cleans up. A schedule change publishes `reports.schedules.changed`
-on the server's event bus, the worker reloads on it and every 5 minutes.
+on the server's event bus, the worker reloads on it and every 5 minutes. What the API cannot do itself goes to the worker: see
+[API and worker](#api-and-worker).
+
+## API and worker
+
+A host that keeps Chromium (and the background work) out of its API runs the plugin twice: in the API with `background: false` and
+no `reports-pdf`, in a worker with `background: true` and `reports-pdf`. Both use the same reports database, the same jobs plugin
+and **the same files directory** (`filesDir`: a shared volume, the worker writes the file and the API serves its link). A process
+that cannot do a piece of work hands it to one that can; without the jobs plugin nothing changes.
+
+- **The channel** is a queue in the reports store, not the jobs scheduler (a scheduler only runs the jobs registered in its own
+  process): a run in status `queued` that carries its request. Every process with `background: true` and the jobs plugin looks at the
+  queue every 5 seconds and takes the runs it can do (the claim is one atomic `UPDATE`, so two workers never run one). A queued
+  run nobody takes fails after 10 minutes (`no_worker`), a `running` one of a worker that stopped fails as `interrupted`.
+- **Which formats a worker has**: each worker writes a heartbeat row (`QcliReportWorkers`: its exporter formats and the time) at
+  start and every minute, and deletes it on shutdown. One younger than 3 minutes is alive. `/capabilities` → `reports.formats`
+  (this process) and `reports.queuedFormats` (formats only a live worker has; the API reads them every 30 seconds).
+- **Exports**: `GET` or `POST /{id}/export` (and `GET /{id}/runs/{runId}/export`, which reuses the stored run's rows) in a format this
+  process lacks and a live worker has answers **202** `{ runId, reportId, status: 'queued', format }`. `GET /runs/{runId}` answers
+  `{ runId, reportId, kind, status: 'queued' | 'running' | 'done' | 'failed', format?, queuedAt, error?, file? }`; `done` carries
+  `file: { format, name, size, url, expiresAt }` with a signed link that works without signing in. A worker whose file is not in the
+  API's `filesDir` ends the run as `failed` with `file_unavailable`. The worker publishes `reports:export-ready` (`runId`,
+  `reportId`, `format`, `user`, `name`) or `reports:export-failed` (`error`) to the user who asked. With no live worker that has the
+  format the answer stays 400 `format_unavailable` (`... and no worker that can make it is running`).
+- **Run now** (`POST /{id}/schedules/{sid}/run-now`) from a process that does not run the background work, or whose schedule has a
+  format only a worker makes, answers **202** `{ queued: true, job: 'reports:schedule:<sid>', runId }`; the worker triggers that
+  job, which takes the run id, so its history and logs are in the jobs plugin and the run shows in `GET /runs/{runId}`. A schedule
+  can use a format only the worker has.
+- **Terminal and MCP**: `reports export <id> --format pdf` shows a spinner while the worker works (up to `timeoutSeconds` + 30
+  seconds) and prints the link; `reports run-status <runId>` shows a run later. `reports_export` answers `{ status: 'queued', runId }`
+  and `reports_run_status` (`reports:read`) follows it.
+
+Builder: `workPoll(ms)` (default 5000, 0: no timer, call `service.processWork()`), `waitPoll(ms)` (default 1000).
 
 ## Definition sources
 
@@ -259,7 +291,7 @@ reports create --id sales --title Sales --param-def range*:dateRange:last-30-day
 ```
 
 **MCP** (`/api/qcli/mcp`). Read-only tools: `reports_list`, `reports_get` (`reports:read`), `reports_run` (summary and the first
-50 rows per dataset), `reports_export` (a signed link) (`reports:run`), `reports_providers`, `reports_sources`
+50 rows per dataset), `reports_export` (a signed link, or `{ status: 'queued', runId }` when a worker makes the format) (`reports:run`), `reports_run_status` (`reports:read`), `reports_providers`, `reports_sources`
 (optional `provider`), `reports_schema` (`provider`, `source`) (`reports:write`, as the API). Not offered in read-only mode:
 `reports_create` (`definition`), `reports_update` (`id`, `definition` with its `version`), `reports_delete`, `reports_preview`
 (`definition`, `params`, `timeZone`, `maxRows`), `reports_compile` (`provider`, `source`, `model`) (`reports:write`) and

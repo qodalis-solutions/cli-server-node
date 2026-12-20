@@ -84,6 +84,8 @@ export class CliReportsBuilder {
     private secret?: string;
     private baseUrl?: string;
     private scheduler?: ReportsJobScheduler;
+    private workPollMs?: number;
+    private waitPollMs?: number;
     private deFn: () => ICliDataExplorerService | undefined = () => undefined;
     private fileReader: () => ((path: string) => Promise<string>) | undefined = () => undefined;
     private messagingFn: () => ReportsMessaging | undefined = () => undefined;
@@ -284,6 +286,18 @@ export class CliReportsBuilder {
         return this;
     }
 
+    /** Milliseconds between looks at the work handed to this process (default 5000; 0: no timer). */
+    workPoll(ms: number): this {
+        this.workPollMs = ms;
+        return this;
+    }
+
+    /** Milliseconds a waiting caller looks at a run handed to a worker (default 1000). */
+    waitPoll(ms: number): this {
+        this.waitPollMs = ms;
+        return this;
+    }
+
     /** Whether this process runs the background work: schedule jobs and the retention cleanup (default true). Split API and worker: false in the API. */
     background(enabled = true): this {
         this.backgroundWork = enabled;
@@ -315,6 +329,8 @@ export class CliReportsBuilder {
             publicBaseUrl: this.baseUrl,
             stateDir: this.stateDirPath,
             watchDebounceMs: this.debounceMs,
+            workPollMs: this.workPollMs,
+            waitPollMs: this.waitPollMs,
         });
         for (const [id, s] of this.dataSources) service.addDataSource(id, s.handler, s.info);
         for (const p of this.dataProviders) service.addDataProvider(p);

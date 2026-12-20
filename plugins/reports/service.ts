@@ -30,7 +30,7 @@ import {
     ID_PATTERN,
 } from './model';
 import { CODE_PROVIDER, createCodeProvider, createDataExplorerProvider, DATA_EXPLORER_PROVIDER, type CodeProvider } from './providers';
-import { fromStoredRun, ReportsPermissions as P, SYSTEM_CALLER, toStoredRun, type DeliveredFile, type ICliReportDelivery, type ReportSchedule, type ReportsCaller, type ScheduleDelivery, type StoredRun } from './records';
+import { fromStoredRun, ReportsPermissions as P, SYSTEM_CALLER, toStoredRun, type DeliveredFile, type ICliReportDelivery, type ReportSchedule, type ReportsCaller, type ReportWork, type ScheduleDelivery, type StoredRun } from './records';
 import { runReport } from './run-engine';
 import type { ReportsStore } from './store';
 import { isValidTimeZone } from './time';
@@ -56,6 +56,8 @@ export interface ReportsJobScheduler {
     updateOptionsAsync?(id: string, updates: Record<string, unknown>): Promise<void>;
     pauseAsync?(id: string): Promise<void>;
     resumeAsync?(id: string): Promise<void>;
+    /** Runs a registered job now (the worker triggers the schedule's job for a run handed to it). */
+    triggerAsync?(id: string): Promise<{ queued: boolean } | void>;
 }
 
 export interface ReportsSettings {
@@ -68,6 +70,39 @@ export const DEFAULT_SETTINGS: ReportsSettings = { maxRows: 50_000, timeoutSecon
 export const SCHEDULES_CHANGED_EVENT = 'reports.schedules.changed';
 export const DELIVERY_TEMPLATE = 'reports.run.delivered';
 export const scheduleJobId = (id: string) => `reports:schedule:${id}`;
+/** Fired when a handed-off export is ready / failed (audience: the user who asked; contract section 18). */
+export const EXPORT_READY_EVENT = 'reports:export-ready';
+export const EXPORT_FAILED_EVENT = 'reports:export-failed';
+/** A worker's heartbeat younger than this is alive. */
+export const WORKER_ALIVE_MS = 180_000;
+const HEARTBEAT_MS = 60_000;
+const WORKERS_REFRESH_MS = 30_000;
+/** A run handed to a worker that nobody took in this time failed. */
+const QUEUE_TIMEOUT_MS = 600_000;
+const NO_WORKER = (format: string) => `the format "${format}" is not available here and no worker that can make it is running`;
+
+/** The answer of an export or run-now handed to a worker (HTTP 202). */
+export interface QueuedWork {
+    queued: true;
+    runId: string;
+    reportId: string;
+    status: 'queued';
+    format?: string;
+    /** Run now: the schedule's job the worker triggers. */
+    job?: string;
+}
+
+/** `GET /reports/runs/{runId}`: how a run handed to a worker is going. */
+export interface RunStatusView {
+    runId: string;
+    reportId: string;
+    kind: 'export' | 'schedule' | 'run';
+    status: 'queued' | 'running' | 'done' | 'failed';
+    format?: string;
+    queuedAt: string;
+    error?: { code: string; message: string };
+    file?: { format: string; name: string; size: number; url: string; expiresAt: string };
+}
 
 export interface ReportsServiceOptions {
     store: ReportsStore;
@@ -91,6 +126,12 @@ export interface ReportsServiceOptions {
     stateDir?: string;
     /** Milliseconds a file change waits before the source reloads (default 500). */
     watchDebounceMs?: number;
+    /** Milliseconds between looks at the work handed to this process (default 5000; 0: no timer, `processWork()` by hand). */
+    workPollMs?: number;
+    /** Milliseconds between looks at a run handed to a worker, for a caller that waits for it (default 1000). */
+    waitPollMs?: number;
+    /** This process's id in the workers' heartbeat (default: random). */
+    workerId?: string;
 }
 
 /** The settings-made definition sources (`definitionFiles`, ...), rebuilt when a setting changes; `signature` says whether they changed. */
@@ -165,9 +206,19 @@ export class ReportsService implements ICliReports {
     private cleanupTimer?: NodeJS.Timeout;
     private reloadTimer?: NodeJS.Timeout;
     private unsubscribe?: () => void;
+    readonly workerId: string;
+    private workTimer?: NodeJS.Timeout;
+    private workersTimer?: NodeJS.Timeout;
+    private lastBeat = 0;
+    private processing = false;
+    /** Formats of the live workers other than this process (a cache for `capabilities()`). */
+    private workerFormats = new Set<string>();
+    /** Run ids handed to this worker for a schedule, taken by the schedule's job when it starts. */
+    private readonly handedRuns = new Map<string, string>();
 
     constructor(readonly options: ReportsServiceOptions) {
         this.store = options.store;
+        this.workerId = options.workerId ?? randomUUID();
         this.definitionSources = new DefinitionManager({
             store: options.store,
             logger: options.logger,
@@ -568,7 +619,7 @@ export class ReportsService implements ICliReports {
 
     // ------------------------------------------------------------ runs
 
-    private async execute(def: ReportDefinition, params: Record<string, unknown>, timeZone: string, caller: ReportsCaller, o: { trigger: ReportRun['trigger']; store: boolean; keepRows: boolean; maxRows?: number }): Promise<ReportRun> {
+    private async execute(def: ReportDefinition, params: Record<string, unknown>, timeZone: string, caller: ReportsCaller, o: { trigger: ReportRun['trigger']; store: boolean; keepRows: boolean; maxRows?: number; runId?: string; replace?: boolean }): Promise<ReportRun> {
         const settings = this.settings;
         const timeoutMs = settings.timeoutSeconds * 1000;
         const run = await runReport({
@@ -580,9 +631,17 @@ export class ReportsService implements ICliReports {
             now: this.now(),
             maxRows: o.maxRows ?? settings.maxRows,
             timeoutMs,
+            ...(o.runId ? { runId: o.runId } : {}),
             executeDataset: createDatasetExecutor({ providers: () => this.providers, services: this.options.services }, timeoutMs),
         });
-        if (o.store) await this.store.saveRun(toStoredRun(run, o.keepRows));
+        if (o.store) {
+            const stored = toStoredRun(run, o.keepRows);
+            if (o.replace) {
+                // The finished run keeps the request it was handed over with (the status view says what kind of work it was)
+                const work = (await this.store.getRun(run.id))?.summary.work;
+                await this.store.replaceRun(work ? { ...stored, summary: { ...stored.summary, work } } : stored);
+            } else await this.store.saveRun(stored);
+        }
         return run;
     }
 
@@ -674,13 +733,52 @@ export class ReportsService implements ICliReports {
         return file;
     }
 
+    /**
+     * `GET|POST /reports/{id}/export`: the file, or, when this process lacks the format and a live worker has it, the run handed
+     * to the worker (HTTP 202, contract section 18).
+     */
+    async exportReportOrQueue(id: string, q: { format?: string; params?: Record<string, unknown>; timeZone?: string; dataset?: string; block?: string; separator?: string }, caller: ReportsCaller): Promise<{ file: ExportedFile } | { queued: QueuedWork }> {
+        const format = String(q.format ?? '');
+        if (!this.exporters.has(format)) {
+            const def = await this.requireDefinition(id);
+            this.requireAccess(def, caller, P.Run);
+            return { queued: await this.queueExport(def, format, { params: q.params ?? {}, timeZone: q.timeZone ?? 'UTC', dataset: q.dataset, block: q.block, separator: q.separator }, caller) };
+        }
+        return { file: await this.exportReport(id, q, caller) };
+    }
+
+    /** `GET /reports/{id}/runs/{runId}/export`: the file, or the export handed to a worker (the stored run's rows are reused). */
+    async exportStoredRunOrQueue(reportId: string, runId: string, q: { format?: string; dataset?: string; block?: string; separator?: string }, caller: ReportsCaller): Promise<{ file: ExportedFile } | { queued: QueuedWork }> {
+        const format = String(q.format ?? '');
+        const def = await this.requireDefinition(reportId);
+        this.requireAccess(def, caller, P.Run);
+        const stored = await this.requireStoredRun(reportId, runId);
+        if (!this.exporters.has(format) && !this.cachedFileOf(stored, format, q)) {
+            if (stored.data === null) throw ReportError.of('not_found', 'the rows of this run were not kept, so it cannot be exported; run the report again');
+            return { queued: await this.queueExport(def, format, { params: stored.params, timeZone: stored.timeZone, dataset: q.dataset, block: q.block, separator: q.separator, sourceRunId: runId }, caller) };
+        }
+        return { file: await this.exportStoredRun(reportId, runId, q, caller) };
+    }
+
+    /** The file of a stored run in `format` that is already made (a worker may have made it in a format this process lacks). */
+    private cachedFileOf(stored: StoredRun, format: string, q: { dataset?: string; block?: string }): { name: string } | undefined {
+        if (q.dataset || q.block) return undefined;
+        return stored.files.find((f) => f.format === format);
+    }
+
     /** Exports a stored run whose rows were kept; the file is made once and cached with the run. */
     async exportStoredRun(reportId: string, runId: string, q: { format?: string; dataset?: string; block?: string; separator?: string }, caller: ReportsCaller): Promise<ExportedFile> {
         const def = await this.requireDefinition(reportId);
         this.requireAccess(def, caller, P.Run);
         const stored = await this.requireStoredRun(reportId, runId);
         const format = String(q.format ?? '');
-        if (!this.exporters.has(format)) throw ReportError.of('format_unavailable', `the format "${format}" is not available`, { format });
+        if (!this.exporters.has(format)) {
+            // A format only a worker has: serve the file the worker already made for this run
+            const made = this.cachedFileOf(stored, format, q);
+            const bytes = made ? await this.readFile(stored.id, made.name) : undefined;
+            if (made && bytes) return { name: made.name, contentType: contentTypeOfFile(made.name), bytes, run: fromStoredRun(stored) };
+            throw ReportError.of('format_unavailable', `the format "${format}" is not available`, { format });
+        }
         const run = fromStoredRun(stored);
         const options = { dataset: q.dataset, block: q.block, separator: q.separator };
         const exporter = this.exporters.get(format)!;
@@ -796,7 +894,9 @@ export class ReportsService implements ICliReports {
         resolveParams(def, params, timeZone, this.now());
         const formats = (body.formats ?? current?.formats ?? ['html']) as unknown;
         if (!Array.isArray(formats) || formats.length === 0 || formats.some((f) => typeof f !== 'string')) throw bad('formats must be a list of format names', 'formats');
-        for (const f of formats as string[]) if (!this.exporters.has(f)) throw ReportError.of('format_unavailable', `the format "${f}" is not available`, { format: f });
+        const workers = (formats as string[]).some((f) => !this.exporters.has(f)) ? await this.liveWorkerFormats() : new Set<string>();
+        // A format only a worker has is allowed: the worker makes the schedule's files
+        for (const f of formats as string[]) if (!this.exporters.has(f) && !workers.has(f)) throw ReportError.of('format_unavailable', this.options.scheduler ? NO_WORKER(f) : `the format "${f}" is not available`, { format: f });
         const rawDelivery = body.delivery === undefined ? current?.delivery ?? null : body.delivery;
         let delivery: ScheduleDelivery = null;
         if (rawDelivery !== null) {
@@ -857,13 +957,27 @@ export class ReportsService implements ICliReports {
         await this.publishChanged();
     }
 
-    async runScheduleNow(reportId: string, scheduleId: string, caller: ReportsCaller): Promise<ReportRun> {
+    /**
+     * Runs a schedule now. A process that does not run the background work, or lacks a format of the schedule that a live worker
+     * has, hands the run to the worker (a `queued` run, contract section 18) and answers `{ queued: true, ... }`.
+     */
+    async runScheduleNow(reportId: string, scheduleId: string, caller: ReportsCaller): Promise<ReportRun | QueuedWork> {
         const def = await this.requireDefinition(reportId);
         this.requireAccess(def, caller, P.Schedule);
         this.requireJobs();
-        await this.requireSchedule(reportId, scheduleId);
-        await this.audit('reports.schedule.run', caller, `reports:schedule/${scheduleId}`, 'Schedule run now', { reportId });
-        return this.runSchedule(scheduleId);
+        const schedule = await this.requireSchedule(reportId, scheduleId);
+        const missing = schedule.formats.filter((f) => !this.exporters.has(f));
+        let handOff = this.options.background === false;
+        if (!handOff && missing.length > 0) {
+            const workers = await this.liveWorkerFormats();
+            const lacking = missing.filter((f) => !workers.has(f));
+            if (lacking.length > 0) throw ReportError.of('format_unavailable', NO_WORKER(lacking[0]), { format: lacking[0] });
+            handOff = true;
+        }
+        await this.audit('reports.schedule.run', caller, `reports:schedule/${scheduleId}`, handOff ? 'Schedule run now (handed to the worker)' : 'Schedule run now', { reportId, ...(handOff ? { queued: true } : {}) });
+        if (!handOff) return this.runSchedule(scheduleId);
+        const queued = await this.queueRun(def, 'schedule', { kind: 'schedule', scheduleId, params: schedule.params, timeZone: schedule.timeZone }, caller);
+        return { ...queued, job: scheduleJobId(scheduleId) };
     }
 
     private async requireSchedule(reportId: string, scheduleId: string): Promise<ReportSchedule> {
@@ -873,7 +987,16 @@ export class ReportsService implements ICliReports {
     }
 
     /** Runs a schedule: the report with the schedule's parameters (presets resolved now in its time zone), its files, then the delivery. */
-    async runSchedule(scheduleId: string): Promise<ReportRun> {
+    async runSchedule(scheduleId: string, handedRunId?: string): Promise<ReportRun> {
+        try {
+            return await this.runScheduleCore(scheduleId, handedRunId);
+        } catch (err) {
+            if (handedRunId) await this.failWork(handedRunId, err);
+            throw err;
+        }
+    }
+
+    private async runScheduleCore(scheduleId: string, handedRunId?: string): Promise<ReportRun> {
         const s = await this.store.getSchedule(scheduleId);
         if (!s) throw ReportError.of('not_found', `the schedule "${scheduleId}" does not exist`);
         const def = await this.findDefinition(s.reportId);
@@ -885,7 +1008,7 @@ export class ReportsService implements ICliReports {
             throw ReportError.of('not_found', `the report "${s.reportId}" of the schedule does not exist`);
         }
         const caller: ReportsCaller = { ...SYSTEM_CALLER, name: `schedule:${s.name}` };
-        const run = await this.execute(def, s.params, s.timeZone, caller, { trigger: 'schedule', store: true, keepRows: true });
+        const run = await this.execute(def, s.params, s.timeZone, caller, { trigger: 'schedule', store: true, keepRows: true, ...(handedRunId ? { runId: handedRunId, replace: true } : {}) });
         if (run.status === 'failed') {
             await finish(run, 'failed');
             throw ReportError.of('run_failed', `the run failed: ${Object.values(run.datasets).find((d) => d.error)?.error?.message ?? 'no dataset ran'}`);
@@ -964,7 +1087,9 @@ export class ReportsService implements ICliReports {
                 scheduler.register(
                     {
                         executeAsync: async (context) => {
-                            const run = await this.runSchedule(s.id);
+                            const handed = this.handedRuns.get(s.id);
+                            this.handedRuns.delete(s.id);
+                            const run = await this.runSchedule(s.id, handed);
                             Object.assign(context.properties, { runId: run.id, status: run.status });
                             context.logger.info(`Report ${run.reportId} ran: ${run.status}`);
                         },
@@ -999,6 +1124,225 @@ export class ReportsService implements ICliReports {
         await this.options.eventBus?.()?.publish(SCHEDULES_CHANGED_EVENT, {}).catch(() => undefined);
     }
 
+    // ------------------------------------------------------------ work handed to workers (contract section 18)
+
+    /** Whether this process takes the work handed over: it runs the background work and has the jobs plugin. */
+    get isWorker(): boolean {
+        return !!this.options.scheduler && this.options.background !== false;
+    }
+
+    /** Reads the heartbeats: the formats of the live workers other than this process (also kept for `capabilities()`). */
+    async liveWorkerFormats(): Promise<Set<string>> {
+        if (!this.options.scheduler) return new Set();
+        const alive = this.now().getTime() - WORKER_ALIVE_MS;
+        const formats = new Set<string>();
+        for (const w of await this.store.listWorkers()) {
+            if (w.id === this.workerId || Date.parse(w.at) < alive) continue;
+            for (const f of w.formats) formats.add(f);
+        }
+        this.workerFormats = formats;
+        return formats;
+    }
+
+    /** Writes this process's heartbeat (its exporter formats and the time) when it is a worker. */
+    async heartbeat(): Promise<void> {
+        if (!this.isWorker) return;
+        this.lastBeat = Date.now();
+        await this.store.saveWorker({ id: this.workerId, formats: [...this.exporters.keys()], at: iso(this.now()) });
+    }
+
+    private async queueRun(def: ReportDefinition, trigger: 'export' | 'schedule', work: Omit<ReportWork, 'queuedAt' | 'user' | 'userId'>, caller: ReportsCaller): Promise<QueuedWork> {
+        resolveParams(def, work.params, work.timeZone, this.now());
+        const id = randomUUID();
+        const queuedAt = iso(this.now());
+        const stored: StoredRun = {
+            id,
+            reportId: def.id,
+            reportVersion: def.version,
+            status: 'queued',
+            trigger,
+            user: caller.name ?? null,
+            params: work.params,
+            timeZone: work.timeZone,
+            startedAt: queuedAt,
+            duration: 0,
+            summary: { reportTitle: def.title, datasets: {}, stats: {}, charts: {}, texts: {}, work: { ...work, ...(caller.name ? { user: caller.name } : {}), ...(caller.userId ? { userId: caller.userId } : {}), queuedAt } },
+            data: null,
+            files: [],
+        };
+        await this.store.saveRun(stored);
+        return { queued: true, runId: id, reportId: def.id, status: 'queued', ...(work.format ? { format: work.format } : {}) };
+    }
+
+    private async queueExport(def: ReportDefinition, format: string, o: { params: Record<string, unknown>; timeZone: string; dataset?: string; block?: string; separator?: string; sourceRunId?: string }, caller: ReportsCaller): Promise<QueuedWork> {
+        const unavailable = (message: string) => ReportError.of('format_unavailable', message, { format });
+        if (!this.options.scheduler) throw unavailable(`the format "${format}" is not available`);
+        if (!(await this.liveWorkerFormats()).has(format)) throw unavailable(NO_WORKER(format));
+        const queued = await this.queueRun(def, 'export', { kind: 'export', format, params: o.params, timeZone: o.timeZone, ...(o.dataset ? { dataset: o.dataset } : {}), ...(o.block ? { block: o.block } : {}), ...(o.separator ? { separator: o.separator } : {}), ...(o.sourceRunId ? { sourceRunId: o.sourceRunId } : {}) }, caller);
+        await this.audit('reports.export', caller, `reports:report/${def.id}`, `Report export handed to the worker as ${format}`, { format, runId: queued.runId, queued: true });
+        return queued;
+    }
+
+    private publish(type: string, data: Record<string, unknown>, userId?: string): void {
+        void Promise.resolve(this.options.eventBus?.()?.publish(type, data, userId ? { userId } : undefined)).catch(() => undefined);
+    }
+
+    /** Ends a handed-off run as `failed` with the reason (the row keeps what it has) and tells the user. */
+    private async failWork(runId: string, err: unknown): Promise<void> {
+        try {
+            const stored = await this.store.getRun(runId);
+            if (!stored) return;
+            const code = err instanceof ReportError ? err.code : 'run_failed';
+            const message = err instanceof Error ? err.message : String(err);
+            const work: ReportWork = { ...(stored.summary.work ?? { kind: 'export', params: stored.params, timeZone: stored.timeZone, queuedAt: stored.startedAt }), error: { code, message } };
+            await this.store.replaceRun({ ...stored, status: 'failed', summary: { ...stored.summary, work } });
+            if (work.kind === 'export') this.publish(EXPORT_FAILED_EVENT, { runId, reportId: stored.reportId, format: work.format, user: work.user, error: message }, work.userId);
+        } catch (e) {
+            this.warn(`marking run ${runId} failed`, e);
+        }
+    }
+
+    /**
+     * One look at the work handed to this process: takes the queued runs it can do (one at a time), and ends the ones nobody can
+     * finish (`running` of a worker that stopped, `queued` for too long). Returns how many it did. The poll timer calls it.
+     */
+    async processWork(): Promise<number> {
+        if (!this.isWorker || this.processing) return 0;
+        this.processing = true;
+        let done = 0;
+        try {
+            const now = this.now().getTime();
+            const staleRunning = (this.settings.timeoutSeconds + 60) * 1000;
+            for (const item of await this.store.listWork(['queued', 'running'], 50)) {
+                const work = item.summary.work;
+                if (!work) continue;
+                const age = now - Date.parse(item.startedAt);
+                if (item.status === 'running') {
+                    if (age > staleRunning + QUEUE_TIMEOUT_MS) await this.failWork(item.id, ReportError.of('interrupted', 'the worker stopped before the run finished'));
+                    continue;
+                }
+                if (age > QUEUE_TIMEOUT_MS) {
+                    await this.failWork(item.id, ReportError.of('no_worker', 'no worker took the run in time'));
+                    continue;
+                }
+                if (!(await this.canDo(work))) continue;
+                if (!(await this.store.claimRun(item.id, this.workerId))) continue;
+                await this.runWork(item.id, work).catch((err) => this.warn(`run ${item.id} handed to the worker`, err));
+                done++;
+            }
+        } catch (err) {
+            this.warn('looking for handed-off work failed', err);
+        } finally {
+            this.processing = false;
+        }
+        return done;
+    }
+
+    private async canDo(work: ReportWork): Promise<boolean> {
+        if (work.kind === 'export') return !!work.format && this.exporters.has(work.format);
+        const schedule = work.scheduleId ? await this.store.getSchedule(work.scheduleId) : undefined;
+        return !schedule || schedule.formats.every((f) => this.exporters.has(f));
+    }
+
+    private async runWork(runId: string, work: ReportWork): Promise<void> {
+        const stored = (await this.store.getRun(runId))!;
+        try {
+            if (work.kind === 'schedule') {
+                await this.runHandedSchedule(runId, work);
+                return;
+            }
+            const def = await this.findDefinition(stored.reportId);
+            if (!def) throw ReportError.of('not_found', `the report "${stored.reportId}" does not exist`);
+            const format = work.format!;
+            const caller: ReportsCaller = { ...SYSTEM_CALLER, name: work.user };
+            let run: ReportRun;
+            if (work.sourceRunId) {
+                // An export of a stored run: its rows, not another query
+                const source = await this.store.getRun(work.sourceRunId);
+                if (!source || source.data === null) throw ReportError.of('not_found', 'the rows of the run to export were not kept');
+                run = { ...fromStoredRun(source), id: runId, trigger: 'export', files: [] };
+                await this.store.replaceRun({ ...toStoredRun(run, true), summary: { ...toStoredRun(run, true).summary, work } });
+            } else {
+                run = await this.execute(def, work.params, work.timeZone, caller, { trigger: 'export', store: false, keepRows: true, runId });
+                const failed = run.status === 'failed';
+                await this.store.replaceRun({ ...toStoredRun(run, true), summary: { ...toStoredRun(run, true).summary, work } });
+                if (failed) throw ReportError.of('run_failed', `the run failed: ${Object.values(run.datasets).find((d) => d.error)?.error?.message ?? 'no dataset ran'}`);
+            }
+            const file = await this.makeFile(run, def, format, { dataset: work.dataset, block: work.block, separator: work.separator }, true);
+            await this.audit('reports.export', caller, `reports:report/${def.id}`, `Report exported as ${format} by the worker`, { format, runId });
+            this.publish(EXPORT_READY_EVENT, { runId, reportId: def.id, format, user: work.user, name: file.name }, work.userId);
+        } catch (err) {
+            await this.failWork(runId, err);
+        }
+    }
+
+    /** Triggers the schedule's job so its history and logs are the job's; the job takes the handed run id. */
+    private async runHandedSchedule(runId: string, work: ReportWork): Promise<void> {
+        const scheduleId = work.scheduleId!;
+        const scheduler = this.options.scheduler;
+        const jobId = scheduleJobId(scheduleId);
+        if (scheduler?.triggerAsync && this.jobs.has(scheduleId)) {
+            this.handedRuns.set(scheduleId, runId);
+            try {
+                await scheduler.triggerAsync(jobId);
+                return;
+            } catch (err) {
+                this.handedRuns.delete(scheduleId);
+                const code = (err as { code?: string })?.code;
+                if (code === 'JOB_ALREADY_RUNNING') throw ReportError.of('schedule_running', 'the schedule is already running');
+                if (code !== 'JOB_NOT_FOUND') throw err;
+            }
+        }
+        // No job here (the schedule is new and not loaded yet): run it inline with the handed run id
+        await this.runSchedule(scheduleId, runId);
+    }
+
+    private statusOf(stored: StoredRun): RunStatusView {
+        const work = stored.summary.work;
+        const kind = work?.kind ?? 'run';
+        const base = { runId: stored.id, reportId: stored.reportId, kind, ...(work?.format ? { format: work.format } : {}), queuedAt: work?.queuedAt ?? stored.startedAt } as const;
+        if (stored.status === 'queued') return { ...base, status: 'queued' };
+        if (stored.status === 'running') return { ...base, status: 'running' };
+        if (stored.status === 'failed') return { ...base, status: 'failed', error: work?.error ?? { code: 'run_failed', message: `the run failed: ${Object.values(stored.summary.datasets).find((d) => d.error)?.error?.message ?? 'no dataset ran'}` } };
+        return { ...base, status: 'done' };
+    }
+
+    /** `GET /reports/runs/{runId}`: a run's progress; a finished export carries its signed link once the file is in this process's `filesDir`. */
+    async runStatus(runId: string, caller: ReportsCaller): Promise<RunStatusView> {
+        const stored = SAFE_ID.test(runId) ? await this.store.getRun(runId) : undefined;
+        const def = stored ? await this.findDefinition(stored.reportId) : undefined;
+        if (!stored || !def) throw ReportError.of('not_found', `the run "${runId}" does not exist`);
+        this.requireAccess(def, caller, P.Read);
+        return this.withFile(this.statusOf(stored), stored);
+    }
+
+    private async withFile(view: RunStatusView, stored: StoredRun): Promise<RunStatusView> {
+        if (view.status !== 'done' || view.kind !== 'export' || !view.format) return view;
+        const made = stored.files.find((f) => f.format === view.format);
+        if (!made || !(await this.readFile(stored.id, made.name))) {
+            return { ...view, status: 'failed', error: { code: 'file_unavailable', message: 'the worker made the file, but it is not in this server\'s files directory (the API and the worker must share the same filesDir)' } };
+        }
+        const hours = Math.min(24, this.settings.runRetentionDays * 24);
+        const expiry = Math.floor(this.now().getTime() / 1000 + hours * 3600);
+        return { ...view, file: { format: view.format, name: made.name, size: made.size, url: this.linkUrl(this.makeToken(stored.id, view.format, expiry)), expiresAt: new Date(expiry * 1000).toISOString() } };
+    }
+
+    /** Waits for a run handed to a worker to end (polling its row), up to `timeoutMs`; the last status when it did not end. `onTick` sees every look. */
+    async waitForRun(runId: string, caller: ReportsCaller, timeoutMs: number, onTick?: (view: RunStatusView) => void): Promise<RunStatusView> {
+        const until = Date.now() + timeoutMs;
+        for (;;) {
+            const view = await this.runStatus(runId, caller);
+            onTick?.(view);
+            if (view.status === 'done' || view.status === 'failed' || Date.now() >= until) return view;
+            await new Promise((resolve) => setTimeout(resolve, this.options.waitPollMs ?? 1000));
+        }
+    }
+
+    /** How long a caller waits for an export handed to a worker: the run's time limit and 30 seconds for the pick-up and the file. */
+    get handoffWaitMs(): number {
+        return this.settings.timeoutSeconds * 1000 + 30_000;
+    }
+
     // ------------------------------------------------------------ lifecycle
 
     /** Deletes the runs (and their files) older than the retention. */
@@ -1013,6 +1357,20 @@ export class ReportsService implements ICliReports {
     async start(): Promise<void> {
         await this.store.ready;
         await this.definitionSources.start();
+        if (this.options.scheduler) {
+            await this.heartbeat().catch((err) => this.warn('heartbeat failed', err));
+            await this.liveWorkerFormats().catch((err) => this.warn('reading the workers failed', err));
+            this.workersTimer = setInterval(() => {
+                void this.liveWorkerFormats().catch((err) => this.warn('reading the workers failed', err));
+                if (Date.now() - this.lastBeat >= HEARTBEAT_MS - 1000) void this.heartbeat().catch((err) => this.warn('heartbeat failed', err));
+            }, WORKERS_REFRESH_MS);
+            this.workersTimer.unref();
+            const poll = this.options.workPollMs ?? 5000;
+            if (this.isWorker && poll > 0) {
+                this.workTimer = setInterval(() => void this.processWork(), poll);
+                this.workTimer.unref();
+            }
+        }
         if (this.options.background === false) return;
         this.cleanup().catch((err) => this.warn('cleanup failed', err));
         this.cleanupTimer = setInterval(() => this.cleanup().catch((err) => this.warn('cleanup failed', err)), 3_600_000);
@@ -1032,6 +1390,9 @@ export class ReportsService implements ICliReports {
     }
 
     dispose(): void {
+        if (this.workTimer) clearInterval(this.workTimer);
+        if (this.workersTimer) clearInterval(this.workersTimer);
+        if (this.isWorker) void this.store.deleteWorker(this.workerId).catch(() => undefined);
         if (this.cleanupTimer) clearInterval(this.cleanupTimer);
         if (this.reloadTimer) clearInterval(this.reloadTimer);
         this.unsubscribe?.();
@@ -1048,6 +1409,8 @@ export class ReportsService implements ICliReports {
         return {
             reports: {
                 formats: [...this.exporters.values()].map((e) => ({ format: e.format, title: e.title, contentType: e.contentType })),
+                /** Formats only a live worker can make: exports in them are queued (`202`). */
+                queuedFormats: [...this.workerFormats].filter((f) => !this.exporters.has(f)),
                 schedules: !!this.options.scheduler,
                 delivery,
                 builder: !!this.options.dataExplorer?.(),

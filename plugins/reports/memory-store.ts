@@ -1,5 +1,5 @@
 import type { ReportDefinition } from './model';
-import type { ReportSchedule, StoredRun } from './records';
+import type { ReportSchedule, ReportWorker, StoredRun } from './records';
 import type { ReportsStore } from './store';
 import { upgradeDefinition } from './upgrade';
 
@@ -14,6 +14,8 @@ export class MemoryReportsStore implements ReportsStore {
     private readonly definitions = new Map<string, ReportDefinition>();
     private readonly runs = new Map<string, StoredRun>();
     private readonly schedules = new Map<string, ReportSchedule>();
+    private readonly workers = new Map<string, ReportWorker>();
+    private readonly claims = new Map<string, string>();
     private readonly favorites = new Map<string, Set<string>>();
 
     async listDefinitions() {
@@ -41,6 +43,28 @@ export class MemoryReportsStore implements ReportsStore {
         if (!r) return;
         if (changes.files) r.files = clone(changes.files);
         if (changes.data !== undefined) r.data = clone(changes.data);
+    }
+    async replaceRun(run: StoredRun) {
+        if (this.runs.has(run.id)) this.runs.set(run.id, clone(run));
+    }
+    async listWork(statuses: Array<'queued' | 'running'>, limit: number) {
+        return [...this.runs.values()].filter((r) => (statuses as string[]).includes(r.status)).sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0)).slice(0, limit).map(clone);
+    }
+    async claimRun(id: string, worker: string) {
+        const r = this.runs.get(id);
+        if (!r || r.status !== 'queued') return false;
+        r.status = 'running';
+        this.claims.set(id, worker);
+        return true;
+    }
+    async saveWorker(worker: ReportWorker) {
+        this.workers.set(worker.id, clone(worker));
+    }
+    async deleteWorker(id: string) {
+        this.workers.delete(id);
+    }
+    async listWorkers() {
+        return [...this.workers.values()].map(clone);
     }
     async getRun(id: string) {
         const r = this.runs.get(id);

@@ -1,5 +1,5 @@
 import type { ReportDefinition } from './model';
-import type { ReportSchedule, StoredRun } from './records';
+import type { ReportSchedule, ReportWorker, StoredRun } from './records';
 
 /** The reports plugin's storage: in memory (default) or a database's tables (`QcliReports*`, contract section 9). */
 export interface ReportsStore {
@@ -23,6 +23,18 @@ export interface ReportsStore {
     listRuns(reportId: string, skip: number, take: number): Promise<{ items: StoredRun[]; total: number }>;
     /** Deletes the runs started before `iso` (or all of a report's with `reportId`); returns their ids (for their files). */
     deleteRuns(filter: { before?: string; reportId?: string }): Promise<string[]>;
+
+    /** Overwrites a stored run (a run handed to a worker finishing: status, summary, rows, files). */
+    replaceRun(run: StoredRun): Promise<void>;
+    /** The runs handed to workers in these statuses (`queued`, `running`), oldest first. */
+    listWork(statuses: Array<'queued' | 'running'>, limit: number): Promise<StoredRun[]>;
+    /** Takes a `queued` run for `worker`; true when this call took it (atomic: two workers never both win). */
+    claimRun(id: string, worker: string): Promise<boolean>;
+
+    // Workers (the heartbeat of processes that run the background work)
+    saveWorker(worker: ReportWorker): Promise<void>;
+    deleteWorker(id: string): Promise<void>;
+    listWorkers(): Promise<ReportWorker[]>;
 
     // Schedules
     listSchedules(reportId?: string): Promise<ReportSchedule[]>;
