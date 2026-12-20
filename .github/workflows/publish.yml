@@ -120,7 +120,7 @@ jobs:
           }
 
           # Plugins embed their Console pages (prepublishOnly copies them): plugin dir and module package.
-          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content messaging:messaging; do
+          for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content messaging:messaging reports:reports; do
             dir="plugins/${page%%:*}"
             module="@qodalis/console-module-${page##*:}"
             npm install --no-save --no-package-lock --ignore-scripts --prefix "$dir" "$module"
