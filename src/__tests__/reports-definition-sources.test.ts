@@ -459,6 +459,20 @@ describe('API, terminal and MCP', () => {
         expect((await api('post', '/', def('definition-sources'))).body).toMatchObject({ code: 'invalid_definition', path: 'id' });
     });
 
+    it('items and GET /{id} carry originTitle (the source title, or its id), also for a reader without reports:admin', async () => {
+        const dir = tmp();
+        write(dir, 'a.json', def('a'));
+        const { h, api } = await start((b) => b.addReport(def('c1')).onStart((r: any) => r.add(def('p1'))).addDefinitionFiles('*.json', { baseDir: dir, title: 'Team files' }).addDefinitionSource({ id: 'crm', load: async () => [def('k')] }).definitionsFromConfig([def('s')], { id: 'seeded', title: 'Seeds', mode: 'seed' }));
+        const items = (await api('get', '/?size=100')).body.items as any[];
+        const title = (id: string) => items.find((i) => i.id === id).originTitle;
+        expect([title('c1'), title('p1'), title('a'), title('k'), title('s')]).toEqual(['code', 'plugins', 'Team files', 'crm', 'Seeds']);
+        expect((await api('get', '/a')).body).toMatchObject({ originSource: 'files', originTitle: 'Team files' });
+        expect((await api('get', '/s')).body).toMatchObject({ origin: 'ui', originSource: 'seeded', originTitle: 'Seeds' });
+        expect((await api('get', '/s/definition')).body.originTitle).toBeUndefined();
+        const reader = { signedIn: true, can: (p: string) => p === 'reports:read', explorer: {} };
+        expect((await h.plugin.service.listReports({ size: 100 }, reader)).items.find((i) => i.id === 'a')).toMatchObject({ originTitle: 'Team files' });
+    });
+
     it('terminal: reports origins and reports origins reload <id>', async () => {
         const dir = tmp();
         write(dir, 'a.json', def('a'));

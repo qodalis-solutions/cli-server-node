@@ -132,6 +132,8 @@ export interface ReportDefinition {
     origin: 'code' | 'ui';
     /** The definition source that provided the report (`code`, `plugins` or a source id; for a seeded report the source that created it). */
     originSource?: string;
+    /** The title of that source (its id when it has none), for readers without `reports:admin`. */
+    originTitle?: string;
     /** Where in that source: a file path relative to the base directory, a configuration key, a URL without its query. */
     originDetail?: string;
     version: number;

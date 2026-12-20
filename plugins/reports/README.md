@@ -207,7 +207,7 @@ the server's data directory. Their source ids are `settings.files`, `settings.di
 **API, terminal, MCP.** `GET /definition-sources` (`reports:admin`) lists `[{ id, title, kind, mode, reports, lastLoadedAt, error? }]`
 (`code` and `plugins` included); `POST /definition-sources/{id}/reload` loads one now (404 unknown, 409 `not_reloadable` for
 `code`/`plugins`, 422 `source_error` when the load fails and the previous reports stay). `GET /` takes `origin=` with `code`,
-`ui` or a source id; items and `GET /{id}` carry `originSource` and `originDetail`. Terminal: `reports origins [--json]` and
+`ui` or a source id; items and `GET /{id}` carry `originSource`, `originTitle` (the source title, or its id; readable without `reports:admin`) and `originDetail`. Terminal: `reports origins [--json]` and
 `reports origins reload <id>`. MCP: `reports_origins` (read-only, `reports:admin`).
 
 ## Other plugins' reports
