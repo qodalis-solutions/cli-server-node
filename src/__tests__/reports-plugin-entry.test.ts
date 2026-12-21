@@ -78,7 +78,8 @@ describe('reports plugin entry', () => {
         const runId = (await request(first.app).get(`${V1}/reports/plans/runs`)).body.items[0].id;
         const link = (await request(first.app).post(`${V1}/reports/plans/runs/${runId}/link`).send({ format: 'json' })).body;
         expect((await request(first.app).get(link.url.replace('https://qcli.test', ''))).status).toBe(200);
-        expect(existsSync(join(dir, 'plugin-data', 'reports', 'link-secret'))).toBe(true);
+        // with a database the secret is in the store (shared by an API and its workers), not in a file; the restart below checks it is kept
+        expect(existsSync(join(dir, 'plugin-data', 'reports', 'link-secret'))).toBe(false);
         expect(existsSync(join(dir, 'reports', 'files', runId))).toBe(true);
         first.eventSocketManager.dispose();
 
