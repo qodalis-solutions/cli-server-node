@@ -222,7 +222,8 @@ describe.each(STORES)('reports API (%s store)', (kind) => {
         expect(ok.headers['content-disposition']).toContain('attachment');
         expect(ok.text).toContain('<title>Sales</title>');
         const [payload, sig] = made.body.token.split('.');
-        expect((await request(h.cli.app).get(`${FILES}/${payload}.${sig.slice(0, -2)}AA`)).status).toBe(404);
+        const tampered = `${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
+        expect((await request(h.cli.app).get(`${FILES}/${payload}.${tampered}`)).status).toBe(404);
         const forged = Buffer.from(`${runId}.csv.9999999999`).toString('base64url');
         expect((await request(h.cli.app).get(`${FILES}/${forged}.${sig}`)).status).toBe(404);
         expect((await request(h.cli.app).get(`${FILES}/garbage`)).status).toBe(404);
