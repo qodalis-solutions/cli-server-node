@@ -70,10 +70,9 @@ export const DEFAULT_SETTINGS: ReportsSettings = { maxRows: 50_000, timeoutSecon
 export const SCHEDULES_CHANGED_EVENT = 'reports.schedules.changed';
 export const DELIVERY_TEMPLATE = 'reports.run.delivered';
 export const scheduleJobId = (id: string) => `reports:schedule:${id}`;
-/** Fired when a handed-off export is ready / failed (audience: the user who asked; contract section 18). */
 /** The store's setting that holds the link secret shared by the processes of a split host. */
 export const LINK_SECRET_SETTING = 'reports.linkSecret';
-
+/** Fired when a handed-off export is ready / failed (audience: the user who asked; contract section 18). */
 export const EXPORT_READY_EVENT = 'reports:export-ready';
 export const EXPORT_FAILED_EVENT = 'reports:export-failed';
 /** A worker's heartbeat younger than this is alive. */
