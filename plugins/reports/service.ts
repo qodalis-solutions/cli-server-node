@@ -3,7 +3,7 @@
  * (section 8), schedules and their delivery (section 10), favorites, and the `ICliReports` face other plugins use.
  */
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
-import { promises as fs } from 'fs';
+import { existsSync, readFileSync, promises as fs } from 'fs';
 import { join } from 'path';
 import { CronExpressionParser } from 'cron-parser';
 import { getRequestOrigin, type AuditEntry, type ICliDataExplorerService, type ICliEventBus } from '@qodalis/cli-server-abstractions';
@@ -71,6 +71,9 @@ export const SCHEDULES_CHANGED_EVENT = 'reports.schedules.changed';
 export const DELIVERY_TEMPLATE = 'reports.run.delivered';
 export const scheduleJobId = (id: string) => `reports:schedule:${id}`;
 /** Fired when a handed-off export is ready / failed (audience: the user who asked; contract section 18). */
+/** The store's setting that holds the link secret shared by the processes of a split host. */
+export const LINK_SECRET_SETTING = 'reports.linkSecret';
+
 export const EXPORT_READY_EVENT = 'reports:export-ready';
 export const EXPORT_FAILED_EVENT = 'reports:export-failed';
 /** A worker's heartbeat younger than this is alive. */
@@ -108,6 +111,8 @@ export interface ReportsServiceOptions {
     store: ReportsStore;
     filesDir: string;
     linkSecret: string;
+    /** The secret was configured: it wins over the one a database store shares between processes (`reports.linkSecret`). */
+    linkSecretConfigured?: boolean;
     settings?: () => ReportsSettings;
     now?: () => Date;
     logger?: { warn(m: string): void; info?(m: string): void };
@@ -216,8 +221,12 @@ export class ReportsService implements ICliReports {
     /** Run ids handed to this worker for a schedule, taken by the schedule's job when it starts. */
     private readonly handedRuns = new Map<string, string>();
 
+    /** The HMAC key of the links: configured, else shared through a database store (set in `start`), else generated. */
+    private linkSecret: string;
+
     constructor(readonly options: ReportsServiceOptions) {
         this.store = options.store;
+        this.linkSecret = options.linkSecret;
         this.workerId = options.workerId ?? randomUUID();
         this.definitionSources = new DefinitionManager({
             store: options.store,
@@ -796,7 +805,7 @@ export class ReportsService implements ICliReports {
     // ------------------------------------------------------------ signed links
 
     private sign(payload: string): string {
-        return b64u(createHmac('sha256', this.options.linkSecret).update(payload).digest());
+        return b64u(createHmac('sha256', this.linkSecret).update(payload).digest());
     }
 
     makeToken(runId: string, format: string, expiresAtSeconds: number): string {
@@ -1356,9 +1365,27 @@ export class ReportsService implements ICliReports {
         return ids.length;
     }
 
+    /**
+     * With a database store and no configured secret, every process (API, workers) signs and checks links with the one in the store
+     * (`reports.linkSecret`, created once): a secret file of an older version seeds it, so links already sent keep working.
+     */
+    private async shareLinkSecret(): Promise<void> {
+        if (this.options.linkSecretConfigured || this.store.kind !== 'database' || !this.store.getOrCreateSetting) return;
+        let seed = this.options.linkSecret;
+        try {
+            const file = this.options.stateDir ? join(this.options.stateDir, 'link-secret') : '';
+            const old = file && existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
+            if (old) seed = old;
+        } catch {
+            // no readable file: the generated one seeds it
+        }
+        this.linkSecret = await this.store.getOrCreateSetting(LINK_SECRET_SETTING, seed);
+    }
+
     /** Starts the background work: retention cleanup (now and hourly), the schedule jobs and their reload (event and every 5 minutes). */
     async start(): Promise<void> {
         await this.store.ready;
+        await this.shareLinkSecret();
         await this.definitionSources.start();
         if (this.options.scheduler) {
             await this.heartbeat().catch((err) => this.warn('heartbeat failed', err));

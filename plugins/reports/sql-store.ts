@@ -9,7 +9,7 @@ import type { ReportsStore } from './store';
 export const REPORTS_MIGRATION_SOURCE = 'qcli-reports';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Reports...`. */
-export const REPORTS_TABLES = ['Reports', 'ReportRuns', 'ReportSchedules', 'ReportFavorites', 'ReportWorkers'] as const;
+export const REPORTS_TABLES = ['Reports', 'ReportRuns', 'ReportSchedules', 'ReportFavorites', 'ReportWorkers', 'ReportSettings'] as const;
 type TableBase = (typeof REPORTS_TABLES)[number];
 
 export interface ReportsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -82,6 +82,21 @@ export function reportsMigrations(options: ReportsTableOptions = {}): CliMigrati
             },
             down: async (db) => {
                 if (await tableExists(db, names.ReportWorkers, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.ReportWorkers, schema)}`);
+            },
+        },
+        {
+            id: '3',
+            name: 'settings (shared link secret)',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                if (!(await tableExists(db, names.ReportSettings, schema))) {
+                    await db.exec(`CREATE TABLE ${quoteTable(d, names.ReportSettings, schema)} (${q('Name')} ${t.key} NOT NULL, ${q('Value')} ${t.long} NOT NULL, CONSTRAINT ${q(`PK_${names.ReportSettings}`)} PRIMARY KEY (${q('Name')}))`);
+                }
+            },
+            down: async (db) => {
+                if (await tableExists(db, names.ReportSettings, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.ReportSettings, schema)}`);
             },
         },
     ]);
@@ -272,6 +287,21 @@ export class SqlReportsStore implements ReportsStore {
     async deleteWorker(id: string): Promise<void> {
         await this.session(async (db, t, q) => {
             await db.query(`DELETE FROM ${t('ReportWorkers')} WHERE ${q('Id')} = ?`, [id]);
+        });
+    }
+
+    async getOrCreateSetting(name: string, value: string): Promise<string> {
+        return this.session(async (db, t, q) => {
+            const read = async () => (await db.query<Row>(`SELECT ${q('Value')} FROM ${t('ReportSettings')} WHERE ${q('Name')} = ?`, [name]))[0]?.Value;
+            const existing = await read();
+            if (existing !== undefined && existing !== null) return String(existing);
+            try {
+                await db.query(`INSERT INTO ${t('ReportSettings')} (${q('Name')}, ${q('Value')}) VALUES (?, ?)`, [name, value]);
+            } catch (err) {
+                // another process inserted it first (primary key): the row decides
+                if ((await read()) === undefined) throw err;
+            }
+            return String(await read());
         });
     }
 

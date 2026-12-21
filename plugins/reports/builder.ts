@@ -315,6 +315,7 @@ export class CliReportsBuilder {
             store,
             filesDir: this.filesDirPath ?? join(process.cwd(), 'qcli-data', 'reports', 'files'),
             linkSecret: this.secret ?? randomBytes(32).toString('hex'),
+            linkSecretConfigured: this.secret !== undefined,
             settings: this.settingsFn,
             now: this.clock,
             logger: this.logger,

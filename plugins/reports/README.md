@@ -48,7 +48,7 @@ mountPlugin(
 | `timeoutSeconds` | `60` | Per run (every dataset shares it) |
 | `runRetentionDays` | `30` | Stored runs and their files are deleted after this many days (at start and every hour) |
 | `filesDir` | `""` | Export files, `<filesDir>/<runId>/<name>`; empty: `<dataDir>/reports/files` |
-| `linkSecret` | `""` | HMAC key of download links; empty: generated once and kept in `<dataDir>/plugin-data/reports/link-secret` |
+| `linkSecret` | `""` | HMAC key of download links; empty: generated once and kept in the reports database (`reports.linkSecret`), or in `<dataDir>/plugin-data/reports/link-secret` with the in-memory store |
 
 Code options of the same names are their defaults; `publicBaseUrl`, `dataSources`, `exporters`, `reports`, `delivery`,
 `background` (false in an API process, see below) and `configure(builder)` are read from code only.
@@ -156,7 +156,9 @@ on the server's event bus, the worker reloads on it and every 5 minutes. What th
 A host that keeps Chromium (and the background work) out of its API runs the plugin twice: in the API with `background: false` and
 no `reports-pdf`, in a worker with `background: true` and `reports-pdf`. Both use the same reports database, the same jobs plugin
 and **the same files directory** (`filesDir`: a shared volume, the worker writes the file and the API serves its link). A process
-that cannot do a piece of work hands it to one that can; without the jobs plugin nothing changes.
+that cannot do a piece of work hands it to one that can; without the jobs plugin nothing changes. Download links are signed with
+`linkSecret`: with a database and no `linkSecret` set, the processes share one stored in the database (`QcliReportSettings`, name
+`reports.linkSecret`, created once), so a link signed by the worker opens in the API; set `linkSecret` to choose it yourself.
 
 - **The channel** is a queue in the reports store, not the jobs scheduler (a scheduler only runs the jobs registered in its own
   process): a run in status `queued` that carries its request. Every process with `background: true` and the jobs plugin looks at the

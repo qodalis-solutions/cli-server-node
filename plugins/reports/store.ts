@@ -7,6 +7,9 @@ export interface ReportsStore {
     /** Resolves once the store is usable (the tables exist). */
     readonly ready: Promise<void>;
 
+    /** A shared setting (database stores): the value stored under `name`, inserting `value` first when there is none (atomic: two processes get the same one). */
+    getOrCreateSetting?(name: string, value: string): Promise<string>;
+
     // UI report definitions
     listDefinitions(): Promise<ReportDefinition[]>;
     getDefinition(id: string): Promise<ReportDefinition | undefined>;

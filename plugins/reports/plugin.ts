@@ -109,10 +109,13 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before reports, or empty the database setting');
         builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
     }
+    // Configured, else the database store shares one between the processes; the in-memory store keeps one in the state directory
+    const configuredSecret = text('linkSecret');
+    if (configuredSecret) builder.linkSecret(configuredSecret);
+    else if (!database) builder.linkSecret(storedSecret(context.dataDir));
     builder
         .useSettings(() => ({ maxRows: number('maxRows', DEFAULT_SETTINGS.maxRows), timeoutSeconds: number('timeoutSeconds', DEFAULT_SETTINGS.timeoutSeconds), runRetentionDays: number('runRetentionDays', DEFAULT_SETTINGS.runRetentionDays) }))
         .filesDir(text('filesDir') || join(context.serverDataDir, 'reports', 'files'))
-        .linkSecret(text('linkSecret') || storedSecret(context.dataDir))
         .useDataExplorer(() => context.services.get<ICliDataExplorerService>(DATA_EXPLORER_SERVICE))
         .useMessaging(() => context.services.get<ReportsMessaging>('messaging'))
         .useFileReader(() => {
