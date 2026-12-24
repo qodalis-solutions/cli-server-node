@@ -15,8 +15,8 @@ const flows: JobFlowsPort = {
 };
 
 describe('the example job files', () => {
-    it('there are three', () => {
-        expect(files.sort()).toEqual(['daily-hello.job.yaml', 'ping-site.job.yaml', 'prune-flow-runs.job.yaml']);
+    it('there are four', () => {
+        expect(files.sort()).toEqual(['daily-hello.job.yaml', 'greet.job.yaml', 'ping-site.job.yaml', 'prune-flow-runs.job.yaml']);
     });
 
     it.each(files)('%s reads without problems and its write is stable (read, write, read, write)', (file) => {

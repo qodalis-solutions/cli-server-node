@@ -89,7 +89,7 @@ const run = async (d: Demo, flow: string, input?: object) => {
 };
 
 describe('the demo examples', () => {
-    it('every demo flow and job file is valid: the five flows, the code flow and the three jobs load without errors', async () => {
+    it('every demo flow and job file is valid: the five flows, the code flow and the four jobs load without errors', async () => {
         const d = await startDemo();
         const flows = (await d.flows.service.list(SYSTEM_CALLER, { size: 100 })).items;
         expect(flows.map((f) => [f.name, f.origin]).sort()).toEqual([
@@ -105,7 +105,7 @@ describe('the demo examples', () => {
         for (const s of d.flows.sources.list()) expect(s.error, s.id).toBeUndefined();
         for (const s of d.jobs.sources.list()) expect(s.error, s.id).toBeUndefined();
         const list = await d.jobs.definitions.list(SYSTEM_JOBS_CALLER, {});
-        expect(list.items.map((j: { name: string; origin: string }) => [j.name, j.origin]).sort()).toEqual([['daily-hello', 'file'], ['ping-site', 'file'], ['prune-flow-runs', 'file']]);
+        expect(list.items.map((j: { name: string; origin: string }) => [j.name, j.origin]).sort()).toEqual([['daily-hello', 'file'], ['greet', 'file'], ['ping-site', 'file'], ['prune-flow-runs', 'file']]);
     });
 
     it('each job file is registered with its schedule', async () => {
