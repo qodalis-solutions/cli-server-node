@@ -15,7 +15,7 @@ export interface HttpActionInput {
     method?: string;
     url: string;
     headers?: Record<string, string>;
-    /** A string is sent as is; any other value as JSON (`Content-Type: application/json` unless the headers set one). */
+    /** `undefined` and `null` send no body; a string is sent as is; any other value as JSON (`Content-Type: application/json` unless the headers set one). */
     body?: unknown;
     /** Status codes or classes, as strings or numbers (`"2xx"`, `404`); default `["2xx"]`. */
     expectStatus?: Array<string | number>;
@@ -76,7 +76,7 @@ export async function runHttpAction(deps: HttpActionDeps, input: HttpActionInput
     const has = (name: string) => Object.keys(headers).some((k) => k.toLowerCase() === name);
     let body: string | undefined;
     if (typeof input.body === 'string') body = input.body;
-    else if (input.body !== undefined) {
+    else if (input.body !== undefined && input.body !== null) {
         body = JSON.stringify(input.body);
         if (!has('content-type')) headers['Content-Type'] = 'application/json';
     }

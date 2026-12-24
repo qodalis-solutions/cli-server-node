@@ -9,6 +9,7 @@ import {
     runAsCliCaller,
     splitShellWords,
     type CliProcessCommand,
+    type ICliCommandParameterDescriptor,
 } from '@qodalis/cli-server-abstractions';
 import { CliServerPermissions as P } from '../auth/cli-server-auth';
 import { processorPermissions } from '../auth/cli-server-auth-gate';
@@ -18,32 +19,62 @@ import type { ICliCommandRegistry } from './cli-command-registry';
 import type { ICliCommandExecutorService } from './cli-command-executor-service';
 
 const FLAG = /^--?([A-Za-z][\w-]*)(?:=([\s\S]*))?$/;
+/** A word that starts another flag (a negative number such as `-5` does not). */
+const FLAG_START = /^--?[A-Za-z]/;
 
 /**
- * Parses a raw command line the way the web terminal sends it: the leading words that name sub-commands become the
- * chain, `--name value`, `--name=value` and `-n value` are args (a lone flag is true), the rest are positionals.
- * Built with the MCP provider's `buildCliCommand`; `rawCommand` stays the line as given.
+ * Parses a raw command line the way the web terminal sends it, built with the MCP provider's `buildCliCommand`
+ * (`rawCommand` stays the line as given):
+ * - The leading words that name sub-commands are the chain; the first word that does not (a flag, a value) ends it,
+ *   so a sub-command's name after that is a positional.
+ * - A flag is read by the `parameters` of the processors along the chain (by name or alias; an alias is stored under
+ *   the parameter's name). A **boolean** flag never takes the next word: `--yes nightly` leaves `nightly` a positional;
+ *   `--yes=false` / `--yes=true` set it explicitly, as real booleans (as MCP delivers them).
+ * - Any other flag, declared or not, takes the next word as its value unless that word starts another flag; `-5` and
+ *   `-0.5` are values. At the end of the line, or before another flag, it is `true`. `--name=value` always sets
+ *   `value`. Values stay strings (the server does not coerce them for the HTTP path either).
+ * - `--` ends flag parsing: everything after it is a positional.
+ * - Words are split as a shell does, so a quoted word with spaces stays one word.
  */
 export function parseRawCommand(registry: ICliCommandRegistry, raw: string): CliProcessCommand {
     const [name = '', ...words] = splitShellWords(raw);
     const chain: string[] = [];
     const positionals: string[] = [];
     const args: Record<string, unknown> = {};
-    let processor = registry.findProcessor(name);
-    for (let i = 0; i < words.length; i++) {
+    const root = registry.findProcessor(name);
+    const descriptors: ICliCommandParameterDescriptor[] = [...(root?.parameters ?? [])];
+    let processor = root;
+    let i = 0;
+    for (; i < words.length && !words[i].startsWith('-'); i++) {
+        const sub = processor?.processors?.find((p) => commandMatches(p, words[i]));
+        if (!sub) break;
+        chain.push(words[i]);
+        processor = sub;
+        descriptors.push(...(sub.parameters ?? []));
+    }
+    const strip = (flag: string) => flag.replace(/^-+/, '').toLowerCase();
+    const describe = (flag: string) =>
+        descriptors.find((d) => d.name.toLowerCase() === flag.toLowerCase() || (d.aliases ?? []).some((a) => strip(a) === flag.toLowerCase()));
+    for (; i < words.length; i++) {
+        if (words[i] === '--') {
+            positionals.push(...words.slice(i + 1));
+            break;
+        }
         const flag = FLAG.exec(words[i]);
-        if (flag) {
-            if (flag[2] !== undefined) args[flag[1]] = flag[2];
-            else if (words[i + 1] !== undefined && !/^--?[A-Za-z]/.test(words[i + 1])) args[flag[1]] = words[++i];
-            else args[flag[1]] = true;
+        if (!flag) {
+            positionals.push(words[i]);
             continue;
         }
-        const sub = positionals.length === 0 ? processor?.processors?.find((p) => commandMatches(p, words[i])) : undefined;
-        if (sub) {
-            chain.push(words[i]);
-            processor = sub;
+        const descriptor = describe(flag[1]);
+        const key = descriptor?.name ?? flag[1];
+        if ((descriptor?.type ?? '').toLowerCase() === 'boolean') {
+            args[key] = flag[2] === undefined ? true : flag[2].toLowerCase() === 'false' ? false : flag[2].toLowerCase() === 'true' ? true : flag[2];
+        } else if (flag[2] !== undefined) {
+            args[key] = flag[2];
+        } else if (words[i + 1] !== undefined && words[i + 1] !== '--' && !FLAG_START.test(words[i + 1])) {
+            args[key] = words[++i];
         } else {
-            positionals.push(words[i]);
+            args[key] = true;
         }
     }
     const value = positionals.join(' ');

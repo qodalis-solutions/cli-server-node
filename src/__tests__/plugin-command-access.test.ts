@@ -1,5 +1,7 @@
 /** `commands.executor` for plugins: commands run as a caller, refused without their permissions, never run unchecked. */
 import { describe, it, expect } from 'vitest';
+import { CliCommandParameterDescriptor } from '@qodalis/cli-server-abstractions';
+import { parseRawCommand } from '../services/cli-plugin-command-executor';
 import { createCliServer } from '../create-cli-server';
 import { ICliCommandProcessor } from '../abstractions';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
@@ -20,6 +22,17 @@ function setup() {
             b.addProcessor(proc('who', { handleAsync: async () => (ran.push('who'), getCliCaller()?.userId ?? 'nobody') }));
             b.addProcessor(proc('secret', { requiredPermissions: ['secret:read'], handleAsync: async () => (ran.push('secret'), 'the secret') }));
             b.addProcessor(proc('blocked', { handleAsync: async () => (ran.push('blocked'), 'ran') }));
+            b.addProcessor(
+                proc('flags', {
+                    acceptsValue: true,
+                    parameters: [
+                        new CliCommandParameterDescriptor('yes', 'confirm', false, 'boolean', ['-y']),
+                        new CliCommandParameterDescriptor('n', 'count', false, 'number'),
+                        new CliCommandParameterDescriptor('name', 'name', false, 'string'),
+                    ],
+                    processors: [proc('sub', { parameters: [new CliCommandParameterDescriptor('force', 'force', false, 'boolean')] })],
+                }),
+            );
             b.addProcessor(
                 proc('tree', {
                     processors: [proc('leaf', { requiredPermissions: ['tree:leaf'], acceptsValue: true, parameters: [], handleAsync: async (c) => `leaf ${c.value ?? ''} ${JSON.stringify(c.args)}` })],
@@ -136,5 +149,54 @@ describe('guarded fetch', () => {
         await expect(guardedFetch('http://127.0.0.1:9/hook', { headers: {} })).rejects.toThrow(/private or special address/);
         await expect(guardedFetch('http://169.254.169.254/latest', { headers: {} })).rejects.toThrow(/private or special address/);
         await expect(guardedFetch('ftp://example.com/x', { headers: {} })).rejects.toThrow(/http or https/);
+    });
+});
+
+describe('raw command flags', () => {
+    const parse = (raw: string) => {
+        const { cli } = setup();
+        const c = parseRawCommand(cli.registry, raw);
+        return { chain: c.chainCommands, args: c.args, positionals: c.positionals, value: c.value };
+    };
+
+    it('a boolean flag does not swallow the next positional', () => {
+        expect(parse('flags --yes nightly')).toMatchObject({ args: { yes: true }, positionals: ['nightly'], value: 'nightly' });
+        expect(parse('flags -y nightly')).toMatchObject({ args: { yes: true }, positionals: ['nightly'] });
+        expect(parse('flags sub --force nightly')).toMatchObject({ chain: ['sub'], args: { force: true }, positionals: ['nightly'] });
+    });
+
+    it('--flag=false sets a boolean explicitly', () => {
+        expect(parse('flags --yes=false x').args).toEqual({ yes: false });
+        expect(parse('flags --yes=true x').args).toEqual({ yes: true });
+    });
+
+    it('a typed flag takes its value', () => {
+        expect(parse('flags --n 5 --name bob rest')).toMatchObject({ args: { n: '5', name: 'bob' }, positionals: ['rest'] });
+        expect(parse('flags --name=bob').args).toEqual({ name: 'bob' });
+    });
+
+    it('a negative number is a value', () => {
+        expect(parse('flags --n -5').args).toEqual({ n: '-5' });
+        expect(parse('flags --n -0.5 x')).toMatchObject({ args: { n: '-0.5' }, positionals: ['x'] });
+    });
+
+    it('an undeclared flag takes the next word or is true at the end', () => {
+        expect(parse('flags --other thing rest')).toMatchObject({ args: { other: 'thing' }, positionals: ['rest'] });
+        expect(parse('flags --other')).toMatchObject({ args: { other: true } });
+        expect(parse('flags --other --name x').args).toEqual({ other: true, name: 'x' });
+    });
+
+    it('-- ends flags', () => {
+        expect(parse('flags --yes -- --name x -y')).toMatchObject({ args: { yes: true }, positionals: ['--name', 'x', '-y'] });
+    });
+
+    it('quoted words with spaces stay one word', () => {
+        expect(parse(`flags --name "big dog" 'a b'`)).toMatchObject({ args: { name: 'big dog' }, positionals: ['a b'], value: 'a b' });
+    });
+
+    it('sub-command words after a flag are positionals', () => {
+        expect(parse('flags --name x sub')).toMatchObject({ chain: [], args: { name: 'x' }, positionals: ['sub'] });
+        expect(parse('flags --yes sub')).toMatchObject({ chain: [], positionals: ['sub'] });
+        expect(parse('flags sub --force')).toMatchObject({ chain: ['sub'] });
     });
 });

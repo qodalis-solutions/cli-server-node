@@ -72,6 +72,14 @@ describe('http action', () => {
         expect(seen).toMatchObject({ method: 'GET', url: '/plain', body: '' });
     });
 
+    it('a null body sends no body and no content type', async () => {
+        await runHttpAction(deps, { method: 'POST', url: `${base}/x`, body: null });
+        expect(seen).toMatchObject({ method: 'POST', body: '' });
+        expect(seen!.headers['content-type']).toBeUndefined();
+        await runHttpAction(deps, { method: 'POST', url: `${base}/x`, body: 0 });
+        expect(seen!.body).toBe('0');
+    });
+
     it('a string body is sent as is', async () => {
         await runHttpAction(deps, { method: 'post', url: `${base}/x`, body: 'a=1&b=2', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
         expect(seen).toMatchObject({ method: 'POST', body: 'a=1&b=2' });
