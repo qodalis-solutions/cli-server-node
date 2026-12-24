@@ -613,8 +613,7 @@ mountPlugin(reportsPlugin);
 // Flows: automations (triggers, commands, HTTP calls, events, notifications) built in the Console or through the API
 // (/api/v1/qcli/flows), run durably in the demo SQLite database (tables QcliFlow*, so runs survive a restart); schedule
 // triggers use the jobs plugin. demo/flows/*.flow.yaml are read-only flows that follow their files (hello, roll-dice,
-// weather-check, welcome-user, failed-job-alert, refund-approval, nightly-report, ...); maxRunSeconds is 7 days so the tasks with a
-// 2-day due time can expire by their own branch (a run counts from its start, waits included); `hello-from-code` is added in code and `demo.roll_dice` is the host's own step.
+// weather-check, welcome-user, failed-job-alert, refund-approval, nightly-report, ...); tasks wait for days without using up maxRunSeconds (a run's active time); `hello-from-code` is added in code and `demo.roll_dice` is the host's own step.
 const flowsPlugin = new CliFlowsBuilder()
     .useDatabase(databasesPlugin, 'demo')
     .addStep(rollDiceStep)
@@ -622,7 +621,7 @@ const flowsPlugin = new CliFlowsBuilder()
     .addAction(greetAction)
     .addAction(createAccountAction)
     .addFlowDirectory(path.resolve(demoDir, 'flows'), { baseDir: demoDir, id: 'demo-flows', title: 'demo/flows' })
-    .setSettings(() => ({ httpAllowedHosts: demoHttpHosts, maxRunSeconds: 7 * 86_400 }))
+    .setSettings(() => ({ httpAllowedHosts: demoHttpHosts }))
     .setScheduler(jobsPlugin.scheduler)
     .setExecutor(() => builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
     .setNotifications(() => builder.notifications)

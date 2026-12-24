@@ -31,7 +31,8 @@ store). Add the jobs plugin before it to run schedule triggers and the daily pru
 | `database` | empty | A database of the databases plugin keeping flows and runs (tables `QcliFlow*`, migration source `qcli-flows`); empty: in memory, lost on a restart (the Console shows a notice) |
 | `definitionFiles`, `definitionDirectory`, `definitionMode` | empty, empty, `code` | Flows from `*.flow.yaml` files (a later slice) |
 | `httpAllowedHosts` | empty | Hosts the HTTP step may call (`*.example.com` allowed); empty: any public host |
-| `maxRunSeconds` | 86400 | A run older than this ends `timed_out` |
+| `maxRunSeconds` | 86400 | A run that was active (since it started or was last resumed after a wait, a task or an event wait) for longer than this ends `timed_out`; waiting does not use it up |
+| `maxRunDays` | 30 (max 365) | A run older than this, waits and tasks included, ends `timed_out`; a task `due`, a wait or an event wait longer than this is an issue when the flow is published |
 | `runRetentionDays` | 30 | Finished runs older than this are deleted daily |
 | `workerIntervalMs` | 2000 | How often an instance looks for runs to advance |
 | `maxParallelRuns` | 10 | Runs one instance advances at a time |
@@ -139,8 +140,8 @@ The manual trigger takes `params`, the shared parameter list (`name`, `title`, `
 
 The step `human.task` (YAML `type: task`) asks people and waits. Settings: `title`, `description`, `actors` (`users`, `groups`,
 `permission`; templates allowed), `form` (parameters, as in 7b), `outcomes` (default `approve` and `reject`; each name is a port),
-`due` (the run leaves by port `timeout`; at most 30 days) and `remind`. The default `maxRunSeconds` (1 day) also bounds a run
-that waits for a task, so raise it for a `due` of days.
+`due` (the run leaves by port `timeout`; at most 30 days) and `remind`. A task does not use up
+`maxRunSeconds`; only `maxRunDays` (30) bounds how long a run may wait.
 
 ```yaml
 - id: approve

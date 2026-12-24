@@ -75,6 +75,7 @@ export const FlowsPermissions = {
 
 export interface FlowsServiceSettings {
     maxRunSeconds?: number;
+    maxRunDays?: number;
     runRetentionDays?: number;
 }
 
@@ -257,7 +258,7 @@ export class FlowsService {
     }
 
     private issuesOf(definition: FlowDefinition): FlowIssue[] {
-        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions });
+        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions, maxRunDays: this.options.settings?.maxRunDays });
     }
 
     /** Matches a caller against actors (users, groups, a permission): set by the plugin, which knows the users' groups. */

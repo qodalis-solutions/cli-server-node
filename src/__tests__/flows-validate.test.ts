@@ -4,6 +4,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import type { FlowStepType } from '@qodalis/cli-server-abstractions';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
+import { createTaskStep } from '../../plugins/flows/tasks/step';
 import { validateDefinition, isValid } from '../../plugins/flows/validate';
 import type { FlowDefinition, FlowIssue } from '../../plugins/flows/model';
 
@@ -51,5 +52,29 @@ describe('validation vectors', () => {
         }
         expect({ unmatched, extra: rest.map(({ message: _m, ...issue }) => issue) }).toEqual({ unmatched: [], extra: [] });
         expect(isValid(actual)).toBe(!c.issues.some((i) => (i.severity ?? 'error') === 'error'));
+    });
+});
+
+describe('maxRunDays in validation', () => {
+    const def = (step: { id: string; type: string; config: Record<string, unknown> }): FlowDefinition => ({
+        schema: 1,
+        nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, step],
+        edges: [{ id: 'e1', from: 'trigger', to: step.id, port: 'out' }],
+    } as unknown as FlowDefinition);
+    // The task step is registered by the flows plugin, not with the built-ins
+    const withTasks = new FlowStepRegistry();
+    registerBuiltInSteps(withTasks);
+    withTasks.register(createTaskStep({} as never), 'flows');
+    const fields = (d: FlowDefinition, maxRunDays?: number) => validateDefinition(d, withTasks, { ...context, maxRunDays }).filter((i) => i.message.includes('maxRunDays')).map((i) => `${i.nodeId}.${i.field}`);
+
+    it('a task due time, a wait or an event wait longer than the run may live is an issue; without the setting nothing is checked', () => {
+        const task = def({ id: 't', type: 'human.task', config: { title: 'x', actors: { groups: ['admin'] }, due: '20d' } });
+        expect(fields(task, 10)).toEqual(['t.due']);
+        expect(fields(task, 30)).toEqual([]);
+        expect(fields(task, undefined)).toEqual([]);
+        expect(fields(def({ id: 'w', type: 'control.wait', config: { duration: '12d' } }), 10)).toEqual(['w.duration']);
+        expect(fields(def({ id: 'e', type: 'control.waitForEvent', config: { event: 'a:b', timeout: '12d' } }), 10)).toEqual(['e.timeout']);
+        // a template is only known at run time
+        expect(fields(def({ id: 'w', type: 'control.wait', config: { duration: '{{ trigger.input.d }}' } }), 10)).toEqual([]);
     });
 });

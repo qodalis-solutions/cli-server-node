@@ -94,6 +94,7 @@ function counting(store: FlowsStore): { store: FlowsStore; calls: string[] } {
 interface EnvOptions {
     start?: string;
     maxRunSeconds?: number;
+    maxRunDays?: number;
     maxParallelRuns?: number;
     secrets?: Record<string, string>;
     executors?: Record<string, FlowStepExecutor>;
@@ -124,7 +125,7 @@ function env(options: EnvOptions = {}) {
         compiled,
         clock: time.now,
         eventBus: bus,
-        settings: { maxRunSeconds: options.maxRunSeconds ?? 86_400, workerIntervalMs: 2000 },
+        settings: { maxRunSeconds: options.maxRunSeconds ?? 86_400, maxRunDays: options.maxRunDays, workerIntervalMs: 2000 },
         secrets: options.secrets ? createSecretResolver({ host: options.secrets, env: {} }) : undefined,
         executors,
         timer: time.timer,
@@ -347,13 +348,36 @@ describe('flows engine: durability', () => {
         expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).total).toBe(0);
     });
 
-    it('a run past maxRunSeconds ends timed_out and is announced as failed', async () => {
+    it('a run that was active past maxRunSeconds ends timed_out and is announced as failed', async () => {
         const e = env({ maxRunSeconds: 100 });
-        const flow = await e.addFlow(chain([['w', 'control.wait', { duration: '1h' }], ['s', 'control.set', { values: { a: 1 } }]]));
+        e.executors.slow = async () => {
+            e.time.ms += 200_000;
+            return { port: 'out', output: {} };
+        };
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }], ['s', 'control.set', { values: { a: 1 } }]], { permissions: ['commands:execute'] }));
+        e.executors.a = e.executors.slow;
         const run = await e.addRun(flow);
         const done = await e.runToEnd(run.id);
-        expect(done).toMatchObject({ status: 'timed_out', error: { code: 'run_timeout' } });
+        expect(done).toMatchObject({ status: 'timed_out', error: { code: 'run_timeout', message: 'the run was active for more than 100 seconds' } });
         expect(e.events.at(-1)).toMatchObject({ type: 'flow:run-failed', data: { status: 'timed_out', error: { code: 'run_timeout' } } });
+    });
+
+    it('a wait does not use up maxRunSeconds: a run that waited 3 days with a 1 day limit completes', async () => {
+        const e = env({ maxRunSeconds: 86_400 });
+        const flow = await e.addFlow(chain([['w', 'control.wait', { duration: '3d' }], ['s', 'control.set', { values: { a: 1 } }]]));
+        const done = await e.runToEnd((await e.addRun(flow)).id);
+        expect(done.status).toBe('completed');
+        expect(Date.parse(done.completedAt!) - Date.parse(done.startedAt!)).toBeGreaterThanOrEqual(3 * 86_400_000);
+    });
+
+    it('maxRunDays bounds the whole life, waits included: a run alive 31 days ends timed_out', async () => {
+        const e = env({ maxRunDays: 30 });
+        const flow = await e.addFlow(chain([['w1', 'control.wait', { duration: '16d' }], ['w2', 'control.wait', { duration: '16d' }], ['s', 'control.set', { values: { a: 1 } }]]));
+        const done = await e.runToEnd((await e.addRun(flow)).id);
+        expect(done).toMatchObject({ status: 'timed_out', error: { code: 'run_timeout', message: 'the run is older than 30 days' } });
+        const ok = env({ maxRunDays: 30 });
+        const fine = await ok.addFlow(chain([['w1', 'control.wait', { duration: '14d' }], ['w2', 'control.wait', { duration: '14d' }], ['s', 'control.set', { values: { a: 1 } }]]));
+        expect((await ok.runToEnd((await ok.addRun(fine)).id)).status).toBe('completed');
     });
 
     it('step_limit fails a loop at 1000 steps', async () => {

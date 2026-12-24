@@ -146,6 +146,28 @@ describe('the step and the lists', () => {
     });
 });
 
+describe('how long a run may live', () => {
+    it('a task answered after 3 days completes with the default maxRunSeconds of one day (waits do not use it up); a run alive past maxRunDays times out', async () => {
+        let skew = 0;
+        const t = await start((b) => b.setClock(() => new Date(Date.now() + skew)).setSettings(() => ({ maxRunSeconds: 86_400, maxRunDays: 30 })));
+        await make(t, 'slow', { due: '10d' });
+        const runId = await startRun(t, 'slow', { amount: 3 });
+        const task = await waitFor(async () => (await t.api('get', '/tasks', 'ann')).body.items?.[0]);
+        skew = 3 * 86_400_000;
+        const done = await t.api('post', `/tasks/${task.id}/complete`, 'ann', { outcome: 'approve', values: { note: 'ok' } });
+        expect(done.status).toBe(200);
+        const run = await t.flows.service.waitForRun(SYSTEM_CALLER, runId, { pollMs: 20, timeoutMs: 8000 });
+        expect(run).toMatchObject({ status: 'completed', output: { result: 'approved' } });
+
+        const second = await startRun(t, 'slow', { amount: 4 });
+        const task2 = await waitFor(async () => (await t.api('get', '/tasks', 'ann')).body.items?.find((x: { runId: string }) => x.runId === second));
+        skew = 40 * 86_400_000;
+        await t.api('post', `/tasks/${task2.id}/complete`, 'ann', { outcome: 'approve', values: { note: 'too late' } });
+        const late = await t.flows.service.waitForRun(SYSTEM_CALLER, second, { pollMs: 20, timeoutMs: 8000 });
+        expect(late).toMatchObject({ status: 'timed_out', error: { code: 'run_timeout', message: 'the run is older than 30 days' } });
+    });
+});
+
 describe('claim, release and complete', () => {
     it('claim: only an actor; one claimer; release by the claimer or an admin; complete by the claimer only', async () => {
         const t = await start();

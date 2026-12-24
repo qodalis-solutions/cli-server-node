@@ -116,12 +116,23 @@
                 {
                     "key": "maxRunSeconds",
                     "label": "Max run seconds",
-                    "description": "A run older than this ends timed_out",
+                    "description": "A run that was active (since it started or was last resumed after a wait or a task) for longer than this ends timed_out",
                     "type": "number",
                     "default": 86400,
                     "validation": {
                         "min": 1,
                         "max": 31536000
+                    }
+                },
+                {
+                    "key": "maxRunDays",
+                    "label": "Max run days",
+                    "description": "A run older than this, waits included, ends timed_out; a task due time or wait longer than this is an issue when a flow is published",
+                    "type": "number",
+                    "default": 30,
+                    "validation": {
+                        "min": 1,
+                        "max": 365
                     }
                 },
                 {

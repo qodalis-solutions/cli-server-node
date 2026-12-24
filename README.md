@@ -1623,7 +1623,7 @@ The demo loads read-only example files that follow their files (edit one and it 
 | `hello-from-code` | a flow added in code (`addFlow`), origin `code` | `flows run hello-from-code --wait` |
 | `prune-flow-runs`, `ping-site`, `daily-hello`, `greet`, `pack-order` (jobs) | a command job, an HTTP job, a job that starts the `hello` flow, jobs with a parameter (`greet`, `pack-order`) | `jobs definitions test ping-site` |
 
-The tasks of these flows are for the groups `admin`, `finance` and `it`, and for the user named in the input; create the groups and users in the Console, then use Tasks (or `flows tasks`). The demo raises `maxRunSeconds` to 7 days because a run counts from its start and a task waits up to two days (a flow that waits for a date weeks away needs more).
+The tasks of these flows are for the groups `admin`, `finance` and `it`, and for the user named in the input; create the groups and users in the Console, then use Tasks (or `flows tasks`).
 
 In the Console open Flows (the list shows each flow's origin, Run starts it) and Jobs (the three jobs are listed with origin `file`; New creates a job of your own). In the terminal: `flows list`, `flows sources`, `flows runs list`, `jobs definitions list`.
 

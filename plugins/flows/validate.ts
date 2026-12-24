@@ -25,6 +25,8 @@ export interface FlowValidationContext {
     hasPermission(name: string): boolean;
     /** What `commands.executor.requiredPermissions(command)` answers for a literal command line (`commands:execute` is a step permission anyway). */
     commandPermissions?(command: string): string[];
+    /** The setting `maxRunDays`: a task's due time, a wait or an event wait longer than this can never finish inside the run's life. */
+    maxRunDays?: number;
 }
 
 const MAX_WAIT_MS = 30 * 86_400_000;
@@ -218,6 +220,13 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
             out.push(problem('invalid_field', 'as must be a variable name: a letter, then letters, digits and _', { nodeId: node.id, field: 'as' }));
         }
         if (node.type === 'human.task') for (const p of validateTaskConfig(config)) out.push(problem(p.code, p.message, { nodeId: node.id, field: p.field }));
+        if (context.maxRunDays !== undefined) {
+            const limit = context.maxRunDays * 86_400_000;
+            for (const field of node.type === 'human.task' ? ['due'] : node.type === 'control.wait' ? ['duration'] : node.type === 'control.waitForEvent' ? ['timeout'] : []) {
+                const v = config[field];
+                if (typeof v === 'string' && !v.includes('{{') && (parseDuration(v) ?? 0) > limit && (parseDuration(v) ?? 0) <= MAX_WAIT_MS) out.push(problem('invalid_field', `${field} is longer than ${context.maxRunDays} days, the longest a run may live (setting maxRunDays)`, { nodeId: node.id, field }));
+            }
+        }
 
         if (node.type === 'control.wait') {
             const duration = nonEmpty(config.duration);

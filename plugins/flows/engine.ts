@@ -28,6 +28,7 @@ export type FlowStepExecutor = (ctx: FlowStepContext) => Promise<FlowStepResult>
 export const LEASE_MS = 60_000;
 export const LEASE_RENEW_MS = 20_000;
 export const MAX_STEPS = 1000;
+export const DEFAULT_MAX_RUN_DAYS = 30;
 export const MAX_ROW_BYTES = 256 * 1024;
 export const ROW_PREVIEW_CHARS = 4096;
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -43,7 +44,7 @@ export interface FlowEngineOptions {
     clock: () => Date;
     eventBus: ICliEventBus;
     logger?: CliPluginLogger;
-    settings: { maxRunSeconds: number; workerIntervalMs?: number };
+    settings: { maxRunSeconds: number; maxRunDays?: number; workerIntervalMs?: number };
     /**
      * A run ended: told only for runs that can have something to clean up (a graph with a task or subflow step, or a run
      * another run started), so a plain flow costs nothing here.
@@ -82,6 +83,8 @@ interface Work {
     lost: boolean;
     announceStart: boolean;
     trimmed: boolean;
+    /** When this server picked the run up (a start or a resume after a wait): `maxRunSeconds` counts from here. */
+    resumedAt: number;
 }
 
 const sizeOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? 'null');
@@ -157,6 +160,7 @@ export class FlowEngine {
             cancel: run.cancelRequested,
             lost: false,
             announceStart: run.startedAt === null,
+            resumedAt: this.now().getTime(),
             trimmed: false,
         };
         // A run created without reading the definition (event and schedule starts) begins with its initial variables
@@ -193,7 +197,8 @@ export class FlowEngine {
             const tok = state.tokens[0];
             if (!tok) return this.finish(w, 'completed', { output: null });
             if (w.cancel) return this.finish(w, 'cancelled', {});
-            if (this.timedOut(w)) return this.finish(w, 'timed_out', { error: { code: 'run_timeout', message: `the run is older than ${this.options.settings.maxRunSeconds} seconds` } });
+            const late = this.timedOut(w);
+            if (late) return this.finish(w, 'timed_out', { error: { code: 'run_timeout', message: late === 'life' ? `the run is older than ${this.options.settings.maxRunDays ?? DEFAULT_MAX_RUN_DAYS} days` : `the run was active for more than ${this.options.settings.maxRunSeconds} seconds` } });
             if (tok.nodeId === TRIGGER_NODE_ID) {
                 this.move(w, tok, TRIGGER_NODE_ID, 'out');
                 continue;
@@ -216,9 +221,12 @@ export class FlowEngine {
         }
     }
 
-    private timedOut(w: Work): boolean {
+    /** `maxRunSeconds` bounds the time since the run started or was last picked up (waits and tasks do not use it up); `maxRunDays` bounds the whole life. */
+    private timedOut(w: Work): 'active' | 'life' | false {
+        const now = this.now().getTime();
         const started = Date.parse(w.run.startedAt ?? this.iso());
-        return this.now().getTime() - started > this.options.settings.maxRunSeconds * 1000;
+        if (now - started > (this.options.settings.maxRunDays ?? DEFAULT_MAX_RUN_DAYS) * 86_400_000) return 'life';
+        return now - w.resumedAt > this.options.settings.maxRunSeconds * 1000 ? 'active' : false;
     }
 
     private move(w: Work, tok: FlowRunToken, nodeId: string, port: string): void {

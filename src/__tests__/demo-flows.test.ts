@@ -63,7 +63,7 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         .addFlow(helloFromCodeFlow)
         .addFlowDirectory(join(DEMO, 'flows'), { baseDir: DEMO, id: 'demo-flows', title: 'demo/flows' })
         .setHttpClient(fetch)
-        .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'], maxRunSeconds: 7 * 86_400 }))
+        .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'] }))
         .setScheduler(jobs.scheduler)
         .setClock(() => new Date(Date.now() + skew))
         .setTaskDirectory(() => ({ groupsOf: async (id) => (id === 'ana' ? ['admin', 'it'] : id === 'fin' ? ['finance'] : []) }))
@@ -237,7 +237,7 @@ describe('the demo examples', () => {
         // a reminder a day in, the due time two days in; the missing amount is refused
         expect(new Date(task.remindAt!).getTime() - new Date(task.createdAt).getTime()).toBe(86_400_000);
         expect(await d.flows.service.startRun('refund-approval', { input: { order: 'x' } }, SYSTEM_CALLER).catch((e: { code?: string }) => e.code)).toBe('invalid_input');
-        // 2.5 days later: past the due time, inside maxRunSeconds (the demo raises it to 7 days; the default of one day would time the run out first)
+        // 2.5 days later: past the due time, the wait does not use up maxRunSeconds
         skew = 2.5 * 86_400_000;
         d.flows.service['options'].onRunQueued?.();
         const done = await d.flows.service.waitForRun(SYSTEM_CALLER, started.runId, { pollMs: 20, timeoutMs: 10_000 });
