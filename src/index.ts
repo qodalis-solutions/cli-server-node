@@ -59,11 +59,14 @@ export {
 
 // Server events
 export { CliEventBus, publishCommandExecuted } from './services';
+export { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
 export { withFileStorageEvents } from './filesystem/file-storage-events';
 export {
     CliEvent,
     CliEventAudience,
     CliEventHandler,
+    CliEventPublishOptions,
+    CliEventDeclaration,
     ICliEventBus,
     CliEventBroadcastFn,
     CliEventPermissions,

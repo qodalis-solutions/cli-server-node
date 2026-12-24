@@ -6,6 +6,10 @@ import { CliBuilder } from './extensions';
 import { DATA_EXPLORER_POLICY_SERVICE, DATA_EXPLORER_SAVED_QUERIES_SERVICE, type DataExplorerSourcePolicy } from './extensions/cli-builder';
 import { createCliController } from './controllers/cli-controller';
 import { CliPromptStreams } from './services/cli-prompt-streams';
+import { createCliEventsController } from './controllers/cli-events-controller';
+import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
+import { CliEventsCommandProcessor } from './processors/cli-events-command-processor';
+import { CORE_EVENT_DECLARATIONS } from './events/core-event-declarations';
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
@@ -51,6 +55,7 @@ import {
     CliInstalledPlugin,
     ICliConfigProvider,
     ICliConfigStore,
+    CliEventDeclaration,
     ICliEventBus,
     ICliModule,
     createCustomConfigProvider,
@@ -184,6 +189,11 @@ export interface MountablePlugin {
      * server that is not protected). Return undefined to send nothing to that socket.
      */
     eventPersonalizers?: Array<{ type: string; personalize(message: Record<string, unknown>, can: (permission: string) => boolean, principal: boolean): Record<string, unknown> | undefined }>;
+    /**
+     * The event types the plugin publishes, added to the event catalog (`GET /api/v1/qcli/events/catalog`) when
+     * mounted. A type another plugin (or the core) already declares fails the mount, naming both.
+     */
+    events?: CliEventDeclaration[];
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
     /** Receives the server's permission catalog when mounted (the reports plugin offers it as a select). */
@@ -582,6 +592,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const eventBus = new CliEventBus();
     eventBus.subscribe('*', (event) => eventSocketManager.deliverEvent(event));
     notificationBus = eventBus;
+    const eventCatalog = new CliEventCatalog();
+    eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
+    builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
     const notifications = builder.notifications;
     /** Who reads the notifications: the signed-in caller on a protected server, else one shared reader who sees all. */
     const notificationViewer = (ctx: CliServerAuthContext | undefined): CliNotificationViewer => {
@@ -809,6 +822,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         // System notifications: every signed-in user, each sees those whose permission they hold
         app.use('/api/v1/qcli/notifications', createNotificationsController(notifications, (req) => notificationViewer(req.qcliServerAuth)));
 
+        // The event catalog
+        routePermissions.push({ path: '/api/v1/qcli/events', read: 'events:read' });
+        app.use('/api/v1/qcli/events', createCliEventsController(eventCatalog));
+
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
         app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, extraCapabilities, eventBus, prompts }));
@@ -884,6 +901,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     }
     if (cliRoutes && !registry.findProcessor('notifications')) {
         builder.addProcessor(new CliNotificationsCommandProcessor(notifications, () => notificationViewer(getCliCaller())));
+    }
+    if (cliRoutes && !registry.findProcessor('events')) {
+        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus));
     }
     // The server's own sources: the security warning, restart required (now and on every change)
     syncAnonymousAdminNotification(notifications, allowAnonymousAdmin);
@@ -1011,6 +1031,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             const fresh = plugin.permissions.filter((p) => typeof p?.name !== 'string' || !known.has(p.name.toLowerCase()));
             if (fresh.length) builder.addPermissions(fresh, 'cli');
         }
+        if (plugin.events?.length) eventCatalog.add((plugin.installedPlugin ?? installedPluginOf(plugin))?.id ?? plugin.prefix, plugin.events);
         if (plugin.module) builder.addModule(plugin.module);
         if (typeof plugin.capabilities === 'function') pluginCapabilities.push(plugin.capabilities.bind(plugin));
         for (const provider of plugin.configProviders ?? []) {

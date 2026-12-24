@@ -28,6 +28,8 @@ const CORE_NAMES = [
     'config:write',
     'audit:read',
     'audit:clear',
+    'events:read',
+    'events:publish',
 ];
 
 describe('permission catalog', () => {

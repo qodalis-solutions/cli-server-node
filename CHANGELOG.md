@@ -3,6 +3,10 @@
 Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions`,
 `@qodalis/cli-server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
+## Unreleased
+
+- **Events: envelope and catalog** (prerequisite of the flows plugin, spec web-cli `docs/superpowers/specs/2026-12-24-flows-and-events-design.md`): `CliEvent` gains `id` (UUID v4), `source` (`core` by default), `correlationId?`, `causationId?` and `hops` (0); `publish(type, data?, audience?, options?)` takes them as `CliEventPublishOptions`. The flat WebSocket message does not change. Plugins and the core declare their events (`MountablePlugin.events`, `CliEventDeclaration { type, description, group, permission?, schema?, sample? }`) into `CliEventCatalog` (plugin service `events.catalog`); declaring one type from two sources fails the mount. New: `GET /api/v1/qcli/events/catalog` (paged, `q`; `events:read`), the `events` command (`events catalog`, `events publish <type> [--data <json>]`) and the permissions `events:read` and `events:publish` (group Events). The core and the jobs, users, audit, admin, messaging, reports, docker and databases plugins declare their events (`reports.schedules.changed` and `session-kicked` stay internal).
+
 ## 1.0.0-beta.58
 
 The data explorer becomes a database workbench for every kind of source (PostgreSQL, MySQL, SQL Server, SQLite, MongoDB, Redis, Elasticsearch, and any provider a plugin adds): browse objects, describe them, page through rows, plan and cancel queries, export, keep saved queries, draw the relations between tables and see what the connection's database account may do. The Console page, the web CLI commands and the MCP tools are built on the same routes. The Python and .NET servers have the same API and the same wire format. The server also has a command `data` (the same operations for terminals, scripts and agents, through `POST /api/v1/qcli/execute`), and restricted sources are checked by a recogniser that refuses what it cannot read.

@@ -770,6 +770,31 @@ a handler that throws is logged and never fails the action that published.
 | `log:entry` | the log entry | `logs:read` | admin plugin (with `eventBus`) |
 | `config:changed` | provider, section, keys, version, requiresRestart, user | `config:read` | config service (API, `config` command, MCP `config_set`) |
 
+### Event envelope and catalog
+
+In-process subscribers receive each event with an envelope: `id` (UUID v4), `source` (the publisher, `core` unless set),
+`correlationId` and `causationId` (optional, to follow a chain of work) and `hops` (how many events caused this one,
+0 for a first event; a consumer that republishes passes `hops + 1`). Publishers set them in the fourth argument:
+
+```typescript
+await eventBus.publish('invoice:paid', { invoiceId: 'inv-42' }, { permission: 'billing:read' }, { source: 'billing', correlationId: 'order-7', hops: 1 });
+```
+
+The envelope is **not** part of the WebSocket message (a `data` field such as `id` would collide); the flat message
+above does not change.
+
+Plugins and the core declare the event types they publish; the catalog lists them. A plugin result's `events` is
+`[{ type, description, group, permission?, schema?, sample? }]` (`permission` is the audience's permission, `schema` a
+JSON Schema of `data`, `sample` an example), added when the plugin is mounted. Declaring one type from two sources fails the mount,
+naming both. The catalog is the plugin service `events.catalog` (`add(source, entries)`, `all()`, `find(type)`).
+
+- `GET /api/v1/qcli/events/catalog?q=&page=&size=` (permission `events:read`) answers `{ items: [{ type, description, group, source, permission?, schema?, sample? }], total }`, sorted by type; `q` matches the type and the description, case-insensitively.
+- `events catalog [--q text] [--page n] [--size n] [--json]` lists it in the terminal (`events:read`).
+- `events publish <type> [--data <json>]` publishes an event with source `core` (`events:publish`): the audience is the catalog entry's `permission` when the type declares one, else everyone.
+
+The core and the jobs, users, audit, admin, messaging, reports, docker and databases plugins declare their events;
+`reports.schedules.changed` and `session-kicked` are internal and stay undeclared.
+
 `user:updated` covers profile, password, enabled/disabled and group membership changes; `session:closed` covers
 sign-out, expiry and kicks. The control messages `connected`, `disconnect` and `session-kicked` are unchanged.
 `eventSocketManager.broadcastMessage(msg)` still sends a raw message; on a protected server a namespaced message
@@ -970,7 +995,7 @@ class MyCommand extends CliCommandProcessor {
 
 ## Permission catalog and host tokens
 
-The server keeps a catalog of the permissions it knows: `{ name, description, group, surface }`, `surface` being `cli` (the CLI's routes) or `host` (your application's routes). Core registers the permissions its route policy and commands check (`commands:execute`, `shell:execute`, `http:request`, `files:read`, `files:write`, `data:query`, `jobs:read`, `jobs:manage`, `logs:read`, `admin:access`, `audit:read`, `audit:clear`), the users plugin its 12 when mounted, and you add the permissions your own routes check:
+The server keeps a catalog of the permissions it knows: `{ name, description, group, surface }`, `surface` being `cli` (the CLI's routes) or `host` (your application's routes). Core registers the permissions its route policy and commands check (`commands:execute`, `shell:execute`, `http:request`, `files:read`, `files:write`, `data:query`, `jobs:read`, `jobs:manage`, `logs:read`, `admin:access`, `audit:read`, `audit:clear`, `events:read`, `events:publish`), the users plugin its 12 when mounted, and you add the permissions your own routes check:
 
 ```typescript
 const cli = createCliServer({

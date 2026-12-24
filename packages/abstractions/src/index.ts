@@ -143,6 +143,8 @@ export {
     CliEvent,
     CliEventAudience,
     CliEventHandler,
+    CliEventPublishOptions,
+    CliEventDeclaration,
     ICliEventBus,
     CliEventBroadcastFn,
     CliEventPermissions,

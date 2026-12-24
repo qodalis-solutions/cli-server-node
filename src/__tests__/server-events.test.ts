@@ -165,7 +165,8 @@ describe('event bus', () => {
         await bus.publish('job:started', { jobId: 'a' }, { permission: 'jobs:read' });
         await bus.publish('job:started', { jobId: 'b', timestamp: '2026-11-06T10:15:00.000Z' });
         await bus.publish('audit:recorded', { event: 'login', timestamp: Date.UTC(2026, 10, 6, 10, 15) });
-        expect(r.events[0]).toEqual({ type: 'job:started', timestamp: expect.stringMatching(ISO), data: { jobId: 'a' }, audience: { permission: 'jobs:read' } });
+        // The envelope (id, source, hops) is additive: see event-envelope.test.ts
+        expect(r.events[0]).toMatchObject({ type: 'job:started', timestamp: expect.stringMatching(ISO), data: { jobId: 'a' }, audience: { permission: 'jobs:read' } });
         expect(r.events[1].timestamp).toBe('2026-11-06T10:15:00.000Z');
         expect(r.events[1].data).toEqual({ jobId: 'b' });
         expect(r.events[2].timestamp).toBe('2026-11-06T10:15:00.000Z');

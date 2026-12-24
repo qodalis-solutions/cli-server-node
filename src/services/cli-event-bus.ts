@@ -1,6 +1,7 @@
 import {
     CliEventAudience,
     CliEventHandler,
+    CliEventPublishOptions,
     ICliEventBus,
     cliEventPatternMatches,
     createCliEvent,
@@ -22,8 +23,8 @@ export class CliEventBus implements ICliEventBus {
      */
     private _reporting = false;
 
-    async publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience): Promise<void> {
-        const event = createCliEvent(type, data, audience);
+    async publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
+        const event = createCliEvent(type, data, audience, options);
         for (const entry of [...this._handlers]) {
             if (!cliEventPatternMatches(type, entry.pattern)) continue;
             try {

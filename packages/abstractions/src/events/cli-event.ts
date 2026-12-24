@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+
 /**
  * Who receives an event over the events WebSocket (never sent on the wire).
  * Empty: everyone. `permission`: sockets whose principal holds it. `userId`: sockets
@@ -18,6 +20,43 @@ export interface CliEvent {
     /** The publisher's fields (merged into the wire message). */
     data: Record<string, unknown>;
     audience: CliEventAudience;
+    /** UUID v4, unique per published event. Not part of the wire message. */
+    id: string;
+    /** Who published it: a plugin id, `core` by default. Not part of the wire message. */
+    source: string;
+    /** Links the events of one chain of work (a flow run, a request). */
+    correlationId?: string;
+    /** The `id` of the event that caused this one. */
+    causationId?: string;
+    /** How many events in a chain caused this one (0 for a first event); lets a consumer stop loops. */
+    hops: number;
+}
+
+/** What a publisher may set on the envelope of an event; everything is optional. */
+export interface CliEventPublishOptions {
+    id?: string;
+    source?: string;
+    correlationId?: string;
+    causationId?: string;
+    hops?: number;
+}
+
+/**
+ * An event type a plugin (or the core) publishes, listed by the event catalog
+ * (`GET /api/v1/qcli/events/catalog`, the `events catalog` command).
+ */
+export interface CliEventDeclaration {
+    /** `namespace:name`, e.g. `job:completed`. */
+    type: string;
+    description: string;
+    /** Heading the catalog groups it under, usually the plugin's name. */
+    group: string;
+    /** Permission of the event's audience; also what `events publish` uses as the audience. */
+    permission?: string;
+    /** JSON Schema of `data`. */
+    schema?: Record<string, unknown>;
+    /** An example `data`. */
+    sample?: Record<string, unknown>;
 }
 
 /** Handler of {@link ICliEventBus.subscribe}. */
@@ -32,7 +71,7 @@ export interface ICliEventBus {
      * Publishes an event. Never rejects: handler errors are logged and the other
      * handlers still run (in subscription order); resolves when they all completed.
      */
-    publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience): Promise<void>;
+    publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
     /** Subscribes to `*`, `ns:*` or an exact type; returns the unsubscribe function. */
     subscribe(pattern: string, handler: CliEventHandler): () => void;
 }
@@ -62,9 +101,20 @@ export function isCliEventBus(value: unknown): value is ICliEventBus {
  * Builds the {@link CliEvent} a bus delivers: `timestamp` from the data when the
  * publisher set one (an ISO string, or epoch milliseconds), otherwise now.
  */
-export function createCliEvent(type: string, data?: Record<string, unknown>, audience?: CliEventAudience): CliEvent {
+export function createCliEvent(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): CliEvent {
     const { type: _type, timestamp, ...rest } = data ?? {};
-    return { type, timestamp: toIsoTimestamp(timestamp), data: rest, audience: { ...(audience ?? {}) } };
+    const hops = options?.hops;
+    return {
+        type,
+        timestamp: toIsoTimestamp(timestamp),
+        data: rest,
+        audience: { ...(audience ?? {}) },
+        id: options?.id || randomUUID(),
+        source: options?.source || 'core',
+        ...(options?.correlationId ? { correlationId: options.correlationId } : {}),
+        ...(options?.causationId ? { causationId: options.causationId } : {}),
+        hops: typeof hops === 'number' && Number.isInteger(hops) && hops > 0 ? hops : 0,
+    };
 }
 
 function toIsoTimestamp(value: unknown): string {
@@ -83,8 +133,8 @@ function toIsoTimestamp(value: unknown): string {
 export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEventBus {
     const handlers: Array<{ pattern: string; handler: CliEventHandler }> = [];
     return {
-        async publish(type, data, audience) {
-            const event = createCliEvent(type, data, audience);
+        async publish(type, data, audience, options) {
+            const event = createCliEvent(type, data, audience, options);
             try {
                 broadcast(toCliEventMessage(event));
             } catch (err) {
