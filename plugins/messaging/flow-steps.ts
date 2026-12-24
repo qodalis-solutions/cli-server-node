@@ -11,8 +11,8 @@ export function createMessagingFlowSteps(service: Pick<MessagingService, 'send'>
     return [
         {
             type: 'messaging.send',
-            title: 'Send message',
-            group: 'messaging',
+            title: 'Send a message',
+            group: 'Messaging',
             icon: '✉️',
             description: 'Sends an email, SMS, push or chat message through the messaging plugin (queued; the delivery log shows what happened)',
             ports: ['out'],

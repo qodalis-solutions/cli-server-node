@@ -147,6 +147,8 @@ export interface MountablePlugin {
     setServices?(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** Receives the server's notifications when mounted. */
     setNotifications?(notifications: ICliNotifications): void;
+    /** Called when another plugin is mounted after this one: re-read what other plugins share (the flows plugin's steps and definition sources). */
+    pluginsChanged?(): void;
     /** Extra fields of `GET /capabilities` (a plugin's own block, e.g. `{ reports: { formats: [...] } }`), read per request. */
     capabilities?: () => Record<string, unknown>;
     /** "Needs attention" contributors of the plugin (`GET /api/v1/qcli/attention`), registered when mounted. */
@@ -971,6 +973,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         }
         return isUnderPrefix(prefix, mcpPath) || isUnderPrefix(prefix, '/ws');
     };
+    const mountedPlugins: MountablePlugin[] = [];
     const mountInto = (plugin: MountablePlugin, use: (path: string, handler: RequestHandler) => void) => {
         // Validated in full before anything is registered: a bad entry fails startup
         const hostRoutes = plugin.cliRoutes === false;
@@ -1170,6 +1173,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         for (const provider of plugin.attentionProviders ?? []) {
             builder.attention.register(provider);
         }
+        // Plugins mounted earlier re-read what the others share (the flows plugin's steps and definition sources), whatever the order
+        for (const other of mountedPlugins) other.pluginsChanged?.();
+        mountedPlugins.push(plugin);
     };
     const mountPlugin = (plugin: MountablePlugin) => mountInto(plugin, (path, handler) => app.use(path, handler));
 

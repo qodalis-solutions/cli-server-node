@@ -18,7 +18,7 @@ import { flowsConsolePage } from './console-page';
 import { FLOWS_PERMISSION_ENTRIES, FLOWS_PREFIX, createFlowsController } from './controller';
 import { CliFlowsCommandProcessor } from './commands';
 import { FlowsMcpToolProvider } from './mcp';
-import { PluginSteps, stepNameProblem } from './plugin-steps';
+import { PluginSteps, pluginStepsFromServices, stepNameProblem } from './plugin-steps';
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
 import { MemoryFlowsStore } from './memory-store';
@@ -29,7 +29,7 @@ import { SqlFlowsStore, type FlowsTableOptions } from './sql-store';
 import { FlowStepRegistry, registerBuiltInSteps } from './steps/registry';
 import type { FlowsStore } from './store';
 import { FlowTriggers, type FlowsJobScheduler } from './triggers';
-import { FlowSources, flowDirectory, flowFiles, packageFlows, type FlowFilesOptions, type IFlowDefinitionSource, type PluginFlowSourceSource } from './sources';
+import { FlowSources, flowDirectory, flowFiles, packageFlows, pluginSourcesFromServices, type FlowFilesOptions, type IFlowDefinitionSource, type PluginFlowSourceSource } from './sources';
 import { FlowWorker } from './worker';
 
 export { FLOWS_PREFIX, FLOWS_PERMISSION_ENTRIES };
@@ -78,6 +78,13 @@ export interface CliFlowsPluginResult {
     /** Resolves once the store is ready and the definition sources loaded; rejects when the schema fails or a source with `failOnError` fails. */
     ready: Promise<void>;
     setEventBus(eventBus: ICliEventBus): void;
+    /**
+     * The server's plugin services, given when the server mounts the plugin: unless the host passed its own sources, the steps
+     * (`flows.steps:<id>`) and definition sources (`flows.definitionSources:<id>`) other plugins share are read from them.
+     */
+    setServices(services: { get<T = unknown>(name: string): T | undefined; names?(prefix: string): string[] }): void;
+    /** Another plugin was mounted (or removed): collects the steps and definition sources plugins share again. */
+    pluginsChanged(): void;
     /** The server's permission catalog: the permissions a flow may grant. */
     setPermissionCatalog(catalog: { all(): Array<{ name: string }> }): void;
     /** Deletes finished runs older than `olderThanMs` (the daily prune; `flows runs prune`). */
@@ -110,6 +117,8 @@ export class CliFlowsBuilder {
     private catalogFn: () => { find(type: string): { permission?: string } | undefined } | undefined = () => undefined;
     private secretServiceFn: () => { get(name: string): string | null | undefined } | undefined = () => undefined;
     private pluginStepsFn: () => Array<{ plugin: string; steps: FlowStepType[] }> = () => [];
+    private pluginStepsExplicit = false;
+    private pluginSourcesExplicit = false;
     private auditFn?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     private loggerRef?: CliPluginLogger;
     private clock: () => Date = () => new Date();
@@ -203,6 +212,7 @@ export class CliFlowsBuilder {
     /** Where the steps other plugins share (`flows.steps:<pluginId>`) are read: at start and on `server:plugins-changed`. */
     setPluginSteps(get: () => Array<{ plugin: string; steps: FlowStepType[] }>): this {
         this.pluginStepsFn = get;
+        this.pluginStepsExplicit = true;
         return this;
     }
 
@@ -277,6 +287,7 @@ export class CliFlowsBuilder {
     /** Where the sources other plugins share (`flows.definitionSources:<pluginId>`) are read. */
     setPluginDefinitionSources(get: PluginFlowSourceSource): this {
         this.pluginSourcesFn = get;
+        this.pluginSourcesExplicit = true;
         return this;
     }
 
@@ -315,7 +326,7 @@ export class CliFlowsBuilder {
         };
         registerBuiltInSteps(registry, { scheduleAvailable: () => !!scheduler, deps: stepDeps });
         for (const { step, plugin } of this.hostSteps) registry.register(step, plugin);
-        const pluginSteps = new PluginSteps(registry, this.pluginStepsFn, this.loggerRef);
+        const pluginSteps = new PluginSteps(registry, () => this.pluginStepsFn(), this.loggerRef);
         pluginSteps.collect(true);
 
         const compiled = new CompiledCache(registry);
@@ -459,6 +470,19 @@ export class CliFlowsBuilder {
             setEventBus: (next) => {
                 bus = next;
                 start();
+            },
+            setServices: (services) => {
+                if (!this.pluginStepsExplicit) this.pluginStepsFn = pluginStepsFromServices(services);
+                if (!this.pluginSourcesExplicit) {
+                    const read = pluginSourcesFromServices(services);
+                    this.pluginSourcesFn = read;
+                    sources.usePluginSources(read);
+                }
+                pluginSteps.collect();
+            },
+            pluginsChanged: () => {
+                pluginSteps.collect();
+                void sources.collectPluginSources().catch((err) => this.loggerRef?.warn(`flows: collecting definition sources: ${String(err)}`));
             },
             setPermissionCatalog: (catalog) => {
                 permissionCatalog = catalog;
