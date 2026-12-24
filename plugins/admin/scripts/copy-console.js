@@ -7,6 +7,14 @@ const dest = path.resolve(__dirname, '..', 'console');
 // Start from an empty directory so assets of an older build are not kept
 fs.rmSync(dest, { recursive: true, force: true });
 
+// Source 0: a build named by QODALIS_CONSOLE_DIST (a folder with index.html: the dist of a Console checkout or worktree)
+const named = process.env.QODALIS_CONSOLE_DIST;
+if (named && fs.existsSync(path.join(path.resolve(named), 'index.html'))) {
+    fs.cpSync(path.resolve(named), dest, { recursive: true });
+    console.log(`Console copied from ${named}`);
+    process.exit(0);
+}
+
 // Source 1: sibling repo (development): qodalis-console, else its old name cli-server-dashboard
 for (const repo of ['qodalis-console', 'cli-server-dashboard']) {
     const devSrc = path.resolve(__dirname, '..', '..', '..', '..', repo, 'dist');

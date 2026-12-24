@@ -971,3 +971,5 @@ old folder.
 ## License
 
 MIT
+
+`npm run copy-console` embeds the Console from `QODALIS_CONSOLE_DIST` (a folder with `index.html`, e.g. a Console worktree's `dist`), the sibling `qodalis-console` checkout, or the npm package `@qodalis/console`.
