@@ -1,4 +1,5 @@
 import type { FlowJsonSchema, FlowStepType } from '@qodalis/cli-server-abstractions';
+import { CONTROL_EXECUTORS } from './control';
 
 type Schema = Record<string, unknown>;
 
@@ -264,4 +265,8 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         ),
         outputSchema: objectSchema({ key: { type: 'string' } }),
     });
+    for (const [type, execute] of Object.entries(CONTROL_EXECUTORS)) {
+        const step = registry.get(type);
+        if (step) registry.register({ ...step, execute }, 'flows');
+    }
 }

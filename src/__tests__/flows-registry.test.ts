@@ -44,8 +44,12 @@ describe('built-in step metadata', () => {
         for (const type of ['control.wait', 'action.command', 'action.http', 'action.publishEvent', 'action.notify']) expect(registry.get(type)!.inline, type).toBeUndefined();
     });
 
-    it('built-in steps carry only metadata in this slice (no execute)', () => {
-        for (const entry of registry.catalog()) expect(registry.get(entry.type)!.execute, entry.type).toBeUndefined();
+    it('the control steps carry their executor, triggers and actions only metadata until the action steps are built', () => {
+        for (const entry of registry.catalog()) {
+            const execute = registry.get(entry.type)!.execute;
+            if (entry.group === 'control') expect(execute, entry.type).toBeTypeOf('function');
+            else expect(execute, entry.type).toBeUndefined();
+        }
     });
 
     it('trigger.schedule is available only when the jobs plugin says so', () => {

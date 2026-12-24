@@ -53,7 +53,11 @@ function expressionIssue(path: string, err: FlowExpressionError): FlowIssue {
 }
 
 /** Every string below `value` is a template: an unparseable `{{ }}` is `invalid_expression` at its dotted path. */
+/** Set while a rendered config is checked (see {@link checkRenderedConfig}): values are data, not templates. */
+let RENDERED = false;
+
 function checkTemplates(value: unknown, path: string, out: FlowIssue[]): void {
+    if (RENDERED) return;
     if (typeof value === 'string') {
         const err = checkTemplate(value);
         if (err) out.push(expressionIssue(path, err));
@@ -66,6 +70,8 @@ function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue
     const bad = (what: string): void => {
         out.push(issue('invalid_field', path, `${path} must be ${what}`));
     };
+    // An expression field of a rendered config holds the expression's value, of any type
+    if (RENDERED && schema.format === 'expression') return;
     if (type === 'string') {
         if (typeof value !== 'string') return bad('a string');
         if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return bad(`one of ${schema.enum.join(', ')}`);
@@ -75,9 +81,11 @@ function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue
             if (err) out.push(expressionIssue(path, err));
             return;
         }
-        const templateError = checkTemplate(value);
-        if (templateError) return void out.push(expressionIssue(path, templateError));
-        if (value.includes('{{')) return; // a placeholder: the rendered value is checked when the step runs
+        if (!RENDERED) {
+            const templateError = checkTemplate(value);
+            if (templateError) return void out.push(expressionIssue(path, templateError));
+            if (value.includes('{{')) return; // a placeholder: the rendered value is checked when the step runs
+        }
         if (format === 'cron') {
             const problem = cronProblem(value);
             if (problem) bad(`a valid cron expression (${problem})`);
@@ -123,6 +131,7 @@ function checkObject(schema: Schema, config: Record<string, unknown>, prefix: st
     const at = (key: string) => (prefix ? `${prefix}.${key}` : key);
     for (const key of required) {
         const value = config[key];
+        if (RENDERED && key in config && properties[key]?.format === 'expression') continue;
         if (value === undefined || value === null || value === '') out.push(issue('missing_field', at(key), `${at(key)} is required`));
     }
     for (const key of Object.keys(config)) {
@@ -150,6 +159,20 @@ export function checkConfig(schema: FlowJsonSchema, config: Record<string, unkno
     return out;
 }
 
+
+/**
+ * Checks a config after its templates were rendered, with the rules of {@link checkConfig} for values: what a template
+ * produced is data (`{{` in it is text), an `expression` field holds any value, and formats (cron, duration, time zone)
+ * are checked on the rendered text. A required field that rendered to null or an empty string is `missing_field`.
+ */
+export function checkRenderedConfig(schema: FlowJsonSchema, config: Record<string, unknown>): FlowIssue[] {
+    RENDERED = true;
+    try {
+        return checkConfig(schema, config);
+    } finally {
+        RENDERED = false;
+    }
+}
 
 /**
  * Checks a run's input against a manual trigger's `inputSchema` (the same subset): types, `required`, `enum`, ranges and
