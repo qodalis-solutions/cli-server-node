@@ -177,8 +177,9 @@ export class DefinitionSourceSync<TItem, T> {
     async addLate(source: DefinitionSource<TItem>, group?: string): Promise<void> {
         this.add(source, group);
         const entry = this.entries.get(source.id)!;
-        await this.load(entry, false);
+        // Armed before the first load: a change signalled during it schedules one more load after it
         this.watch(entry);
+        await this.load(entry, false);
     }
 
     /** Removes the sources of a group; `onRemoved` hears what they held. */
@@ -197,9 +198,16 @@ export class DefinitionSourceSync<TItem, T> {
 
     /** Loads every source in the order added; throws the first fault of a source with `failOnError`. */
     async start(): Promise<void> {
-        for (const entry of [...this.entries.values()]) await this.load(entry, true);
-        this.started = true;
+        // The watchers are armed before the first load: a file edited between the load and a later arming would never be seen
+        // until the next edit. A signal that arrives during the load is debounced into one more load queued after it.
         for (const entry of this.entries.values()) this.watch(entry);
+        try {
+            for (const entry of [...this.entries.values()]) await this.load(entry, true);
+        } catch (err) {
+            this.dispose();
+            throw err;
+        }
+        this.started = true;
     }
 
     get hasStarted(): boolean {

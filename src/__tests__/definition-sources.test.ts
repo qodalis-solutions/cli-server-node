@@ -269,6 +269,55 @@ describe('DefinitionSourceSync', () => {
         expect(source.watching()).toBe(0);
     });
 
+    it('a change signalled during the first load is not missed: exactly one extra load, and it sees the change', async () => {
+        vi.useFakeTimers();
+        const { sync, applied } = harness({ debounce: 500 });
+        const state = { items: [{ key: 'a', body: '1', detail: 'a' }] };
+        let loads = 0;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const source = listSource('s', state, {
+            async load() {
+                loads++;
+                const seen = state.items;
+                // The first load is slow and has read the old content when the file changes under it
+                if (loads === 1) await gate;
+                return seen;
+            },
+        });
+        sync.add(source);
+        const started = sync.start();
+        await vi.advanceTimersByTimeAsync(0);
+        // The watcher is already armed while the first load runs
+        expect(source.watching()).toBe(1);
+        state.items = [{ key: 'a', body: '2', detail: 'a' }];
+        source.emit();
+        source.emit();
+        release();
+        await started;
+        expect(loads).toBe(1);
+        expect(sync.definitionsOf('s')[0].value).toBe('1');
+        await vi.advanceTimersByTimeAsync(499);
+        expect(loads).toBe(1);
+        await vi.advanceTimersByTimeAsync(2);
+        expect(loads).toBe(2);
+        expect(sync.definitionsOf('s')[0].value).toBe('2');
+        expect(applied).toHaveLength(2);
+        expect(applied[1].diff.changed.map((d) => d.key)).toEqual(['a']);
+        // Nothing else is scheduled
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(loads).toBe(2);
+        sync.dispose();
+    });
+
+    it('a failing first load (failOnError) leaves no watcher armed', async () => {
+        const { sync } = harness();
+        const source = listSource('s', { items: [], fail: new Error('boom') });
+        sync.add(source);
+        await expect(sync.start()).rejects.toThrow();
+        expect(source.watching()).toBe(0);
+    });
+
     it('loads of one source never overlap: signals during a slow load run after it', async () => {
         const { sync, applied } = harness();
         let release!: () => void;
