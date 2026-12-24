@@ -17,6 +17,8 @@ export const ADMIN_THEME_TOKENS = [
     'popover',
     'control',
     'controlHover',
+    'field',
+    'fieldBorder',
     'border',
     'overlay',
     'heading',

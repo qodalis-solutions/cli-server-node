@@ -71,7 +71,7 @@ The site is found as on the .NET server: `setSiteDir(dir)` alone when given (no 
 | `setPath(path)` | `/qcli/portal` | The mount: `/` or `/segment[/segment]` (`invalid portal path: <path>`) |
 | `setName(name)` | `Documentation` | 1-80 characters without control characters |
 | `setLogoUrl(url)` | none | An http(s) URL, a root-relative path or a base64 `data:image/…` URL (up to 200 000 characters) |
-| `setTheme({ mode, dark, light })` | `system`, no colours | The Qodalis Console's 21 colour tokens (`primary`, `background`, `text`, …), as the admin theme accepts them |
+| `setTheme({ mode, dark, light })` | `system`, no colours | The Qodalis Console's 23 colour tokens (`primary`, `background`, `text`, …), as the admin theme accepts them |
 | `addFooterLink({ label, url })` | | At most 20; `label` 1-80 characters, `url` http(s) or root-relative |
 | `addSection(plugin)` | | The docs or public-api plugin (its `portalSection`); one of each kind (`portal section already registered: <kind>`) |
 | `setSiteDir(dir)` | resolved | The site's directory |
@@ -155,7 +155,7 @@ $ config set portal.branding.footerLinks '[{"label":"Terms","url":"https://examp
 $ config reset portal.branding.logoUrl
 ```
 
-The theme's colour tokens (`setTheme({ dark, light })`) stay in code: 21 tokens per scheme would make a long settings
+The theme's colour tokens (`setTheme({ dark, light })`) stay in code: 23 tokens per scheme would make a long settings
 page, and a wrong colour is easier to catch in review.
 
 ## Install from the Console
