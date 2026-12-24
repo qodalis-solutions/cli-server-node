@@ -95,15 +95,15 @@ describe('events command', () => {
         expect(parsed.total).toBe(1);
     });
 
-    it('events publish publishes with source core and the catalog entry\'s audience', async () => {
+    it('events publish publishes with source manual and the catalog entry\'s audience', async () => {
         const cli = createCliServer({});
         cli.mountPlugin(fakePlugin('mine', [decl('mine:secret', { permission: 'mine:read' })]) as never);
         const events: CliEvent[] = [];
         cli.eventBus.subscribe('*', (e) => e.type !== 'command:executed' && void events.push(e));
         expect((await runCommand(cli, `events publish mine:secret --data '{"a":1}'`)).exitCode).toBe(0);
         expect((await runCommand(cli, 'events publish free:thing')).exitCode).toBe(0);
-        expect(events[0]).toMatchObject({ type: 'mine:secret', source: 'core', data: { a: 1 }, audience: { permission: 'mine:read' }, hops: 0 });
-        expect(events[1]).toMatchObject({ type: 'free:thing', source: 'core', audience: {} });
+        expect(events[0]).toMatchObject({ type: 'mine:secret', source: 'manual', data: { a: 1 }, audience: { permission: 'mine:read' }, hops: 0 });
+        expect(events[1]).toMatchObject({ type: 'free:thing', source: 'manual', audience: {} });
         expect((await runCommand(cli, 'events publish nonsense')).exitCode).toBe(1);
         expect((await runCommand(cli, `events publish a:b --data '[1]'`)).exitCode).toBe(1);
         expect(events).toHaveLength(2);

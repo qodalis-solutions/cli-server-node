@@ -46,6 +46,7 @@ import {
     type CliConfigValue,
     type ICliPluginServices,
     type ICliNotifications,
+    cliEventBusWithSource,
 } from '@qodalis/cli-server-abstractions';
 import { createLogger } from '../utils/logger';
 
@@ -720,7 +721,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             logger,
             dataDir,
             serverDataDir: this.dataDir,
-            eventBus: host.eventBus,
+            eventBus: cliEventBusWithSource(host.eventBus, candidate.package),
             pluginSettingsStore: this.settingsFile(),
             restart: host.restart,
             ...(host.builder.notifications ? { notifications: host.builder.notifications } : {}),

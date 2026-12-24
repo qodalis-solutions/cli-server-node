@@ -772,7 +772,7 @@ a handler that throws is logged and never fails the action that published.
 
 ### Event envelope and catalog
 
-In-process subscribers receive each event with an envelope: `id` (UUID v4), `source` (the publisher, `core` unless set),
+In-process subscribers receive each event with an envelope: `id` (UUID v4), `source` (the publisher: `core` for the server itself, a plugin's package id for the bus a plugin receives, `manual` for `events publish`),
 `correlationId` and `causationId` (optional, to follow a chain of work) and `hops` (how many events caused this one,
 0 for a first event; a consumer that republishes passes `hops + 1`). Publishers set them in the fourth argument:
 
@@ -790,7 +790,7 @@ naming both. The catalog is the plugin service `events.catalog` (`add(source, en
 
 - `GET /api/v1/qcli/events/catalog?q=&page=&size=` (permission `events:read`) answers `{ items: [{ type, description, group, source, permission?, schema?, sample? }], total }`, sorted by type; `q` matches the type and the description, case-insensitively.
 - `events catalog [--q text] [--page n] [--size n] [--json]` lists it in the terminal (`events:read`).
-- `events publish <type> [--data <json>]` publishes an event with source `core` (`events:publish`): the audience is the catalog entry's `permission` when the type declares one, else everyone.
+- `events publish <type> [--data <json>]` publishes an event with source `manual`, so it can be told from a real one (`events:publish`): the audience is the catalog entry's `permission` when the type declares one, else everyone.
 
 The core and the jobs, users, audit, admin, messaging, reports, docker and databases plugins declare their events;
 `reports.schedules.changed` and `session-kicked` are internal and stay undeclared.

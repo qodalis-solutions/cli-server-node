@@ -160,6 +160,17 @@ export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEv
     };
 }
 
+/**
+ * A view of `bus` that stamps `source` on every event published without one (an explicit `options.source` wins);
+ * `subscribe` passes through. The server hands each plugin such a view, so plugins are identified without changes.
+ */
+export function cliEventBusWithSource(bus: ICliEventBus, source: string): ICliEventBus {
+    return {
+        publish: (type, data, audience, options) => bus.publish(type, data, audience, { ...options, source: options?.source || source }),
+        subscribe: (pattern, handler) => bus.subscribe(pattern, handler),
+    };
+}
+
 /** The bus behind a plugin's events parameter: the bus itself, a bus over a broadcast function, or none. */
 export function resolveCliEventBus(target: ICliEventBus | CliEventBroadcastFn | undefined): ICliEventBus | undefined {
     if (!target) return undefined;

@@ -1,7 +1,9 @@
 /** The event envelope (id, source, correlation, causation, hops) and its absence from the flat WebSocket message. */
 import { describe, it, expect } from 'vitest';
-import { CliEvent, cliEventBusFromBroadcast, toCliEventMessage } from '@qodalis/cli-server-abstractions';
+import express from 'express';
+import { CliEvent, ICliEventBus, cliEventBusFromBroadcast, cliEventBusWithSource, toCliEventMessage } from '@qodalis/cli-server-abstractions';
 import { CliEventBus } from '../services/cli-event-bus';
+import { createCliServer } from '../create-cli-server';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -63,5 +65,45 @@ describe('event envelope', () => {
         expect(Object.keys(sent[0]).sort()).toEqual(['n', 'timestamp', 'type']);
         expect(seen[0]).toMatchObject({ source: 'x', hops: 0 });
         expect(seen[0].id).toMatch(UUID_V4);
+    });
+});
+
+describe('event source of a plugin', () => {
+    const mountProbe = () => {
+        const cli = createCliServer({ cliRoutes: false });
+        let bus: ICliEventBus | undefined;
+        cli.mountPlugin({ prefix: '/api/v1/qcli/probe', router: express.Router(), cliRoutes: false, installedPlugin: { id: '@x/probe', name: 'probe' }, setEventBus: (b: ICliEventBus) => void (bus = b) } as never);
+        const events = record(cli.eventBus as CliEventBus);
+        return { cli, bus: bus!, events };
+    };
+
+    it('an event a plugin publishes carries the plugin\'s id as source', async () => {
+        const { bus, events } = mountProbe();
+        await bus.publish('probe:done', { n: 1 });
+        expect(events[0]).toMatchObject({ type: 'probe:done', source: '@x/probe', data: { n: 1 } });
+    });
+
+    it('an explicit source wins', async () => {
+        const { bus, events } = mountProbe();
+        await bus.publish('probe:done', {}, undefined, { source: 'other', hops: 2 });
+        expect(events[0]).toMatchObject({ source: 'other', hops: 2 });
+    });
+
+    it('the host\'s bus publishes as core', async () => {
+        const { cli, events } = mountProbe();
+        await cli.eventBus.publish('host:done');
+        expect(events[0].source).toBe('core');
+    });
+
+    it('subscribing through the wrapped bus works and unsubscribes', async () => {
+        const base = new CliEventBus();
+        const wrapped = cliEventBusWithSource(base, 'p');
+        const seen: CliEvent[] = [];
+        const off = wrapped.subscribe('a:*', (e) => void seen.push(e));
+        await base.publish('a:one');
+        await wrapped.publish('a:two');
+        off();
+        await wrapped.publish('a:three');
+        expect(seen.map((e) => [e.type, e.source])).toEqual([['a:one', 'core'], ['a:two', 'p']]);
     });
 });

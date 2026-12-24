@@ -56,6 +56,7 @@ import {
     ICliConfigProvider,
     ICliConfigStore,
     CliEventDeclaration,
+    cliEventBusWithSource,
     ICliEventBus,
     ICliModule,
     createCustomConfigProvider,
@@ -1031,7 +1032,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             const fresh = plugin.permissions.filter((p) => typeof p?.name !== 'string' || !known.has(p.name.toLowerCase()));
             if (fresh.length) builder.addPermissions(fresh, 'cli');
         }
-        if (plugin.events?.length) eventCatalog.add((plugin.installedPlugin ?? installedPluginOf(plugin))?.id ?? plugin.prefix, plugin.events);
+        // The plugin's id: the catalog's source for its events and the source its bus reference stamps
+        const pluginSource = (plugin.installedPlugin ?? installedPluginOf(plugin))?.id ?? plugin.prefix;
+        if (plugin.events?.length) eventCatalog.add(pluginSource, plugin.events);
         if (plugin.module) builder.addModule(plugin.module);
         if (typeof plugin.capabilities === 'function') pluginCapabilities.push(plugin.capabilities.bind(plugin));
         for (const provider of plugin.configProviders ?? []) {
@@ -1095,7 +1098,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         // and the host's own audit plugin), keeps the first registration and its handler
         const pages = (plugin.consolePages ?? plugin.dashboardPages ?? []).filter((page) => !builder.consoleExtensions.some((e) => e.id === page.extension.id));
         for (const page of pages) builder.addConsoleExtension(page.extension);
-        plugin.setEventBus?.(eventBus);
+        plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
         plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);

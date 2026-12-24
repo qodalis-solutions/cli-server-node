@@ -11,6 +11,7 @@ export {
     toCliEventMessage,
     isCliEventBus,
     createCliEvent,
+    cliEventBusWithSource,
     cliEventBusFromBroadcast,
     resolveCliEventBus,
 } from './cli-event';

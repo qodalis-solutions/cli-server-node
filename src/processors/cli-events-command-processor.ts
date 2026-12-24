@@ -100,7 +100,7 @@ class EventsPublishProcessor extends CliCommandProcessor {
         const bus = this.bus();
         if (!bus) return fail('the event bus is not available');
         const permission = this.catalog.find(type)?.permission;
-        await bus.publish(type, data, permission ? { permission } : undefined, { source: 'core' });
+        await bus.publish(type, data, permission ? { permission } : undefined, { source: 'manual' });
         out.success(`Published ${type}.`);
         return 0;
     }

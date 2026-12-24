@@ -73,6 +73,7 @@ export {
     cliEventPatternMatches,
     toCliEventMessage,
     cliEventBusFromBroadcast,
+    cliEventBusWithSource,
     resolveCliEventBus,
 } from '@qodalis/cli-server-abstractions';
 

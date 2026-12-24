@@ -152,6 +152,7 @@ export {
     toCliEventMessage,
     isCliEventBus,
     createCliEvent,
+    cliEventBusWithSource,
     cliEventBusFromBroadcast,
     resolveCliEventBus,
 } from './events';
