@@ -3,6 +3,7 @@ import { Router, json, type NextFunction, type Request, type Response } from 'ex
 import { FlowsError } from './errors';
 import { FlowsPermissions, SYSTEM_CALLER, type FlowsCaller, type FlowsService } from './service';
 import type { FlowActionsService } from './actions/service';
+import type { FlowTasksService } from './tasks/service';
 import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
 import { createHash } from 'crypto';
@@ -59,7 +60,7 @@ const versionOf = (value: string): number => (/^\d+$/.test(value) ? Number(value
  * The API of section 11 over the service: thin, every decision (permissions, limits, errors) is the service's. The
  * routes of YAML, import and sources are added by their own slices.
  */
-export function createFlowsController(service: FlowsService, registry: FlowStepRegistry, actions?: FlowActionsService): Router {
+export function createFlowsController(service: FlowsService, registry: FlowStepRegistry, actions?: FlowActionsService, tasks?: FlowTasksService): Router {
     const router = Router();
     // The YAML routes take at most 256 KB (a bigger body is 413 too_large; the server's own parser has read it by now)
     router.use(['/yaml', '/yaml/check', '/import'], (req, res, next) => {
@@ -132,6 +133,17 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
     router.post('/yaml', wrap(async (req, res) => void res.json(await service.toYaml(callerOf(req), body(req)))));
     router.post('/import', wrap(async (req, res) => void res.json(await service.importYaml(callerOf(req), body(req)))));
 
+    if (tasks) {
+        // Tasks for people (section 7c), before the `/:id` routes of flows (`tasks` is a reserved flow name)
+        router.get('/tasks', wrap(async (req, res) => void res.json(await tasks.list(callerOf(req), req.query as Record<string, unknown>))));
+        router.get('/tasks/count', wrap(async (req, res) => void res.json(await tasks.count(callerOf(req)))));
+        router.get('/tasks/:id', wrap(async (req, res) => void res.json(await tasks.get(callerOf(req), req.params.id))));
+        router.post('/tasks/:id/claim', wrap(async (req, res) => void res.json(await tasks.claim(callerOf(req), req.params.id))));
+        router.post('/tasks/:id/release', wrap(async (req, res) => void res.json(await tasks.release(callerOf(req), req.params.id))));
+        router.post('/tasks/:id/complete', wrap(async (req, res) => void res.json(await tasks.complete(callerOf(req), req.params.id, body(req)))));
+        router.post('/tasks/:id/reassign', wrap(async (req, res) => void res.json(await tasks.reassign(callerOf(req), req.params.id, body(req)))));
+        router.post('/tasks/:id/cancel', wrap(async (req, res) => void res.json(await tasks.cancel(callerOf(req), req.params.id))));
+    }
     if (actions) {
         // Custom actions (section 7a), before the `/:id` routes of flows (`actions` is a reserved flow name)
         router.get('/actions', wrap(async (req, res) => void res.json(await actions.list(callerOf(req), req.query as Record<string, unknown>))));
@@ -193,5 +205,6 @@ export const FLOWS_PERMISSION_ENTRIES = [
     { name: FlowsPermissions.edit, description: 'Create, edit, duplicate, restore and delete flows', group: 'Flows' },
     { name: FlowsPermissions.publish, description: 'Publish flows and enable or disable them', group: 'Flows' },
     { name: FlowsPermissions.run, description: 'Run flows by hand, cancel and retry runs', group: 'Flows' },
-    { name: FlowsPermissions.admin, description: 'Definition sources and pruning', group: 'Flows' },
+    { name: FlowsPermissions.tasks, description: 'Work on the tasks of flows', group: 'Flows' },
+    { name: FlowsPermissions.admin, description: 'Definition sources, pruning, and every task of every flow (reassign, cancel)', group: 'Flows' },
 ];

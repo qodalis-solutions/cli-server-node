@@ -4,6 +4,7 @@ import type { FlowStepRegistry } from './steps/registry';
 import { FlowsError } from './errors';
 import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
 import type { FlowActionsService } from './actions/service';
+import type { FlowTasksService } from './tasks/service';
 import { parseActionText } from './actions/parse';
 
 // The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
@@ -42,6 +43,7 @@ export class FlowsMcpToolProvider {
         private readonly service: FlowsService,
         private readonly registry?: FlowStepRegistry,
         private readonly actions?: FlowActionsService,
+        private readonly tasks?: FlowTasksService,
     ) {}
 
     getTools(): FlowsMcpTool[] {
@@ -301,6 +303,34 @@ export class FlowsMcpToolProvider {
                     inputSchema: schema({ name: actionName, input: { type: 'object', description: 'The values of the inputs' } }, ['name']),
                     requiredPermissions: [FlowsPermissions.run],
                     call: guarded(async (args, caller) => json(await a.test(caller, String(args.name ?? ''), { input: args.input }))),
+                },
+            );
+        }
+        const k = this.tasks;
+        if (k) {
+            tools.push(
+                {
+                    name: 'flows_tasks',
+                    description: 'Your open tasks in flows (those for you and those you claimed); status filters, scope all (flows:admin) lists every task',
+                    inputSchema: schema({ status: { type: 'string', description: 'open (default), completed, cancelled, expired; a comma separated list' }, flow: { type: 'string', description: 'A flow name' }, scope: { type: 'string', description: '"all" for every task (flows:admin)' }, ...paging }),
+                    requiredPermissions: ['flows:tasks'],
+                    annotations: { readOnlyHint: true },
+                    call: guarded(async (args, caller) => json(await k.list(caller, { status: args.status, flow: args.flow, scope: args.scope, page: args.page, size: args.size }))),
+                },
+                {
+                    name: 'flows_task_get',
+                    description: 'One task: description, form (parameters), outcomes, actors and state',
+                    inputSchema: schema({ id: { type: 'string', description: 'The task id' } }, ['id']),
+                    requiredPermissions: ['flows:tasks'],
+                    annotations: { readOnlyHint: true },
+                    call: guarded(async (args, caller) => json(await k.get(caller, String(args.id ?? '')))),
+                },
+                {
+                    name: 'flows_task_complete',
+                    description: 'Completes a task you may act on with one of its outcomes; the flow continues by that outcome. values are checked against its form',
+                    inputSchema: schema({ id: { type: 'string', description: 'The task id' }, outcome: { type: 'string', description: 'One of the outcomes of the task' }, values: { type: 'object', description: 'The form values' }, comment: { type: 'string' } }, ['id', 'outcome']),
+                    requiredPermissions: ['flows:tasks'],
+                    call: guarded(async (args, caller) => json(await k.complete(caller, String(args.id ?? ''), { outcome: args.outcome, values: args.values, comment: args.comment }))),
                 },
             );
         }

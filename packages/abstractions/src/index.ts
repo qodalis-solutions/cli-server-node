@@ -370,3 +370,7 @@ export type { ParameterDefinition, ParameterType, ParameterIssue } from './defin
 // The shared check of a job's and an action's `run` (command, http, flow)
 export { RUN_KIND_TYPES, RUN_HTTP_METHODS, MAX_RUN_COMMANDS, validateRunKind } from './definitions/run-kinds';
 export type { RunKindIssue } from './definitions/run-kinds';
+
+// Actors: who may act (flow tasks, who may start a flow)
+export { actorsEmpty, actorsMatch, actorKeys, validateActors } from './definitions/actors';
+export type { FlowActors, FlowActorCandidate, ActorIssue } from './definitions/actors';

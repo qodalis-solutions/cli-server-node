@@ -42,7 +42,7 @@ function for `secrets.<NAME>`), `configure(builder)`.
 ## Permissions
 
 `flows:read` (see everything, reach the API), `flows:edit` (create, edit, duplicate, delete), `flows:publish` (publish,
-enable, disable), `flows:run` (run, cancel, retry), `flows:admin` (definition sources, pruning). The API gate only needs
+enable, disable), `flows:run` (run, cancel, retry), `flows:tasks` (see and work on tasks for people), `flows:admin` (definition sources, pruning, every task: reassign, cancel). The API gate only needs
 `flows:read`; the service checks the finer permission per action, so a `flows:run`-only token can run but not edit.
 
 ## A first flow with curl
@@ -134,6 +134,32 @@ a flow made in the Console; a flow of a file or of code is never overwritten). B
 ## Parameters
 
 The manual trigger takes `params`, the shared parameter list (`name`, `title`, `description`, `type` string|text|number|boolean|select|json, `required`, `default`, `options`), instead of a raw `inputSchema` (both at once is an issue). A run's input is checked against it with the defaults applied (400 `invalid_input` with the `field`; a name the list does not have is refused) and arrives as `trigger.input`. The flow detail carries `inputSchema` (built from `params`, or the written schema) for the run dialog. A schedule trigger takes `input`, an object passed to every run as `trigger.input` (next to `scheduledAt`). In YAML they are `trigger.params` and `trigger.input`; keys are written in the order `params`, `input_schema` (manual) and `cron`, `time_zone`, `input` (schedule).
+
+## Tasks for people
+
+The step `human.task` (YAML `type: task`) asks people and waits. Settings: `title`, `description`, `actors` (`users`, `groups`,
+`permission`; templates allowed), `form` (parameters, as in 7b), `outcomes` (default `approve` and `reject`; each name is a port),
+`due` (the run leaves by port `timeout`; at most 30 days) and `remind`. The default `maxRunSeconds` (1 day) also bounds a run
+that waits for a task, so raise it for a `due` of days.
+
+```yaml
+- id: approve
+  type: task
+  title: "Approve the refund of {{ trigger.input.amount }}"
+  actors: { groups: [finance] }
+  form: [{ name: note, type: text }]
+  due: 2d
+  approve: pay
+  reject: end
+  timeout: escalate
+```
+
+API (permission `flows:tasks`): `GET /flows/tasks` (yours: named by user id or name, group or permission, or claimed by you;
+`status`, `flow`, paging; `scope=all` needs `flows:admin`), `GET /flows/tasks/count` (`{ open, claimedByMe }`), `GET /tasks/{id}`,
+`POST /tasks/{id}/claim|release|complete` (`{ outcome, values?, comment? }`), and for `flows:admin` `reassign` (`{ actors }`) and
+`cancel` (the step fails with `task_cancelled`). Notifications can be addressed by permission only, so a task notifies the
+holders of its `permission` (else `flows:tasks`). Terminal: `flows tasks [--all]`, `show`, `claim`, `release`,
+`complete <id> --outcome <name> [--values <json>] [--comment <text>]`.
 
 ## Add your own step
 

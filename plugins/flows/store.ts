@@ -1,5 +1,7 @@
 import type { FlowSignalResult, PageRequest } from '@qodalis/cli-server-abstractions';
 import type { ActionDefinition } from './actions/model';
+import type { FlowActors } from '@qodalis/cli-server-abstractions';
+import type { FlowTaskRecord, FlowTaskStatus } from './tasks/model';
 import type { FlowDefinition } from './model';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -193,6 +195,26 @@ export interface FlowRunQuery {
     paging: PageRequest;
 }
 
+export interface FlowTaskActorKey {
+    kind: 'user' | 'group' | 'permission';
+    value: string;
+}
+
+/** Whose tasks: the user and the actor keys that user matches (lower-cased names and groups, the permissions held by an actor row). */
+export interface FlowTaskMine {
+    userId: string;
+    keys: FlowTaskActorKey[];
+}
+
+export interface FlowTaskQuery {
+    status?: FlowTaskStatus | FlowTaskStatus[];
+    /** A flow id or name. */
+    flow?: string;
+    /** Undefined: every task. */
+    mine?: FlowTaskMine;
+    paging: PageRequest;
+}
+
 /** What `setFlowState` may change: everything but the draft and its revision. */
 export interface FlowStatePatch {
     enabled?: boolean;
@@ -324,6 +346,33 @@ export interface FlowsStore {
      * due at `wakeAt` (now). `delivered`; `not_waiting` when the run is not parked there (or is gone, or got a result already).
      */
     signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'not_waiting'>;
+    // Tasks for people (contract section 7c)
+    /** False when a task of that run, node and visit exists already (a step runs once per visit). */
+    insertTask(task: FlowTaskRecord): Promise<boolean>;
+    getTask(id: string): Promise<FlowTaskRecord | undefined>;
+    getTaskByVisit(runId: string, nodeId: string, visit: number): Promise<FlowTaskRecord | undefined>;
+    /** Newest first. With `mine`: tasks whose actors hold one of the keys, plus those the user claimed (one indexed query). */
+    listTasks(query: FlowTaskQuery): Promise<FlowPage<FlowTaskRecord>>;
+    countTasks(mine: FlowTaskMine): Promise<{ open: number; claimedByMe: number }>;
+    /** The distinct permissions named by the actors of open tasks (a holder of a wildcard cannot be found by an index). */
+    openTaskPermissions(): Promise<string[]>;
+    /** Takes an open task nobody else claimed. */
+    claimTask(id: string, by: { id: string; name: string }, at: string): Promise<boolean>;
+    /** Gives a claim up: only `byId`'s, or any claim when `byId` is null (an administrator). */
+    releaseTask(id: string, byId: string | null): Promise<boolean>;
+    /** Completes an open task that is unclaimed or claimed by `by`; false when it is not (or is closed already). */
+    completeTask(id: string, by: { id: string; name: string }, done: { outcome: string; values: Record<string, unknown> | null; comment: string | null }, at: string): Promise<boolean>;
+    /** Closes an open task as cancelled or expired. */
+    closeTask(id: string, status: Extract<FlowTaskStatus, 'cancelled' | 'expired'>, at: string): Promise<boolean>;
+    /** Cancels the open tasks of a run and answers them. */
+    closeTasksOfRun(runId: string, at: string): Promise<FlowTaskRecord[]>;
+    /** Replaces the actors of an open task and drops its claim. */
+    reassignTask(id: string, actors: FlowActors): Promise<boolean>;
+    /** Open tasks whose due time has passed. */
+    dueTasks(now: string, limit: number): Promise<FlowTaskRecord[]>;
+    /** Open tasks whose reminder is due; `clearRemind` marks one as reminded. */
+    remindableTasks(now: string, limit: number): Promise<FlowTaskRecord[]>;
+    clearRemind(id: string): Promise<void>;
     // Custom actions
     /** Ordered by name; `q` matches the name and the title. */
     listActions(query: { q?: string; paging: PageRequest }): Promise<FlowPage<FlowActionRecord>>;

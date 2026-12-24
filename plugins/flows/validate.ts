@@ -16,6 +16,7 @@ import {
     type FlowNode,
 } from './model';
 import { checkConfig } from './steps/check-config';
+import { validateTaskConfig } from './tasks/model';
 import type { FlowStepRegistry } from './steps/registry';
 
 export interface FlowValidationContext {
@@ -200,6 +201,8 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         const step = registry.get(node.type)!;
         const config = isObject(node.config) ? node.config : {};
         for (const found of checkConfig(step.configSchema, config)) out.push({ ...found, nodeId: node.id });
+
+        if (node.type === 'human.task') for (const p of validateTaskConfig(config)) out.push(problem(p.code, p.message, { nodeId: node.id, field: p.field }));
 
         if (node.type === 'control.wait') {
             const duration = nonEmpty(config.duration);

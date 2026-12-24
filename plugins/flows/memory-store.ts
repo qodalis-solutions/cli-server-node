@@ -1,4 +1,5 @@
-import type { FlowSignalResult, PageRequest } from '@qodalis/cli-server-abstractions';
+import { actorKeys, type FlowActors, type FlowSignalResult, type PageRequest } from '@qodalis/cli-server-abstractions';
+import type { FlowTaskRecord } from './tasks/model';
 import {
     ACTIVE_RUN_STATUSES,
     CLAIM_CANDIDATE_FACTOR,
@@ -8,6 +9,8 @@ import {
     PRUNE_BATCH_SIZE,
     SLOT_RUN_STATUSES,
     type FlowActionRecord,
+    type FlowTaskMine,
+    type FlowTaskQuery,
     type FlowListQuery,
     type FlowListRow,
     type FlowPage,
@@ -50,9 +53,115 @@ export class MemoryFlowsStore implements FlowsStore {
     private readonly steps = new Map<string, Map<number, FlowRunStepRecord>>();
     private readonly dedup = new Map<string, string>();
     private readonly actions = new Map<string, FlowActionRecord>();
+    private readonly tasks = new Map<string, FlowTaskRecord>();
 
     async ready(): Promise<void> {}
     async close(): Promise<void> {}
+
+    // ------------------------------------------------------------------ tasks
+
+    private static matches(task: FlowTaskRecord, mine: FlowTaskMine): boolean {
+        if (task.claimedBy?.id === mine.userId) return true;
+        const have = new Set(mine.keys.map((k) => `${k.kind}:${k.value}`));
+        return actorKeys(task.actors).some((k) => have.has(`${k.kind}:${k.value}`));
+    }
+
+    async insertTask(task: FlowTaskRecord): Promise<boolean> {
+        if ([...this.tasks.values()].some((t) => t.runId === task.runId && t.nodeId === task.nodeId && t.visit === task.visit)) return false;
+        this.tasks.set(task.id, copy(task));
+        return true;
+    }
+
+    async getTask(id: string): Promise<FlowTaskRecord | undefined> {
+        const t = this.tasks.get(id);
+        return t ? copy(t) : undefined;
+    }
+
+    async getTaskByVisit(runId: string, nodeId: string, visit: number): Promise<FlowTaskRecord | undefined> {
+        const t = [...this.tasks.values()].find((x) => x.runId === runId && x.nodeId === nodeId && x.visit === visit);
+        return t ? copy(t) : undefined;
+    }
+
+    async listTasks(query: FlowTaskQuery): Promise<FlowPage<FlowTaskRecord>> {
+        const statuses = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
+        const rows = [...this.tasks.values()]
+            .filter((t) => !statuses || statuses.includes(t.status))
+            .filter((t) => !query.flow || t.flowId === query.flow || t.flowName === query.flow)
+            .filter((t) => !query.mine || MemoryFlowsStore.matches(t, query.mine))
+            .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1));
+        return page(rows.map(copy), query.paging);
+    }
+
+    async countTasks(mine: FlowTaskMine): Promise<{ open: number; claimedByMe: number }> {
+        const open = [...this.tasks.values()].filter((t) => t.status === 'open' && MemoryFlowsStore.matches(t, mine));
+        return { open: open.length, claimedByMe: open.filter((t) => t.claimedBy?.id === mine.userId).length };
+    }
+
+    async openTaskPermissions(): Promise<string[]> {
+        return [...new Set([...this.tasks.values()].filter((t) => t.status === 'open' && t.actors.permission).map((t) => t.actors.permission as string))];
+    }
+
+    async claimTask(id: string, by: { id: string; name: string }, at: string): Promise<boolean> {
+        const t = this.tasks.get(id);
+        if (!t || t.status !== 'open' || (t.claimedBy && t.claimedBy.id !== by.id)) return false;
+        t.claimedBy = { ...by };
+        t.claimedAt = at;
+        return true;
+    }
+
+    async releaseTask(id: string, byId: string | null): Promise<boolean> {
+        const t = this.tasks.get(id);
+        if (!t || t.status !== 'open' || !t.claimedBy || (byId !== null && t.claimedBy.id !== byId)) return false;
+        t.claimedBy = null;
+        t.claimedAt = null;
+        return true;
+    }
+
+    async completeTask(id: string, by: { id: string; name: string }, done: { outcome: string; values: Record<string, unknown> | null; comment: string | null }, at: string): Promise<boolean> {
+        const t = this.tasks.get(id);
+        if (!t || t.status !== 'open' || (t.claimedBy && t.claimedBy.id !== by.id)) return false;
+        Object.assign(t, { status: 'completed', completedBy: { ...by }, completedAt: at, outcome: done.outcome, values: done.values ? copy(done.values) : null, comment: done.comment, remindAt: null });
+        return true;
+    }
+
+    async closeTask(id: string, status: 'cancelled' | 'expired', at: string): Promise<boolean> {
+        const t = this.tasks.get(id);
+        if (!t || t.status !== 'open') return false;
+        Object.assign(t, { status, completedAt: at, remindAt: null });
+        return true;
+    }
+
+    async closeTasksOfRun(runId: string, at: string): Promise<FlowTaskRecord[]> {
+        const closed: FlowTaskRecord[] = [];
+        for (const t of this.tasks.values()) {
+            if (t.runId !== runId || t.status !== 'open') continue;
+            Object.assign(t, { status: 'cancelled', completedAt: at, remindAt: null });
+            closed.push(copy(t));
+        }
+        return closed;
+    }
+
+    async reassignTask(id: string, actors: FlowActors): Promise<boolean> {
+        const t = this.tasks.get(id);
+        if (!t || t.status !== 'open') return false;
+        t.actors = copy(actors);
+        t.claimedBy = null;
+        t.claimedAt = null;
+        return true;
+    }
+
+    async dueTasks(now: string, limit: number): Promise<FlowTaskRecord[]> {
+        return [...this.tasks.values()].filter((t) => t.status === 'open' && t.dueAt !== null && t.dueAt <= now).sort((a, b) => (a.dueAt as string).localeCompare(b.dueAt as string)).slice(0, limit).map(copy);
+    }
+
+    async remindableTasks(now: string, limit: number): Promise<FlowTaskRecord[]> {
+        return [...this.tasks.values()].filter((t) => t.status === 'open' && t.remindAt !== null && t.remindAt <= now).slice(0, limit).map(copy);
+    }
+
+    async clearRemind(id: string): Promise<void> {
+        const t = this.tasks.get(id);
+        if (t) t.remindAt = null;
+    }
 
     // ------------------------------------------------------------------ custom actions
 

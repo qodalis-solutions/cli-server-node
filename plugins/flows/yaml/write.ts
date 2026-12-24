@@ -1,3 +1,4 @@
+import { taskPorts } from '../tasks/model';
 import { TRIGGER_NODE_ID, type FlowDefinition, type FlowEdge, type FlowNode } from '../model';
 import type { FlowStepRegistry } from '../steps/registry';
 import { isBuiltInType, shortTypeName } from './names';
@@ -49,6 +50,8 @@ function stepMap(node: FlowNode, index: number, steps: FlowNode[], edges: FlowEd
         const cases = Array.isArray(config.cases) ? config.cases.map(String) : [];
         m.set('cases', new Map(cases.map((key) => [key, target(edges, node.id, `case:${key}`) ?? 'end'])));
         m.set('default', target(edges, node.id, 'default') ?? 'end');
+    } else if (node.type === 'human.task') {
+        for (const port of taskPorts(config)) m.set(port, target(edges, node.id, port) ?? 'end');
     } else if (node.type !== 'control.end' && node.type !== 'control.fail') {
         const next = target(edges, node.id, 'out');
         if (next !== undefined) {
@@ -62,7 +65,7 @@ function stepMap(node: FlowNode, index: number, steps: FlowNode[], edges: FlowEd
         if (policy.retryDelay !== undefined) retry.set('delay', policy.retryDelay);
         if (policy.retryStrategy !== undefined) retry.set('strategy', policy.retryStrategy);
         if (retry.size > 0) m.set('retry', retry);
-        if (policy.timeout !== undefined) m.set('timeout', policy.timeout);
+        if (policy.timeout !== undefined && node.type !== 'human.task') m.set('timeout', policy.timeout);
     }
     if (node.type !== 'control.end' && node.type !== 'control.fail') {
         const errorTarget = target(edges, node.id, 'error');

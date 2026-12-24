@@ -12,6 +12,7 @@ export const SHORT_STEP_TYPES: Readonly<Record<string, string>> = {
     notify: 'action.notify',
     end: 'control.end',
     fail: 'control.fail',
+    task: 'human.task',
 };
 
 export const SHORT_TRIGGER_TYPES: Readonly<Record<string, string>> = {
@@ -48,6 +49,8 @@ export const DOCUMENT_KEYS: readonly string[] = ['name', 'title', 'description',
 
 /** The wiring keys of a step type (`next` unless the type has its own ports). */
 export function wiringKeys(full: string): string[] {
+    // A task's wiring keys are its outcomes and `timeout`, read from its settings (see `taskWiringKeys`)
+    if (full === 'human.task') return ['on_error'];
     if (full === 'control.end' || full === 'control.fail') return [];
     if (full === 'control.if') return ['then', 'else', 'on_error'];
     if (full === 'control.switch') return ['cases', 'default', 'on_error'];

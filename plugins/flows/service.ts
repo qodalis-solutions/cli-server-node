@@ -67,6 +67,7 @@ export const FlowsPermissions = {
     edit: 'flows:edit',
     publish: 'flows:publish',
     run: 'flows:run',
+    tasks: 'flows:tasks',
     admin: 'flows:admin',
 } as const;
 
@@ -176,7 +177,7 @@ export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
     };
 }
 
-const RESERVED_NAMES = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources', 'actions']);
+const RESERVED_NAMES = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources', 'actions', 'tasks']);
 
 export class FlowsService {
     private readonly store: FlowsStore;

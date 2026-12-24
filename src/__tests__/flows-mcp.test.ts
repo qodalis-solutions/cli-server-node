@@ -28,7 +28,7 @@ afterEach(async () => {
     }
 });
 
-const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test'];
+const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test', 'flows_tasks', 'flows_task_get', 'flows_task_complete'];
 
 async function start() {
     const cli = createCliServer({ allowAnonymousAdmin: true, mcp: true });

@@ -44,6 +44,8 @@ export interface FlowSignalResult {
     port: string;
     output?: unknown;
     vars?: Record<string, unknown>;
+    /** The wait failed (a task was cancelled): the node fails with this error, so its `on_error` decides. */
+    error?: { code: string; message: string };
 }
 
 export interface FlowStepContext {

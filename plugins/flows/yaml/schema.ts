@@ -59,6 +59,11 @@ function stepSchema(entry: FlowStepCatalogEntry): Json {
     }
     Object.assign(properties, wiringSchema(type));
     if (type === 'control.switch') properties.cases = { type: 'object', description: 'case: step id or end, in order', additionalProperties: { type: 'string' } };
+    if (type === 'human.task') {
+        // One key per outcome (default approve and reject) and `timeout` (the port taken when `due` passes): a step id or end
+        for (const key of ['approve', 'reject', 'timeout']) properties[key] = target(key === 'timeout' ? 'The step when the task is not completed in time (with due): a step id or end' : `The step when the outcome is ${key} (or the name of any outcome you define): a step id or end`);
+        return { title: entry.title, type: 'object', additionalProperties: target('The step for an outcome you define: a step id or end'), required, properties };
+    }
     properties.retry = RETRY;
     properties.timeout = duration('The time limit of one try (1s to 1h)');
     return { title: entry.title, type: 'object', additionalProperties: false, required, properties };

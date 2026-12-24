@@ -1,4 +1,4 @@
-import { qcliTableName, type CliTableNameOptions, type FlowSignalResult, type PageRequest } from '@qodalis/cli-server-abstractions';
+import { actorKeys, qcliTableName, type CliTableNameOptions, type FlowActors, type FlowSignalResult, type PageRequest } from '@qodalis/cli-server-abstractions';
 import {
     CliMigrationRunner,
     codeSource,
@@ -13,6 +13,7 @@ import {
 import type { ActionDefinition } from './actions/model';
 import type { FlowDefinition } from './model';
 import { isUniqueViolation } from './db-errors';
+import type { FlowTaskRecord, FlowTaskStatus } from './tasks/model';
 import {
     ACTIVE_RUN_STATUSES,
     CLAIM_CANDIDATE_FACTOR,
@@ -21,6 +22,8 @@ import {
     PRUNE_BATCH_SIZE,
     SLOT_RUN_STATUSES,
     type FlowActionRecord,
+    type FlowTaskMine,
+    type FlowTaskQuery,
     type FlowListQuery,
     type FlowLimitColumns,
     type FlowListRow,
@@ -43,7 +46,7 @@ import {
 export const FLOWS_MIGRATION_SOURCE = 'qcli-flows';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Flows`, `FlowVersions`, ... */
-export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions'] as const;
+export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions', 'FlowTasks', 'FlowTaskActors'] as const;
 type TableBase = (typeof FLOWS_TABLES)[number];
 
 export interface FlowsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -144,6 +147,41 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
             },
             down: async (db) => {
                 if (await tableExists(db, names.FlowActions, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.FlowActions, schema)}`);
+            },
+        },
+        {
+            id: '3',
+            name: 'tasks for people',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                const qt = (table: string) => quoteTable(d, table, schema);
+                const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
+                if (!(await tableExists(db, names.FlowTasks, schema))) {
+                    const table = names.FlowTasks;
+                    await db.exec(
+                        `CREATE TABLE ${qt(table)} (${[
+                            col('Id', t.key), col('RunId', t.key), col('FlowId', t.key), col('FlowName', t.short), col('NodeId', t.key), col('Visit', t.int), col('Title', t.title), col('Description', t.long, true),
+                            col('FormJson', t.long, true), col('OutcomesJson', t.long), col('ActorsJson', t.long), col('Status', t.key), col('ClaimedBy', t.short, true), col('ClaimedByName', t.short, true), col('ClaimedAt', t.time, true),
+                            col('CompletedBy', t.short, true), col('CompletedByName', t.short, true), col('CompletedAt', t.time, true), col('Outcome', t.short, true), col('ValuesJson', t.long, true), col('Comment', t.long, true),
+                            col('DueAt', t.time, true), col('RemindAt', t.time, true), col('CreatedAt', t.time), `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${q('Id')})`,
+                        ].join(', ')})`,
+                    );
+                    await db.exec(`CREATE UNIQUE INDEX ${q(`UX_${table}_Visit`)} ON ${qt(table)} (${q('RunId')}, ${q('NodeId')}, ${q('Visit')})`);
+                    await db.exec(`CREATE INDEX ${q(`IX_${table}_Status_DueAt`)} ON ${qt(table)} (${q('Status')}, ${q('DueAt')})`);
+                    await db.exec(`CREATE INDEX ${q(`IX_${table}_Status_CreatedAt`)} ON ${qt(table)} (${q('Status')}, ${q('CreatedAt')})`);
+                    await db.exec(`CREATE INDEX ${q(`IX_${table}_RunId`)} ON ${qt(table)} (${q('RunId')})`);
+                    await db.exec(`CREATE INDEX ${q(`IX_${table}_ClaimedBy`)} ON ${qt(table)} (${q('ClaimedBy')})`);
+                }
+                if (!(await tableExists(db, names.FlowTaskActors, schema))) {
+                    const table = names.FlowTaskActors;
+                    await db.exec(`CREATE TABLE ${qt(table)} (${[col('TaskId', t.key), col('Kind', t.key), col('Value', t.short), `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${q('TaskId')}, ${q('Kind')}, ${q('Value')})`].join(', ')})`);
+                    await db.exec(`CREATE INDEX ${q(`IX_${table}_Kind_Value`)} ON ${qt(table)} (${q('Kind')}, ${q('Value')})`);
+                }
+            },
+            down: async (db) => {
+                for (const base of ['FlowTaskActors', 'FlowTasks'] as const) if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
             },
         },
     ]);
@@ -333,6 +371,166 @@ export class SqlFlowsStore implements FlowsStore {
             const rows = await db.query<Row>(`SELECT ${SqlFlowsStore.cols(q, FLOW_LIST_COLUMNS)} FROM ${t('Flows')}${clause} ORDER BY ${q('Name')}${p.sql}`, [...params, ...p.params]);
             return { items: rows.map(SqlFlowsStore.listRow), total };
         });
+    }
+
+    // ------------------------------------------------------------------ tasks
+
+    private static task(r: Row): FlowTaskRecord {
+        const who = (id: unknown, name: unknown) => (id === null || id === undefined ? null : { id: String(id), name: String(name ?? id) });
+        return {
+            id: String(r.Id), runId: String(r.RunId), flowId: String(r.FlowId), flowName: String(r.FlowName), nodeId: String(r.NodeId), visit: num(r.Visit), title: String(r.Title), description: str(r.Description),
+            form: json(r.FormJson, []), outcomes: json(r.OutcomesJson, []), actors: json(r.ActorsJson, {}), status: String(r.Status) as FlowTaskRecord['status'],
+            claimedBy: who(r.ClaimedBy, r.ClaimedByName), claimedAt: str(r.ClaimedAt), completedBy: who(r.CompletedBy, r.CompletedByName), completedAt: str(r.CompletedAt), outcome: str(r.Outcome),
+            values: json(r.ValuesJson, null), comment: str(r.Comment), dueAt: str(r.DueAt), remindAt: str(r.RemindAt), createdAt: String(r.CreatedAt),
+        };
+    }
+
+    private static async writeActors(db: CliSqlSession, t: Table, q: Quote, taskId: string, actors: FlowActors): Promise<void> {
+        await db.query(`DELETE FROM ${t('FlowTaskActors')} WHERE ${q('TaskId')} = ?`, [taskId]);
+        for (const k of actorKeys(actors)) await db.query(`INSERT INTO ${t('FlowTaskActors')} (${q('TaskId')}, ${q('Kind')}, ${q('Value')}) VALUES (?, ?, ?)`, [taskId, k.kind, k.value]);
+    }
+
+    async insertTask(task: FlowTaskRecord): Promise<boolean> {
+        try {
+            return await this.tx(async (db, t, q) => {
+                const existing = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowTasks')} WHERE ${q('RunId')} = ? AND ${q('NodeId')} = ? AND ${q('Visit')} = ?`, [task.runId, task.nodeId, task.visit]);
+                if (existing.length) return false;
+                const cols = ['Id', 'RunId', 'FlowId', 'FlowName', 'NodeId', 'Visit', 'Title', 'Description', 'FormJson', 'OutcomesJson', 'ActorsJson', 'Status', 'DueAt', 'RemindAt', 'CreatedAt'];
+                await db.query(`INSERT INTO ${t('FlowTasks')} (${SqlFlowsStore.cols(q, cols)}) VALUES (${marks(cols.length)})`, [
+                    task.id, task.runId, task.flowId, task.flowName, task.nodeId, task.visit, task.title, task.description, JSON.stringify(task.form), JSON.stringify(task.outcomes), JSON.stringify(task.actors), task.status, task.dueAt, task.remindAt, task.createdAt,
+                ]);
+                await SqlFlowsStore.writeActors(db, t, q, task.id, task.actors);
+                return true;
+            });
+        } catch (err) {
+            if (isUniqueViolation(err)) return false;
+            throw err;
+        }
+    }
+
+    async getTask(id: string): Promise<FlowTaskRecord | undefined> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')} WHERE ${q('Id')} = ?`, [id]);
+            return rows.length ? SqlFlowsStore.task(rows[0]) : undefined;
+        });
+    }
+
+    async getTaskByVisit(runId: string, nodeId: string, visit: number): Promise<FlowTaskRecord | undefined> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')} WHERE ${q('RunId')} = ? AND ${q('NodeId')} = ? AND ${q('Visit')} = ?`, [runId, nodeId, visit]);
+            return rows.length ? SqlFlowsStore.task(rows[0]) : undefined;
+        });
+    }
+
+    /** `Status = ...` and the "mine" test: an actor row with one of the keys (the (Kind, Value) index) or a claim by the user. */
+    private static taskWhere(q: Quote, t: Table, status: FlowTaskStatus[] | undefined, flow: string | undefined, mine: FlowTaskMine | undefined): { clause: string; params: unknown[] } {
+        const where: string[] = [];
+        const params: unknown[] = [];
+        if (status?.length) (where.push(`${q('Status')} IN (${marks(status.length)})`), params.push(...status));
+        if (flow) (where.push(`(${q('FlowId')} = ? OR ${q('FlowName')} = ?)`), params.push(flow, flow));
+        if (mine) {
+            // The tasks named by the actor rows of the keys ((Kind, Value) index), or claimed by the user (ClaimedBy index)
+            const keyTests = mine.keys.map(() => `(${q('Kind')} = ? AND ${q('Value')} = ?)`);
+            const named = keyTests.length ? `${q('Id')} IN (SELECT ${q('TaskId')} FROM ${t('FlowTaskActors')} WHERE ${keyTests.join(' OR ')}) OR ` : '';
+            where.push(`(${named}${q('ClaimedBy')} = ?)`);
+            params.push(...mine.keys.flatMap((k) => [k.kind, k.value]), mine.userId);
+        }
+        return { clause: where.length ? ` WHERE ${where.join(' AND ')}` : '', params };
+    }
+
+    async listTasks(query: FlowTaskQuery): Promise<FlowPage<FlowTaskRecord>> {
+        return this.session(async (db, t, q) => {
+            const status = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
+            const w = SqlFlowsStore.taskWhere(q, t, status, query.flow, query.mine);
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowTasks')}${w.clause}`, w.params))[0]?.N);
+            const p = SqlFlowsStore.paging(db.dialect, query.paging);
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')}${w.clause} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${p.sql}`, [...w.params, ...p.params]);
+            return { items: rows.map(SqlFlowsStore.task), total };
+        });
+    }
+
+    async countTasks(mine: FlowTaskMine): Promise<{ open: number; claimedByMe: number }> {
+        return this.session(async (db, t, q) => {
+            const w = SqlFlowsStore.taskWhere(q, t, ['open'], undefined, mine);
+            const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, SUM(CASE WHEN ${q('ClaimedBy')} = ? THEN 1 ELSE 0 END) AS ${q('C')} FROM ${t('FlowTasks')}${w.clause}`, [mine.userId, ...w.params]))[0];
+            return { open: num(row?.N), claimedByMe: num(row?.C) };
+        });
+    }
+
+    async openTaskPermissions(): Promise<string[]> {
+        return this.session(async (db, t, q) => (await db.query<Row>(`SELECT DISTINCT a.${q('Value')} AS ${q('V')} FROM ${t('FlowTaskActors')} a WHERE a.${q('Kind')} = 'permission'`)).map((r) => String(r.V)));
+    }
+
+    /** Reads an open task under a lock, then lets `change` write it: false when it is not open or `allow` refuses it. */
+    private async changeOpenTask(id: string, allow: (row: Row) => boolean, change: (db: CliSqlSession, t: Table, q: Quote) => Promise<void>): Promise<boolean> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const row = (await db.query<Row>(`SELECT ${q('Status')}, ${q('ClaimedBy')} FROM ${t('FlowTasks')}${hint} WHERE ${q('Id')} = ?${suffix}`, [id]))[0];
+            if (!row || row.Status !== 'open' || !allow(row)) return false;
+            await change(db, t, q);
+            return true;
+        });
+    }
+
+    async claimTask(id: string, by: { id: string; name: string }, at: string): Promise<boolean> {
+        return this.changeOpenTask(id, (r) => r.ClaimedBy === null || r.ClaimedBy === undefined || r.ClaimedBy === by.id, async (db, t, q) => {
+            await db.query(`UPDATE ${t('FlowTasks')} SET ${q('ClaimedBy')} = ?, ${q('ClaimedByName')} = ?, ${q('ClaimedAt')} = ? WHERE ${q('Id')} = ?`, [by.id, by.name, at, id]);
+        });
+    }
+
+    async releaseTask(id: string, byId: string | null): Promise<boolean> {
+        return this.changeOpenTask(id, (r) => r.ClaimedBy !== null && r.ClaimedBy !== undefined && (byId === null || r.ClaimedBy === byId), async (db, t, q) => {
+            await db.query(`UPDATE ${t('FlowTasks')} SET ${q('ClaimedBy')} = NULL, ${q('ClaimedByName')} = NULL, ${q('ClaimedAt')} = NULL WHERE ${q('Id')} = ?`, [id]);
+        });
+    }
+
+    async completeTask(id: string, by: { id: string; name: string }, done: { outcome: string; values: Record<string, unknown> | null; comment: string | null }, at: string): Promise<boolean> {
+        return this.changeOpenTask(id, (r) => r.ClaimedBy === null || r.ClaimedBy === undefined || r.ClaimedBy === by.id, async (db, t, q) => {
+            await db.query(
+                `UPDATE ${t('FlowTasks')} SET ${q('Status')} = 'completed', ${q('CompletedBy')} = ?, ${q('CompletedByName')} = ?, ${q('CompletedAt')} = ?, ${q('Outcome')} = ?, ${q('ValuesJson')} = ?, ${q('Comment')} = ?, ${q('RemindAt')} = NULL WHERE ${q('Id')} = ?`,
+                [by.id, by.name, at, done.outcome, stringify(done.values), done.comment, id],
+            );
+        });
+    }
+
+    async closeTask(id: string, status: 'cancelled' | 'expired', at: string): Promise<boolean> {
+        return this.changeOpenTask(id, () => true, async (db, t, q) => {
+            await db.query(`UPDATE ${t('FlowTasks')} SET ${q('Status')} = ?, ${q('CompletedAt')} = ?, ${q('RemindAt')} = NULL WHERE ${q('Id')} = ?`, [status, at, id]);
+        });
+    }
+
+    async closeTasksOfRun(runId: string, at: string): Promise<FlowTaskRecord[]> {
+        return this.tx(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')} WHERE ${q('RunId')} = ? AND ${q('Status')} = 'open'`, [runId]);
+            if (rows.length === 0) return [];
+            await db.query(`UPDATE ${t('FlowTasks')} SET ${q('Status')} = 'cancelled', ${q('CompletedAt')} = ?, ${q('RemindAt')} = NULL WHERE ${q('RunId')} = ? AND ${q('Status')} = 'open'`, [at, runId]);
+            return rows.map((r) => ({ ...SqlFlowsStore.task(r), status: 'cancelled' as const, completedAt: at, remindAt: null }));
+        });
+    }
+
+    async reassignTask(id: string, actors: FlowActors): Promise<boolean> {
+        return this.changeOpenTask(id, () => true, async (db, t, q) => {
+            await db.query(`UPDATE ${t('FlowTasks')} SET ${q('ActorsJson')} = ?, ${q('ClaimedBy')} = NULL, ${q('ClaimedByName')} = NULL, ${q('ClaimedAt')} = NULL WHERE ${q('Id')} = ?`, [JSON.stringify(actors), id]);
+            await SqlFlowsStore.writeActors(db, t, q, id, actors);
+        });
+    }
+
+    async dueTasks(now: string, limit: number): Promise<FlowTaskRecord[]> {
+        return this.session(async (db, t, q) => {
+            const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: limit, skip: 0 });
+            return (await db.query<Row>(`SELECT * FROM ${t('FlowTasks')} WHERE ${q('Status')} = 'open' AND ${q('DueAt')} <= ? ORDER BY ${q('DueAt')}${p.sql}`, [now, ...p.params])).map(SqlFlowsStore.task);
+        });
+    }
+
+    async remindableTasks(now: string, limit: number): Promise<FlowTaskRecord[]> {
+        return this.session(async (db, t, q) => {
+            const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: limit, skip: 0 });
+            return (await db.query<Row>(`SELECT * FROM ${t('FlowTasks')} WHERE ${q('Status')} = 'open' AND ${q('RemindAt')} <= ? ORDER BY ${q('RemindAt')}${p.sql}`, [now, ...p.params])).map(SqlFlowsStore.task);
+        });
+    }
+
+    async clearRemind(id: string): Promise<void> {
+        await this.session((db, t, q) => db.query(`UPDATE ${t('FlowTasks')} SET ${q('RemindAt')} = NULL WHERE ${q('Id')} = ?`, [id]));
     }
 
     // ------------------------------------------------------------------ custom actions

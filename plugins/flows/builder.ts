@@ -23,6 +23,9 @@ import { PluginSteps, pluginStepsFromServices, stepNameProblem } from './plugin-
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
 import { FlowActionsService } from './actions/service';
+import { FlowTasksService, type TaskDirectory } from './tasks/service';
+import { createTaskStep } from './tasks/step';
+import { usersDirectory } from './tasks/directory';
 import type { ActionDefinition } from './actions/model';
 import { MemoryFlowsStore } from './memory-store';
 import { flowsInstalledPlugin } from './package-info';
@@ -72,6 +75,8 @@ export interface CliFlowsPluginResult {
     service: FlowsService;
     /** Custom actions (contract section 7a). */
     actions: FlowActionsService;
+    /** Tasks for people (contract section 7c). */
+    tasks: FlowTasksService;
     /** The service other plugins use, shared as `flows` when the server mounts the plugin (the jobs plugin's flow jobs). */
     shared: Array<{ name: string; value: unknown }>;
     store: FlowsStore;
@@ -138,6 +143,9 @@ export class CliFlowsBuilder {
     private pluginSourcesFn?: PluginFlowSourceSource;
     private sourceDebounceMs?: number;
     private actionRefreshMs = 30_000;
+    private taskSweepMs = 30_000;
+    private taskDirectoryExplicit = false;
+    private taskDirectoryFn: () => TaskDirectory | undefined = () => undefined;
 
     /** Keeps flows and runs in memory (the default; lost on a restart). */
     useMemory(): this {
@@ -304,6 +312,19 @@ export class CliFlowsBuilder {
         return this;
     }
 
+    /** The groups of an account, for tasks addressed to groups (the plugin reads the users plugin's service by itself when it is mounted). */
+    setTaskDirectory(get: () => TaskDirectory | undefined): this {
+        this.taskDirectoryFn = get;
+        this.taskDirectoryExplicit = true;
+        return this;
+    }
+
+    /** How often tasks are swept for expiry and reminders (30 s by default; 0 turns the timer off; tests). */
+    setTaskSweep(ms: number): this {
+        this.taskSweepMs = ms;
+        return this;
+    }
+
     /** How often the custom actions are looked at for another instance's change (30 s by default; tests). 0 turns the timer off. */
     setActionRefresh(ms: number): this {
         this.actionRefreshMs = ms;
@@ -351,7 +372,7 @@ export class CliFlowsBuilder {
         const compiled = new CompiledCache(registry);
         const secrets: FlowSecretResolver = createSecretResolver({ ...this.secretSources, service: (name) => this.secretServiceFn()?.get(name) });
         let permissionCatalog: { all(): Array<{ name: string }> } | undefined;
-        const holder: { worker?: FlowWorker; triggers?: FlowTriggers } = {};
+        const holder: { worker?: FlowWorker; triggers?: FlowTriggers; tasks?: FlowTasksService } = {};
         const runtime = {
             get maxRunSeconds() {
                 return settings().maxRunSeconds;
@@ -363,7 +384,7 @@ export class CliFlowsBuilder {
                 return settings().maxParallelRuns;
             },
         };
-        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms) });
+        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), onTaskRunEnd: (runId) => void holder.tasks?.cancelForRun(runId).catch((err) => this.loggerRef?.warn(`flows: closing the tasks of run ${runId}: ${String(err)}`)) });
         const worker = new FlowWorker({
             store,
             engine,
@@ -410,6 +431,18 @@ export class CliFlowsBuilder {
             steps: { executor: this.executorFn, http: { fetch: this.fetchFn, allowedHosts: () => settings().httpAllowedHosts }, flows: () => flowsPort },
         });
         for (const action of this.codeActions) actions.addCode(action);
+        const tasks = new FlowTasksService({
+            store,
+            signal: (runId, nodeId, visit, result) => service.signal(runId, nodeId, visit, result),
+            eventBus: lazyBus,
+            audit: this.auditFn,
+            notifications: this.notificationsFn,
+            directory: () => this.taskDirectoryFn(),
+            logger: this.loggerRef,
+            clock: this.clock,
+        });
+        holder.tasks = tasks;
+        registry.register(createTaskStep(tasks), 'flows');
         const sources = new FlowSources({
             service,
             store,
@@ -466,15 +499,19 @@ export class CliFlowsBuilder {
         storeReady.catch((err) => this.loggerRef?.warn(`flows: schema failed: ${String(err)}`));
         // The definition sources load once the store is ready; a fault of a source with failOnError rejects `ready` (the plugin then fails to start)
         // The custom actions are registered before the sources load: a flow in a file may use one
-        const ready = storeReady.then(() => actions.start(this.actionRefreshMs)).then(() => sources.start());
+        const ready = storeReady.then(() => (tasks.start(this.taskSweepMs), actions.start(this.actionRefreshMs))).then(() => sources.start());
         ready.catch(() => undefined);
         if (bus) start();
 
         const page = flowsConsolePage(this.consoleDir);
         return {
             prefix: FLOWS_PREFIX,
-            router: createFlowsController(service, registry, actions),
-            routePermissions: [{ path: FLOWS_PREFIX, read: 'flows:read', write: 'flows:read' }],
+            router: createFlowsController(service, registry, actions, tasks),
+            routePermissions: [
+                { path: FLOWS_PREFIX, read: 'flows:read', write: 'flows:read' },
+                // A person who only works on tasks needs no other flows permission
+                { path: `${FLOWS_PREFIX}/tasks`, read: 'flows:tasks', write: 'flows:tasks' },
+            ],
             permissions: FLOWS_PERMISSION_ENTRIES,
             installedPlugin: flowsInstalledPlugin,
             events: FLOWS_EVENTS,
@@ -485,9 +522,9 @@ export class CliFlowsBuilder {
                 description: 'Flows: automations, their versions and runs',
                 author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
                 icon: '🔀',
-                processors: [new CliFlowsCommandProcessor(service, actions)],
+                processors: [new CliFlowsCommandProcessor(service, actions, tasks)],
             },
-            mcpProviders: [new FlowsMcpToolProvider(service, registry, actions)],
+            mcpProviders: [new FlowsMcpToolProvider(service, registry, actions, tasks)],
             attentionProviders: [
                 {
                     name: 'flows',
@@ -502,6 +539,7 @@ export class CliFlowsBuilder {
             ],
             service,
             actions,
+            tasks,
             shared: [{ name: 'flows', value: service }],
             store,
             registry,
@@ -514,6 +552,7 @@ export class CliFlowsBuilder {
                 start();
             },
             setServices: (services) => {
+                if (!this.taskDirectoryExplicit) this.taskDirectoryFn = () => usersDirectory(services);
                 if (!this.pluginStepsExplicit) this.pluginStepsFn = pluginStepsFromServices(services);
                 if (!this.pluginSourcesExplicit) {
                     const read = pluginSourcesFromServices(services);
@@ -536,6 +575,7 @@ export class CliFlowsBuilder {
                 if (pruneJobRegistered) scheduler?.unregister?.(PRUNE_JOB_ID);
                 triggers.dispose();
                 actions.dispose();
+                tasks.dispose();
                 sources.dispose();
                 await worker.drain();
                 await store.close();

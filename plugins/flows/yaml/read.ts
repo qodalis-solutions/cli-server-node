@@ -1,6 +1,7 @@
 import * as yamlLib from 'yaml';
 import { isAlias, isMap, isScalar, isSeq } from 'yaml';
 import { YamlTreeReader, type YamlProblem } from '@qodalis/cli-server-abstractions';
+import { DEFAULT_OUTCOMES } from '../tasks/model';
 import {
     FLOW_NAME_PATTERN,
     NODE_ID_PATTERN,
@@ -354,6 +355,15 @@ class Reader extends YamlTreeReader {
         const builtIn = isBuiltInType(type);
         const properties = this.properties(type);
         const wiring = wiringKeys(type);
+        // A task is wired by its outcomes (the names its `outcomes` list, else approve and reject) and by `timeout`
+        const isTask = type === 'human.task';
+        const taskKeys = new Set<string>();
+        if (isTask) {
+            const written = entries.find((e) => e.key === 'outcomes');
+            const list = written ? this.toJs(written.value) : undefined;
+            for (const o of Array.isArray(list) && list.length ? list : DEFAULT_OUTCOMES) if (o && typeof o === 'object' && typeof (o as { name?: unknown }).name === 'string') taskKeys.add((o as { name: string }).name);
+            taskKeys.add('timeout');
+        }
         const config: Record<string, unknown> = {};
         const policy: FlowPolicy = {};
         const stepEdges: Array<{ port: string; to: string | undefined }> = [];
@@ -393,6 +403,11 @@ class Reader extends YamlTreeReader {
                     source.retryKeys.set(r.key, this.at(r.keyNode));
                     (policy as Record<string, unknown>)[field] = this.toJs(r.value);
                 }
+                continue;
+            }
+            if (isTask && taskKeys.has(key)) {
+                const to = this.target(e.value, known, key);
+                if (to !== null) stepEdges.push({ port: key, to });
                 continue;
             }
             if (key === 'timeout') {

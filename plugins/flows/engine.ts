@@ -44,6 +44,8 @@ export interface FlowEngineOptions {
     eventBus: ICliEventBus;
     logger?: CliPluginLogger;
     settings: { maxRunSeconds: number; workerIntervalMs?: number };
+    /** A run with a task step ended: its open tasks are closed. */
+    onTaskRunEnd?: (runId: string) => void;
     /** Resolves `secrets.<NAME>` while a step's config is rendered. */
     secrets?: FlowSecretResolver;
     /** Test hook: a scripted executor for a node id, used instead of its step type's `execute`. */
@@ -102,6 +104,16 @@ export function retryDelayMs(strategy: string, delayMs: number, attempt: number)
  */
 /** The wake time of a wait for a signal that has no deadline: far enough never to be due. */
 export const NO_DEADLINE = '9999-12-31T23:59:59.999Z';
+
+const taskGraphs = new WeakMap<object, boolean>();
+const hasTaskNode = (graph: CompiledGraph): boolean => {
+    let known = taskGraphs.get(graph);
+    if (known === undefined) {
+        known = [...graph.nodes.values()].some((n) => n.type === 'human.task');
+        taskGraphs.set(graph, known);
+    }
+    return known;
+};
 
 export class FlowEngine {
     private readonly store: FlowsStore;
@@ -185,7 +197,7 @@ export class FlowEngine {
             if (!node) return this.finish(w, 'failed', { error: { code: 'step_error', message: `the node ${tok.nodeId} is not in the definition`, nodeId: tok.nodeId } });
             const entered = (state.visits[node.id] ?? 0) >= tok.visit;
             if (entered && tok.wait) {
-                await this.resumeWait(w, node, tok);
+                if (!(await this.resumeWait(w, node, tok))) return;
                 continue;
             }
             if (!node.inline && !w.cancel && (await this.store.isCancelRequested(w.run.id))) {
@@ -458,9 +470,11 @@ export class FlowEngine {
         return true;
     }
 
-    private async resumeWait(w: Work, node: CompiledNode, tok: FlowRunToken): Promise<void> {
+    /** Completes the node that waited; false when the run ended instead (a failed wait with no branch). */
+    private async resumeWait(w: Work, node: CompiledNode, tok: FlowRunToken): Promise<boolean> {
         const row = { ...(await this.loadRow(w, w.state.stepCount, node, tok.attempt)) };
         if (tok.signal) {
+            if (tok.result?.error) return this.failStep(w, node, tok, row, { code: tok.result.error.code, message: tok.result.error.message });
             // Woken by a signal: its result decides the port; woken by the clock: the step timed out
             const delivered = tok.result ?? { port: 'timeout', output: { timedOut: true } };
             const out = delivered.output === undefined ? null : delivered.output;
@@ -473,7 +487,7 @@ export class FlowEngine {
             w.state.steps[node.id] = { output: out };
             if (delivered.vars) Object.assign(w.state.vars, delivered.vars);
             this.move(w, tok, node.id, delivered.port);
-            return;
+            return true;
         }
         const output = { resumedAt: this.iso() };
         row.status = 'completed';
@@ -484,6 +498,7 @@ export class FlowEngine {
         this.setRow(w, row);
         w.state.steps[node.id] = { output };
         this.move(w, tok, node.id, 'out');
+        return true;
     }
 
     /** The run waits: one checkpoint with the buffered rows, the claim released, and a wake-up when it is due soon. */
@@ -501,6 +516,8 @@ export class FlowEngine {
         const error = result.error ? { ...result.error, message: w.masker.text(result.error.message) } : null;
         const ok = await this.checkpoint(w, { status, output: result.output ?? null, error, completedAt: this.iso(), wakeAt: null, claimToken: null, leaseUntil: null });
         if (ok) await this.emit(w, status === 'timed_out' ? 'flow:run-failed' : `flow:run-${status}`);
+        // A run that can ask people closes the tasks it left open (a flow without a task step costs nothing here)
+        if (ok && this.options.onTaskRunEnd && hasTaskNode(w.graph)) this.options.onTaskRunEnd(w.run.id);
     }
 
     // ------------------------------------------------------------------ checkpoints

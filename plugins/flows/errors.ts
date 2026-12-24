@@ -54,6 +54,15 @@ export class FlowsError extends Error {
     static notPublished(): FlowsError {
         return new FlowsError(400, 'not_published', 'the flow has no published version');
     }
+    static notAnActor(): FlowsError {
+        return new FlowsError(403, 'not_actor', 'this task is not for you');
+    }
+    static taskClosed(status: string): FlowsError {
+        return new FlowsError(409, 'task_closed', `the task is ${status}`, undefined, { status });
+    }
+    static taskClaimed(by: string): FlowsError {
+        return new FlowsError(409, 'conflict', `the task is claimed by ${by}`, undefined, { claimedBy: by });
+    }
     static invalidInput(field: string | undefined, message: string): FlowsError {
         return new FlowsError(400, 'invalid_input', message, field);
     }

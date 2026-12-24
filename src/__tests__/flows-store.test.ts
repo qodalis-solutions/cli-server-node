@@ -10,6 +10,7 @@ import { join } from 'path';
 import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { SqlFlowsStore } from '../../plugins/flows/sql-store';
+import type { FlowTaskRecord } from '../../plugins/flows/tasks/model';
 import { FlowNameTakenError, type FlowActionRecord, type FlowRecord, type FlowRunRecord, type FlowRunState, type FlowRunStepRecord, type FlowsStore } from '../../plugins/flows/store';
 import type { FlowDefinition } from '../../plugins/flows/model';
 
@@ -228,6 +229,61 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect(read.status).toBe('waiting');
             expect(read.wakeAt).toBe(at(50));
             expect(read.state.tokens[0].result).toEqual({ port: 'yes', output: { a: 1 } });
+            await done();
+        });
+
+        it('tasks: insert once per visit, list mine by actor keys or claim, count, claim, release, complete, close, reassign, due and reminders', async () => {
+            await fresh();
+            const task = (id: string, over: Partial<FlowTaskRecord> = {}): FlowTaskRecord => ({
+                id, runId: `run-${id}`, flowId: 'f', flowName: 'refunds', nodeId: 'approve', visit: 1, title: `Task ${id}`, description: null, form: [{ name: 'note', type: 'text' }], outcomes: [{ name: 'approve' }, { name: 'reject' }],
+                actors: { groups: ['finance'] }, status: 'open', claimedBy: null, claimedAt: null, completedBy: null, completedAt: null, outcome: null, values: null, comment: null, dueAt: null, remindAt: null, createdAt: at(Number(id.replace(/\D/g, '')) || 1), ...over,
+            });
+            const ann = { id: 'u-ann', name: 'ann' };
+            const bob = { id: 'u-bob', name: 'bob' };
+            expect(await store.insertTask(task('t1'))).toBe(true);
+            expect(await store.insertTask({ ...task('t1x'), runId: 'run-t1' })).toBe(false);
+            await store.insertTask(task('t2', { actors: { users: ['Ann'] } }));
+            await store.insertTask(task('t3', { actors: { permission: 'flows:admin' }, dueAt: at(10), remindAt: at(5) }));
+            await store.insertTask(task('t4', { actors: { groups: ['ops'] } }));
+            expect((await store.getTask('t1'))).toEqual(task('t1'));
+            expect((await store.getTaskByVisit('run-t2', 'approve', 1))?.id).toBe('t2');
+            const mine = { userId: ann.id, keys: [{ kind: 'group' as const, value: 'finance' }, { kind: 'user' as const, value: 'ann' }, { kind: 'permission' as const, value: 'flows:admin' }] };
+            expect((await store.listTasks({ mine, paging: paging() })).items.map((t) => t.id)).toEqual(['t3', 't2', 't1']);
+            expect((await store.listTasks({ paging: paging() })).total).toBe(4);
+            expect((await store.listTasks({ mine, flow: 'refunds', status: 'open', paging: paging(1, 2) })).items.map((t) => t.id)).toEqual(['t3', 't2']);
+            expect((await store.listTasks({ flow: 'other', paging: paging() })).total).toBe(0);
+            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 0 });
+            expect((await store.openTaskPermissions()).sort()).toEqual(['flows:admin']);
+            expect(await store.claimTask('t1', ann, at(20))).toBe(true);
+            expect(await store.claimTask('t1', bob, at(21))).toBe(false);
+            expect(await store.claimTask('t1', ann, at(22))).toBe(true);
+            expect((await store.getTask('t1'))?.claimedBy).toEqual(ann);
+            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 1 });
+            // a claim shows the task to its claimer even when the actors no longer match
+            expect((await store.listTasks({ mine: { userId: bob.id, keys: [] }, paging: paging() })).total).toBe(0);
+            expect(await store.releaseTask('t1', bob.id)).toBe(false);
+            expect(await store.releaseTask('t1', ann.id)).toBe(true);
+            expect(await store.releaseTask('t1', null)).toBe(false);
+            await store.claimTask('t1', ann, at(23));
+            expect(await store.completeTask('t1', bob, { outcome: 'approve', values: null, comment: null }, at(24))).toBe(false);
+            expect(await store.completeTask('t1', ann, { outcome: 'approve', values: { note: 'ok' }, comment: 'fine' }, at(25))).toBe(true);
+            expect(await store.completeTask('t1', ann, { outcome: 'reject', values: null, comment: null }, at(26))).toBe(false);
+            expect(await store.getTask('t1')).toMatchObject({ status: 'completed', outcome: 'approve', values: { note: 'ok' }, comment: 'fine', completedBy: ann, completedAt: at(25) });
+            expect(await store.countTasks(mine)).toEqual({ open: 2, claimedByMe: 0 });
+            expect(await store.reassignTask('t4', { users: ['bob'] })).toBe(true);
+            expect((await store.listTasks({ mine: { userId: bob.id, keys: [{ kind: 'user', value: 'bob' }] }, paging: paging() })).items.map((t) => t.id)).toEqual(['t4']);
+            expect((await store.listTasks({ mine: { userId: ann.id, keys: [{ kind: 'group', value: 'ops' }] }, status: 'open', paging: paging() })).total).toBe(0);
+            expect((await store.dueTasks(at(9), 10)).length).toBe(0);
+            expect((await store.dueTasks(at(10), 10)).map((t) => t.id)).toEqual(['t3']);
+            expect((await store.remindableTasks(at(6), 10)).map((t) => t.id)).toEqual(['t3']);
+            await store.clearRemind('t3');
+            expect((await store.remindableTasks(at(6), 10)).length).toBe(0);
+            expect(await store.closeTask('t3', 'expired', at(11))).toBe(true);
+            expect(await store.closeTask('t3', 'cancelled', at(12))).toBe(false);
+            expect((await store.getTask('t3'))?.status).toBe('expired');
+            expect((await store.closeTasksOfRun('run-t2', at(30))).map((t) => [t.id, t.status])).toEqual([['t2', 'cancelled']]);
+            expect(await store.closeTasksOfRun('run-t2', at(31))).toEqual([]);
+            expect(await store.reassignTask('t2', { users: ['x'] })).toBe(false);
             await done();
         });
 
@@ -953,6 +1009,37 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
             // every branch searches the runs table by an index (the status index; with a flow filter the planner may take the flow's)
             const searches = plan.filter((s) => /^SEARCH QcliFlowRuns USING (COVERING )?INDEX/.test(s.detail));
             expect(searches.length, JSON.stringify(plan)).toBeGreaterThanOrEqual(sql.match(/UNION ALL/g)!.length + 1);
+        }
+        db.close();
+    });
+
+    it('my tasks is two statements (a count and a page) read through indexes, never a scan of every task, and the badge is one', async () => {
+        const db = new Database(':memory:');
+        const seen: Array<{ sql: string; params: unknown[] }> = [];
+        const inner = sqliteConnection(db);
+        const connection = { dialect: inner.dialect, database: inner.database, session: <T>(fn: (s: any) => Promise<T>) => inner.session((s) => fn({ dialect: s.dialect, query: async (sql: string, params?: unknown[]) => (seen.push({ sql, params: params ?? [] }), s.query(sql, params)), exec: (x: string) => s.exec(x) })) };
+        const store = new SqlFlowsStore({ connection: connection as never });
+        await store.ready();
+        const groups = ['finance', 'ops', 'hr', 'legal'];
+        for (let i = 0; i < 400; i++) {
+            await store.insertTask({
+                id: `t${i}`, runId: `r${i}`, flowId: 'f', flowName: 'x', nodeId: 'ask', visit: 1, title: 'T', description: null, form: [], outcomes: [{ name: 'ok' }], actors: { groups: [groups[i % 4]] }, status: i % 5 === 0 ? 'completed' : 'open',
+                claimedBy: null, claimedAt: null, completedBy: null, completedAt: null, outcome: null, values: null, comment: null, dueAt: null, remindAt: null, createdAt: at(i),
+            });
+        }
+        const mine = { userId: 'u1', keys: [{ kind: 'group' as const, value: 'finance' }, { kind: 'user' as const, value: 'ann' }] };
+        seen.length = 0;
+        const listed = await store.listTasks({ mine, status: 'open', paging: paging(1, 20) });
+        const listStatements = [...seen];
+        seen.length = 0;
+        const counted = await store.countTasks(mine);
+        const countStatements = [...seen];
+        expect(listed.total).toBe(counted.open);
+        expect(listStatements).toHaveLength(2);
+        expect(countStatements).toHaveLength(1);
+        for (const { sql, params } of [...listStatements, ...countStatements]) {
+            const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as Array<{ detail: string }>;
+            for (const step of plan) expect(step.detail, `${step.detail} in ${sql}`).not.toMatch(/^SCAN QcliFlowTasks$/);
         }
         db.close();
     });

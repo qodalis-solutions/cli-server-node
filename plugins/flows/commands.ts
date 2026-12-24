@@ -16,6 +16,8 @@ import { parseDuration } from './model';
 import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
 import { FlowsActionsProcessor } from './actions/commands';
 import type { FlowActionsService } from './actions/service';
+import { FlowsTasksProcessor } from './tasks/commands';
+import type { FlowTasksService } from './tasks/service';
 
 /** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) the system. */
 export function terminalCaller(): FlowsCaller {
@@ -594,7 +596,7 @@ export class CliFlowsCommandProcessor extends CliCommandProcessor {
     processors: ICliCommandProcessor[];
     private readonly list: ListProcessor;
 
-    constructor(service: FlowsService, actions?: FlowActionsService) {
+    constructor(service: FlowsService, actions?: FlowActionsService, tasks?: FlowTasksService) {
         super();
         this.list = new ListProcessor(service);
         this.processors = [
@@ -614,6 +616,7 @@ export class CliFlowsCommandProcessor extends CliCommandProcessor {
             new ExportProcessor(service),
             new ImportProcessor(service),
             ...(actions ? [new FlowsActionsProcessor(actions)] : []),
+            ...(tasks ? [new FlowsTasksProcessor(tasks)] : []),
         ];
     }
 
