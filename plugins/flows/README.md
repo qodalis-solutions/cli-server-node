@@ -244,3 +244,7 @@ checkout, or the folder named by `FLOWS_CONSOLE_DIST` (a build with `extension.j
 `modules/flows/dist`).
 
 Definition files and sources (`*.flow.yaml` read from disk) are added by a later slice of this plugin.
+
+## Performance
+
+The binding rules are in the contract's section 9a and are counted in `src/__tests__/flows-performance.test.ts`, `flows-store.test.ts` (statements of the SQL store), `flows-engine.test.ts` (checkpoints) and `flows-triggers.test.ts` (the trigger index and the start queue). `npm run smoke:flows` (in the server repository, not part of `npm test`) measures a SQLite file store: 200 flows enabled on one event type with 2,000 events published (paced so the 10,000-start queue never overflows; `--burst` shows the drops), then one flow of 50 inline steps run 500 times; it prints the time to all runs completed, runs per second, statements per run, the peak start queue and memory.
