@@ -16,6 +16,8 @@ export const PORTAL_THEME_TOKENS = [
     'popover',
     'control',
     'controlHover',
+    'field',
+    'fieldBorder',
     'border',
     'overlay',
     'heading',

@@ -43,6 +43,8 @@ describe('validateAdminTheme', () => {
     it('accepts every token', () => {
         const all = Object.fromEntries(ADMIN_THEME_TOKENS.map((t) => [t, '#000000']));
         expect(validateAdminTheme({ dark: all }).dark).toEqual(all);
+        expect(ADMIN_THEME_TOKENS).toContain('field');
+        expect(ADMIN_THEME_TOKENS).toContain('fieldBorder');
     });
 
     it('rejects an invalid mode', () => {
@@ -82,6 +84,16 @@ describe('GET /qcli/admin/theme.json', () => {
         expect(res.headers['content-type']).toMatch(/application\/json/);
         expect(res.headers['cache-control']).toBe('no-cache');
         expect(res.body).toEqual({ mode: 'light', dark: {}, light: { primary: '#2a6bba' } });
+    });
+
+    it('serves the field and fieldBorder tokens', async () => {
+        const { app, plugin } = mount(
+            new CliAdminBuilder().setTheme({ light: { field: '#ffffff', fieldBorder: '#7f8794' } }),
+        );
+        const res = await request(app).get('/qcli/admin/theme.json');
+        plugin.dispose();
+        expect(res.status).toBe(200);
+        expect(res.body.light).toEqual({ field: '#ffffff', fieldBorder: '#7f8794' });
     });
 
     it('serves the defaults when no theme is set', async () => {
