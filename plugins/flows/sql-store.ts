@@ -1,4 +1,4 @@
-import { qcliTableName, type CliTableNameOptions, type PageRequest } from '@qodalis/cli-server-abstractions';
+import { qcliTableName, type CliTableNameOptions, type FlowSignalResult, type PageRequest } from '@qodalis/cli-server-abstractions';
 import {
     CliMigrationRunner,
     codeSource,
@@ -899,6 +899,20 @@ export class SqlFlowsStore implements FlowsStore {
             const run = SqlFlowsStore.run(rows[0]);
             await SqlFlowsStore.touchLastRun(db, t, q, run);
             return run;
+        });
+    }
+
+    async signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'not_waiting'> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const row = (await db.query<Row>(`SELECT ${q('Status')}, ${q('StateJson')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ?${suffix}`, [runId]))[0];
+            if (!row || row.Status !== 'waiting') return 'not_waiting';
+            const state = json<FlowRunState>(row.StateJson, { tokens: [], vars: {}, steps: {}, visits: {}, stepCount: 0 });
+            const tok = state.tokens[0];
+            if (!tok || tok.nodeId !== nodeId || tok.visit !== visit || !tok.signal || tok.result) return 'not_waiting';
+            tok.result = result;
+            await db.query(`UPDATE ${t('FlowRuns')} SET ${q('StateJson')} = ?, ${q('WakeAt')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'waiting'`, [JSON.stringify(state), wakeAt, runId]);
+            return 'delivered';
         });
     }
 

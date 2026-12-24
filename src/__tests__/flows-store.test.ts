@@ -209,6 +209,28 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('signalRun delivers a result to a run parked for a signal, once, and makes it due', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const parked = (id: string, signal: boolean) => run(f.id, { id, status: 'waiting', wakeAt: '9999-12-31T23:59:59.999Z', state: { tokens: [{ id: 't', nodeId: 'ask', visit: 2, attempt: 1, wait: true, ...(signal ? { signal: true as const } : {}) }], vars: {}, steps: {}, visits: { ask: 2 }, stepCount: 1 } });
+            await store.insertRun(parked('r1', true));
+            await store.insertRun(parked('r2', false));
+            await store.insertRun(run(f.id, { id: 'r3' }));
+            expect(await store.signalRun('r1', 'ask', 1, { port: 'yes' }, at(50))).toBe('not_waiting');
+            expect(await store.signalRun('r1', 'x', 2, { port: 'yes' }, at(50))).toBe('not_waiting');
+            expect(await store.signalRun('r2', 'ask', 2, { port: 'yes' }, at(50))).toBe('not_waiting');
+            expect(await store.signalRun('r3', 'ask', 2, { port: 'yes' }, at(50))).toBe('not_waiting');
+            expect(await store.signalRun('nope', 'ask', 2, { port: 'yes' }, at(50))).toBe('not_waiting');
+            expect(await store.signalRun('r1', 'ask', 2, { port: 'yes', output: { a: 1 } }, at(50))).toBe('delivered');
+            expect(await store.signalRun('r1', 'ask', 2, { port: 'no' }, at(60))).toBe('not_waiting');
+            const read = (await store.getRun('r1'))!;
+            expect(read.status).toBe('waiting');
+            expect(read.wakeAt).toBe(at(50));
+            expect(read.state.tokens[0].result).toEqual({ port: 'yes', output: { a: 1 } });
+            await done();
+        });
+
         it('searching with q treats % _ ! and a backslash as plain characters, for flows and actions', async () => {
             await fresh();
             const specials = ['50%off', 'a_b', 'wow!', 'back\\slash'];

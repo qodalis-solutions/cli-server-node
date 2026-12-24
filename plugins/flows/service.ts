@@ -12,6 +12,7 @@ import {
     pagingOf,
     type AuditEntry,
     type CliPluginLogger,
+    type FlowSignalResult,
     type FlowStepContext,
     type FlowStepType,
     type ICliEventBus,
@@ -658,6 +659,17 @@ export class FlowsService {
         await this.audit('flows.run.cancel', caller, `flow:${run.flowName}`, `Cancelled run ${id} of flow ${run.flowName}`, { flowId: run.flowId, runId: id });
         this.options.onRunQueued?.();
         return { runId: id, cancelRequested: true };
+    }
+
+    /**
+     * Delivers a result to a run that waits for a signal at `nodeId` and `visit` (a step that answered `{ wait: { signal: true } }`):
+     * the run is due at once and the node completes by `result.port`. For plugins and the tasks of people, not an API route.
+     * False when the run is not parked there (finished, cancelled, already signalled, another visit).
+     */
+    async signal(runId: string, nodeId: string, visit: number, result: FlowSignalResult): Promise<boolean> {
+        const delivered = (await this.store.signalRun(runId, nodeId, visit, result, this.now())) === 'delivered';
+        if (delivered) this.options.onRunQueued?.();
+        return delivered;
     }
 
     async retry(caller: FlowsCaller, id: string): Promise<{ runId: string }> {

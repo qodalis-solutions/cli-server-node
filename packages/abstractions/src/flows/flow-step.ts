@@ -39,6 +39,13 @@ export interface FlowStepType {
     execute?(ctx: FlowStepContext): Promise<FlowStepResult>;
 }
 
+/** What a signal delivers to a waiting step: the port it leaves by, its output and variables. */
+export interface FlowSignalResult {
+    port: string;
+    output?: unknown;
+    vars?: Record<string, unknown>;
+}
+
 export interface FlowStepContext {
     /** The node's config, templates already rendered and checked against the schema. */
     config: Record<string, unknown>;
@@ -54,6 +61,8 @@ export interface FlowStepContext {
     flow: { id: string; name: string; version: number };
     runId: string;
     nodeId: string;
+    /** The visit of the node this run is on (`idempotencyKey` ends with it). */
+    visit?: number;
     /**
      * `secrets.<NAME>` for a step that renders templates of its own (a custom action): reading a name resolves it and the
      * engine masks its value in everything the run stores (rows, errors, logs). Undefined when the host has no secrets.
@@ -63,7 +72,12 @@ export interface FlowStepContext {
 
 export type FlowStepResult =
     | { port: string; output?: unknown; vars?: Record<string, unknown> }
-    | { wait: { until: string } }
+    /**
+     * Parks the run. `until` resumes it at that time; with `signal: true` it also resumes when `FlowsService.signal` delivers a
+     * result (the node then completes by the result's port) and, if `until` passes first, by the port `timeout` with the output
+     * `{ timedOut: true }`. Without `until` a signal wait lasts until the signal (or the run's end).
+     */
+    | { wait: { until?: string; signal?: true } }
     | { end: 'completed' | 'failed'; output?: unknown; error?: { code: string; message: string } };
 
 /** A step fails by throwing this (any other exception is the code `step_error`). */

@@ -1,4 +1,4 @@
-import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import type { FlowSignalResult, PageRequest } from '@qodalis/cli-server-abstractions';
 import type { ActionDefinition } from './actions/model';
 import type { FlowDefinition } from './model';
 
@@ -101,6 +101,10 @@ export interface FlowRunToken {
     attempt: number;
     /** The step answered a wait: when the run resumes the step completes instead of running again. */
     wait?: true;
+    /** The wait is for a signal (`{ wait: { signal: true } }`): resuming by time is the port `timeout`. */
+    signal?: true;
+    /** What `signalRun` delivered: the node completes with it when the run resumes. */
+    result?: FlowSignalResult;
 }
 
 export interface FlowRunState {
@@ -315,6 +319,11 @@ export interface FlowsStore {
      * is not in one of those statuses (or is gone).
      */
     retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined>;
+    /**
+     * Delivers a result to a run that waits for a signal at `nodeId` and `visit`: the result goes into its token and the run is
+     * due at `wakeAt` (now). `delivered`; `not_waiting` when the run is not parked there (or is gone, or got a result already).
+     */
+    signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'not_waiting'>;
     // Custom actions
     /** Ordered by name; `q` matches the name and the title. */
     listActions(query: { q?: string; paging: PageRequest }): Promise<FlowPage<FlowActionRecord>>;

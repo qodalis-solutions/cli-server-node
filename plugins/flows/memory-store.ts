@@ -1,4 +1,4 @@
-import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import type { FlowSignalResult, PageRequest } from '@qodalis/cli-server-abstractions';
 import {
     ACTIVE_RUN_STATUSES,
     CLAIM_CANDIDATE_FACTOR,
@@ -360,6 +360,15 @@ export class MemoryFlowsStore implements FlowsStore {
         Object.assign(run, { status: 'queued', state: copy(state), output: null, error: null, startedAt: null, completedAt: null, wakeAt: null, claimToken: null, leaseUntil: null, cancelRequested: false });
         this.touchLastRun(run);
         return copy(run);
+    }
+
+    async signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'not_waiting'> {
+        const run = this.runs.get(runId);
+        const tok = run?.state.tokens[0];
+        if (!run || run.status !== 'waiting' || !tok || tok.nodeId !== nodeId || tok.visit !== visit || !tok.signal || tok.result) return 'not_waiting';
+        tok.result = copy(result);
+        run.wakeAt = wakeAt;
+        return 'delivered';
     }
 
     async listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>> {

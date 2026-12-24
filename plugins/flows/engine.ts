@@ -100,6 +100,9 @@ export function retryDelayMs(strategy: string, delayMs: number, attempt: number)
  * section 9a (pure steps in memory, rows buffered; one transaction before a step with side effects, one after it, one
  * at a wait and one at the end), and never writes after its claim is lost.
  */
+/** The wake time of a wait for a signal that has no deadline: far enough never to be due. */
+export const NO_DEADLINE = '9999-12-31T23:59:59.999Z';
+
 export class FlowEngine {
     private readonly store: FlowsStore;
     private readonly bus: ICliEventBus;
@@ -315,6 +318,7 @@ export class FlowEngine {
             flow: { id: w.run.flowId, name: w.run.flowName, version: w.run.flowVersion },
             runId: w.run.id,
             nodeId: node.id,
+            visit: w.state.visits[node.id],
             secrets: w.masker.reader(this.options.secrets),
         };
     }
@@ -381,12 +385,13 @@ export class FlowEngine {
         const outputOf = (value: unknown): unknown => (value === undefined ? null : value);
 
         if ('wait' in result) {
-            const wakeAt = result.wait.until;
+            // A signal wait without a deadline lasts until the signal (the claim query never sees a far date as due)
+            const wakeAt = result.wait.until ?? NO_DEADLINE;
             row.status = 'waiting';
             row.completedAt = null;
             row.error = null;
             this.setRow(w, row);
-            state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt, wait: true }];
+            state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt, wait: true, ...(result.wait.signal ? { signal: true as const } : {}) }];
             return this.park(w, wakeAt);
         }
 
@@ -455,6 +460,21 @@ export class FlowEngine {
 
     private async resumeWait(w: Work, node: CompiledNode, tok: FlowRunToken): Promise<void> {
         const row = { ...(await this.loadRow(w, w.state.stepCount, node, tok.attempt)) };
+        if (tok.signal) {
+            // Woken by a signal: its result decides the port; woken by the clock: the step timed out
+            const delivered = tok.result ?? { port: 'timeout', output: { timedOut: true } };
+            const out = delivered.output === undefined ? null : delivered.output;
+            row.status = 'completed';
+            row.port = delivered.port;
+            row.output = limitRow(w.masker.value(out));
+            row.error = null;
+            row.completedAt = this.iso();
+            this.setRow(w, row);
+            w.state.steps[node.id] = { output: out };
+            if (delivered.vars) Object.assign(w.state.vars, delivered.vars);
+            this.move(w, tok, node.id, delivered.port);
+            return;
+        }
         const output = { resumedAt: this.iso() };
         row.status = 'completed';
         row.port = 'out';
