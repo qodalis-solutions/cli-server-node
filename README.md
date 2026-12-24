@@ -1623,7 +1623,7 @@ The demo loads read-only example files that follow their files (edit one and it 
 | `hello-from-code` | a flow added in code (`addFlow`), origin `code` | `flows run hello-from-code --wait` |
 | `prune-flow-runs`, `ping-site`, `daily-hello`, `greet`, `pack-order` (jobs) | a command job, an HTTP job, a job that starts the `hello` flow, jobs with a parameter (`greet`, `pack-order`) | `jobs definitions test ping-site` |
 
-The tasks of these flows are for the groups `admin`, `finance` and `it`, and for the user named in the input; create the groups and users in the Console, then use Tasks (or `flows tasks`).
+The tasks of these flows are for the groups `admin`, `finance` and `it`, and for the user named in the input. The demo seeds the groups `finance` and `it` and two users on every start (the users plugin keeps its data in memory, so nothing survives a restart): `ann` (finance) and `bob` (it), both with the demo password `demo`; `root` (password `admin`) is in `admin`, `finance` and `it`. Sign in, then use Tasks (or `flows tasks`).
 
 In the Console open Flows (the list shows each flow's origin, Run starts it) and Jobs (the three jobs are listed with origin `file`; New creates a job of your own). In the terminal: `flows list`, `flows sources`, `flows runs list`, `jobs definitions list`.
 

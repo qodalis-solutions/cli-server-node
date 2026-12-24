@@ -153,7 +153,7 @@ pay`) when it does not collide with a key of the step or the task (`title`, `due
 except `timeout` and `error`; the JSON model is unchanged (edges by port). Without an `outcomes` list the default `approve` and
 `reject` are step keys.
 
-The task's notification (key `flows:task:<id>`, link `/flows/tasks/<id>`) is seen only by the users named in `actors` and the
+The task's notification (key `flows:task:<id>`, link `/x/flows/tasks/<id>`) is seen only by the users named in `actors` and the
 members of its groups, resolved when it is made; a permission actor gets a second one for everyone who holds the permission.
 
 ```yaml

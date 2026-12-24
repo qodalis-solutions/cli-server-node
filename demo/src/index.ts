@@ -436,6 +436,26 @@ const usersPlugin = new CliUsersBuilder()
     .setAllowedOrigins(allowedOrigins)
     .build(eventBus);
 
+// The example flows' tasks go to the groups finance and it: seed them with two demo users on every start (the users plugin keeps
+// its data in memory, so nothing survives a restart; this brings it back). Demo-only passwords: ann and bob both use "demo".
+// ann is in finance, bob is in it, and root is in both next to admin.
+void usersPlugin.ready.then(async () => {
+    const tasks = ['commands:execute', 'flows:read', 'flows:tasks'];
+    for (const name of ['finance', 'it']) {
+        if (!(await usersPlugin.groupStore.getGroup(name))) await usersPlugin.groupStore.createGroup({ name, description: `Demo group for the example flows' tasks (${name})`, permissions: tasks });
+    }
+    for (const [name, group] of [['ann', 'finance'], ['bob', 'it']] as const) {
+        if (await usersPlugin.userStore.getUser(name)) continue;
+        const user = await usersPlugin.userStore.createUser({ name, email: `${name}@demo.local`, groups: [group] });
+        await usersPlugin.authService.setPassword(user.id, 'demo');
+    }
+    const root = await usersPlugin.userStore.getUser('root');
+    if (root) {
+        const groups = [...new Set([...(root.groups ?? []), 'finance', 'it'])];
+        if (groups.length !== (root.groups ?? []).length) await usersPlugin.userStore.updateUser(root.id, { groups });
+    }
+});
+
 // -----------------------------------------------------------
 // Qodalis Console (the admin plugin) — authenticates through the users plugin
 // and requires the admin:access permission (root/admin has it via '*').

@@ -23,6 +23,7 @@ import { FlowsError } from '../errors';
 import { parseDuration } from '../model';
 import type { FlowTaskActorKey, FlowTaskMine, FlowsStore } from '../store';
 import { outcomesOf, type FlowTaskRecord, type FlowTaskStatus } from './model';
+import { FLOWS_CONSOLE_MODULE } from '../console-page';
 
 export const TASKS_PERMISSION = 'flows:tasks';
 const ADMIN = 'flows:admin';
@@ -179,7 +180,7 @@ export class FlowTasksService {
                 severity: reminder ? ('warning' as const) : ('info' as const),
                 title: `${reminder ? 'Reminder: ' : ''}${task.title}`.slice(0, 200),
                 message: (task.description ?? `A task of the flow ${task.flowName} waits for you.`).slice(0, 2000),
-                link: `/flows/tasks/${task.id}`,
+                link: `/x/${FLOWS_CONSOLE_MODULE.id}/tasks/${task.id}`,
                 data: { taskId: task.id, runId: task.runId, flow: task.flowName },
             };
             const { users = [], groups = [], permission } = task.actors;

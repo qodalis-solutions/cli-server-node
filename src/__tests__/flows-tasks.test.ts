@@ -107,7 +107,7 @@ describe('the step and the lists', () => {
         expect((await t.api('get', `/tasks/${task.id}`, 'cara')).body.id).toBe(task.id);
         const note = t.cli.notifications.get(`flows:task:${task.id}`)!;
         const annId = (await t.users.userStore.getUser('ann'))!.id;
-        expect(note).toMatchObject({ title: 'Approve 120', link: `/flows/tasks/${task.id}`, requiredPermission: 'flows:tasks', audienceUsers: [annId] });
+        expect(note).toMatchObject({ title: 'Approve 120', link: `/x/flows/tasks/${task.id}`, requiredPermission: 'flows:tasks', audienceUsers: [annId] });
         expect(t.events).toContain('flow:task-created');
     });
 
