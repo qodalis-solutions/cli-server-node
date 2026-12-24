@@ -21,7 +21,7 @@ const json = (value: unknown, text?: string): ToolResult => ({ text: text ?? JSO
 
 /**
  * The tools for jobs defined at runtime: `jobs_definitions_list`, `_get`, `_schema`, `_check_yaml` (`jobs:read`),
- * `_save`, `_delete` and `_test` (`jobs:manage`).
+ * `_save` and `_delete` (`jobs:edit`) and `_test` (`jobs:manage`).
  */
 export class JobDefinitionsMcpToolProvider {
     readonly name = 'jobs-definitions';
@@ -81,7 +81,7 @@ export class JobDefinitionsMcpToolProvider {
                 name: 'jobs_definitions_save',
                 description: 'Creates a job, or replaces it when it exists (every save is a version): give `definition` (an object) or `yaml` (one job). Check the YAML first with jobs_definitions_check_yaml',
                 inputSchema: schema({ definition: { type: 'object', description: 'The definition as JSON (camelCase keys)' }, yaml: { type: 'string', description: 'The definition as YAML, instead of definition' }, expectedRevision: { type: 'integer', description: 'The revision you read, to replace a job' } }),
-                requiredPermissions: [JobsPermissions.manage],
+                requiredPermissions: [JobsPermissions.edit],
                 call: guarded(async (args, caller) => {
                     let definition = args.definition;
                     if (definition === undefined && typeof args.yaml === 'string') {
@@ -101,7 +101,7 @@ export class JobDefinitionsMcpToolProvider {
                 name: 'jobs_definitions_delete',
                 description: 'Deletes a job defined at runtime (its run history stays)',
                 inputSchema: schema({ name }, ['name']),
-                requiredPermissions: [JobsPermissions.manage],
+                requiredPermissions: [JobsPermissions.edit],
                 annotations: { destructiveHint: true },
                 call: guarded(async (args, caller) => {
                     await s.remove(caller, String(args.name ?? ''));

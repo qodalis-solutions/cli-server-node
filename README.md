@@ -877,7 +877,7 @@ When the users plugin is mounted (`mountPlugin(usersPlugin)`, or passed as `auth
 | fs `ls` / `cat` / `stat` / `download` | `files:read` |
 | fs `upload` / `mkdir` / `rm` | `files:write` |
 | data explorer | `data:query` plus the source's `requiredPermissions`; shared saved queries also `data:manage` |
-| jobs read / manage | `jobs:read` / `jobs:manage` |
+| jobs read / manage / edit definitions | `jobs:read` / `jobs:manage` / `jobs:edit` (writing a definition at runtime) |
 | events / logs / shell WebSocket | authenticated / `logs:read` / `shell:execute` |
 | the Qodalis Console (admin API) | `admin:access` |
 

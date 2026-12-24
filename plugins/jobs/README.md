@@ -295,7 +295,7 @@ notify_on_failure: true
 - **Parameters** (`params`): the shared parameter list (`name`, `title`, `description`, `type` string|text|number|boolean|select|json, `required`, `default`, `options`). `POST /jobs/{id}/trigger`, `POST /jobs/definitions/{id}/test`, `jobs trigger <id> --params <json>`, `jobs definitions test <name> --params <json>` and the MCP tools `jobs_trigger` and `jobs_definitions_test` take `{ params }` (400 `invalid_input` with the field; defaults fill the rest); a scheduled, interval or event run uses the defaults, so a required parameter without a default on such a job is an issue at save. The run's properties record the values. A code job may declare `params` (`ICliJob.params`) and gets the checked values in `context.params`; `GET /jobs` carries `params` so the Console can build the trigger form.
 - **Templates**: every text of `run` (not keys) is a template of the shared expression language over `{ params, job: { id, name }, run: { id }, event?, secrets? }` (`event` for an `on_event` job: `type`, `data`, `id`; `secrets` only with the flows plugin, masked in the log). It works without the flows plugin; a kind `flow` passes its templated `input`; `jobs.trigger` takes `params` for the job it starts.
 - **When**: exactly one of `schedule` (cron, `time_zone`), `interval` (at least `10s`) or `on_event` (an event type or `namespace:*`, with an optional `filter` expression, which needs the flows plugin). None of them: manual only.
-- **Identity and permissions**: a run executes as `job:<name>` with exactly the `permissions` listed. Saving needs `jobs:manage`, and an editor cannot grant a permission they lack (403 `permission_escalation`). Files and the system are trusted.
+- **Identity and permissions**: a run executes as `job:<name>` with exactly the `permissions` listed. Saving needs `jobs:edit` (testing a definition and triggering need `jobs:manage`), and an editor cannot grant a permission they lack (403 `permission_escalation`). Files and the system are trusted.
 - **Versions**: every save is a version (`definitionVersion` is recorded on each run); `expectedRevision` guards against lost updates (409 `conflict` with the current `revision`); a version can be restored (saved as a new one).
 - **Storage**: `<dataDir>/jobs/definitions.json` (atomic writes) or, with the `database` setting (or `useDatabase`/`useConnection`), the tables `QcliJobDefinitions` and `QcliJobDefinitionVersions` (migration source `qcli-jobs`).
 - **Files**: `addJobFiles(globs)`, `addJobDirectory(dir)`, `addPackageJobs`, or the settings `definitionFiles` / `definitionDirectory` (relative to the data directory). A broken file keeps the last good job and raises the attention item `jobs.source` and the notification `jobs:source:<id>`; a removed file unregisters the job and keeps its history.
@@ -309,18 +309,18 @@ notify_on_failure: true
 | GET | `/schema` | `jobs:read` | JSON Schema of a job and `kinds[{type,title,configSchema,available}]`, with an `ETag` |
 | POST | `/yaml/check` | `jobs:read` | `{ jobs, errors }` with line and column |
 | POST | `/yaml` | `jobs:read` | `{ yaml }` for a `definition` or `ids` |
-| POST | `/import` | `jobs:manage` | 201 `{ definitions }` (all or none, `overwrite`) |
-| GET, POST | `/` | read / manage | paged `{ items, total }` (`q`, `origin`); 201 the definition |
-| GET, PUT, DELETE | `/{id}` | read / manage | the definition; update needs `expectedRevision`; 204 |
+| POST | `/import` | `jobs:edit` | 201 `{ definitions }` (all or none, `overwrite`) |
+| GET, POST | `/` | read / edit | paged `{ items, total }` (`q`, `origin`); 201 the definition |
+| GET, PUT, DELETE | `/{id}` | read / edit | the definition; update needs `expectedRevision`; 204 |
 | POST | `/{id}/test` | `jobs:manage` | `{ status, duration, error?, logs }` |
 | GET | `/{id}/versions[/{n}]` | `jobs:read` | versions |
-| POST | `/{id}/versions/{n}/restore` | `jobs:manage` | the definition |
+| POST | `/{id}/versions/{n}/restore` | `jobs:edit` | the definition |
 
 `{id}` is a name or `def:<name>`. Code jobs and file jobs answer 409 `code_job` on edit and delete. The jobs list and detail carry `origin`, `kind` and `definitionVersion`.
 
 ### Terminal and MCP
 
-`jobs definitions list|show [--yaml]|create --definition|update|delete --yes|test|versions|restore <name> <n>|check|import [--overwrite]|export` (all with `--json`; `jobs:read` / `jobs:manage`). MCP tools: `jobs_definitions_list`, `_get`, `_schema`, `_check_yaml`, `_save`, `_delete`, `_test`. Audit entries: `jobs.definition.create|update|delete|restore|import|test`.
+`jobs definitions list|show [--yaml]|create --definition|update|delete --yes|test|versions|restore <name> <n>|check|import [--overwrite]|export` (all with `--json`; `jobs:read`, `jobs:edit` for create, update, delete, restore and import, `jobs:manage` for test). MCP tools: `jobs_definitions_list`, `_get`, `_schema`, `_check_yaml`, `_save`, `_delete`, `_test`. Audit entries: `jobs.definition.create|update|delete|restore|import|test`.
 
 ## Flow step
 

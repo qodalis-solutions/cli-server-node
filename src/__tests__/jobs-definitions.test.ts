@@ -253,7 +253,7 @@ describe('flow jobs and step jobs', () => {
 describe('identity and permissions', () => {
     it('creating a job with a permission the editor lacks answers permission_escalation; files and the system are not checked', async () => {
         const h = await start();
-        const editor = caller('jobs:manage', 'jobs:read', 'commands:execute');
+        const editor = caller('jobs:edit', 'jobs:manage', 'jobs:read', 'commands:execute');
         await expect(h.jobs.definitions.create(editor, { definition: cmd('a', ['echo'], { permissions: ['commands:execute', 'flows:admin'] }) })).rejects.toMatchObject({ status: 403, code: 'permission_escalation', details: { permissions: ['flows:admin'] } });
         expect((await h.jobs.definitions.create(editor, { definition: cmd('a', ['echo']) })).name).toBe('a');
         // an update and a restore are checked the same way
@@ -262,14 +262,15 @@ describe('identity and permissions', () => {
         expect((await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: cmd('b', ['echo'], { permissions: ['anything:at-all'] }) })).name).toBe('b');
     });
 
-    it('reads need jobs:read, writes jobs:manage', async () => {
+    it('reads need jobs:read, writes jobs:edit, tests jobs:manage', async () => {
         const h = await start();
         const reader = caller('jobs:read');
-        await expect(h.jobs.definitions.create(reader, { definition: cmd('a', ['echo']) })).rejects.toMatchObject({ status: 403, code: 'forbidden', details: { permission: 'jobs:manage' } });
+        await expect(h.jobs.definitions.create(reader, { definition: cmd('a', ['echo']) })).rejects.toMatchObject({ status: 403, code: 'forbidden', details: { permission: 'jobs:edit' } });
         await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: cmd('a', ['echo']) });
         expect((await h.jobs.definitions.get(reader, 'a')).name).toBe('a');
         await expect(h.jobs.definitions.get(caller(), 'a')).rejects.toMatchObject({ status: 403 });
-        await expect(h.jobs.definitions.test(reader, 'a')).rejects.toMatchObject({ code: 'forbidden' });
+        await expect(h.jobs.definitions.test(reader, 'a')).rejects.toMatchObject({ code: 'forbidden', details: { permission: 'jobs:manage' } });
+        await expect(h.jobs.definitions.create(caller('jobs:manage', 'jobs:read'), { definition: cmd('b', ['echo']) })).rejects.toMatchObject({ details: { permission: 'jobs:edit' } });
     });
 
     it('a job runs with its own permissions only: a command that needs more fails', async () => {

@@ -131,7 +131,7 @@ function printYamlErrors(out: ICliOutput, err: unknown): boolean {
 class CreateProcessor extends DefinitionsProcessor {
     command = 'create';
     description = 'Creates the jobs of YAML or JSON text (all or none; fails when a name exists)';
-    requiredPermissions = [JobsPermissions.manage];
+    requiredPermissions = [JobsPermissions.edit];
     parameters = [definitionParam, jsonParam];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -154,7 +154,7 @@ class UpdateProcessor extends DefinitionsProcessor {
     command = 'update';
     description = 'Replaces the definition of a job with YAML or JSON text of one job (every save is a version)';
     acceptsValue = true;
-    requiredPermissions = [JobsPermissions.manage];
+    requiredPermissions = [JobsPermissions.edit];
     parameters = [definitionParam, new CliCommandParameterDescriptor('expected-revision', 'The revision you read (default: the current one)', false, 'number'), jsonParam];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -181,7 +181,7 @@ class DeleteProcessor extends DefinitionsProcessor {
     command = 'delete';
     description = 'Deletes a job defined at runtime (needs --yes); its run history stays';
     acceptsValue = true;
-    requiredPermissions = [JobsPermissions.manage];
+    requiredPermissions = [JobsPermissions.edit];
     parameters = [yesParam];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -251,7 +251,7 @@ class RestoreProcessor extends DefinitionsProcessor {
     command = 'restore';
     description = 'Saves an earlier version of a job as a new version (jobs definitions restore <name> <version>)';
     acceptsValue = true;
-    requiredPermissions = [JobsPermissions.manage];
+    requiredPermissions = [JobsPermissions.edit];
     parameters = [jsonParam];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -291,7 +291,7 @@ class CheckProcessor extends DefinitionsProcessor {
 class ImportProcessor extends DefinitionsProcessor {
     command = 'import';
     description = 'Imports the jobs of YAML or JSON text, all or none (--overwrite replaces a job of the same name)';
-    requiredPermissions = [JobsPermissions.manage];
+    requiredPermissions = [JobsPermissions.edit];
     parameters = [definitionParam, new CliCommandParameterDescriptor('overwrite', 'Replace a job of the same name', false, 'boolean'), jsonParam];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

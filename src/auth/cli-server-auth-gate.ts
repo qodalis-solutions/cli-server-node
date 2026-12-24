@@ -157,6 +157,8 @@ export function requiredServerPermissions(method: string, path: string, body: an
     if (path === '/api/v1/qcli/jobs' || path.startsWith('/api/v1/qcli/jobs/')) {
         // Checking a job's YAML and writing a definition as YAML change nothing: reading is enough
         if (method === 'POST' && (path === '/api/v1/qcli/jobs/definitions/yaml/check' || path === '/api/v1/qcli/jobs/definitions/yaml')) return [P.JobsRead];
+        // Writing a definition (create, update, delete, restore, import) is `jobs:edit`; testing one is a run, so `jobs:manage`
+        if (method !== 'GET' && (path === '/api/v1/qcli/jobs/definitions' || path.startsWith('/api/v1/qcli/jobs/definitions/')) && !/\/test\/?$/.test(path)) return [P.JobsEdit];
         return [method === 'GET' ? P.JobsRead : P.JobsManage];
     }
     if (path === '/api/v1/qcli/audit' || path.startsWith('/api/v1/qcli/audit/')) {

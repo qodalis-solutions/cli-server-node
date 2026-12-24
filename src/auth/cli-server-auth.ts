@@ -169,6 +169,7 @@ export const CliServerPermissions = {
     DataManage: 'data:manage',
     JobsRead: 'jobs:read',
     JobsManage: 'jobs:manage',
+    JobsEdit: 'jobs:edit',
     LogsRead: 'logs:read',
     AuditRead: 'audit:read',
     AuditClear: 'audit:clear',

@@ -48,7 +48,7 @@ export interface JobsCaller {
 
 export const SYSTEM_JOBS_CALLER: JobsCaller = { userId: 'system', userName: 'system', can: () => true };
 
-export const JobsPermissions = { read: 'jobs:read', manage: 'jobs:manage' } as const;
+export const JobsPermissions = { read: 'jobs:read', manage: 'jobs:manage', edit: 'jobs:edit' } as const;
 
 /** A runtime job as the API answers it. */
 export interface JobDefinitionView {
@@ -384,7 +384,7 @@ export class JobDefinitionsService {
     }
 
     async create(caller: JobsCaller, body: { definition?: unknown }): Promise<JobDefinitionView> {
-        this.require(caller, JobsPermissions.manage);
+        this.require(caller, JobsPermissions.edit);
         const definition = this.definitionOf(body.definition);
         this.check(definition);
         this.checkEscalation(caller, definition);
@@ -396,7 +396,7 @@ export class JobDefinitionsService {
     }
 
     async update(caller: JobsCaller, idOrName: string, body: { definition?: unknown; expectedRevision?: unknown }): Promise<JobDefinitionView> {
-        this.require(caller, JobsPermissions.manage);
+        this.require(caller, JobsPermissions.edit);
         if (typeof body.expectedRevision !== 'number' || !Number.isInteger(body.expectedRevision) || body.expectedRevision < 1) throw JobDefinitionError.invalidField('expectedRevision', 'expectedRevision must be the revision you loaded');
         const { view, record } = await this.find(idOrName);
         if (!record) throw JobDefinitionError.codeJob();
@@ -412,7 +412,7 @@ export class JobDefinitionsService {
     }
 
     async remove(caller: JobsCaller, idOrName: string): Promise<void> {
-        this.require(caller, JobsPermissions.manage);
+        this.require(caller, JobsPermissions.edit);
         const { view, record } = await this.find(idOrName);
         if (!record) throw JobDefinitionError.codeJob();
         await this.options.store.remove(record.name);
@@ -422,7 +422,7 @@ export class JobDefinitionsService {
     }
 
     async restore(caller: JobsCaller, idOrName: string, version: number): Promise<JobDefinitionView> {
-        this.require(caller, JobsPermissions.manage);
+        this.require(caller, JobsPermissions.edit);
         const { record } = await this.find(idOrName);
         if (!record) throw JobDefinitionError.codeJob();
         const found = Number.isInteger(version) ? await this.options.store.getVersion(record.name, version) : undefined;
@@ -516,7 +516,7 @@ export class JobDefinitionsService {
 
     /** Imports every job of a text, or none: all are read and checked first; an existing runtime job needs `overwrite`. */
     async importYaml(caller: JobsCaller, body: { yaml?: unknown; overwrite?: unknown }): Promise<{ definitions: JobDefinitionView[] }> {
-        this.require(caller, JobsPermissions.manage);
+        this.require(caller, JobsPermissions.edit);
         if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') throw JobDefinitionError.invalidField('overwrite', 'overwrite must be true or false');
         if (typeof body.yaml === 'string' && Buffer.byteLength(body.yaml) > MAX_YAML_BYTES) throw new JobDefinitionError(413, 'too_large', `a text is at most ${MAX_YAML_BYTES / 1024} KB`);
         const read = this.readText(body.yaml);

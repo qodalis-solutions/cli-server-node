@@ -11,7 +11,7 @@ afterEach(async () => {
     for (const h of open.splice(0)) await h.dispose();
 });
 
-const USERS = { reader: ['jobs:read', 'commands:execute'], editor: ['jobs:read', 'jobs:manage', 'commands:execute', 'http:request'], none: ['commands:execute'] };
+const USERS = { reader: ['jobs:read', 'commands:execute'], editor: ['jobs:read', 'jobs:manage', 'jobs:edit', 'commands:execute', 'http:request'], manager: ['jobs:read', 'jobs:manage', 'commands:execute'], author: ['jobs:read', 'jobs:edit', 'commands:execute'], none: ['commands:execute'] };
 
 async function start(options: { flows?: boolean } = {}) {
     const h = await startJobs(options);
@@ -82,7 +82,7 @@ describe('definitions API', () => {
         expect((await api('put', '/nightly', 'editor', { definition: def('nightly'), expectedRevision: 1 })).status).toBe(404);
     });
 
-    it('every route answers 403 without its permission (reads need jobs:read, writes and tests jobs:manage)', async () => {
+    it('every route answers 403 without its permission (reads need jobs:read, writes of a definition jobs:edit, tests jobs:manage)', async () => {
         const { api } = await start();
         await api('post', '', 'editor', { definition: def('x') });
         const reads: Array<[Parameters<typeof api>[0], string, object?]> = [
@@ -109,8 +109,15 @@ describe('definitions API', () => {
         for (const [method, path, body] of writes) {
             const refused = await api(method, path, 'reader', body);
             expect(refused.status, `${method} ${path} as reader`).toBe(403);
-            expect(refused.body.error).toContain('jobs:manage');
+            expect(refused.body.error).toContain(path.endsWith('/test') ? 'jobs:manage' : 'jobs:edit');
         }
+        // jobs:manage alone cannot write a definition; jobs:edit alone can write but not test
+        for (const [method, path, body] of writes.filter(([, p]) => !p.endsWith('/test'))) {
+            expect((await api(method, path, 'manager', body)).status, `${method} ${path} as manager`).toBe(403);
+        }
+        expect((await api('post', '', 'author', { definition: def('by-author') })).status).toBe(201);
+        expect((await api('post', '/by-author/test', 'author', {})).status).toBe(403);
+        expect((await api('post', '/x/test', 'manager', {})).status).not.toBe(403);
         expect((await api('get', '/x')).status).toBe(401);
     });
 
@@ -256,7 +263,7 @@ describe('terminal commands', () => {
         expect(failed.plain).toContain('Test run: failed');
     });
 
-    it('every command needs its permission: jobs:read for reads, jobs:manage for writes', async () => {
+    it('every command needs its permission: jobs:read for reads, jobs:edit for writes, jobs:manage for tests', async () => {
         const { h, tokens } = await start();
         await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: def('perm') });
         const as = (who: string, line: string) => runCommand(h.cli, line, tokens[who]);
@@ -266,10 +273,14 @@ describe('terminal commands', () => {
             expect(refused.body.error, line).toContain('jobs:read');
             expect((await as('reader', line)).status, line).toBe(200);
         }
-        for (const line of ['jobs definitions delete perm --yes', 'jobs definitions test perm', 'jobs definitions restore perm 1', `jobs definitions create --definition ${ONE('b')}`, `jobs definitions update perm --definition ${ONE('perm')}`, `jobs definitions import --definition ${ONE('c')}`]) {
+        const testLine = 'jobs definitions test perm';
+        const refusedTest = await as('reader', testLine);
+        expect(refusedTest.status).toBe(403);
+        expect(refusedTest.body.error).toContain('jobs:manage');
+        for (const line of ['jobs definitions delete perm --yes', 'jobs definitions restore perm 1', `jobs definitions create --definition ${ONE('b')}`, `jobs definitions update perm --definition ${ONE('perm')}`, `jobs definitions import --definition ${ONE('c')}`]) {
             const refused = await as('reader', line);
             expect(refused.status, line).toBe(403);
-            expect(refused.body.error, line).toContain('jobs:manage');
+            expect(refused.body.error, line).toContain('jobs:edit');
         }
         expect((await as('editor', 'jobs definitions test perm')).exitCode).toBe(0);
     });
@@ -284,12 +295,12 @@ describe('MCP tools', () => {
             ['jobs_definitions_get', 'jobs:read'],
             ['jobs_definitions_schema', 'jobs:read'],
             ['jobs_definitions_check_yaml', 'jobs:read'],
-            ['jobs_definitions_save', 'jobs:manage'],
-            ['jobs_definitions_delete', 'jobs:manage'],
+            ['jobs_definitions_save', 'jobs:edit'],
+            ['jobs_definitions_delete', 'jobs:edit'],
             ['jobs_definitions_test', 'jobs:manage'],
         ]);
         const by = (name: string) => tools.find((t) => t.name === name)!;
-        const ctx = { auth: { userId: 'u', userName: 'ann', permissions: ['jobs:read', 'jobs:manage', 'commands:execute'] } };
+        const ctx = { auth: { userId: 'u', userName: 'ann', permissions: ['jobs:read', 'jobs:manage', 'jobs:edit', 'commands:execute'] } };
         const saved = await by('jobs_definitions_save').call({ definition: def('m') }, ctx);
         expect(saved.isError).toBe(false);
         expect(saved.structured).toMatchObject({ id: 'def:m', revision: 1 });

@@ -34,6 +34,7 @@ export const CORE_PERMISSIONS: readonly CliPermissionInput[] = [
     { name: 'data:manage', description: 'Share, change and delete shared saved queries of the data explorer', group: 'Data' },
     { name: 'jobs:read', description: 'See jobs and their runs', group: 'Jobs' },
     { name: 'jobs:manage', description: 'Start, stop, pause and change jobs', group: 'Jobs' },
+    { name: 'jobs:edit', description: 'Create, edit and delete jobs defined at runtime', group: 'Jobs' },
     { name: 'logs:read', description: "Read the server's logs", group: 'Server' },
     { name: 'admin:access', description: 'Open the Qodalis Console and its server pages', group: 'Server' },
     { name: 'console:install', description: 'Install, update and remove Console plugins from the plugin store (dashboard:install, its old name, is the same)', group: 'Server' },
