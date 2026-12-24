@@ -291,3 +291,30 @@ export { CliActionError } from './actions/action-error';
 export { runCommandAction, CommandActionDeps, CommandActionInput, CommandActionResult } from './actions/command-action';
 export { runHttpAction, hostAllowed, HttpActionDeps, HttpActionInput, HttpActionResult, HTTP_ACTION_MAX_BODY_BYTES } from './actions/http-action';
 export { FlowStepType, FlowStepContext, FlowStepResult, FlowStepError, FlowContext, FlowJsonSchema } from './flows/flow-step';
+
+export {
+    WATCH_DEBOUNCE_MS as DEFINITION_WATCH_DEBOUNCE_MS,
+    SOURCE_ID_PATTERN as DEFINITION_SOURCE_ID_PATTERN,
+    DefinitionSourceError,
+    DefinitionReloadError,
+    DefinitionSourceNotFoundError,
+    DefinitionSourceSync,
+    sanitizeSourceId,
+    globRegExp,
+    filesSource,
+    directorySource,
+    packageSource,
+} from './definitions/definition-sources';
+export type {
+    DefinitionMode,
+    DefinitionLoadContext,
+    DefinitionSource,
+    DefinitionSourceState,
+    DefinitionSourceSyncOptions,
+    DefinitionDiff,
+    ResolvedDefinition,
+    FileItem,
+    FileSourceOptions,
+    DirectorySourceOptions,
+    PackageSourceOptions,
+} from './definitions/definition-sources';
