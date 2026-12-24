@@ -185,6 +185,7 @@ Listed when the plugin is mounted (the plugin shares them as the service `flows.
 
 | Step | Settings → output | Needs |
 |---|---|---|
+| `databases.query` | `connection` (a database of the databases plugin), `sql` (one statement, `@name` parameters bound from `parameters`, never spliced), `maxRows` (default 100, at most 1,000), `write` → `{ rows, rowCount, truncated }`. Read-only means one SELECT, WITH, SHOW, DESCRIBE, EXPLAIN or VALUES statement with no writing keyword (`config_error` otherwise); `write: true` runs anything and needs `databases:migrate`, the plugin's only write permission | `databases:read` |
 | `reports.generate` | `report`, `parameters`, `format` (a file and a 24 h download link; formats this process can make: csv, xlsx) → `{ runId, status, fileId?, url? }` | `reports:run` |
 
 ## Add your own step

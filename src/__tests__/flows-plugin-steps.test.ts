@@ -67,3 +67,64 @@ describe('reports.generate', () => {
         expect(flow.issues.map((i) => i.code)).toContain('missing_permission');
     });
 });
+
+describe('databases.query', () => {
+    async function start() {
+        const { default: Database } = await import('better-sqlite3');
+        const { CliDatabasesBuilder, sqliteConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const { createCliServer } = await import('../create-cli-server');
+        const db = new Database(':memory:');
+        db.exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, total REAL); INSERT INTO orders (customer, total) VALUES ('ann', 10), ('bob', 25), ('ann', 40);");
+        const cli = createCliServer({ allowAnonymousAdmin: true });
+        cli.mountPlugin(new CliDatabasesBuilder().addDatabase('main', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
+        const flows = mountFlows(cli);
+        open.push(async () => void db.close());
+        return { flows, db };
+    }
+
+    it('is listed with its group and permission; reads rows with bound named parameters, caps them, and says when it did', async () => {
+        const { flows } = await start();
+        const entry = flows.service.stepCatalog(SYSTEM_CALLER).find((e) => e.type === 'databases.query')!;
+        expect(entry).toMatchObject({ group: 'Databases', available: true, requiredPermissions: ['databases:read'] });
+        expect((entry.configSchema as any).properties.connection.format).toBe('database-connection');
+        const perms = ['databases:read'];
+        const rows = await runFlow(flows, 'q-rows', single('databases.query', { connection: 'main', sql: 'SELECT customer, total FROM orders WHERE customer = @who ORDER BY total', parameters: { who: 'ann' } }, perms));
+        expect(rows.output).toEqual({ rows: [{ customer: 'ann', total: 10 }, { customer: 'ann', total: 40 }], rowCount: 2, truncated: false });
+        const capped = await runFlow(flows, 'q-cap', single('databases.query', { connection: 'main', sql: 'SELECT id FROM orders ORDER BY id', maxRows: 2 }, perms));
+        expect(capped.output).toEqual({ rows: [{ id: 1 }, { id: 2 }], rowCount: 3, truncated: true });
+        // a value that looks like SQL is data, never part of the statement
+        const hostile = await runFlow(flows, 'q-hostile', single('databases.query', { connection: 'main', sql: 'SELECT id FROM orders WHERE customer = @who', parameters: { who: "x' OR '1'='1" } }, perms));
+        expect((hostile.output as any).rows).toEqual([]);
+    });
+
+    it('refuses writes and second statements unless write is on (databases:migrate), unknown databases, missing parameters and a bad maxRows', async () => {
+        const { flows, db } = await start();
+        const read = ['databases:read'];
+        const code = async (name: string, config: object, perms = read) => ((await runFlow(flows, name, single('databases.query', { connection: 'main', ...config }, perms))).output as any)?.error;
+        expect(await code('q-del', { sql: 'DELETE FROM orders' })).toBe('config_error');
+        expect(await code('q-two', { sql: 'SELECT 1; DELETE FROM orders' })).toBe('config_error');
+        expect(await code('q-into', { sql: 'SELECT * INTO copy FROM orders' })).toBe('config_error');
+        expect(await code('q-cte', { sql: 'WITH x AS (DELETE FROM orders RETURNING id) SELECT * FROM x' })).toBe('config_error');
+        expect(await code('q-miss', { sql: 'SELECT @a', parameters: { b: 1 } })).toBe('config_error');
+        expect(await code('q-max', { sql: 'SELECT 1', maxRows: 5000 })).toBe('config_error');
+        expect(await code('q-unknown', { connection: 'nope', sql: 'SELECT 1' })).toBe('config_error');
+        expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(3);
+        // a keyword inside a string or a comment is fine
+        expect(await code('q-text', { sql: "SELECT 'delete; drop' AS s -- delete from orders" })).toBeUndefined();
+        // write: true needs databases:migrate (and then runs)
+        expect(await code('q-w1', { sql: "DELETE FROM orders WHERE customer = 'bob'", write: true }, ['databases:read', 'databases:migrate'])).toBeUndefined();
+        expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(2);
+        const noMigrate = await flows.service.create(SYSTEM_CALLER, { name: 'q-w2', definition: single('databases.query', { connection: 'main', sql: 'DELETE FROM orders', write: true }, read) });
+        await flows.service.publish(SYSTEM_CALLER, noMigrate.id, {});
+        const { runId } = await flows.service.startRun('q-w2', {}, { ...SYSTEM_CALLER, permissions: read, can: (p) => read.includes(p) || p === 'flows:run' } as never);
+        for (let i = 0; i < 400; i++) {
+            const run = await flows.service.run(SYSTEM_CALLER, runId);
+            if (['completed', 'failed'].includes(run.status)) {
+                expect((run.output as any)?.error ?? run.error?.code).toBe('permission_denied');
+                break;
+            }
+            await wait(15);
+        }
+        expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(2);
+    });
+});

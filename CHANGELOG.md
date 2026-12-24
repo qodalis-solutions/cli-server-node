@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Databases: the flow step `databases.query`** (spec section 7d): one statement on a database of the plugin with bound named parameters, rows capped (100 default, 1,000 at most), read-only unless `write: true` (needs `databases:migrate`); shared as `flows.steps:databases`.
 - **Reports: the flow step `reports.generate`** (spec section 7d): runs a report as the flow, with a `format` makes the file and a download link; shared with the flows plugin as `flows.steps:reports`.
 - **Flows: webhook trigger** (spec section 7d): `trigger.webhook` [`webhook`], `POST /api/qcli/flows/hooks/<token>` (public prefix outside `/api/v1/qcli`, since the server refuses public prefixes there), optional HMAC `X-Signature`, 256 KB, 60 calls a minute per token; `GET /flows/{id}/webhook` and `POST /flows/{id}/webhook/rotate` for `flows:edit`; tokens in `QcliFlowHooks` (migration 5 of `qcli-flows`). The raw body is kept for `/flows/hooks/` paths like for `/webhooks/`.
 - **Flows: for each and wait for an event** (spec section 7d): `control.loop` [`loop`] (ports `each`, `done`; the cursor is kept in `vars`; cycles through a loop, a task or an event wait are no longer `cycle_without_wait`) and `control.waitForEvent` [`wait_for_event`] (in-memory index of waiting runs; YAML `on_timeout:`). YAML ports of these steps come from `PORT_KEYS`.

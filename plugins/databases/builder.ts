@@ -1,9 +1,11 @@
 import type { Router } from 'express';
+import type { FlowStepType } from '@qodalis/cli-server-abstractions';
 import type { CliConsoleModulePage, CliInstalledPlugin, ICliAuditStore, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
 import { CliMigrationRunner, type CliMigrationDatabaseOptions, type CliMigrationRun } from './runner';
 import { codeSource, sqlFolderSource, type CliMigration, type CliMigrationSource } from './sources';
 import { CliDatabases } from './databases';
 import { createDatabasesController, DatabasesPermissions } from './controller';
+import { createDatabasesFlowSteps } from './flow-steps';
 import { CliDatabasesCommandProcessor } from './commands';
 import { databasesInstalledPlugin } from './package-info';
 import { DatabasesMcpToolProvider } from './mcp';
@@ -39,6 +41,8 @@ export interface CliDatabasesPluginResult {
     mcpProviders: DatabasesMcpToolProvider[];
     /** The registered databases: stats, migration runs, status and history from code. */
     databases: CliDatabases;
+    /** Shared with the flows plugin as the service `flows.steps:databases`. */
+    flowSteps: { plugin: 'databases'; steps: FlowStepType[] };
     setEventBus(eventBus: ICliEventBus): void;
     /**
      * Applies the pending migrations of the databases marked `applyOnStartup`, one after another, waiting for
@@ -143,6 +147,7 @@ export class CliDatabasesBuilder {
             dashboardPages: page ? [page] : [],
             mcpProviders: [new DatabasesMcpToolProvider(databases)],
             databases,
+            flowSteps: { plugin: 'databases', steps: createDatabasesFlowSteps(() => databases) },
             setEventBus: (bus) => databases.setEventBus(bus),
             applyOnStartup: async () => {
                 const runs: CliMigrationRun[] = [];
