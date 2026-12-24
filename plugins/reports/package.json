@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-reports",
-    "version": "1.0.0-beta.54",
+    "version": "1.0.0-beta.55",
     "description": "Reports for the Qodalis CLI server: define a report once (datasets from the data explorer or code, parameters, stats, tables and charts), view it in the Console, export it (CSV, JSON, HTML, SVG, and XLSX/PDF with the store plugins) and send it on a schedule",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-identity-github",
-    "version": "1.0.0-beta.54",
+    "version": "1.0.0-beta.55",
     "description": "GitHub sign-in (OAuth with PKCE) for the Qodalis CLI server identity plugin: Continue with GitHub, optional organization allow-list",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
