@@ -102,7 +102,7 @@ steps:
     type: notify
     severity: error
     title: "Order {{ coalesce(trigger.data.id, '?') }} could not be fulfilled"
-    message: "Open run {{ run.id }} of order-fulfilment to see the step that failed."
+    message: "The step {{ run.error.step }} failed ({{ run.error.code }}): {{ run.error.message }}"
     next: failed
   - id: shipped
     type: end

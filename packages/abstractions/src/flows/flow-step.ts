@@ -9,7 +9,8 @@ export interface FlowContext {
     trigger: unknown;
     steps: Record<string, { output?: unknown; error?: { code: string; message: string } }>;
     vars: Record<string, unknown>;
-    run: { id: string; correlationId: string; hops?: number; startedAt?: string };
+    /** `error`: the last step failure that led to an error branch (it stays until another step fails). */
+    run: { id: string; correlationId: string; hops?: number; startedAt?: string; error?: { step: string; code: string; message: string } };
     flow: { id: string; name: string; version: number };
     /** Only while a step's config is rendered. */
     secrets?: Record<string, unknown>;

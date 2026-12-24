@@ -117,6 +117,8 @@ export interface FlowRunState {
     steps: Record<string, { output?: unknown; error?: { code: string; message: string } }>;
     visits: Record<string, number>;
     stepCount: number;
+    /** The last failure that was routed on (an error branch or `continue`): `run.error` in the context. */
+    lastError?: { step: string; code: string; message: string };
 }
 
 export interface FlowRunError {

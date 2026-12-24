@@ -37,6 +37,10 @@ store). Add the jobs plugin before it to run schedule triggers and the daily pru
 | `workerIntervalMs` | 2000 | How often an instance looks for runs to advance |
 | `maxParallelRuns` | 10 | Runs one instance advances at a time |
 
+**Expression context.** `trigger`, `steps.<id>.output`, `vars`, `run` (`id`, `correlationId`, `hops`, `startedAt`) and `flow`. On an
+error branch `run.error` is `{ step, code, message }` of the failure that led there (a `continue` too); it stays the last failure of
+the run until another step fails, and is absent before any.
+
 Options of code: `steps` (host step types, `<prefix>.<name>`, not `trigger.`, `control.` or `action.`), `secrets` (a map or
 function for `secrets.<NAME>`), `configure(builder)`.
 

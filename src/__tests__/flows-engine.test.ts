@@ -381,6 +381,33 @@ describe('flows engine: durability', () => {
         expect((await ok.runToEnd((await ok.addRun(fine)).id)).status).toBe('completed');
     });
 
+    it('run.error is the failure that led to an error branch and stays the last failure of the run', async () => {
+        const e = env();
+        e.executors.a = async () => {
+            throw new FlowStepError('http_status', 'the server said 500');
+        };
+        const def: FlowDefinition = {
+            schema: 1,
+            nodes: [
+                { id: 'trigger', type: 'trigger.manual', config: {} },
+                { id: 'before', type: 'control.set', config: { values: { seen: '{{ run.error }}' } } },
+                { id: 'a', type: 'action.command', config: { command: 'x' } },
+                { id: 'alert', type: 'control.set', config: { values: { says: '{{ run.error.step }}: {{ run.error.code }}: {{ run.error.message }}' } } },
+                { id: 'done', type: 'control.end', config: { output: { says: '{{ vars.says }}', later: '{{ run.error.step }}' } } },
+            ],
+            edges: [
+                { id: 'e1', from: 'trigger', to: 'before', port: 'out' },
+                { id: 'e2', from: 'before', to: 'a', port: 'out' },
+                { id: 'e3', from: 'a', to: 'alert', port: 'error' },
+                { id: 'e4', from: 'alert', to: 'done', port: 'out' },
+            ],
+            permissions: ['commands:execute'],
+        } as FlowDefinition;
+        const done = await e.runToEnd((await e.addRun(await e.addFlow(def))).id);
+        expect(done.status).toBe('completed');
+        expect(done.output).toEqual({ says: 'a: http_status: the server said 500', later: 'a' });
+    });
+
     it('step_limit fails a loop at maxRunSteps (default 10,000)', async () => {
         const e = env({ maxRunSteps: 1000 });
         const def: FlowDefinition = {

@@ -262,7 +262,7 @@ export class FlowEngine {
             trigger: w.run.trigger,
             steps: w.state.steps,
             vars: w.state.vars,
-            run: { id: w.run.id, correlationId: w.run.correlationId, hops: w.run.hops, ...(w.run.startedAt ? { startedAt: w.run.startedAt } : {}) },
+            run: { id: w.run.id, correlationId: w.run.correlationId, hops: w.run.hops, ...(w.run.startedAt ? { startedAt: w.run.startedAt } : {}), ...(w.state.lastError ? { error: w.state.lastError } : {}) },
             flow: { id: w.run.flowId, name: w.run.flowName, version: w.run.flowVersion },
         };
     }
@@ -481,6 +481,7 @@ export class FlowEngine {
             await this.finish(w, 'failed', { error: { ...error, nodeId: node.id } });
             return false;
         }
+        w.state.lastError = { step: node.id, code: error.code, message: error.message };
         this.move(w, tok, node.id, policy.onError === 'continue' ? 'out' : 'error');
         if (!node.inline && !(await this.checkpoint(w, {}))) return false;
         return true;

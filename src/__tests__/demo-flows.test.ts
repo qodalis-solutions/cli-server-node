@@ -445,6 +445,7 @@ describe('the demo examples', () => {
         expect(empty.error).toMatchObject({ message: 'The order failed', nodeId: 'failed' });
         const alerts = () => d.notes.filter((n) => n.title.startsWith('Order ') && n.title.endsWith('could not be fulfilled'));
         expect(alerts().length).toBe(1);
+        expect(alerts()[0].message).toBe('The step has_lines failed (check_failed): The order has no lines');
         expect((await d.flows.service.steps(SYSTEM_CALLER, empty.id, { size: 100 })).items.map((s) => s.nodeId)).toEqual(['has_lines', 'alert', 'failed']);
 
         // the job is gone: the pack step fails and lands on the same alert
@@ -453,6 +454,7 @@ describe('the demo examples', () => {
         expect(noJob.status).toBe('failed');
         expect((await d.flows.service.steps(SYSTEM_CALLER, noJob.id, { size: 100 })).items.map((s) => s.nodeId).slice(-3)).toEqual(['pack', 'alert', 'failed']);
         expect(alerts().length).toBe(2);
+        expect(alerts()[1].message).toMatch(/^The step pack failed /);
     });
 
     it('the demo copies equal the canonical fixtures byte for byte', () => {
