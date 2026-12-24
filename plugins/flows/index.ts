@@ -25,7 +25,25 @@ export {
     type FlowNode,
     type FlowPolicy,
 } from './model';
+export {
+    FlowExpressionError,
+    MAX_EXPRESSION_DEPTH,
+    MAX_EXPRESSION_LENGTH,
+    checkExpression,
+    checkTemplate,
+    compactJson,
+    evaluate,
+    isTruthy,
+    parseExpression,
+    parseTemplate,
+    renderConfig,
+    renderTemplate,
+    toText,
+    type FlowEvalOptions,
+    type FlowExpressionNode,
+} from './expression';
 export { FlowStepRegistry, registerBuiltInSteps, type FlowStepCatalogEntry } from './steps/registry';
+export { checkConfig, cronProblem, isTimeZone } from './steps/check-config';
 export { flowsInstalledPlugin, FLOWS_PLUGIN_ID } from './package-info';
 /** The plugin's entry point (`builder.addPlugin(flowsPluginEntry, options)`). */
 export * as flowsPluginEntry from './plugin';
