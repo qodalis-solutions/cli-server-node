@@ -11,12 +11,26 @@ interface Waiter {
     visit: number;
     pattern: string;
     filter?: FlowExpressionNode;
+    /** Event paths and the values they must equal (rendered when the wait started). */
+    match?: Array<[string[], unknown]>;
     /** The deadline (ms since the epoch); after it the run leaves by `timeout` on its own and the waiter is dropped. */
     until: number;
     tries: number;
 }
 
 const SWEEP_MS = 60_000;
+
+const matchEntries = (match: Record<string, unknown>): Array<[string[], unknown]> => Object.entries(match).map(([path, value]) => [path.replace(/^event\./, '').split('.'), value]);
+
+const valueAt = (root: unknown, path: string[]): unknown => path.reduce<unknown>((v, key) => (v !== null && typeof v === 'object' ? (v as Record<string, unknown>)[key] : undefined), root);
+
+/** Equal values; two scalars of different types (a number and its text) are equal when their text is. No expression is evaluated. */
+function sameValue(a: unknown, b: unknown): boolean {
+    if (a === undefined || b === undefined) return false;
+    if (a !== null && b !== null && typeof a === 'object' && typeof b === 'object') return JSON.stringify(a) === JSON.stringify(b);
+    if (a === null || b === null || typeof a === 'object' || typeof b === 'object') return a === b;
+    return String(a) === String(b);
+}
 const RETRY_MS = [100, 500, 2000];
 
 /**
@@ -50,8 +64,9 @@ export class EventWaiters {
                 if (ms === undefined) throw new FlowStepError('config_error', 'timeout must be a duration such as 30s, 5m or 2d');
                 if (ms > MAX_WAIT_MS) throw new FlowStepError('config_error', 'a wait is at most 30 days');
                 const filter = typeof c.filter === 'string' && c.filter.trim() ? c.filter : undefined;
-                this.add({ runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1, pattern, filter: filter ? parseExpression(filter) : undefined, until: ctx.now().getTime() + ms, tries: 0 });
-                return { wait: { signal: true, until: new Date(ctx.now().getTime() + ms).toISOString(), note: { event: pattern, ...(filter ? { filter } : {}) } } };
+                const match = c.match && typeof c.match === 'object' && !Array.isArray(c.match) && Object.keys(c.match).length ? (c.match as Record<string, unknown>) : undefined;
+                this.add({ runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1, pattern, filter: filter ? parseExpression(filter) : undefined, match: match ? matchEntries(match) : undefined, until: ctx.now().getTime() + ms, tries: 0 });
+                return { wait: { signal: true, until: new Date(ctx.now().getTime() + ms).toISOString(), note: { event: pattern, ...(filter ? { filter } : {}), ...(match ? { match } : {}) } } };
             },
         };
     }
@@ -105,12 +120,12 @@ export class EventWaiters {
                 const steps = await store.listSteps(run.id, { page: 1, size: 100, skip: 0 });
                 for (const row of steps.items) {
                     if (row.type !== 'control.waitForEvent' || row.status !== 'waiting' || !row.output || typeof row.output !== 'object') continue;
-                    const note = row.output as { event?: unknown; filter?: unknown };
+                    const note = row.output as { event?: unknown; filter?: unknown; match?: unknown };
                     if (typeof note.event !== 'string') continue;
                     const full = await store.getRun(run.id);
                     const until = full?.wakeAt ? Date.parse(full.wakeAt) : Number.NaN;
                     try {
-                        this.add({ runId: run.id, nodeId: row.nodeId, visit: row.visit, pattern: note.event, filter: typeof note.filter === 'string' ? parseExpression(note.filter) : undefined, until: Number.isNaN(until) ? this.options.clock().getTime() + MAX_WAIT_MS : until, tries: 0 });
+                        this.add({ runId: run.id, nodeId: row.nodeId, visit: row.visit, pattern: note.event, filter: typeof note.filter === 'string' ? parseExpression(note.filter) : undefined, match: note.match && typeof note.match === 'object' && !Array.isArray(note.match) ? matchEntries(note.match as Record<string, unknown>) : undefined, until: Number.isNaN(until) ? this.options.clock().getTime() + MAX_WAIT_MS : until, tries: 0 });
                     } catch (err) {
                         this.options.logger?.warn(`flows: not waiting for events in run ${run.id}: ${String(err)}`);
                     }
@@ -133,6 +148,10 @@ export class EventWaiters {
             if (waiter.until <= now) {
                 this.remove(waiter);
                 continue;
+            }
+            if (waiter.match) {
+                const root = { type: event.type, id: event.id, data: event.data, timestamp: event.timestamp, source: event.source };
+                if (!waiter.match.every(([path, value]) => sameValue(valueAt(root, path), value))) continue;
             }
             if (waiter.filter) {
                 try {

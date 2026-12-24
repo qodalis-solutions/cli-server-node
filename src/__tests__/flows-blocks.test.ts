@@ -312,6 +312,30 @@ describe('control.waitForEvent', () => {
         await r.cli.eventBus.publish('acme:order', { n: 99 });
     });
 
+    it('match compares event paths with values by equality, with or without a filter; the values are templates rendered when the wait starts; the note keeps it for a rebuild', async () => {
+        const r = await rig();
+        const flow = waitFlow({ event: 'acme:order', match: { 'data.shop': '{{ trigger.input.shop }}', 'data.vip': true }, filter: 'event.data.n > 5', timeout: '1h' });
+        await r.publish('matching', flow, false);
+        const { runId } = await r.flows.service.startRun('matching', { input: { shop: 'north' } }, SYSTEM_CALLER);
+        await parked(r, runId);
+        await wait(30);
+        // the right type with another shop, a missing vip, and a failing filter are all ignored
+        await r.cli.eventBus.publish('acme:order', { shop: 'south', vip: true, n: 9 });
+        await r.cli.eventBus.publish('acme:order', { shop: 'north', n: 9 });
+        await r.cli.eventBus.publish('acme:order', { shop: 'north', vip: true, n: 1 });
+        await wait(100);
+        expect((await r.flows.service.run(SYSTEM_CALLER, runId)).status).toBe('waiting');
+        const steps = (await r.flows.service.steps(SYSTEM_CALLER, runId, { size: 10 })).items;
+        expect(steps.find((x) => x.nodeId === 'wait')!.output).toMatchObject({ match: { 'data.shop': 'north', 'data.vip': true } });
+        await r.cli.eventBus.publish('acme:order', { shop: 'north', vip: true, n: 9 });
+        expect((await finished(r, runId)).output).toEqual({ type: 'acme:order', n: 9 });
+        // alone: a number equals its text, `event.` in front of the path is allowed, the type is a path too
+        const alone = await start(r, 'match-alone', { event: 'acme:*', match: { 'event.data.n': 7, type: 'acme:seven' }, timeout: '1h' });
+        await r.cli.eventBus.publish('acme:eight', { n: 7 });
+        await r.cli.eventBus.publish('acme:seven', { n: '7' });
+        expect((await finished(r, alone)).output).toEqual({ type: 'acme:seven', n: '7' });
+    });
+
     it('a namespace pattern matches every type in it', async () => {
         const r = await rig();
         const runId = await start(r, 'ns', { event: 'shop:*', timeout: '1h' });
@@ -364,6 +388,54 @@ describe('control.waitForEvent', () => {
         expect(r.statements.filter((s) => /FlowRunSteps|FlowRuns/.test(String(s))).length).toBe(0);
         await r.cli.eventBus.publish('acme:wake', { n: 1 });
         expect((await finished(r, runId)).status).toBe('completed');
+    });
+
+    it('YAML: match is a map written under the step; a switch reads boolean and number case keys as their text', async () => {
+        const r = await rig();
+        const yaml = `name: match-yaml
+trigger:
+  type: manual
+steps:
+  - id: waiting
+    type: wait_for_event
+    event: acme:order
+    match:
+      data.shop: north
+      data.n: 3
+    timeout: 1h
+    on_timeout: end
+  - id: pick
+    type: switch
+    value: steps.waiting.output.event.data.n
+    cases:
+      3: three
+      true: yes
+      2.5: half
+    default: end
+  - id: three
+    type: log
+    message: three
+    next: end
+  - id: yes
+    type: log
+    message: yes
+    next: end
+  - id: half
+    type: log
+    message: half
+`;
+        const read = await r.flows.service.yamlCheck(SYSTEM_CALLER, { yaml });
+        expect(read.errors).toEqual([]);
+        const def = read.flows[0].definition;
+        expect(def.nodes.find((n: any) => n.id === 'waiting').config).toMatchObject({ match: { 'data.shop': 'north', 'data.n': 3 } });
+        expect(def.nodes.find((n: any) => n.id === 'pick').config.cases).toEqual(['3', 'true', '2.5']);
+        expect(def.edges.filter((e: any) => e.from === 'pick').map((e: any) => e.port).sort()).toEqual(['case:2.5', 'case:3', 'case:true']);
+        await r.flows.service.importYaml(SYSTEM_CALLER, { yaml });
+        const out = (await r.flows.service.toYaml(SYSTEM_CALLER, { ids: ['match-yaml'] })).yaml;
+        expect(out).toMatch(/match:\n\s+data\.shop: north\n\s+data\.n: 3\n\s+timeout: 1h/);
+        const again = await r.flows.service.yamlCheck(SYSTEM_CALLER, { yaml: out });
+        expect(again.errors).toEqual([]);
+        expect(again.flows[0].definition).toEqual(def);
     });
 
     it('YAML: wait_for_event has timeout as a setting and on_timeout as the port', async () => {

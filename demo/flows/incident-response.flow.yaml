@@ -21,7 +21,8 @@ steps:
     lane: Monitoring
     type: wait_for_event
     event: job:completed
-    filter: "event.data.jobId == '{{ trigger.data.jobId }}'"
+    match:
+      data.jobId: "{{ trigger.data.jobId }}"
     timeout: 10m
     next: fine
     on_timeout: ask

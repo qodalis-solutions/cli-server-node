@@ -370,11 +370,12 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         title: 'Wait for an event',
         group: 'control',
         icon: '📡',
-        description: 'Waits until an event matches (a type or `ns:*`, and the filter, an expression over `event`), at most `timeout` (30 days at most); then leaves by `out` with `{ event }`, or by `timeout`',
+        description: 'Waits until an event matches (a type or `ns:*`, the `match` values and the filter, an expression over `event`), at most `timeout` (30 days at most); then leaves by `out` with `{ event }`, or by `timeout`',
         ports: ['out', 'timeout'],
         configSchema: objectSchema(
             {
                 event: str('Event', { format: 'event-type', description: 'An exact event type, or `ns:*`' }),
+                match: { type: 'object', title: 'Match', description: 'Event paths and the values they must equal, for example data.jobId: abc; the values are templates rendered when the wait starts, compared by equality when an event arrives', additionalProperties: true },
                 filter: str('Filter', { format: 'event-filter', description: 'An expression over { event: { type, id, data, timestamp, source }, data }; written without braces' }),
                 timeout: str('Timeout', { format: 'duration', description: 'How long to wait, for example 30m or 2d (at most 30 days)' }),
             },
