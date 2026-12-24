@@ -48,6 +48,8 @@ describe('official plugins: dependencies', () => {
             'data-explorer-postgres': source,
             'data-explorer-redis': source,
             'data-explorer-sql': source,
+            identity: { requires: { users: '*' } },
+            'identity-github': { requires: { identity: '*' } },
             portal: { optional: { docs: '*', 'public-api': '*' } },
             'public-api': { optional: { users: '*' } },
             reports: { optional: { 'data-explorer': '*', jobs: '*', messaging: '*' } },

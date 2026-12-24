@@ -39,7 +39,9 @@
         "better-sqlite3": "^13.0.3",
         "@qodalis/cli-server-plugin-reports": "file:../plugins/reports",
         "@qodalis/cli-server-plugin-reports-xlsx": "file:../plugins/reports-xlsx",
-        "@qodalis/cli-server-plugin-reports-pdf": "file:../plugins/reports-pdf"
+        "@qodalis/cli-server-plugin-reports-pdf": "file:../plugins/reports-pdf",
+        "@qodalis/cli-server-plugin-identity": "file:../plugins/identity",
+        "@qodalis/cli-server-plugin-identity-github": "file:../plugins/identity-github"
     },
     "devDependencies": {
         "tsx": "^4.23.15"

@@ -1,0 +1,86 @@
+{
+    "name": "@qodalis/cli-server-plugin-identity-github",
+    "version": "1.0.0-beta.53",
+    "description": "GitHub sign-in (OAuth with PKCE) for the Qodalis CLI server identity plugin: Continue with GitHub, optional organization allow-list",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "identity",
+        "github",
+        "oauth",
+        "sso",
+        "sign-in",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/identity-github"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+    },
+    "peerDependencies": {
+        "@qodalis/cli-server-plugin-identity": "^1.0.0-beta.53"
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "identity-github",
+        "entry": "./dist/plugin.js",
+        "order": 73,
+        "requires": {
+            "identity": "*"
+        },
+        "title": "Identity: GitHub",
+        "icon": "🐙",
+        "config": {
+            "entries": [
+                {
+                    "key": "clientId",
+                    "label": "Client ID",
+                    "description": "Of the GitHub OAuth app (callback: <server>/api/v1/qcli/identity/github/callback)",
+                    "type": "string",
+                    "default": ""
+                },
+                {
+                    "key": "clientSecret",
+                    "label": "Client secret",
+                    "description": "Of the GitHub OAuth app (kept as a secret, never returned)",
+                    "type": "secret",
+                    "default": null,
+                    "sensitive": true
+                },
+                {
+                    "key": "enabled",
+                    "label": "Enabled",
+                    "description": "Offer \"Continue with GitHub\"",
+                    "type": "boolean",
+                    "default": true
+                },
+                {
+                    "key": "allowedOrganizations",
+                    "label": "Allowed organizations",
+                    "description": "Only members of these GitHub organizations may sign in; empty: anyone with a GitHub account",
+                    "type": "string[]",
+                    "default": []
+                }
+            ]
+        }
+    }
+}

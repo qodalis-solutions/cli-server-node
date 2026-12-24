@@ -30,6 +30,8 @@ import { fcmProviderType } from '@qodalis/cli-server-plugin-messaging-fcm';
 import { telegramProviderType } from '@qodalis/cli-server-plugin-messaging-telegram';
 import { AwsModule } from '@qodalis/cli-server-plugin-aws';
 import { CliUsersBuilder } from '@qodalis/cli-server-plugin-users';
+import { CliIdentityBuilder } from '@qodalis/cli-server-plugin-identity';
+import { gitHubIdentityProvider } from '@qodalis/cli-server-plugin-identity-github';
 import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
@@ -409,6 +411,20 @@ const adminPlugin = new CliAdminBuilder()
 
 mountPlugin(adminPlugin);
 mountPlugin(usersPlugin);
+
+// -----------------------------------------------------------
+// Identity: "Continue with GitHub" when QCLI_GITHUB_CLIENT_ID and QCLI_GITHUB_CLIENT_SECRET are set (a GitHub OAuth app
+// whose callback is <server>/api/v1/qcli/identity/github/callback). QCLI_PUBLIC_URL is the address GitHub redirects to
+// (default: the request's own); QCLI_IDENTITY_SIGN_UP=true creates an account for a person who has none.
+// -----------------------------------------------------------
+if (process.env.QCLI_GITHUB_CLIENT_ID && process.env.QCLI_GITHUB_CLIENT_SECRET) {
+    const identityBuilder = new CliIdentityBuilder().addProvider(
+        gitHubIdentityProvider({ clientId: process.env.QCLI_GITHUB_CLIENT_ID, clientSecret: process.env.QCLI_GITHUB_CLIENT_SECRET }),
+    );
+    if (process.env.QCLI_PUBLIC_URL) identityBuilder.setPublicUrl(process.env.QCLI_PUBLIC_URL);
+    if (process.env.QCLI_IDENTITY_SIGN_UP === 'true') identityBuilder.allowSignUp();
+    mountPlugin(identityBuilder.build(usersPlugin));
+}
 
 // -----------------------------------------------------------
 // Databases: a demo SQLite database with three migrations, left pending so
