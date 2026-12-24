@@ -25,6 +25,7 @@ import { FLOWS_EVENTS } from './events';
 import { FlowActionsService } from './actions/service';
 import { SubflowService } from './subflow';
 import { EventWaiters } from './wait-for-event';
+import { FlowWebhooks, HOOKS_PREFIX } from './webhooks';
 import { FlowTasksService, type TaskDirectory } from './tasks/service';
 import { createTaskStep } from './tasks/step';
 import { usersDirectory } from './tasks/directory';
@@ -64,6 +65,9 @@ export interface CliFlowsPluginResult {
     router: Router;
     /** Any signed-in caller with `flows:read` reaches the API; the service checks `edit`, `publish`, `run` and `admin` per action. */
     routePermissions: Array<{ path: string; read: string; write: string }>;
+    /** The public webhook endpoint (`POST /api/v1/qcli/flows/hooks/<token>`: the token is the credential). */
+    assetRoutes: Array<{ prefix: string; handler: Router }>;
+    publicRoutes: string[];
     permissions: Array<{ name: string; description: string; group: string }>;
     installedPlugin: CliInstalledPlugin;
     /** The events the plugin publishes, added to the server's event catalog. */
@@ -447,6 +451,7 @@ export class CliFlowsBuilder {
             clock: this.clock,
         });
         holder.tasks = tasks;
+        const webhooks = new FlowWebhooks({ store, clock: this.clock, secrets: () => service.secretScope?.().secrets, wake: () => holder.worker?.wake(0), logger: this.loggerRef });
         const subflows = new SubflowService(() => service, store, this.loggerRef);
         holder.subflows = subflows;
         const subflowType = registry.get('control.subflow');
@@ -519,7 +524,10 @@ export class CliFlowsBuilder {
         const page = flowsConsolePage(this.consoleDir);
         return {
             prefix: FLOWS_PREFIX,
-            router: createFlowsController(service, registry, actions, tasks),
+            router: createFlowsController(service, registry, actions, tasks, webhooks),
+            assetRoutes: [{ prefix: HOOKS_PREFIX, handler: webhooks.handler() }],
+            // The gate lets the whole prefix through without a session for every method (the token decides)
+            publicRoutes: [`GET ${HOOKS_PREFIX}/*`],
             routePermissions: [
                 { path: FLOWS_PREFIX, read: 'flows:read', write: 'flows:read' },
                 // A person who only works on tasks needs no other flows permission

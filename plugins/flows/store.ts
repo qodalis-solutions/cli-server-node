@@ -382,6 +382,15 @@ export interface FlowsStore {
     /** Every action (the registry loads them at start and when the stamp moved). */
     allActions(): Promise<FlowActionRecord[]>;
     getAction(idOrName: string): Promise<FlowActionRecord | undefined>;
+
+    // ------------------------------------------------------------------ webhook tokens (one per flow)
+
+    /** The flow a webhook token belongs to. */
+    flowOfHook(token: string): Promise<string | undefined>;
+    /** The token of a flow, if it has one. */
+    hookOfFlow(flowId: string): Promise<string | undefined>;
+    /** Gives the flow this token (replacing its old one). False when the token is taken by another flow. */
+    setHook(flowId: string, token: string, at: string): Promise<boolean>;
     /** Throws {@link FlowNameTakenError} when the name is taken. */
     insertAction(action: FlowActionRecord): Promise<void>;
     /** Writes the action when its revision is still `expectedRevision`, and sets it to `expectedRevision + 1`. False when it moved or is gone. */

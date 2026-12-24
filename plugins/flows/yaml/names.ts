@@ -24,6 +24,7 @@ export const SHORT_TRIGGER_TYPES: Readonly<Record<string, string>> = {
     manual: 'trigger.manual',
     event: 'trigger.event',
     schedule: 'trigger.schedule',
+    webhook: 'trigger.webhook',
 };
 
 const FULL_TO_SHORT: Readonly<Record<string, string>> = Object.fromEntries([...Object.entries(SHORT_STEP_TYPES), ...Object.entries(SHORT_TRIGGER_TYPES)].map(([short, full]) => [full, short]));

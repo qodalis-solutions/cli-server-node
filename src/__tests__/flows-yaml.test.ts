@@ -137,7 +137,7 @@ describe('YAML schema', () => {
         expect(Object.keys(http.properties)).toEqual(expect.arrayContaining(['url', 'method', 'expect_status', 'next', 'on_error', 'retry', 'timeout']));
         expect(http.required).toEqual(expect.arrayContaining(['id', 'type', 'url']));
         // trigger.schedule is not available without the jobs plugin
-        expect(first.properties.trigger.oneOf.map((t: any) => t.properties.type.const)).toEqual(['event', 'manual']);
+        expect(first.properties.trigger.oneOf.map((t: any) => t.properties.type.const)).toEqual(['event', 'manual', 'webhook']);
         expect(flowYamlSchema(registry)).toBe(first);
         const before = registry.signature();
         registry.register({ type: 'demo.shout', title: 'Shout', group: 'demo', ports: ['out'], configSchema: { type: 'object', properties: { text: { type: 'string', title: 'Text', description: 'What to shout' } }, required: ['text'] } }, 'demo');

@@ -46,7 +46,7 @@ import {
 export const FLOWS_MIGRATION_SOURCE = 'qcli-flows';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Flows`, `FlowVersions`, ... */
-export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions', 'FlowTasks', 'FlowTaskActors'] as const;
+export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions', 'FlowTasks', 'FlowTaskActors', 'FlowHooks'] as const;
 type TableBase = (typeof FLOWS_TABLES)[number];
 
 export interface FlowsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -196,6 +196,22 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
             down: async (db) => {
                 const d = db.dialect;
                 await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} DROP COLUMN ${quoteIdent(d, 'RunnersJson')}`);
+            },
+        },
+        {
+            id: '5',
+            name: 'webhook tokens',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                const table = names.FlowHooks;
+                if (await tableExists(db, table, schema)) return;
+                await db.exec(`CREATE TABLE ${quoteTable(d, table, schema)} (${q('Token')} ${t.key} NOT NULL, ${q('FlowId')} ${t.key} NOT NULL, ${q('CreatedAt')} ${t.time} NOT NULL, CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${q('Token')}))`);
+                await db.exec(`CREATE UNIQUE INDEX ${q(`UX_${table}_FlowId`)} ON ${quoteTable(d, table, schema)} (${q('FlowId')})`);
+            },
+            down: async (db) => {
+                if (await tableExists(db, names.FlowHooks, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.FlowHooks, schema)}`);
             },
         },
     ]);
@@ -720,8 +736,32 @@ export class SqlFlowsStore implements FlowsStore {
             await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} IN (SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?)`, [id]);
             await db.query(`DELETE FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('FlowVersions')} WHERE ${q('FlowId')} = ?`, [id]);
+            await db.query(`DELETE FROM ${t('FlowHooks')} WHERE ${q('FlowId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('Flows')} WHERE ${q('Id')} = ?`, [id]);
         });
+    }
+
+    async flowOfHook(token: string): Promise<string | undefined> {
+        return this.session(async (db, t, q) => str((await db.query<Row>(`SELECT ${q('FlowId')} FROM ${t('FlowHooks')} WHERE ${q('Token')} = ?`, [token]))[0]?.FlowId) ?? undefined);
+    }
+
+    async hookOfFlow(flowId: string): Promise<string | undefined> {
+        return this.session(async (db, t, q) => str((await db.query<Row>(`SELECT ${q('Token')} FROM ${t('FlowHooks')} WHERE ${q('FlowId')} = ?`, [flowId]))[0]?.Token) ?? undefined);
+    }
+
+    async setHook(flowId: string, token: string, at: string): Promise<boolean> {
+        try {
+            return await this.tx(async (db, t, q) => {
+                const owner = (await db.query<Row>(`SELECT ${q('FlowId')} FROM ${t('FlowHooks')} WHERE ${q('Token')} = ?`, [token]))[0]?.FlowId;
+                if (owner !== undefined && owner !== null && String(owner) !== flowId) return false;
+                await db.query(`DELETE FROM ${t('FlowHooks')} WHERE ${q('FlowId')} = ?`, [flowId]);
+                await db.query(`INSERT INTO ${t('FlowHooks')} (${q('Token')}, ${q('FlowId')}, ${q('CreatedAt')}) VALUES (?, ?, ?)`, [token, flowId, at]);
+                return true;
+            });
+        } catch (err) {
+            if (isUniqueViolation(err)) return false;
+            throw err;
+        }
     }
 
     async changeStamp(): Promise<{ count: number; latest: string | null }> {

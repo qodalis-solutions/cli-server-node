@@ -499,11 +499,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     }
 
     // The MCP endpoint reads its own body (JSON-RPC parse errors are JSON-RPC responses)
-    // The raw bytes of a webhook request (a path with `/webhooks/`) stay on `req.rawBody` for what verifies a signature of the body
+    // The raw bytes of a webhook request (a path with `/webhooks/`, or a flow's `/flows/hooks/`) stay on `req.rawBody` for what verifies a signature of the body
     const bodyVerify: Pick<Parameters<typeof express.json>[0] & object, 'verify'> = {
         verify: (req, _res, buf) => {
             // Only where a signature needs it (provider webhooks), not for every request
-            if (req.url?.includes('/webhooks/')) (req as { rawBody?: Buffer }).rawBody = buf;
+            if (req.url?.includes('/webhooks/') || req.url?.includes('/flows/hooks/')) (req as { rawBody?: Buffer }).rawBody = buf;
         },
     };
     const jsonParser = express.json({ limit: '1mb', ...bodyVerify });

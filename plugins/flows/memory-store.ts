@@ -267,7 +267,27 @@ export class MemoryFlowsStore implements FlowsStore {
         return true;
     }
 
+    private readonly hooks = new Map<string, string>();
+
+    async flowOfHook(token: string): Promise<string | undefined> {
+        return this.hooks.get(token);
+    }
+
+    async hookOfFlow(flowId: string): Promise<string | undefined> {
+        for (const [token, id] of this.hooks) if (id === flowId) return token;
+        return undefined;
+    }
+
+    async setHook(flowId: string, token: string, _at: string): Promise<boolean> {
+        const owner = this.hooks.get(token);
+        if (owner !== undefined && owner !== flowId) return false;
+        for (const [t, id] of [...this.hooks]) if (id === flowId) this.hooks.delete(t);
+        this.hooks.set(token, flowId);
+        return true;
+    }
+
     async deleteFlow(id: string): Promise<void> {
+        for (const [token, flowId] of [...this.hooks]) if (flowId === id) this.hooks.delete(token);
         this.flows.delete(id);
         this.versions.delete(id);
         for (const run of [...this.runs.values()]) if (run.flowId === id) this.removeRun(run.id);

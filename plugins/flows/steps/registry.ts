@@ -173,6 +173,15 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         ),
         ...(options.scheduleAvailable ? { available: options.scheduleAvailable } : {}),
     });
+    trigger({
+        type: 'trigger.webhook',
+        title: 'Webhook',
+        icon: '🪝',
+        description: 'Starts when `POST /api/qcli/flows/hooks/<token>` is called (the token is the credential; `GET /flows/{id}/webhook` shows it to who may edit). The JSON body is trigger.data, the headers trigger.headers',
+        configSchema: objectSchema({
+            secret: str('Secret', { description: 'Optional: calls must carry X-Signature: sha256=<hmac of the body>. Write {{ secrets.NAME }} to use a secret of the server' }),
+        }),
+    });
 
     registry.register({
         type: 'control.set',

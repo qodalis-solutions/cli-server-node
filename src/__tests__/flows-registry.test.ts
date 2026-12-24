@@ -10,6 +10,7 @@ const TABLE: Record<string, { group: string; ports: string[]; required: string[]
     'trigger.manual': { group: 'trigger', ports: ['out'], required: [], permissions: [] },
     'trigger.event': { group: 'trigger', ports: ['out'], required: ['event'], permissions: [] },
     'trigger.schedule': { group: 'trigger', ports: ['out'], required: ['cron'], permissions: [] },
+    'trigger.webhook': { group: 'trigger', ports: ['out'], required: [], permissions: [] },
     'control.set': { group: 'control', ports: ['out'], required: ['values'], permissions: [] },
     'control.if': { group: 'control', ports: ['true', 'false'], required: ['condition'], permissions: [] },
     'control.switch': { group: 'control', ports: ['default'], required: ['value', 'cases'], permissions: [] },

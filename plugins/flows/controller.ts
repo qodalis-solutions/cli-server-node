@@ -4,6 +4,7 @@ import { FlowsError } from './errors';
 import { FlowsPermissions, SYSTEM_CALLER, type FlowsCaller, type FlowsService } from './service';
 import type { FlowActionsService } from './actions/service';
 import type { FlowTasksService } from './tasks/service';
+import { HOOKS_PREFIX, type FlowWebhooks } from './webhooks';
 import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
 import { createHash } from 'crypto';
@@ -60,7 +61,7 @@ const versionOf = (value: string): number => (/^\d+$/.test(value) ? Number(value
  * The API of section 11 over the service: thin, every decision (permissions, limits, errors) is the service's. The
  * routes of YAML, import and sources are added by their own slices.
  */
-export function createFlowsController(service: FlowsService, registry: FlowStepRegistry, actions?: FlowActionsService, tasks?: FlowTasksService): Router {
+export function createFlowsController(service: FlowsService, registry: FlowStepRegistry, actions?: FlowActionsService, tasks?: FlowTasksService, webhooks?: FlowWebhooks): Router {
     const router = Router();
     // The YAML routes take at most 256 KB (a bigger body is 413 too_large; the server's own parser has read it by now)
     router.use(['/yaml', '/yaml/check', '/import'], (req, res, next) => {
@@ -168,6 +169,19 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
 
     router.get('/', wrap(async (req, res) => void res.json(await service.list(callerOf(req), req.query as Record<string, unknown>))));
     router.post('/', wrap(async (req, res) => void res.status(201).json(await service.create(callerOf(req), body(req)))));
+    if (webhooks) {
+        // The token of the flow's webhook trigger: only for who may edit the flow (it is the credential)
+        const hook = async (req: Request, rotate: boolean) => {
+            const caller = callerOf(req);
+            if (!caller.can(FlowsPermissions.edit)) throw FlowsError.forbidden(FlowsPermissions.edit);
+            const flow = await service.get(caller, req.params.id);
+            if (flow.definition.nodes.find((n) => n.id === 'trigger')?.type !== 'trigger.webhook') throw FlowsError.invalidField('trigger', 'the flow has no webhook trigger');
+            const token = rotate ? await webhooks.rotate(flow.id) : await webhooks.tokenOf(flow.id);
+            return { token, path: `${HOOKS_PREFIX}/${token}`, signed: !!(flow.definition.nodes.find((n) => n.id === 'trigger')?.config as { secret?: unknown } | undefined)?.secret };
+        };
+        router.get('/:id/webhook', wrap(async (req, res) => void res.json(await hook(req, false))));
+        router.post('/:id/webhook/rotate', wrap(async (req, res) => void res.json(await hook(req, true))));
+    }
     router.get('/:id', wrap(async (req, res) => void res.json(await service.get(callerOf(req), req.params.id))));
     router.put('/:id', wrap(async (req, res) => void res.json(await service.saveDraft(callerOf(req), req.params.id, body(req)))));
     router.delete(
