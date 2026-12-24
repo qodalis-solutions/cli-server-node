@@ -36,6 +36,8 @@ import { CONSOLE_MODULES_PREFIX } from '@qodalis/cli-server-abstractions';
 import { join, resolve, sep } from 'path';
 import { DATA_DIR_HINT, QCLI_DATA_DIR_ENV, unwritableFoldersWarning } from './services/plugins-folder';
 import * as crypto from 'crypto';
+import { ADMIN_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 /** The audit plugin's package id (the admin plugin does not depend on it). */
 const AUDIT_PLUGIN_ID = '@qodalis/cli-server-plugin-audit';
@@ -90,6 +92,8 @@ export interface CliAdminPluginResult {
     dispose: () => void;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
     /** `config:read` for `GET /config`, `config:write` for `PATCH` (enforced on a protected server). */
     routePermissions: Array<{ path: string; read: string; write: string }>;
     /** The `auth` (read-only), `logs`, `console` and `console-plugins` (with the marketplace) config providers, registered with the server's (also by `build`). */
@@ -595,6 +599,7 @@ export class CliAdminBuilder {
             publicRoutes: ['POST /api/v1/qcli/auth/login', 'GET /api/v1/qcli/auth/mode'],
             dispose,
             installedPlugin: adminInstalledPlugin,
+            events: ADMIN_EVENTS,
             routePermissions: [
                 { path: '/api/v1/qcli/config', read: CliConfigPermissions.Read, write: CliConfigPermissions.Write },
                 { path: '/api/v1/qcli/console/marketplace', read: 'admin:access', write: CONSOLE_INSTALL_PERMISSION },

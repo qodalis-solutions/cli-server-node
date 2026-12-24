@@ -8,6 +8,8 @@ import { CliDatabasesCommandProcessor } from './commands';
 import { databasesInstalledPlugin } from './package-info';
 import { DatabasesMcpToolProvider } from './mcp';
 import { databasesConsolePage } from './console-page';
+import { DATABASES_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 export const DATABASES_PREFIX = '/api/v1/qcli/databases';
 
@@ -27,6 +29,8 @@ export interface CliDatabasesPluginResult {
     /** `databases:read` and `databases:migrate`, added to the server's permission catalog by `mountPlugin`. */
     permissions: Array<{ name: string; description: string; group: string }>;
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
     /** The databases page of the Qodalis Console and its Overview cards (`/qcli/databases`), when its build is there. */
     consolePages: CliConsoleModulePage[];
     /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
@@ -134,6 +138,7 @@ export class CliDatabasesBuilder {
             },
             permissions: DATABASES_PERMISSION_ENTRIES,
             installedPlugin: databasesInstalledPlugin,
+            events: DATABASES_EVENTS,
             consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             mcpProviders: [new DatabasesMcpToolProvider(databases)],

@@ -34,6 +34,8 @@ import { errorHandler, HttpError } from './errors';
 import { ADMIN_GROUP, USERS_GROUP, USERS_PERMISSION_ENTRIES } from './permissions';
 import { CliInstalledPlugin, usersInstalledPlugin } from './package-info';
 import { tokensConsolePage, usersConsolePages } from './console-page';
+import { USERS_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 const DEFAULT_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -108,6 +110,8 @@ export interface UsersPluginResult {
     dispose: () => void;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
 }
 
 /**
@@ -566,6 +570,7 @@ export class CliUsersBuilder {
             options,
             dispose: () => clearInterval(cleanupInterval),
             installedPlugin: usersInstalledPlugin,
+            events: USERS_EVENTS,
             installedPlugins: [auditPlugin.installedPlugin],
             consolePages,
             dashboardPages: consolePages,

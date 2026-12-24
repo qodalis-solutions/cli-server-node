@@ -19,6 +19,8 @@ import { createCliJobsController } from './cli-jobs-controller';
 import { jobsInstalledPlugin } from './package-info';
 import { jobsConsolePage } from './console-page';
 import { createJobsConfigProvider } from './jobs-config-provider';
+import { JOBS_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 export interface CliJobsPluginResult {
     /** Default mount prefix for this plugin. */
@@ -29,6 +31,8 @@ export interface CliJobsPluginResult {
     scheduler: CliJobScheduler;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
     /** The Qodalis Console's Jobs page and Overview cards (`/qcli/modules/jobs`), when the package carries its build. */
     consolePages: CliConsoleModulePage[];
     /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
@@ -151,6 +155,7 @@ export class CliJobsBuilder {
             router,
             scheduler,
             installedPlugin: jobsInstalledPlugin,
+            events: JOBS_EVENTS,
             consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             configProviders: [createJobsConfigProvider(scheduler).setStore(this._configStore)],

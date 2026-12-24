@@ -5,6 +5,8 @@ import { publishAuditEntries } from './cli-audit-event-store';
 import { CliAuditGuard, createAuditController } from './cli-audit-controller';
 import { auditInstalledPlugin } from './package-info';
 import { auditConsolePage } from './console-page';
+import { AUDIT_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 export interface CliAuditPluginResult {
     /** Mount prefix (`/api/v1/qcli/audit`). */
@@ -18,6 +20,8 @@ export interface CliAuditPluginResult {
     store: ICliAuditStore;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
     /**
      * The Qodalis Console's Audit page (`/qcli/modules/audit`), when the package carries its build; served by
      * `mountPlugin`, or by the users plugin with the audit plugin it serves.
@@ -94,6 +98,7 @@ export class CliAuditBuilder {
             router,
             store,
             installedPlugin: auditInstalledPlugin,
+            events: AUDIT_EVENTS,
             consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             protect: (next) => {

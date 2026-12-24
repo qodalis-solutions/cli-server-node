@@ -12,6 +12,8 @@ import { createPublicMessagingController } from './public-controller';
 import { MessagingService, type MessagingServiceOptions, type RecipientResolver, type TemplateDefault } from './service';
 import { SqlMessagingStore, type MessagingTableOptions } from './sql-store';
 import type { MessagingStore } from './store';
+import { MESSAGING_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 export { MESSAGING_PREFIX, MESSAGING_PUBLIC_PREFIX, MESSAGING_PERMISSION_ENTRIES };
 
@@ -34,6 +36,8 @@ export interface CliMessagingPluginResult {
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
     consolePages: CliConsoleModulePage[];
     mcpProviders: MessagingMcpToolProvider[];
     service: MessagingService;
@@ -268,6 +272,7 @@ export class CliMessagingBuilder {
             },
             permissions: MESSAGING_PERMISSION_ENTRIES,
             installedPlugin: messagingInstalledPlugin,
+            events: MESSAGING_EVENTS,
             consolePages: page ? [page] : [],
             mcpProviders: [new MessagingMcpToolProvider(service)],
             service,

@@ -122,3 +122,40 @@ describe('events command', () => {
         expect((await runCommand(cli, 'events catalog', tokens.publisher)).status).toBe(403);
     });
 });
+
+describe('declared events', () => {
+    it('every type in the README event tables is declared', async () => {
+        const root = join(__dirname, '..', '..');
+        const types = new Set<string>();
+        for (const file of ['README.md', 'plugins/jobs/README.md', 'plugins/users/README.md']) {
+            for (const line of readFileSync(join(root, file), 'utf8').split('\n')) {
+                const cell = /^\|\s*((?:`[a-z]+:[a-z_-]+`(?:,\s*)?)+)\s*\|/.exec(line)?.[1];
+                if (cell) for (const m of cell.matchAll(/`([a-z]+:[a-z_-]+)`/g)) types.add(m[1]);
+            }
+        }
+        // The permission tables (`jobs:read` ...) and other cells are not events: keep the namespaces events use
+        const namespaces = ['job', 'user', 'group', 'token', 'session', 'fs', 'command', 'audit', 'log', 'config'];
+        const expected = [...types].filter((t) => namespaces.includes(t.split(':')[0]) && !/:(read|write|manage|clear|execute)$/.test(t));
+        expect(expected.length).toBeGreaterThan(20);
+
+        const cli = createCliServer({});
+        cli.mountPlugin(new CliJobsBuilder().build());
+        cli.mountPlugin(new CliAuditBuilder().build());
+        cli.mountPlugin(new CliUsersBuilder().setDefaultAdminPassword('rootpass1').build());
+        cli.mountPlugin(
+            new CliAdminBuilder()
+                .setCredentials('admin', 'adminpass')
+                .setJwtSecret('secret')
+                .build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, executor: cli.executor }),
+        );
+        const catalog = cli.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as CliEventCatalog;
+        const missing = expected.filter((t) => !catalog.find(t));
+        expect(missing).toEqual([]);
+        for (const e of catalog.all()) {
+            expect(e.description.length).toBeGreaterThan(0);
+            expect(e.group.length).toBeGreaterThan(0);
+        }
+        expect(catalog.find('reports.schedules.changed')).toBeUndefined();
+        expect(catalog.find('session-kicked')).toBeUndefined();
+    });
+});

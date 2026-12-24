@@ -15,6 +15,8 @@ import { DockerService, OPERATION_EVENT, type DockerSettings } from './service';
 import { createDockerModule } from './commands';
 import { DockerMcpToolProvider } from './mcp';
 import { createExecSocket } from './exec-socket';
+import { DOCKER_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 /** The permissions the plugin adds to the server's catalog. */
 export const DOCKER_PERMISSION_ENTRIES = [
@@ -33,6 +35,8 @@ export interface CliDockerPluginResult {
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
     /** The Qodalis Console's Docker page and Overview card (`/qcli/modules/docker`), when a build is found. */
     consolePages: CliConsoleModulePage[];
     /** The `docker_*` MCP tools. */
@@ -150,6 +154,7 @@ export class CliDockerBuilder {
             module: createDockerModule(service),
             permissions: DOCKER_PERMISSION_ENTRIES,
             installedPlugin: dockerInstalledPlugin,
+            events: DOCKER_EVENTS,
             consolePages: page ? [page] : [],
             mcpProviders: [new DockerMcpToolProvider(service)],
             sockets: [createExecSocket(service)],

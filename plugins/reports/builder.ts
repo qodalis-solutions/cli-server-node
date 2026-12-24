@@ -17,6 +17,8 @@ import type { ICliReportDelivery } from './records';
 import { DEFAULT_SETTINGS, ReportsService, type ReportsJobScheduler, type ReportsMessaging, type ReportsSettings, type SettingsSources } from './service';
 import { SqlReportsStore, type ReportsTableOptions } from './sql-store';
 import type { ReportsStore } from './store';
+import { REPORTS_EVENTS } from './events';
+import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 export { REPORTS_PREFIX, REPORTS_FILES_PREFIX, REPORTS_PERMISSION_ENTRIES };
 
@@ -40,6 +42,8 @@ export interface CliReportsPluginResult {
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
     installedPlugin: CliInstalledPlugin;
+    /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
+    events: CliEventDeclaration[];
     consolePages: CliConsoleModulePage[];
     mcpProviders: ReportsMcpToolProvider[];
     /** The "needs attention" contributor of definition sources that failed to load (kind `reports.source`). */
@@ -363,6 +367,7 @@ export class CliReportsBuilder {
             },
             permissions: REPORTS_PERMISSION_ENTRIES,
             installedPlugin: reportsInstalledPlugin,
+            events: REPORTS_EVENTS,
             consolePages: page ? [page] : [],
             mcpProviders: [new ReportsMcpToolProvider(service)],
             attentionProviders: [{ name: SOURCE_ATTENTION_KIND, getAsync: () => service.definitionSources.attention() }],
