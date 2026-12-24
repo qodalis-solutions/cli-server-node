@@ -1,4 +1,5 @@
 import type { Router } from 'express';
+import type { FlowStepType } from '@qodalis/cli-server-abstractions';
 import {
     CLI_INSTALLED_PLUGIN,
     type AuditEntry,
@@ -8,6 +9,7 @@ import {
     type ICliEventBus,
     type ICliModule,
 } from '@qodalis/cli-server-abstractions';
+import { createDockerFlowSteps } from './flow-steps';
 import { createDockerController, DOCKER_PREFIX, DockerPermissions } from './controller';
 import { dockerConsolePage } from './console-page';
 import { dockerInstalledPlugin } from './package-info';
@@ -49,6 +51,8 @@ export interface CliDockerPluginResult {
     dispose(): Promise<void>;
     /** The service the routes, commands, socket and MCP tools share. */
     service: DockerService;
+    /** Shared with the flows plugin as the service `flows.steps:docker`. */
+    flowSteps: { plugin: 'docker'; steps: FlowStepType[] };
     setEventBus(eventBus: ICliEventBus): void;
     [CLI_INSTALLED_PLUGIN]: CliInstalledPlugin;
 }
@@ -162,6 +166,7 @@ export class CliDockerBuilder {
             eventPersonalizers: [{ type: OPERATION_EVENT, personalize: (message, can, principal) => (service.mayReadDeployLog(can(DockerPermissions.Admin), principal) ? message : (service.operationForReaders(message as any) as unknown as Record<string, unknown>)) }],
             dispose: () => service.dispose(),
             service,
+            flowSteps: { plugin: 'docker', steps: createDockerFlowSteps(() => service) },
             setEventBus: (bus) => {
                 this._eventBus = bus;
             },

@@ -184,3 +184,41 @@ describe('filesystem.read and filesystem.write', () => {
         expect(flow.issues.map((i) => i.code)).toContain('missing_permission');
     });
 });
+
+describe('docker.container', () => {
+    async function start(settings: Record<string, unknown> = {}) {
+        const { startDocker } = await import('./docker/docker-test-helpers');
+        const h = await startDocker({ settings: settings as never });
+        open.push(() => h.dispose());
+        const flows = mountFlows(h.cli);
+        return { h, flows };
+    }
+    const out = (run: any) => run.output;
+
+    it('is listed with its group and permission; stops, starts and restarts a container as the flow and answers its state', async () => {
+        const { h, flows } = await start();
+        const entry = flows.service.stepCatalog(SYSTEM_CALLER).find((e) => e.type === 'docker.container')!;
+        expect(entry).toMatchObject({ group: 'Docker', available: true, requiredPermissions: ['docker:manage'] });
+        expect((entry.configSchema as any).properties.container.format).toBe('docker-container');
+        const perms = ['docker:manage'];
+        // the fake engine keeps its fixtures' states: the state is what the engine lists after the call, the calls are what happened
+        for (const action of ['stop', 'start', 'restart']) expect(out(await runFlow(flows, `d-${action}`, single('docker.container', { container: 'web', action }, perms)))).toEqual({ state: 'running' });
+        const posts = h.engine.requests.filter((r) => r.method === 'POST').map((r) => r.path.replace(/[0-9a-f]{64}/, '<id>'));
+        expect(posts).toEqual(['/containers/<id>/stop', '/containers/<id>/start', '/containers/<id>/restart']);
+    });
+
+    it('an unknown container, a protected or hidden one and a bad action fail the step; the audit log says who', async () => {
+        const { h, flows } = await start({ protect: ['db'], hide: ['worker'] });
+        const perms = ['docker:manage'];
+        const code = async (name: string, config: object) => out(await runFlow(flows, name, single('docker.container', config, perms))).error;
+        expect(await code('d-nope', { container: 'nope', action: 'stop' })).toBe('config_error');
+        expect(await code('d-protected', { container: 'db', action: 'stop' })).toBeTruthy();
+        expect(await code('d-hidden', { container: 'worker', action: 'start' })).toBeTruthy();
+        const flow = await flows.service.create(SYSTEM_CALLER, { name: 'd-bad', definition: single('docker.container', { container: 'web', action: 'explode' }, perms) });
+        expect(flow.issues.map((i) => i.field)).toContain('action');
+        await runFlow(flows, 'd-audited', single('docker.container', { container: 'web', action: 'restart' }, perms));
+        expect(h.audit.some((a) => a.event === 'docker.container.restart')).toBe(true);
+        const noPerm = await flows.service.create(SYSTEM_CALLER, { name: 'd-noperm', definition: single('docker.container', { container: 'web', action: 'stop' }) });
+        expect(noPerm.issues.map((i) => i.code)).toContain('missing_permission');
+    });
+});

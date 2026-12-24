@@ -188,6 +188,7 @@ Listed when the plugin is mounted (the plugin shares them as the service `flows.
 | `databases.query` | `connection` (a database of the databases plugin), `sql` (one statement, `@name` parameters bound from `parameters`, never spliced), `maxRows` (default 100, at most 1,000), `write` → `{ rows, rowCount, truncated }`. Read-only means one SELECT, WITH, SHOW, DESCRIBE, EXPLAIN or VALUES statement with no writing keyword (`config_error` otherwise); `write: true` runs anything and needs `databases:migrate`, the plugin's only write permission | `databases:read` |
 | `filesystem.read` | `path`, `encoding` (`utf8` default, `base64`) → `{ content, size }`, at most 1 MB; goes through the server's file storage, so its folders and read-only rule apply (`permission_denied` otherwise) | `files:read` |
 | `filesystem.write` | `path`, `content`, `encoding`, `overwrite` (default false; an existing file fails the step) → `{ size }`, at most 10 MB | `files:write` |
+| `docker.container` | `container` (name or id), `action` (`start`, `stop`, `restart`), `host` (optional) → `{ state }`; the plugin's rules apply (protected, locked, hidden containers, read-only mode) and its audit log records the flow | `docker:manage` |
 | `reports.generate` | `report`, `parameters`, `format` (a file and a 24 h download link; formats this process can make: csv, xlsx) → `{ runId, status, fileId?, url? }` | `reports:run` |
 
 ## Add your own step
