@@ -128,3 +128,59 @@ describe('databases.query', () => {
         expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(2);
     });
 });
+
+describe('filesystem.read and filesystem.write', () => {
+    async function start(readOnly = false) {
+        const fsm = await import('fs');
+        const { tmpdir } = await import('os');
+        const { join } = await import('path');
+        const { OsFileStorageProvider, readOnlyFileStorage } = await import('@qodalis/cli-server-plugin-filesystem');
+        const { createCliServer } = await import('../create-cli-server');
+        const root = fsm.realpathSync(fsm.mkdtempSync(join(tmpdir(), 'qcli-flows-fs-')));
+        const outside = fsm.realpathSync(fsm.mkdtempSync(join(tmpdir(), 'qcli-flows-out-')));
+        fsm.writeFileSync(join(root, 'hello.txt'), 'hello é world');
+        fsm.writeFileSync(join(outside, 'secret.txt'), 'top secret');
+        const storage = new OsFileStorageProvider({ allowedPaths: [root] });
+        const cli = createCliServer({ allowAnonymousAdmin: true, configure: (b) => b.setFileStorageProvider(readOnly ? readOnlyFileStorage(storage) : storage) } as never);
+        const flows = mountFlows(cli);
+        open.push(async () => void (fsm.rmSync(root, { recursive: true, force: true }), fsm.rmSync(outside, { recursive: true, force: true })));
+        return { flows, root, outside, join, fsm };
+    }
+    const err = (run: any) => run.output?.error ?? run.error?.code;
+
+    it('reads a file as utf8 or base64 and reports its size; a directory, a missing file and a path outside the folders fail the step', async () => {
+        const { flows, root, outside, join } = await start();
+        const entry = flows.service.stepCatalog(SYSTEM_CALLER).find((e) => e.type === 'filesystem.read')!;
+        expect(entry).toMatchObject({ group: 'Files', available: true, requiredPermissions: ['files:read'] });
+        const perms = ['files:read'];
+        expect((await runFlow(flows, 'f-read', single('filesystem.read', { path: join(root, 'hello.txt') }, perms))).output).toEqual({ content: 'hello é world', size: 14 });
+        expect((await runFlow(flows, 'f-b64', single('filesystem.read', { path: join(root, 'hello.txt'), encoding: 'base64' }, perms))).output).toEqual({ content: Buffer.from('hello é world').toString('base64'), size: 14 });
+        expect(err(await runFlow(flows, 'f-dir', single('filesystem.read', { path: root }, perms)))).toBe('config_error');
+        expect(err(await runFlow(flows, 'f-missing', single('filesystem.read', { path: join(root, 'nope.txt') }, perms)))).toBe('step_error');
+        expect(err(await runFlow(flows, 'f-out', single('filesystem.read', { path: join(outside, 'secret.txt') }, perms)))).toBe('permission_denied');
+        const badEncoding = await flows.service.create(SYSTEM_CALLER, { name: 'f-enc', definition: single('filesystem.read', { path: join(root, 'hello.txt'), encoding: 'rot13' }, perms) });
+        expect(badEncoding.issues.map((i) => i.field)).toContain('encoding');
+    });
+
+    it('writes a file, keeps an existing one unless overwrite is on, decodes base64, and is refused outside the folders', async () => {
+        const { flows, root, outside, join, fsm } = await start();
+        const perms = ['files:write'];
+        expect((await runFlow(flows, 'f-write', single('filesystem.write', { path: join(root, 'out.txt'), content: 'new text' }, perms))).output).toEqual({ size: 8 });
+        expect(fsm.readFileSync(join(root, 'out.txt'), 'utf8')).toBe('new text');
+        expect(err(await runFlow(flows, 'f-exists', single('filesystem.write', { path: join(root, 'out.txt'), content: 'again' }, perms)))).toBe('step_error');
+        expect(fsm.readFileSync(join(root, 'out.txt'), 'utf8')).toBe('new text');
+        await runFlow(flows, 'f-over', single('filesystem.write', { path: join(root, 'out.txt'), content: 'again', overwrite: true }, perms));
+        expect(fsm.readFileSync(join(root, 'out.txt'), 'utf8')).toBe('again');
+        await runFlow(flows, 'f-b64w', single('filesystem.write', { path: join(root, 'bin.dat'), content: Buffer.from([1, 2, 3]).toString('base64'), encoding: 'base64' }, perms));
+        expect([...fsm.readFileSync(join(root, 'bin.dat'))]).toEqual([1, 2, 3]);
+        expect(err(await runFlow(flows, 'f-wout', single('filesystem.write', { path: join(outside, 'x.txt'), content: 'x' }, perms)))).toBe('permission_denied');
+        expect(fsm.existsSync(join(outside, 'x.txt'))).toBe(false);
+    });
+
+    it('a read-only storage refuses writes; the step needs files:read / files:write in the flow permissions', async () => {
+        const { flows, root, join } = await start(true);
+        expect(err(await runFlow(flows, 'f-ro', single('filesystem.write', { path: join(root, 'x.txt'), content: 'x' }, ['files:write'])))).toBe('permission_denied');
+        const flow = await flows.service.create(SYSTEM_CALLER, { name: 'f-noperm', definition: single('filesystem.read', { path: join(root, 'hello.txt') }) });
+        expect(flow.issues.map((i) => i.code)).toContain('missing_permission');
+    });
+});

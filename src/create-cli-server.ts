@@ -13,7 +13,7 @@ import { CORE_EVENT_DECLARATIONS } from './events/core-event-declarations';
 import { CliPluginCommandExecutorService } from './services/cli-plugin-command-executor';
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
-import { OsFileStorageProvider, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
+import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
 import { DATA_EXPLORER_FACADE_SERVICE, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, createDataExplorerController, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
 import type { DataExplorerSavedQueryStore } from '@qodalis/cli-server-plugin-data-explorer';
 import { createLogger } from './utils/logger';
@@ -715,6 +715,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             fsProvider = withFileStorageEvents(fsProvider, eventBus);
             fsRouter = createFilesystemRouter(fsProvider, builder.fileSystemApiOptions);
             mcpFeatureProviders.push(new FilesystemMcpToolProvider(fsProvider));
+            // The flows plugin lists `filesystem.read` and `filesystem.write` when it is mounted (they go through the same storage)
+            if (!builder.pluginServices.has('flows.steps:filesystem')) builder.pluginServices.set('flows.steps:filesystem', createFilesystemFlowSteps(fsProvider));
             mcpFeatures.add('filesystem');
             // The Console's Filesystem page (@qodalis/console-module-filesystem)
             const page = filesystemConsolePage(builder.consoleModuleDir('filesystem'));

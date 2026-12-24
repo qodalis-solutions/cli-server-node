@@ -1,4 +1,5 @@
 export { IFileStorageProvider } from './i-file-storage-provider';
+export { createFilesystemFlowSteps } from './flow-steps';
 export { FileEntry, FileStat } from './models';
 export {
     FileNotFoundError,
