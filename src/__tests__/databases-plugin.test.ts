@@ -113,7 +113,7 @@ describe('databases plugin', () => {
     it('brings its commands, its permissions and its installed-plugin entry', async () => {
         const { cli, plugin } = server();
         cli.mountPlugin(plugin);
-        expect(cli.builder.permissions.all().map((p) => p.name)).toEqual(expect.arrayContaining(['databases:read', 'databases:migrate']));
+        expect(cli.builder.permissions.all().map((p) => p.name)).toEqual(expect.arrayContaining(['databases:read', 'databases:migrate', 'databases:query']));
         expect(cli.builder.installedPlugins.map((p) => p.id)).toContain('@qodalis/cli-server-plugin-databases');
 
         // v1: the table as text (Name, Dialect, Size, Applied, Pending, Problems, Error)

@@ -27,7 +27,8 @@ export type FlowStepExecutor = (ctx: FlowStepContext) => Promise<FlowStepResult>
 
 export const LEASE_MS = 60_000;
 export const LEASE_RENEW_MS = 20_000;
-export const MAX_STEPS = 1000;
+/** The default of the setting `maxRunSteps`: the steps one run may enter (loops count each pass). */
+export const MAX_STEPS = 10_000;
 export const DEFAULT_MAX_RUN_DAYS = 30;
 export const MAX_ROW_BYTES = 256 * 1024;
 export const ROW_PREVIEW_CHARS = 4096;
@@ -44,7 +45,7 @@ export interface FlowEngineOptions {
     clock: () => Date;
     eventBus: ICliEventBus;
     logger?: CliPluginLogger;
-    settings: { maxRunSeconds: number; maxRunDays?: number; workerIntervalMs?: number };
+    settings: { maxRunSeconds: number; maxRunDays?: number; maxRunSteps?: number; workerIntervalMs?: number };
     /**
      * A run ended: told only for runs that can have something to clean up (a graph with a task or subflow step, or a run
      * another run started), so a plain flow costs nothing here.
@@ -214,8 +215,9 @@ export class FlowEngine {
                 w.cancel = true;
                 continue;
             }
-            if (!entered && state.stepCount >= MAX_STEPS) {
-                return this.finish(w, 'failed', { error: { code: 'step_limit', message: `a run may enter at most ${MAX_STEPS} steps`, nodeId: node.id } });
+            const maxSteps = this.options.settings.maxRunSteps ?? MAX_STEPS;
+            if (!entered && state.stepCount >= maxSteps) {
+                return this.finish(w, 'failed', { error: { code: 'step_limit', message: `a run may enter at most ${maxSteps} steps`, nodeId: node.id } });
             }
             if (!(await this.runNode(w, node, tok, entered))) return;
         }

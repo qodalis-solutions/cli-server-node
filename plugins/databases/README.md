@@ -85,7 +85,7 @@ or reordered: add a new one instead. Each migration runs in its own transaction 
 | `POST /api/v1/qcli/databases/{db}/migrations/up` `{ to?, force? }` | apply pending migrations |
 | `POST /api/v1/qcli/databases/{db}/migrations/down` `{ to }` | roll back to `to` (kept; `base` for everything) |
 
-Permissions on a protected server: `databases:read` for reading, `databases:migrate` for up and down. Terminal:
+Permissions on a protected server: `databases:read` for reading, `databases:migrate` for up and down, `databases:query` ("Run read-only queries on a connection") for the flow step `databases.query`. Terminal:
 see [Terminal commands](#terminal-commands).
 
 With the server's MCP endpoint on, AI clients get `databases_list`, `databases_stats`, `migrations_status`,

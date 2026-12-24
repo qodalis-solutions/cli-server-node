@@ -95,6 +95,7 @@ interface EnvOptions {
     start?: string;
     maxRunSeconds?: number;
     maxRunDays?: number;
+    maxRunSteps?: number;
     maxParallelRuns?: number;
     secrets?: Record<string, string>;
     executors?: Record<string, FlowStepExecutor>;
@@ -125,7 +126,7 @@ function env(options: EnvOptions = {}) {
         compiled,
         clock: time.now,
         eventBus: bus,
-        settings: { maxRunSeconds: options.maxRunSeconds ?? 86_400, maxRunDays: options.maxRunDays, workerIntervalMs: 2000 },
+        settings: { maxRunSeconds: options.maxRunSeconds ?? 86_400, maxRunDays: options.maxRunDays, maxRunSteps: options.maxRunSteps, workerIntervalMs: 2000 },
         secrets: options.secrets ? createSecretResolver({ host: options.secrets, env: {} }) : undefined,
         executors,
         timer: time.timer,
@@ -380,8 +381,8 @@ describe('flows engine: durability', () => {
         expect((await ok.runToEnd((await ok.addRun(fine)).id)).status).toBe('completed');
     });
 
-    it('step_limit fails a loop at 1000 steps', async () => {
-        const e = env();
+    it('step_limit fails a loop at maxRunSteps (default 10,000)', async () => {
+        const e = env({ maxRunSteps: 1000 });
         const def: FlowDefinition = {
             schema: 1,
             variables: { n: 0 },
@@ -401,6 +402,7 @@ describe('flows engine: durability', () => {
         const done = await e.runToEnd(run.id);
         expect(done).toMatchObject({ status: 'failed', error: { code: 'step_limit' }, state: { stepCount: 1000 } });
         expect((await e.raw.listSteps(run.id, { page: 1, size: 1, skip: 0 })).total).toBe(1000);
+        expect(done.error!.message).toBe('a run may enter at most 1000 steps');
     });
 
     it('inline steps buffered before a crash are written again on resume without duplicating rows', async () => {

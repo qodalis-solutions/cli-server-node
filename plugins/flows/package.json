@@ -136,6 +136,17 @@
                     }
                 },
                 {
+                    "key": "maxRunSteps",
+                    "label": "Max run steps",
+                    "description": "The steps one run may enter (each pass of a loop counts); a run over it fails with step_limit",
+                    "type": "number",
+                    "default": 10000,
+                    "validation": {
+                        "min": 10,
+                        "max": 100000
+                    }
+                },
+                {
                     "key": "runRetentionDays",
                     "label": "Run retention days",
                     "description": "Finished runs older than this are deleted once a day",

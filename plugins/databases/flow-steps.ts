@@ -1,5 +1,6 @@
 import { FlowStepError, MissingParameterError, bindNamedParameters, hasCliPermission, hasParameters, type FlowStepType } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from './databases';
+import type { CliSqlSession } from './connection';
 
 export const DEFAULT_MAX_ROWS = 100;
 export const MAX_ROWS = 1000;
@@ -42,10 +43,47 @@ export function notReadOnly(sql: string): string | undefined {
     return undefined;
 }
 
+/** The statement without a trailing `;`, or why it is more than one statement (a `;` outside quotes and comments). */
+export function notOneStatement(sql: string): string | undefined {
+    const text = bare(sql).trim().replace(/;\s*$/, '');
+    if (text === '') return 'the statement is empty';
+    return text.includes(';') ? 'only one statement is allowed' : undefined;
+}
+
+/**
+ * Runs a read where the database itself refuses to write, as a second guard behind the keyword check: a read-only transaction on PostgreSQL
+ * (`BEGIN READ ONLY`) and MySQL (`START TRANSACTION READ ONLY`), `PRAGMA query_only` on SQLite (restored afterwards). SQL Server has no such
+ * mode: there the keyword check is the only guard (give the connection a login that can only read).
+ */
+export async function runReadOnly<T = Record<string, unknown>>(session: CliSqlSession, sql: string, values: readonly unknown[]): Promise<T[]> {
+    switch (session.dialect) {
+        case 'postgres':
+        case 'mysql': {
+            await session.exec(session.dialect === 'postgres' ? 'BEGIN READ ONLY' : 'START TRANSACTION READ ONLY');
+            try {
+                return await session.query<T>(sql, values);
+            } finally {
+                await session.exec('ROLLBACK').catch(() => undefined);
+            }
+        }
+        case 'sqlite': {
+            const before = (await session.query<{ query_only: number }>('PRAGMA query_only'))[0]?.query_only ?? 0;
+            await session.exec('PRAGMA query_only = 1');
+            try {
+                return await session.query<T>(sql, values);
+            } finally {
+                await session.exec(`PRAGMA query_only = ${before ? 1 : 0}`).catch(() => undefined);
+            }
+        }
+        default:
+            return session.query<T>(sql, values);
+    }
+}
+
 /**
  * The flow step `databases.query`, shared with the flows plugin as the service `flows.steps:databases`: runs one statement on a database of
- * the plugin (its connection) with named parameters (`@name`, bound, never spliced into the text). Reads need `databases:read`, `write: true`
- * needs `databases:migrate` (the plugin has no other write permission).
+ * the plugin (its connection) with named parameters (`@name`, bound, never spliced into the text). One statement per call. Reads need `databases:query`
+ * and run in a read-only transaction where the database has one ({@link runReadOnly}); `write: true` needs `databases:migrate` besides.
  */
 export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowStepType[] {
     return [
@@ -54,9 +92,9 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
             title: 'Query a database',
             group: 'Databases',
             icon: '🗄️',
-            description: 'Runs one SQL statement on a database of the databases plugin. Parameters are written @name in the SQL and bound from `parameters`. Read-only (a single SELECT-like statement) unless `write` is on.',
+            description: 'Runs one SQL statement on a database of the databases plugin. Parameters are written @name in the SQL and bound from `parameters`. Read-only (a single SELECT-like statement, in a read-only transaction where the database has one) unless `write` is on.',
             ports: ['out'],
-            requiredPermissions: ['databases:read'],
+            requiredPermissions: ['databases:query'],
             configSchema: {
                 type: 'object',
                 properties: {
@@ -77,12 +115,10 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
                 const write = c.write === true;
                 const can = (p: string) => hasCliPermission(ctx.caller.permissions, p);
                 if (write && !can('databases:migrate')) throw new FlowStepError('permission_denied', 'writing needs databases:migrate');
-                if (!can('databases:read')) throw new FlowStepError('permission_denied', 'querying needs databases:read');
+                if (!can('databases:query')) throw new FlowStepError('permission_denied', 'querying needs databases:query');
                 const sql = String(c.sql ?? '');
-                if (!write) {
-                    const problem = notReadOnly(sql);
-                    if (problem) throw new FlowStepError('config_error', problem);
-                }
+                const problem = write ? notOneStatement(sql) : notReadOnly(sql);
+                if (problem) throw new FlowStepError('config_error', problem);
                 const limit = c.maxRows === undefined || c.maxRows === null ? DEFAULT_MAX_ROWS : Number(c.maxRows);
                 if (!Number.isInteger(limit) || limit < 1 || limit > MAX_ROWS) throw new FlowStepError('config_error', `maxRows is from 1 to ${MAX_ROWS}`);
                 const parameters = c.parameters && typeof c.parameters === 'object' && !Array.isArray(c.parameters) ? (c.parameters as Record<string, unknown>) : undefined;
@@ -99,7 +135,7 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
                     }
                 }
                 try {
-                    const rows = await db.connection.session((session) => session.query<Record<string, unknown>>(text, values));
+                    const rows = await db.connection.session((session) => (write ? session.query<Record<string, unknown>>(text, values) : runReadOnly(session, text, values)));
                     const list = Array.isArray(rows) ? rows : [];
                     const truncated = list.length > limit;
                     return { port: 'out', output: { rows: truncated ? list.slice(0, limit) : list, rowCount: list.length, truncated } };

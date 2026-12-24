@@ -7,7 +7,7 @@ import type { FlowStepType } from '@qodalis/cli-server-abstractions';
 export const rollDiceStep: FlowStepType = {
     type: 'demo.roll_dice',
     title: 'Roll the dice',
-    group: 'demo',
+    group: 'Demo',
     ports: ['out'],
     inline: true,
     configSchema: {

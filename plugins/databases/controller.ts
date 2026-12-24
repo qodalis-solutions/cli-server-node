@@ -7,6 +7,7 @@ import type { CliDatabases } from './databases';
 export const DatabasesPermissions = {
     Read: 'databases:read',
     Migrate: 'databases:migrate',
+    Query: 'databases:query',
 } as const;
 
 function callerName(req: Request): string | undefined {

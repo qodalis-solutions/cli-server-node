@@ -234,12 +234,13 @@ describe('control.loop', () => {
         await expect(r.publish('cycle', cyc, false)).rejects.toMatchObject({ code: 'invalid_definition' });
     });
 
-    it('every pass counts toward the 1,000 step limit: 200 items of a 3-step body fit, 400 do not', async () => {
+    it('a loop of 1,000 items with a 3-step body completes: every pass counts toward maxRunSteps (default 10,000)', async () => {
         const r = await rig();
-        const items = Array.from({ length: 200 }, (_, i) => i);
-        expect((await run(r, 'many', loopFlow('trigger.input.numbers'), { numbers: items })).status).toBe('completed');
-        const tooLong = await run(r, 'longer', loopFlow('trigger.input.numbers'), { numbers: Array.from({ length: 400 }, (_, i) => i) });
-        expect(tooLong.error).toMatchObject({ code: 'step_limit' });
+        const items = Array.from({ length: 1000 }, (_, i) => i);
+        const done = await run(r, 'many', loopFlow('trigger.input.numbers'), { numbers: items });
+        expect(done.status).toBe('completed');
+        expect(done.output).toEqual({ total: 499_500, count: 1000 });
+        expect((done.state as { stepCount: number }).stepCount).toBeGreaterThan(3000);
     });
 
     it('YAML: each and done wire the loop; a step leading back is a plain next', async () => {

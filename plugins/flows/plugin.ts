@@ -34,6 +34,7 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'httpAllowedHosts', label: 'HTTP allowed hosts', description: 'Host names the HTTP step may call (entries may start with *.); empty: any public host', type: 'string[]', default: [], validation: { max: 100 } },
     { key: 'maxRunSeconds', label: 'Max run seconds', description: 'A run that was active (since it started or was last resumed after a wait or a task) for longer than this ends timed_out', type: 'number', default: 86400, validation: { min: 1, max: 31536000 } },
     { key: 'maxRunDays', label: 'Max run days', description: 'A run older than this, waits included, ends timed_out; a task due time or wait longer than this is an issue when a flow is published', type: 'number', default: 30, validation: { min: 1, max: 365 } },
+    { key: 'maxRunSteps', label: 'Max run steps', description: 'The steps one run may enter (each pass of a loop counts); a run over it fails with step_limit', type: 'number', default: 10000, validation: { min: 10, max: 100000 } },
     { key: 'runRetentionDays', label: 'Run retention days', description: 'Finished runs older than this are deleted once a day', type: 'number', default: 30, validation: { min: 1, max: 3650 } },
     { key: 'workerIntervalMs', label: 'Worker interval (ms)', description: 'How often a server instance looks for runs to advance', type: 'number', default: 2000, validation: { min: 200, max: 60000 } },
     { key: 'maxParallelRuns', label: 'Parallel runs', description: 'Runs one server instance advances at a time', type: 'number', default: 10, validation: { min: 1, max: 100 } },
@@ -67,6 +68,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setSettings(() => ({
             maxRunSeconds: number('maxRunSeconds', 86_400),
             maxRunDays: number('maxRunDays', 30),
+            maxRunSteps: number('maxRunSteps', 10_000),
             runRetentionDays: number('runRetentionDays', 30),
             workerIntervalMs: number('workerIntervalMs', 2000),
             maxParallelRuns: number('maxParallelRuns', 10),

@@ -46,13 +46,14 @@ export { FLOWS_PREFIX, FLOWS_PERMISSION_ENTRIES };
 export interface FlowsRuntimeSettings {
     maxRunSeconds: number;
     maxRunDays: number;
+    maxRunSteps: number;
     runRetentionDays: number;
     workerIntervalMs: number;
     maxParallelRuns: number;
     httpAllowedHosts: string[];
 }
 
-export const DEFAULT_FLOWS_SETTINGS: FlowsRuntimeSettings = { maxRunSeconds: 86_400, maxRunDays: 30, runRetentionDays: 30, workerIntervalMs: 2000, maxParallelRuns: 10, httpAllowedHosts: [] };
+export const DEFAULT_FLOWS_SETTINGS: FlowsRuntimeSettings = { maxRunSeconds: 86_400, maxRunDays: 30, maxRunSteps: 10_000, runRetentionDays: 30, workerIntervalMs: 2000, maxParallelRuns: 10, httpAllowedHosts: [] };
 
 export const PRUNE_JOB_ID = 'flows:prune-runs';
 const DAY_MS = 86_400_000;
@@ -386,6 +387,9 @@ export class CliFlowsBuilder {
             },
             get maxRunDays() {
                 return settings().maxRunDays;
+            },
+            get maxRunSteps() {
+                return settings().maxRunSteps;
             },
             get workerIntervalMs() {
                 return settings().workerIntervalMs;

@@ -19,6 +19,7 @@ export const DATABASES_PREFIX = '/api/v1/qcli/databases';
 export const DATABASES_PERMISSION_ENTRIES = [
     { name: DatabasesPermissions.Read, description: 'See databases, their stats and migrations', group: 'Databases' },
     { name: DatabasesPermissions.Migrate, description: 'Apply and roll back database migrations', group: 'Databases' },
+    { name: DatabasesPermissions.Query, description: 'Run read-only queries on a connection', group: 'Databases' },
 ];
 
 export interface CliDatabasesPluginResult {

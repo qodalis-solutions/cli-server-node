@@ -62,7 +62,8 @@ describe('reports.generate', () => {
         const missing = await runFlow(flows, 'report-missing', single('reports.generate', { report: 'nope' }, ['reports:run']));
         expect(missing.output).toMatchObject({ error: 'config_error' });
         const noFormat = await runFlow(flows, 'report-format', single('reports.generate', { report: 'sales', format: 'docx' }, ['reports:run']));
-        expect((noFormat.output as any).error).toBe('step_error');
+        expect(noFormat.output).toMatchObject({ error: 'format_unavailable' });
+        expect(JSON.stringify(noFormat.output)).toMatch(/formats that work: .*csv/);
         const flow = await flows.service.create(SYSTEM_CALLER, { name: 'report-noperm', definition: single('reports.generate', { report: 'sales' }) });
         expect(flow.issues.map((i) => i.code)).toContain('missing_permission');
     });
@@ -85,9 +86,9 @@ describe('databases.query', () => {
     it('is listed with its group and permission; reads rows with bound named parameters, caps them, and says when it did', async () => {
         const { flows } = await start();
         const entry = flows.service.stepCatalog(SYSTEM_CALLER).find((e) => e.type === 'databases.query')!;
-        expect(entry).toMatchObject({ group: 'Databases', available: true, requiredPermissions: ['databases:read'] });
+        expect(entry).toMatchObject({ group: 'Databases', available: true, requiredPermissions: ['databases:query'] });
         expect((entry.configSchema as any).properties.connection.format).toBe('database-connection');
-        const perms = ['databases:read'];
+        const perms = ['databases:query'];
         const rows = await runFlow(flows, 'q-rows', single('databases.query', { connection: 'main', sql: 'SELECT customer, total FROM orders WHERE customer = @who ORDER BY total', parameters: { who: 'ann' } }, perms));
         expect(rows.output).toEqual({ rows: [{ customer: 'ann', total: 10 }, { customer: 'ann', total: 40 }], rowCount: 2, truncated: false });
         const capped = await runFlow(flows, 'q-cap', single('databases.query', { connection: 'main', sql: 'SELECT id FROM orders ORDER BY id', maxRows: 2 }, perms));
@@ -99,7 +100,7 @@ describe('databases.query', () => {
 
     it('refuses writes and second statements unless write is on (databases:migrate), unknown databases, missing parameters and a bad maxRows', async () => {
         const { flows, db } = await start();
-        const read = ['databases:read'];
+        const read = ['databases:query'];
         const code = async (name: string, config: object, perms = read) => ((await runFlow(flows, name, single('databases.query', { connection: 'main', ...config }, perms))).output as any)?.error;
         expect(await code('q-del', { sql: 'DELETE FROM orders' })).toBe('config_error');
         expect(await code('q-two', { sql: 'SELECT 1; DELETE FROM orders' })).toBe('config_error');
@@ -112,7 +113,7 @@ describe('databases.query', () => {
         // a keyword inside a string or a comment is fine
         expect(await code('q-text', { sql: "SELECT 'delete; drop' AS s -- delete from orders" })).toBeUndefined();
         // write: true needs databases:migrate (and then runs)
-        expect(await code('q-w1', { sql: "DELETE FROM orders WHERE customer = 'bob'", write: true }, ['databases:read', 'databases:migrate'])).toBeUndefined();
+        expect(await code('q-w1', { sql: "DELETE FROM orders WHERE customer = 'bob'", write: true }, ['databases:query', 'databases:migrate'])).toBeUndefined();
         expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(2);
         const noMigrate = await flows.service.create(SYSTEM_CALLER, { name: 'q-w2', definition: single('databases.query', { connection: 'main', sql: 'DELETE FROM orders', write: true }, read) });
         await flows.service.publish(SYSTEM_CALLER, noMigrate.id, {});
@@ -126,6 +127,51 @@ describe('databases.query', () => {
             await wait(15);
         }
         expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(2);
+        // write: true is one statement too
+        expect(await code('q-w3', { sql: 'DELETE FROM orders; DELETE FROM orders', write: true }, ['databases:query', 'databases:migrate'])).toBe('config_error');
+        expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(2);
+    });
+
+    it('a read runs where the database itself refuses to write (SQLite query_only), whatever the keyword check let through; the setting is restored', async () => {
+        const { default: Database } = await import('better-sqlite3');
+        const { sqliteConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const { runReadOnly } = await import('../../plugins/databases/flow-steps');
+        const db = new Database(':memory:');
+        db.exec("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1), (2);");
+        open.push(async () => void db.close());
+        const connection = sqliteConnection(db);
+        const attempts = [
+            'WITH x AS (SELECT 1) DELETE FROM t',
+            '/* SELECT */ INSERT INTO t VALUES (3)',
+            'DELETE FROM t -- SELECT',
+            'UPDATE t SET id = id + 1',
+            'DROP TABLE t',
+        ];
+        for (const sql of attempts) {
+            await expect(connection.session((s) => runReadOnly(s, sql, [])), sql).rejects.toThrow(/readonly|read-only|query_only/i);
+        }
+        expect((db.prepare('SELECT COUNT(*) AS n FROM t').get() as any).n).toBe(2);
+        expect(await connection.session((s) => runReadOnly(s, 'SELECT id FROM t ORDER BY id', []))).toEqual([{ id: 1 }, { id: 2 }]);
+        // restored: an ordinary session writes again
+        await connection.session((s) => s.exec('INSERT INTO t VALUES (9)'));
+        expect((db.prepare('SELECT COUNT(*) AS n FROM t').get() as any).n).toBe(3);
+    });
+
+    it('PostgreSQL and MySQL reads are wrapped in a read-only transaction that is rolled back; SQL Server has no such mode', async () => {
+        const { runReadOnly } = await import('../../plugins/databases/flow-steps');
+        const fake = (dialect: 'postgres' | 'mysql' | 'mssql') => {
+            const log: string[] = [];
+            return { log, session: { dialect, query: async (sql: string) => (log.push(`query ${sql}`), []), exec: async (sql: string) => void log.push(`exec ${sql}`) } as never };
+        };
+        const pg = fake('postgres');
+        await runReadOnly(pg.session, 'SELECT 1', []);
+        expect(pg.log).toEqual(['exec BEGIN READ ONLY', 'query SELECT 1', 'exec ROLLBACK']);
+        const my = fake('mysql');
+        await runReadOnly(my.session, 'SELECT 1', []);
+        expect(my.log).toEqual(['exec START TRANSACTION READ ONLY', 'query SELECT 1', 'exec ROLLBACK']);
+        const ms = fake('mssql');
+        await runReadOnly(ms.session, 'SELECT 1', []);
+        expect(ms.log).toEqual(['query SELECT 1']);
     });
 });
 

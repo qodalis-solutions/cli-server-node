@@ -4,7 +4,7 @@ import type { ReportsService } from './service';
 import type { ReportsCaller } from './records';
 
 /** The part of the reports service the step uses. */
-export type ReportsFlowService = Pick<ReportsService, 'runReportById' | 'exportReport' | 'createLink'>;
+export type ReportsFlowService = Pick<ReportsService, 'runReportById' | 'exportReport' | 'createLink'> & Partial<Pick<ReportsService, 'exportersList'>>;
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -25,7 +25,7 @@ export function createReportsFlowSteps(service: () => ReportsFlowService): FlowS
             title: 'Generate a report',
             group: 'Reports',
             icon: '📊',
-            description: 'Runs a report with these parameters. With a format the step also makes the file and answers a download link (valid for 24 hours); formats only a worker can make (pdf without one) fail the step.',
+            description: 'Runs a report with these parameters. With a format the step also makes the file and answers a download link (valid for 24 hours); a format only a worker can make fails the step with format_unavailable (it names the formats that work).',
             ports: ['out'],
             requiredPermissions: ['reports:run'],
             configSchema: {
@@ -49,6 +49,10 @@ export function createReportsFlowSteps(service: () => ReportsFlowService): FlowS
                         const run = await service().runReportById(id, { params }, caller);
                         return { port: 'out', output: { runId: run.id, status: run.status } };
                     }
+                    // A format only a worker can make (pdf, png without a browser here) is not waited for: the report plugin hands such
+                    // an export to a worker and tells by an event, which a step cannot wait on without a hook into the flows plugin
+                    const here = service().exportersList?.().map((e) => e.format);
+                    if (here && !here.includes(format)) throw new FlowStepError('format_unavailable', `the format "${format}" is not available in a flow step; formats that work: ${here.join(', ')}`);
                     // The export is a stored run that keeps its rows and the file: the link is made from it
                     const file = await service().exportReport(id, { format, params }, caller);
                     const link = await service().createLink(id, file.run.id, { format }, caller);

@@ -69,7 +69,7 @@ describe('flows plugin entry', () => {
         expect(attention.items.find((i) => i.source === 'flows')).toMatchObject({ level: 'warning', title: 'Flows are kept in memory and are lost on restart' });
         const view = await cli.config.get('flows', { hasPermission: () => true, via: 'api' } as never);
         const keys = view.sections.flatMap((s) => s.entries).map((e) => [e.key, e.value]);
-        expect(keys).toEqual([['database', ''], ['definitionFiles', []], ['definitionDirectory', ''], ['definitionMode', 'code'], ['httpAllowedHosts', []], ['maxRunSeconds', 86400], ['maxRunDays', 30], ['runRetentionDays', 30], ['workerIntervalMs', 2000], ['maxParallelRuns', 10]]);
+        expect(keys).toEqual([['database', ''], ['definitionFiles', []], ['definitionDirectory', ''], ['definitionMode', 'code'], ['httpAllowedHosts', []], ['maxRunSeconds', 86400], ['maxRunDays', 30], ['maxRunSteps', 10000], ['runRetentionDays', 30], ['workerIntervalMs', 2000], ['maxParallelRuns', 10]]);
         const manifest = JSON.parse(readFileSync(join(ROOT, 'plugins', 'flows', 'package.json'), 'utf8')).qodalis.config.entries as Array<{ key: string; default: unknown }>;
         expect(manifest.map((e) => [e.key, e.default])).toEqual(keys);
     });
