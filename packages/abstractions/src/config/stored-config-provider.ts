@@ -46,7 +46,7 @@ export interface CliConfigSettingDefinition {
     /** The live value of a read-only setting (read on every `getSections`). */
     value?: () => CliConfigValue;
     /** A further rule on a new value (after the type and `validation`); the message, or undefined. */
-    validate?(value: CliConfigValue): string | undefined;
+    validate?(value: CliConfigValue, context?: CliConfigContext): string | undefined;
     /**
      * Makes the effective value take effect (the stored value, or `default` after a reset):
      * called for every stored value when the store is attached, and after every change.
@@ -299,7 +299,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return result;
     }
 
-    validate(sectionId: string, changes: Record<string, CliConfigValue>): CliConfigErrors {
+    validate(sectionId: string, changes: Record<string, CliConfigValue>, context?: CliConfigContext): CliConfigErrors {
         const errors: CliConfigErrors = {};
         const section = this.section(sectionId);
         if (!section) return errors;
@@ -315,7 +315,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                 continue;
             }
             if (value !== null && setting.validate) {
-                const error = setting.validate(value);
+                const error = setting.validate(value, context);
                 if (error) errors[key] = error;
             }
         }
