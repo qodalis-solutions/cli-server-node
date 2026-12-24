@@ -47,6 +47,9 @@ export class JobDefinitionError extends Error {
     static codeJob(): JobDefinitionError {
         return new JobDefinitionError(409, 'code_job', 'this job comes from a file or from code: it cannot be changed here');
     }
+    static runnerEscalation(flow: string): JobDefinitionError {
+        return new JobDefinitionError(403, 'permission_escalation', `you may not start the flow ${flow}, so you cannot save a job that starts it`, 'run.flow', { flow });
+    }
     static permissionEscalation(permissions: string[]): JobDefinitionError {
         return new JobDefinitionError(403, 'permission_escalation', `the job grants permissions you do not hold: ${permissions.join(', ')}`, 'permissions', { permissions });
     }

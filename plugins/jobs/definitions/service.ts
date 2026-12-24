@@ -161,9 +161,12 @@ export class JobDefinitionsService {
     }
 
     /** A user may not save a job that can do more than they can (files and code are trusted). */
-    private checkEscalation(caller: JobsCaller, definition: JobDefinition): void {
+    private async checkEscalation(caller: JobsCaller, definition: JobDefinition): Promise<void> {
         const lacking = (definition.permissions ?? []).filter((p) => !caller.can(p));
         if (lacking.length) throw JobDefinitionError.permissionEscalation(lacking);
+        // A job of kind flow starts its flow without checking the flow's runners at run time: the saver must be one of them
+        const flow = definition.run.type === 'flow' ? definition.run.flow : undefined;
+        if (typeof flow === 'string' && flow && !flow.includes('{{') && (await this.options.deps.flows()?.mayRun?.(caller, flow)) === false) throw JobDefinitionError.runnerEscalation(flow);
     }
 
     // ------------------------------------------------------------------ scheduler registration
@@ -387,7 +390,7 @@ export class JobDefinitionsService {
         this.require(caller, JobsPermissions.edit);
         const definition = this.definitionOf(body.definition);
         this.check(definition);
-        this.checkEscalation(caller, definition);
+        await this.checkEscalation(caller, definition);
         if (this.runtimes.get(definition.name)?.origin === 'file') throw JobDefinitionError.nameTaken(definition.name);
         const record = await this.save(caller, definition, undefined, null);
         await this.audit('jobs.definition.create', caller, record.name, `Created job ${record.name}`, { kind: kindOf(definition) });
@@ -404,7 +407,7 @@ export class JobDefinitionsService {
         if (definition.name !== record.name) throw JobDefinitionError.invalidField('name', 'a job cannot be renamed: duplicate it under the new name');
         if (record.revision !== body.expectedRevision) throw JobDefinitionError.conflict(record.revision);
         this.check(definition);
-        this.checkEscalation(caller, definition);
+        await this.checkEscalation(caller, definition);
         const saved = await this.save(caller, definition, record, null);
         await this.audit('jobs.definition.update', caller, saved.name, `Updated job ${saved.name} (version ${saved.version})`, { version: saved.version });
         await this.publish('job:updated', { jobId: view.id, name: saved.name, version: saved.version });
@@ -429,7 +432,7 @@ export class JobDefinitionsService {
         if (!found) throw JobDefinitionError.notFound('version');
         const definition = canonicalizeJob(clone(found.definition));
         this.check(definition);
-        this.checkEscalation(caller, definition);
+        await this.checkEscalation(caller, definition);
         const saved = await this.save(caller, definition, record, `Restored version ${version}`);
         await this.audit('jobs.definition.restore', caller, saved.name, `Restored version ${version} of job ${saved.name} as version ${saved.version}`, { restored: version, version: saved.version });
         await this.publish('job:updated', { jobId: jobIdOf(saved.name), name: saved.name, version: saved.version });
@@ -529,7 +532,7 @@ export class JobDefinitionsService {
         for (const job of read.jobs) {
             if (seen.has(job.name)) throw JobDefinitionError.nameTaken(job.name);
             seen.add(job.name);
-            this.checkEscalation(caller, job.definition);
+            await this.checkEscalation(caller, job.definition);
             if (this.runtimes.get(job.name)?.origin === 'file') throw JobDefinitionError.codeJob();
             const found = await this.options.store.get(job.name);
             if (found) {

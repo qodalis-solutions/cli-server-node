@@ -48,6 +48,10 @@ export class FlowsError extends Error {
     static permissionEscalation(permissions: string[]): FlowsError {
         return new FlowsError(403, 'permission_escalation', `the flow grants permissions you do not hold: ${permissions.join(', ')}`, 'permissions', { permissions });
     }
+    /** Saving something that starts a flow the saver may not start by hand (it names runners): the saver cannot lend what they lack. */
+    static runnerEscalation(flow: string): FlowsError {
+        return new FlowsError(403, 'permission_escalation', `you may not start the flow ${flow}, so you cannot save something that starts it`, 'flow', { flow });
+    }
     static nothingToPublish(): FlowsError {
         return new FlowsError(400, 'nothing_to_publish', 'the draft is the published definition');
     }

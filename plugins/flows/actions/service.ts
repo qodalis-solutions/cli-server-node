@@ -45,6 +45,8 @@ export interface FlowActionsServiceOptions {
     secrets?: FlowSecretResolver;
     logger?: CliPluginLogger;
     clock?: () => Date;
+    /** Whether the saver may start a flow by hand (the flows service's `mayRun`); a custom action that starts a flow is checked when it is saved. */
+    mayRun?(caller: ActionsCaller, flow: string): Promise<boolean | undefined>;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -140,6 +142,13 @@ export class FlowActionsService {
         return (this.options.clock ?? (() => new Date()))().toISOString();
     }
 
+    /** An action of kind flow starts its flow as the flow's caller: the saver must be allowed to start it themselves. */
+    private async checkRunner(caller: ActionsCaller, def: ActionDefinition): Promise<void> {
+        const flow = def.run.type === 'flow' ? def.run.flow : undefined;
+        if (typeof flow !== 'string' || !flow || flow.includes('{{')) return;
+        if ((await this.options.mayRun?.(caller, flow)) === false) throw FlowsError.runnerEscalation(flow);
+    }
+
     private require(caller: ActionsCaller, permission: string): void {
         if (!caller.can(permission)) throw FlowsError.forbidden(permission);
     }
@@ -223,6 +232,7 @@ export class FlowActionsService {
     async create(caller: ActionsCaller, body: unknown): Promise<FlowActionView> {
         this.require(caller, 'flows:edit');
         const def = this.definitionOf(body);
+        await this.checkRunner(caller, def);
         if (this.code.has(def.name)) throw FlowsError.actionNameTaken(def.name);
         const now = this.now();
         const record: FlowActionRecord = {
@@ -258,6 +268,7 @@ export class FlowActionsService {
         if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 1) throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the revision you loaded');
         const def = this.definitionOf(body);
         if (def.name !== current.name) throw FlowsError.invalidField('name', 'the name of an action cannot change');
+        await this.checkRunner(caller, def);
         const record: FlowActionRecord = { ...current.record!, title: def.title || def.name, group: def.group || DEFAULT_ACTION_GROUP, definition: def, updatedAt: this.now(), updatedBy: this.actor(caller) };
         if (!(await this.store.updateAction(record, expected))) {
             const latest = await this.store.getAction(current.id);

@@ -165,7 +165,11 @@ holders of its `permission` (else `flows:tasks`). Terminal: `flows tasks [--all]
 ### Who may start a flow, lanes
 
 `runners` (users, groups, permission) limits who may start the flow by hand; empty means anyone with `flows:run`, and
-`flows:admin` always may. Triggers (schedule, event, webhook) are not checked. `GET /flows` and `GET /flows/{id}` answer `canRun`
+`flows:admin` always may. Triggers (schedule, event, webhook) are not checked. Runners are for people: a job of kind
+`flow`, a custom action of kind `flow` and a `run_flow` step are **not** checked when they run; they are checked when they are
+saved (a job or action when it is created or updated, a flow when it is published or imported as published): the person saving
+must be allowed to start the target flow (a name written out, not a template), else 403 `permission_escalation` with
+`details.flow`. `GET /flows` and `GET /flows/{id}` answer `canRun`
 for the caller, so a UI can hide the Run button. A node's `lane` (YAML `lane: Finance` on a step) names the role that does it;
 it is kept with the layout and has no effect on a run.
 

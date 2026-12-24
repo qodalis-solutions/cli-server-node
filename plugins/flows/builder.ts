@@ -426,7 +426,7 @@ export class CliFlowsBuilder {
         });
         const flowsPort = {
             start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }) =>
-                service.startRun(flow, { input }, { userId: caller.userId, userName: caller.userName, permissions: caller.permissions, can: (p) => hasCliPermission(caller.permissions, p) }),
+                service.startRun(flow, { input }, { userId: caller.userId, userName: caller.userName, permissions: caller.permissions, can: (p) => hasCliPermission(caller.permissions, p) }, { kind: 'manual', checkedAtSave: true }),
             wait: async (runId: string, signal: AbortSignal) => {
                 const run = await service.waitForRun(SYSTEM_CALLER, runId, { signal, pollMs: 100 });
                 return { status: run.status, output: run.output, error: run.error };
@@ -441,6 +441,7 @@ export class CliFlowsBuilder {
             logger: this.loggerRef,
             clock: this.clock,
             secrets,
+            mayRun: (caller, flow) => service.mayRun({ ...caller, can: caller.can } as never, flow),
             steps: { executor: this.executorFn, http: { fetch: this.fetchFn, allowedHosts: () => settings().httpAllowedHosts }, flows: () => flowsPort },
         });
         for (const action of this.codeActions) actions.addCode(action);

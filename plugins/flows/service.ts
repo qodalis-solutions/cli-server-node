@@ -118,7 +118,8 @@ export interface SourceFlowInput {
 }
 
 /** What started a run by hand: a person, or a `control.subflow` step of another run (which waits for it, or not). */
-export type FlowRunOrigin = { kind: 'manual' } | { kind: 'flow'; parent: { runId: string; nodeId: string; visit: number }; wait: boolean; hops: number; correlationId: string };
+/** `checkedAtSave`: started by a job, a custom action or a subflow step whose saving already checked that the saver may run the flow (runners are for people, so run time does not check them). */
+export type FlowRunOrigin = { kind: 'manual'; checkedAtSave?: true } | { kind: 'flow'; parent: { runId: string; nodeId: string; visit: number }; wait: boolean; hops: number; correlationId: string };
 
 export interface FlowView extends FlowListRow {
     /** The caller may start the flow by hand (`flows:run` and, when the flow names runners, a match): the Run button follows it. */
@@ -273,6 +274,26 @@ export class FlowsService {
         if (!caller.can(FlowsPermissions.run)) return false;
         if (!runners || actorsEmpty(runners) || caller.can(FlowsPermissions.admin)) return true;
         return this.actorMatcher(caller, runners);
+    }
+
+    /** Whether the caller may start the flow by hand; undefined when there is no such flow. Jobs, custom actions and subflow steps are checked with this when they are saved. */
+    async mayRun(caller: FlowsCaller, idOrName: string): Promise<boolean | undefined> {
+        let flow: FlowRecord;
+        try {
+            flow = await this.load(idOrName);
+        } catch {
+            return undefined;
+        }
+        return this.canRun(caller, flow.runners);
+    }
+
+    /** Saving a definition that starts other flows with `run_flow`: the saver may start each of them (a name written out; a template is only known at run time). */
+    private async checkSubflowRunners(caller: FlowsCaller, definition: FlowDefinition): Promise<void> {
+        for (const node of definition.nodes ?? []) {
+            const name = node.type === 'control.subflow' ? node.config?.flow : undefined;
+            if (typeof name !== 'string' || !name || name.includes('{{')) continue;
+            if ((await this.mayRun(caller, name)) === false) throw FlowsError.runnerEscalation(name);
+        }
     }
 
     private view(flow: FlowRecord): FlowView {
@@ -498,6 +519,7 @@ export class FlowsService {
         if (!(await this.changedFromPublished(flow, flow.draft))) throw FlowsError.nothingToPublish();
         const lacking = (flow.draft.permissions ?? []).filter((p) => !caller.can(p));
         if (lacking.length) throw FlowsError.permissionEscalation(lacking);
+        await this.checkSubflowRunners(caller, flow.draft);
         const newest = (await this.store.listVersions(flow.id, { page: 1, size: 1, skip: 0 })).items[0];
         const version = Math.max(newest?.version ?? 0, flow.publishedVersion ?? 0) + 1;
         const now = this.now();
@@ -588,8 +610,10 @@ export class FlowsService {
             flowVersion = found.version;
         }
 
-        // Who may start it by hand: the version's runners (triggers start runs by themselves and are not checked)
-        if (!(await this.canRun(caller, body.version === undefined ? flow.runners : runnersOf(definition)))) throw FlowsError.notRunner();
+        // Who may start it by hand: the version's runners. Triggers start runs by themselves and are not checked; a job, a custom
+        // action or a subflow step is checked when it is saved (`mayRun`), not here.
+        const checkedAtSave = origin.kind === 'flow' || origin.checkedAtSave === true;
+        if (!checkedAtSave && !(await this.canRun(caller, body.version === undefined ? flow.runners : runnersOf(definition)))) throw FlowsError.notRunner();
         const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
         const manual = triggerNode?.type === 'trigger.manual' ? triggerNode.config : undefined;
         const schema = isObject(manual?.inputSchema) ? manual!.inputSchema : undefined;
@@ -824,6 +848,7 @@ export class FlowsService {
             for (const flow of publishing) {
                 const lacking = (flow.definition.permissions ?? []).filter((p) => !caller.can(p));
                 if (lacking.length) throw FlowsError.permissionEscalation(lacking);
+                await this.checkSubflowRunners(caller, flow.definition);
             }
         }
         const result: Array<{ id: string; name: string; created: boolean }> = [];
