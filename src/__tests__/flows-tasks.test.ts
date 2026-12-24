@@ -435,3 +435,107 @@ steps:
         expect(dflt.errors).toEqual([]);
     });
 });
+
+describe('who may start a flow (runners) and lanes', () => {
+    const definition = (extra: object = {}, nodeExtra: object = {}) => ({
+        schema: 1,
+        nodes: [
+            { id: 'trigger', type: 'trigger.manual', config: {} },
+            { id: 'done', type: 'control.end', config: { output: { ok: true } }, ...nodeExtra },
+        ],
+        edges: [{ id: 'e1', from: 'trigger', to: 'done', port: 'out' }],
+        ...extra,
+    });
+    const RUN_PERMS = { ann: ['flows:read', 'flows:run'], bob: ['flows:read', 'flows:run'], cara: ['flows:read', 'flows:run', 'flows:admin', 'flows:edit', 'flows:publish'], dave: ['flows:read'] };
+    const setup = async (runners?: object) => {
+        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).build();
+        cli.mountPlugin(flows);
+        running.push({ cli, flows });
+        const auth = await protect(cli, RUN_PERMS);
+        const api = (method: 'get' | 'post', path: string, who: string, body?: object) => {
+            const r = request(cli.app)[method](`${F}${path}`).set({ Authorization: `Bearer ${auth.tokens[who]}` });
+            return body ? r.send(body) : r;
+        };
+        const flow = await flows.service.create(SYSTEM_CALLER, { name: 'gated', definition: definition(runners ? { runners } : {}) });
+        await flows.service.publish(SYSTEM_CALLER, flow.id, {});
+        return { cli, flows, api };
+    };
+
+    it('without runners anyone with flows:run starts it; with runners only a match (a user by name, a group) or flows:admin; the list and view say canRun', async () => {
+        const open = await setup();
+        expect((await open.api('post', '/gated/run', 'ann', {})).status).toBe(202);
+        expect((await open.api('get', '/gated', 'ann')).body.canRun).toBe(true);
+        expect((await open.api('get', '/gated', 'dave')).body.canRun).toBe(false);
+
+        const t = await setup({ users: ['ann'], groups: ['bobs'] });
+        expect((await t.api('post', '/gated/run', 'ann', {})).status).toBe(202);
+        expect((await t.api('post', '/gated/run', 'bob', {})).status).toBe(202);
+        expect((await t.api('post', '/gated/run', 'cara', {})).status).toBe(202);
+        const lists: Record<string, boolean> = {};
+        for (const who of ['ann', 'bob', 'cara', 'dave']) lists[who] = (await t.api('get', '', who)).body.items.find((f: any) => f.name === 'gated').canRun;
+        expect(lists).toEqual({ ann: true, bob: true, cara: true, dave: false });
+    });
+
+    it('a caller who is not a runner is refused with 403 not_runner, and a trigger still starts the flow', async () => {
+        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).setTaskSweep(0).build();
+        cli.mountPlugin(flows);
+        running.push({ cli, flows });
+        const auth = await protect(cli, { ann: ['flows:read', 'flows:run'] });
+        const flow = await flows.service.create(SYSTEM_CALLER, { name: 'only-bob', definition: definition({ runners: { users: ['bob'] } }) });
+        await flows.service.publish(SYSTEM_CALLER, flow.id, {});
+        const res = await request(cli.app).post(`${F}/only-bob/run`).set({ Authorization: `Bearer ${auth.tokens.ann}` }).send({});
+        expect(res.status).toBe(403);
+        expect(res.body.error).toBe('not_runner');
+        expect((await request(cli.app).get(`${F}/only-bob`).set({ Authorization: `Bearer ${auth.tokens.ann}` })).body.canRun).toBe(false);
+        // the permission form of runners
+        await flows.service.saveDraft(SYSTEM_CALLER, flow.id, { definition: definition({ runners: { permission: 'flows:run' } }), expectedRevision: flow.draftRevision });
+        await flows.service.publish(SYSTEM_CALLER, flow.id, {});
+        expect((await request(cli.app).post(`${F}/only-bob/run`).set({ Authorization: `Bearer ${auth.tokens.ann}` }).send({})).status).toBe(202);
+    });
+
+    it('runners and lanes are validated, canonical, and survive YAML both ways', async () => {
+        const t = await setup();
+        const bad = await t.flows.service.create(SYSTEM_CALLER, { name: 'bad-runners', definition: definition({ runners: { nobody: [1] } }, { lane: '' }) });
+        expect(bad.issues.map((i) => i.field).sort()).toEqual(['lane', 'runners.nobody']);
+        const yaml = `name: laned
+runners:
+  groups: [finance]
+trigger:
+  type: manual
+steps:
+  - id: ask
+    lane: Finance
+    type: set
+    with:
+      values: { a: 1 }
+    next: end
+`;
+        const read = await t.flows.service.yamlCheck(SYSTEM_CALLER, { yaml });
+        expect(read.errors).toEqual([]);
+        const def = read.flows[0].definition;
+        expect(def.runners).toEqual({ groups: ['finance'] });
+        expect(def.nodes.find((n: any) => n.id === 'ask').lane).toBe('Finance');
+        await t.flows.service.importYaml(SYSTEM_CALLER, { yaml });
+        const out = (await t.flows.service.toYaml(SYSTEM_CALLER, { ids: ['laned'] })).yaml;
+        expect(out).toContain('runners:\n  groups: [finance]');
+        expect(out).toMatch(/- id: ask\n\s+lane: Finance\n\s+type: set/);
+        expect((await t.flows.service.yamlCheck(SYSTEM_CALLER, { yaml: out })).errors).toEqual([]);
+        // runners: {} is the same as none
+        const flow = await t.flows.service.create(SYSTEM_CALLER, { name: 'empty-runners', definition: definition({ runners: {} }) });
+        expect(flow.definition.runners).toBeUndefined();
+    });
+
+    it('a lane changes nothing about a run', async () => {
+        const t = await setup();
+        const flow = await t.flows.service.create(SYSTEM_CALLER, { name: 'lane-run', definition: definition({}, { lane: 'Warehouse' }) });
+        await t.flows.service.publish(SYSTEM_CALLER, flow.id, {});
+        const { runId } = await t.flows.service.startRun('lane-run', {}, SYSTEM_CALLER);
+        const run = await waitFor(async () => {
+            const r = await t.flows.service.run(SYSTEM_CALLER, runId);
+            return r.status === 'completed' ? r : undefined;
+        });
+        expect(run.output).toEqual({ ok: true });
+    });
+});

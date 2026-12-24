@@ -54,6 +54,9 @@ export class FlowsError extends Error {
     static notPublished(): FlowsError {
         return new FlowsError(400, 'not_published', 'the flow has no published version');
     }
+    static notRunner(): FlowsError {
+        return new FlowsError(403, 'not_runner', 'you may not start this flow: it names who may');
+    }
     static notAnActor(): FlowsError {
         return new FlowsError(403, 'not_actor', 'this task is not for you');
     }

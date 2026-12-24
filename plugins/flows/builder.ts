@@ -442,6 +442,7 @@ export class CliFlowsBuilder {
             clock: this.clock,
         });
         holder.tasks = tasks;
+        service.setActorMatcher((caller, actors) => tasks.matches(caller, actors));
         registry.register(createTaskStep(tasks), 'flows');
         const sources = new FlowSources({
             service,

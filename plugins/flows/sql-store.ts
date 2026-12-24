@@ -184,6 +184,20 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                 for (const base of ['FlowTaskActors', 'FlowTasks'] as const) if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
             },
         },
+        {
+            id: '4',
+            name: 'who may start a flow',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                // SQL Server has no COLUMN keyword in ADD
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, 'RunnersJson')} ${t.long} NULL`);
+            },
+            down: async (db) => {
+                const d = db.dialect;
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} DROP COLUMN ${quoteIdent(d, 'RunnersJson')}`);
+            },
+        },
     ]);
 }
 
@@ -217,7 +231,7 @@ const likeEscape = (text: string) => text.replace(/[!%_]/g, (c) => `!${c}`);
 
 /** The columns of a flow row that are not documents (a list reads these). */
 const FLOW_LIST_COLUMNS = [
-    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'Origin', 'OriginSource', 'OriginDetail',
+    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'RunnersJson', 'Origin', 'OriginSource', 'OriginDetail',
     'ContentHash', 'Missing', 'EnabledBySource', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
@@ -315,6 +329,7 @@ export class SqlFlowsStore implements FlowsStore {
                 ...(str(r.TriggerTimeZone) ? { timeZone: String(r.TriggerTimeZone) } : {}),
             },
             limits: SqlFlowsStore.limits(r),
+            runners: json<FlowActors | null>(r.RunnersJson, null),
             origin: String(r.Origin) === 'code' ? 'code' : 'ui',
             originSource: str(r.OriginSource),
             originDetail: str(r.OriginDetail),
@@ -341,7 +356,7 @@ export class SqlFlowsStore implements FlowsStore {
     private static flowFields(f: FlowRecord): Array<[string, unknown]> {
         return [
             ['Name', f.name], ['Title', f.title], ['Description', f.description], ['Enabled', bit(f.enabled)], ['DraftJson', JSON.stringify(f.draft)], ['PublishedVersion', f.publishedVersion],
-            ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerFilter', f.trigger.filter ?? null], ['MaxConcurrentRuns', f.limits.maxConcurrentRuns], ['Overlap', f.limits.overlap], ['MaxQueued', f.limits.maxQueued], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
+            ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerFilter', f.trigger.filter ?? null], ['MaxConcurrentRuns', f.limits.maxConcurrentRuns], ['Overlap', f.limits.overlap], ['MaxQueued', f.limits.maxQueued], ['RunnersJson', f.runners ? JSON.stringify(f.runners) : null], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
             ['Origin', f.origin], ['OriginSource', f.originSource], ['OriginDetail', f.originDetail], ['ContentHash', f.contentHash], ['Missing', bit(f.missing)], ['EnabledBySource', bit(f.enabledBySource)],
             ['UpdatedAt', f.updatedAt], ['UpdatedBy', f.updatedBy],
         ];
@@ -685,6 +700,7 @@ export class SqlFlowsStore implements FlowsStore {
         if (patch.draftChanged !== undefined) sets.push(['DraftChanged', bit(patch.draftChanged)]);
         if (patch.trigger !== undefined) sets.push(['TriggerType', patch.trigger.type], ['TriggerEvent', patch.trigger.event ?? null], ['TriggerFilter', patch.trigger.filter ?? null], ['TriggerCron', patch.trigger.cron ?? null], ['TriggerTimeZone', patch.trigger.timeZone ?? null]);
         if (patch.limits !== undefined) sets.push(['MaxConcurrentRuns', patch.limits.maxConcurrentRuns], ['Overlap', patch.limits.overlap], ['MaxQueued', patch.limits.maxQueued]);
+        if (patch.runners !== undefined) sets.push(['RunnersJson', patch.runners ? JSON.stringify(patch.runners) : null]);
         if (patch.contentHash !== undefined) sets.push(['ContentHash', patch.contentHash]);
         if (patch.origin !== undefined) sets.push(['Origin', patch.origin]);
         if (patch.originSource !== undefined) sets.push(['OriginSource', patch.originSource]);

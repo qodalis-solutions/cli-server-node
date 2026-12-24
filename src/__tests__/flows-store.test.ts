@@ -38,6 +38,7 @@ function flow(over: Partial<FlowRecord> = {}): FlowRecord {
         hasDraftChanges: true,
         trigger: { type: 'trigger.manual' },
         limits: { maxConcurrentRuns: 10, overlap: 'queue', maxQueued: 1000 },
+        runners: null,
         origin: 'ui',
         originSource: null,
         originDetail: null,
@@ -773,7 +774,11 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await fresh();
             const f = flow({ enabled: true, publishedVersion: 1 });
             await store.insertFlow(f);
-            await store.setFlowState(f.id, { trigger: { type: 'trigger.event', event: 'a:b', filter: 'data.x == 1' }, limits: { maxConcurrentRuns: 2, overlap: 'skip', maxQueued: 7 } }, { updatedAt: at(5) });
+            await store.setFlowState(f.id, { trigger: { type: 'trigger.event', event: 'a:b', filter: 'data.x == 1' }, limits: { maxConcurrentRuns: 2, overlap: 'skip', maxQueued: 7 }, runners: { groups: ['ops'] } }, { updatedAt: at(5) });
+            expect((await store.getFlow(f.id))?.runners).toEqual({ groups: ['ops'] });
+            await store.setFlowState(f.id, { runners: null }, { updatedAt: at(6) });
+            expect((await store.getFlow(f.id))?.runners).toBeNull();
+            await store.setFlowState(f.id, { runners: { groups: ['ops'] } }, { updatedAt: at(7) });
             expect(await store.getFlow(f.id)).toMatchObject({ trigger: { type: 'trigger.event', event: 'a:b', filter: 'data.x == 1' }, limits: { maxConcurrentRuns: 2, overlap: 'skip', maxQueued: 7 } });
             const [row] = await store.listTriggerFlows();
             expect(row.limits).toEqual({ maxConcurrentRuns: 2, overlap: 'skip', maxQueued: 7 });

@@ -1,4 +1,4 @@
-import { missingPermissions, validateParameters } from '@qodalis/cli-server-abstractions';
+import { missingPermissions, validateActors, validateParameters } from '@qodalis/cli-server-abstractions';
 import {
     MAX_DEFINITION_BYTES,
     MAX_EDGES,
@@ -168,6 +168,13 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
     // Flow-level fields
     if (definition.variables !== undefined && definition.variables !== null && !isObject(definition.variables)) {
         out.push(problem('invalid_field', 'variables must be an object', { field: 'variables' }));
+    }
+    if (definition.runners !== undefined && definition.runners !== null) {
+        for (const i of validateActors(definition.runners, 'runners')) out.push(problem('invalid_field', i.message, { field: i.field }));
+    }
+    for (const node of nodes) {
+        const lane = (node as { lane?: unknown }).lane;
+        if (lane !== undefined && lane !== null && (typeof lane !== 'string' || lane.trim() === '' || lane.length > 40)) out.push(problem('invalid_field', 'lane must be text of 1 to 40 characters', { nodeId: node.id, field: 'lane' }));
     }
     const granted: string[] = [];
     if (definition.permissions !== undefined && definition.permissions !== null) {

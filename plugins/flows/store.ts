@@ -46,6 +46,8 @@ export interface FlowListRow {
     hasDraftChanges: boolean;
     trigger: FlowTrigger;
     limits: FlowLimitColumns;
+    /** Who may start the flow by hand (the published version's, else the draft's); null: anyone with `flows:run`. */
+    runners: FlowActors | null;
     origin: FlowOrigin;
     originSource: string | null;
     originDetail: string | null;
@@ -224,6 +226,7 @@ export interface FlowStatePatch {
     draftChanged?: boolean;
     trigger?: FlowTrigger;
     limits?: FlowLimitColumns;
+    runners?: FlowActors | null;
     contentHash?: string | null;
     origin?: FlowOrigin;
     originSource?: string | null;

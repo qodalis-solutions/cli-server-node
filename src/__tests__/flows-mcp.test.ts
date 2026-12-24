@@ -111,7 +111,9 @@ describe('flows MCP tools', () => {
         expect(waited.structuredContent.state).toBeUndefined();
 
         const listed = await call('flows_list', { q: 'hel' }, tokens.reader);
-        expect(listed.structuredContent).toEqual(JSON.parse(JSON.stringify(await flows.service.list(SYSTEM_CALLER, { q: 'hel' }))));
+        // canRun depends on the caller (the reader may not run flows)
+        const noRun = (page: any) => ({ ...page, items: page.items.map(({ canRun: _c, ...row }: any) => row) });
+        expect(noRun(listed.structuredContent)).toEqual(noRun(JSON.parse(JSON.stringify(await flows.service.list(SYSTEM_CALLER, { q: 'hel' })))));
         expect((await call('flows_get', { name: 'hello' }, tokens.reader)).structuredContent.definition.nodes).toHaveLength(3);
         expect((await call('flows_steps', {}, tokens.reader)).structuredContent.items.map((s: any) => s.type)).toContain('control.if');
         const runs = await call('flows_runs', { flow: 'hello', status: 'completed' }, tokens.reader);

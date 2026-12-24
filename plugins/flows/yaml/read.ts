@@ -1,6 +1,6 @@
 import * as yamlLib from 'yaml';
 import { isAlias, isMap, isScalar, isSeq } from 'yaml';
-import { YamlTreeReader, type YamlProblem } from '@qodalis/cli-server-abstractions';
+import { YamlTreeReader, type FlowActors, type YamlProblem } from '@qodalis/cli-server-abstractions';
 import { DEFAULT_OUTCOMES } from '../tasks/model';
 import {
     FLOW_NAME_PATTERN,
@@ -157,6 +157,12 @@ class Reader extends YamlTreeReader {
             if (!Array.isArray(value)) this.error(this.at(permissions.value), 'invalid_type', 'permissions must be a list');
             else definition.permissions = value as string[];
         }
+        const runners = get('runners');
+        if (runners) {
+            const value = this.toJs(runners.value);
+            if (!isMap(runners.value)) this.error(this.at(runners.value), 'invalid_type', 'runners must be a map: users, groups, permission');
+            else definition.runners = value as FlowActors;
+        }
         const variables = get('variables');
         if (variables) {
             if (!isMap(variables.value)) this.error(this.at(variables.value), 'invalid_type', 'variables must be a map');
@@ -294,10 +300,15 @@ class Reader extends YamlTreeReader {
         const config: Record<string, unknown> = {};
         let next: string | undefined | null;
         let name: string | undefined;
+        let lane: string | undefined;
         for (const e of entries) {
             if (e.key === 'type') continue;
             if (e.key === 'name') {
                 name = this.text_(e.value, 'name');
+                continue;
+            }
+            if (e.key === 'lane') {
+                lane = this.text_(e.value, 'lane');
                 continue;
             }
             if (e.key === 'next') {
@@ -314,6 +325,7 @@ class Reader extends YamlTreeReader {
         if (this.errors.length > start) return undefined;
         const node: FlowNode = { id: TRIGGER_NODE_ID, type, config };
         if (name !== undefined) node.name = name;
+        if (lane !== undefined) node.lane = lane;
         const to = next === undefined && !entries.some((e) => e.key === 'next') ? first : (next ?? undefined);
         if (to) edges.push({ id: '', from: TRIGGER_NODE_ID, to, port: 'out' });
         return { node, source };
@@ -368,6 +380,7 @@ class Reader extends YamlTreeReader {
         const policy: FlowPolicy = {};
         const stepEdges: Array<{ port: string; to: string | undefined }> = [];
         let name: string | undefined;
+        let lane: string | undefined;
         let explicitNext: string | undefined | null = null;
         let hasNext = false;
         let onErrorTarget: string | undefined;
@@ -376,6 +389,10 @@ class Reader extends YamlTreeReader {
             if (key === 'id' || key === 'type') continue;
             if (key === 'name') {
                 name = this.text_(e.value, 'name');
+                continue;
+            }
+            if (key === 'lane') {
+                lane = this.text_(e.value, 'lane');
                 continue;
             }
             if (key === 'with') {
@@ -473,6 +490,7 @@ class Reader extends YamlTreeReader {
         for (const edge of stepEdges) if (edge.to) edges.push({ id: '', from: id, to: edge.to, port: edge.port });
         const node: FlowNode = { id, type, config };
         if (name !== undefined) node.name = name;
+        if (lane !== undefined) node.lane = lane;
         if (Object.keys(policy).length > 0) node.policy = policy;
         return { node, source };
     }

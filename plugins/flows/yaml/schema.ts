@@ -47,6 +47,7 @@ function stepSchema(entry: FlowStepCatalogEntry): Json {
     const properties: Json = {
         id: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,39}$', description: 'The step id (not end or trigger)' },
         name: { type: 'string', maxLength: 80, description: 'A display name' },
+        lane: { type: 'string', maxLength: 40, description: 'The role that does the step (drawn on one band; no effect on a run)' },
         type: { const: name, description: entry.description ?? entry.title },
     };
     const required = ['id', 'type'];
@@ -98,6 +99,7 @@ export function buildFlowYamlSchema(registry: FlowStepRegistry): Json {
             description: { type: 'string', maxLength: 2000 },
             enabled: { type: 'boolean', description: 'Read by file sources and import' },
             permissions: { type: 'array', items: { type: 'string' }, description: 'The permissions the flow runs with' },
+            runners: { type: 'object', additionalProperties: false, description: 'Who may start the flow by hand (empty: anyone with flows:run); triggers are not checked', properties: { users: { type: 'array', items: { type: 'string' } }, groups: { type: 'array', items: { type: 'string' } }, permission: { type: 'string' } } },
             variables: { type: 'object', description: 'The initial vars' },
             limits: {
                 type: 'object',

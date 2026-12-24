@@ -161,6 +161,13 @@ API (permission `flows:tasks`): `GET /flows/tasks` (yours: named by user id or n
 holders of its `permission` (else `flows:tasks`). Terminal: `flows tasks [--all]`, `show`, `claim`, `release`,
 `complete <id> --outcome <name> [--values <json>] [--comment <text>]`.
 
+### Who may start a flow, lanes
+
+`runners` (users, groups, permission) limits who may start the flow by hand; empty means anyone with `flows:run`, and
+`flows:admin` always may. Triggers (schedule, event, webhook) are not checked. `GET /flows` and `GET /flows/{id}` answer `canRun`
+for the caller, so a UI can hide the Run button. A node's `lane` (YAML `lane: Finance` on a step) names the role that does it;
+it is kept with the layout and has no effect on a run.
+
 ## Add your own step
 
 Where a step comes from: built in (`trigger.*`, `control.*`, `action.*`); **a plugin's own** (`<pluginId>.<name>`), the way to

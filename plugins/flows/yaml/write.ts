@@ -1,8 +1,8 @@
 import { taskPorts } from '../tasks/model';
-import { TRIGGER_NODE_ID, type FlowDefinition, type FlowEdge, type FlowNode } from '../model';
+import { TRIGGER_NODE_ID, canonicalActors, type FlowDefinition, type FlowEdge, type FlowNode } from '../model';
 import type { FlowStepRegistry } from '../steps/registry';
 import { isBuiltInType, shortTypeName } from './names';
-import { byCodeUnits, camelToSnake, emitYamlMap, writeYamlDocuments, type YamlOrdered } from '@qodalis/cli-server-abstractions';
+import { actorsEmpty, byCodeUnits, camelToSnake, emitYamlMap, writeYamlDocuments, type YamlOrdered } from '@qodalis/cli-server-abstractions';
 
 /** A flow as the writer takes it: the stored shape (the definition in canonical form). */
 export interface FlowYamlInput {
@@ -33,6 +33,7 @@ function stepMap(node: FlowNode, index: number, steps: FlowNode[], edges: FlowEd
     const m: Ordered = new Map();
     m.set('id', node.id);
     if (node.name !== undefined) m.set('name', node.name);
+    if (node.lane !== undefined) m.set('lane', node.lane);
     m.set('type', shortTypeName(node.type));
     const config = node.config ?? {};
     const following = steps[index + 1]?.id;
@@ -79,6 +80,7 @@ function triggerMap(node: FlowNode, firstStep: string | undefined, edges: FlowEd
     const m: Ordered = new Map();
     m.set('type', shortTypeName(node.type));
     if (node.name !== undefined) m.set('name', node.name);
+    if (node.lane !== undefined) m.set('lane', node.lane);
     for (const [k, v] of orderedConfig(node.type, node.config ?? {}, registry)) m.set(camelToSnake(k), v);
     const next = target(edges, node.id, 'out');
     if (next !== undefined) {
@@ -95,6 +97,7 @@ function documentMap(flow: FlowYamlInput, registry?: FlowStepRegistry): Ordered 
     if (flow.description) doc.set('description', flow.description);
     if (flow.enabled !== undefined) doc.set('enabled', flow.enabled);
     if (definition.permissions && definition.permissions.length > 0) doc.set('permissions', definition.permissions);
+    if (definition.runners && !actorsEmpty(definition.runners)) doc.set('runners', canonicalActors(definition.runners));
     if (definition.variables && Object.keys(definition.variables).length > 0) doc.set('variables', definition.variables);
     const limits = definition.limits;
     if (limits && Object.keys(limits).length > 0) {

@@ -257,6 +257,7 @@ export class MemoryFlowsStore implements FlowsStore {
         if (patch.draftChanged !== undefined) flow.hasDraftChanges = patch.draftChanged;
         if (patch.trigger !== undefined) flow.trigger = copy(patch.trigger);
         if (patch.limits !== undefined) flow.limits = { ...patch.limits };
+        if (patch.runners !== undefined) flow.runners = patch.runners ? copy(patch.runners) : null;
         if (patch.contentHash !== undefined) flow.contentHash = patch.contentHash;
         if (patch.origin !== undefined) flow.origin = patch.origin;
         if (patch.originSource !== undefined) flow.originSource = patch.originSource;

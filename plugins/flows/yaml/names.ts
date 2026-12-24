@@ -42,10 +42,10 @@ export function isBuiltInType(full: string): boolean {
 export { camelToSnake, snakeToCamel } from '@qodalis/cli-server-abstractions';
 
 /** The keys of a step that are not settings. */
-export const STEP_RESERVED_KEYS: readonly string[] = ['id', 'name', 'type', 'with', 'next', 'then', 'else', 'cases', 'default', 'retry', 'timeout', 'on_error'];
+export const STEP_RESERVED_KEYS: readonly string[] = ['id', 'name', 'lane', 'type', 'with', 'next', 'then', 'else', 'cases', 'default', 'retry', 'timeout', 'on_error'];
 
 /** The keys of a document, in the order they are written. */
-export const DOCUMENT_KEYS: readonly string[] = ['name', 'title', 'description', 'enabled', 'permissions', 'variables', 'limits', 'trigger', 'steps', 'layout'];
+export const DOCUMENT_KEYS: readonly string[] = ['name', 'title', 'description', 'enabled', 'permissions', 'runners', 'variables', 'limits', 'trigger', 'steps', 'layout'];
 
 /** The wiring keys of a step type (`next` unless the type has its own ports). */
 export function wiringKeys(full: string): string[] {

@@ -1,4 +1,4 @@
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import { actorsEmpty, validateActors, type FlowActors, type FlowStepType } from '@qodalis/cli-server-abstractions';
 import type { FlowStepRegistry } from './steps/registry';
 
 export type FlowRetryStrategy = 'fixed' | 'linear' | 'exponential';
@@ -20,6 +20,8 @@ export interface FlowNode {
     name?: string;
     config: Record<string, unknown>;
     position?: { x: number; y: number };
+    /** The role that does the step (a short text): kept with the layout, no effect on a run. */
+    lane?: string;
     policy?: FlowPolicy;
 }
 
@@ -43,6 +45,8 @@ export interface FlowDefinition {
     variables?: Record<string, unknown>;
     permissions?: string[];
     limits?: FlowLimits;
+    /** Who may start the flow by hand: empty means anyone with `flows:run`. */
+    runners?: FlowActors;
 }
 
 export interface FlowIssue {
@@ -120,6 +124,7 @@ export function canonicalize(definition: FlowDefinition, registry: FlowStepRegis
         const out: FlowNode = { id: node.id, type: node.type, config: isObject(node.config) ? node.config : {} };
         if (node.name !== undefined && node.name !== null) out.name = node.name;
         if (node.position !== undefined && node.position !== null) out.position = node.position;
+        if (node.lane !== undefined && node.lane !== null) out.lane = node.lane;
         const policy = canonicalPolicy(node, hasErrorEdge.has(node.id));
         if (policy) out.policy = policy;
         return out;
@@ -150,6 +155,11 @@ export function canonicalize(definition: FlowDefinition, registry: FlowStepRegis
     if (Array.isArray(source.permissions) && source.permissions.length > 0) result.permissions = source.permissions;
     const limits = canonicalLimits(source.limits);
     if (limits) result.limits = limits;
+    if (source.runners !== undefined && source.runners !== null) {
+        // A malformed value is kept as written, so validation can name it
+        if (!isObject(source.runners) || validateActors(source.runners, 'runners').length > 0) result.runners = source.runners as FlowActors;
+        else if (!actorsEmpty(source.runners as FlowActors)) result.runners = canonicalActors(source.runners as FlowActors);
+    }
     return result;
 }
 
@@ -176,3 +186,12 @@ function canonicalLimits(limits: unknown): FlowLimits | undefined {
 
 /** The step types, for code that only needs the contract's type name. */
 export type { FlowStepType };
+
+/** The actors with empty members dropped, in the order users, groups, permission. */
+export function canonicalActors(actors: FlowActors): FlowActors {
+    const out: FlowActors = {};
+    if (Array.isArray(actors.users) && actors.users.length) out.users = actors.users;
+    if (Array.isArray(actors.groups) && actors.groups.length) out.groups = actors.groups;
+    if (typeof actors.permission === 'string' && actors.permission) out.permission = actors.permission;
+    return out;
+}

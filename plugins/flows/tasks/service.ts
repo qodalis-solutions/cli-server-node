@@ -129,6 +129,11 @@ export class FlowTasksService {
         return { userId: c.userId, keys };
     }
 
+    /** Whether the caller is one of the actors (also used for who may start a flow). */
+    async matches(caller: TasksCaller, actors: FlowActors): Promise<boolean> {
+        return actorsMatch(actors, await this.candidate(caller));
+    }
+
     private async canAct(caller: TasksCaller, task: FlowTaskRecord): Promise<boolean> {
         const who = this.who(caller);
         if (task.claimedBy?.id === who.id) return true;

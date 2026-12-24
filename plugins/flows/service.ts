@@ -1,5 +1,7 @@
 import { randomUUID } from 'crypto';
 import {
+    actorsEmpty,
+    type FlowActors,
     FlowStepError,
     PagingError,
     ParameterValuesError,
@@ -115,6 +117,8 @@ export interface SourceFlowInput {
 }
 
 export interface FlowView extends FlowListRow {
+    /** The caller may start the flow by hand (`flows:run` and, when the flow names runners, a match): the Run button follows it. */
+    canRun?: boolean;
     originTitle?: string;
     /** The JSON Schema of what the manual trigger of the draft asks for: from its `params`, or its own `inputSchema`; absent when it asks for nothing (the run dialog builds its form from it). */
     inputSchema?: Record<string, unknown>;
@@ -166,6 +170,9 @@ export function triggerOf(definition: FlowDefinition): FlowTrigger {
     if (typeof config.timeZone === 'string' && config.timeZone) trigger.timeZone = config.timeZone;
     return trigger;
 }
+
+/** Who may start the flow: the definition's `runners`, null when it names nobody. */
+export const runnersOf = (definition: FlowDefinition): FlowActors | null => (definition.runners && !actorsEmpty(definition.runners) ? definition.runners : null);
 
 /** The limits of a definition as the columns keep them (defaults filled in). */
 export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
@@ -250,6 +257,20 @@ export class FlowsService {
         return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions });
     }
 
+    /** Matches a caller against actors (users, groups, a permission): set by the plugin, which knows the users' groups. */
+    setActorMatcher(matcher: (caller: FlowsCaller, actors: FlowActors) => Promise<boolean>): void {
+        this.actorMatcher = matcher;
+    }
+
+    private actorMatcher: (caller: FlowsCaller, actors: FlowActors) => Promise<boolean> = async (caller, actors) => !!actors.permission && caller.can(actors.permission);
+
+    /** Whether the caller may start a flow by hand: `flows:run`, and when the flow names runners, one of them (or `flows:admin`). */
+    async canRun(caller: FlowsCaller, runners: FlowActors | null): Promise<boolean> {
+        if (!caller.can(FlowsPermissions.run)) return false;
+        if (!runners || actorsEmpty(runners) || caller.can(FlowsPermissions.admin)) return true;
+        return this.actorMatcher(caller, runners);
+    }
+
     private view(flow: FlowRecord): FlowView {
         const { draft, draftRevision, ...row } = flow;
         const inputSchema = manualInputSchema(draft);
@@ -311,12 +332,13 @@ export class FlowsService {
         const q = typeof query.q === 'string' && query.q ? query.q : undefined;
         const origin = typeof query.origin === 'string' && query.origin ? query.origin : undefined;
         const page = await this.store.listFlows({ q, enabled, origin, paging });
-        return { ...page, items: page.items.map((row) => this.titled(row)) };
+        return { ...page, items: await Promise.all(page.items.map(async (row) => ({ ...this.titled(row), canRun: await this.canRun(caller, row.runners) }))) };
     }
 
     async get(caller: FlowsCaller, idOrName: string): Promise<FlowView> {
         this.require(caller, FlowsPermissions.read);
-        return this.view(await this.load(idOrName));
+        const flow = await this.load(idOrName);
+        return { ...this.view(flow), canRun: await this.canRun(caller, flow.runners) };
     }
 
     async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown }, options: { audit?: boolean } = {}): Promise<FlowView> {
@@ -336,6 +358,7 @@ export class FlowsService {
             hasDraftChanges: true,
             trigger: triggerOf(draft),
             limits: limitsOf(draft),
+            runners: runnersOf(draft),
             origin: 'ui',
             originSource: null,
             originDetail: null,
@@ -385,6 +408,7 @@ export class FlowsService {
             // The trigger columns are those of the published version while there is one
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
             limits: flow.publishedVersion === null ? limitsOf(draft) : flow.limits,
+            runners: flow.publishedVersion === null ? runnersOf(draft) : flow.runners,
             updatedAt: this.now(),
             updatedBy: this.actor(caller),
         };
@@ -429,6 +453,7 @@ export class FlowsService {
             hasDraftChanges: true,
             trigger: triggerOf(source.draft),
             limits: limitsOf(source.draft),
+            runners: runnersOf(source.draft),
             origin: 'ui',
             originSource: null,
             originDetail: null,
@@ -473,7 +498,7 @@ export class FlowsService {
         const version = Math.max(newest?.version ?? 0, flow.publishedVersion ?? 0) + 1;
         const now = this.now();
         await this.store.insertVersion({ flowId: flow.id, version, definition: clone(flow.draft), note: note ?? null, publishedAt: now, publishedBy: this.actor(caller) });
-        await this.store.setFlowState(flow.id, { publishedVersion: version, draftChanged: false, trigger: triggerOf(flow.draft), limits: limitsOf(flow.draft) }, { updatedAt: now, updatedBy: this.actor(caller) });
+        await this.store.setFlowState(flow.id, { publishedVersion: version, draftChanged: false, trigger: triggerOf(flow.draft), limits: limitsOf(flow.draft), runners: runnersOf(flow.draft) }, { updatedAt: now, updatedBy: this.actor(caller) });
         await this.audit('flows.publish', caller, `flow:${flow.name}`, `Published version ${version} of flow ${flow.name}`, { flowId: flow.id, version });
         await this.emit('flow:published', flow, { version });
         return { version };
@@ -518,6 +543,7 @@ export class FlowsService {
             hasDraftChanges: await this.changedFromPublished(flow, draft),
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
             limits: flow.publishedVersion === null ? limitsOf(draft) : flow.limits,
+            runners: flow.publishedVersion === null ? runnersOf(draft) : flow.runners,
             updatedAt: this.now(),
             updatedBy: this.actor(caller),
         };
@@ -558,6 +584,8 @@ export class FlowsService {
             flowVersion = found.version;
         }
 
+        // Who may start it by hand: the version's runners (triggers start runs by themselves and are not checked)
+        if (!(await this.canRun(caller, body.version === undefined ? flow.runners : runnersOf(definition)))) throw FlowsError.notRunner();
         const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
         const manual = triggerNode?.type === 'trigger.manual' ? triggerNode.config : undefined;
         const schema = isObject(manual?.inputSchema) ? manual!.inputSchema : undefined;
@@ -980,6 +1008,7 @@ export class FlowsService {
                 hasDraftChanges: false,
                 trigger: triggerOf(definition),
                 limits: limitsOf(definition),
+                runners: runnersOf(definition),
                 origin: 'code',
                 originSource: input.source,
                 originDetail: input.detail,
@@ -1015,7 +1044,7 @@ export class FlowsService {
         }
         await this.store.setFlowState(
             existing.id,
-            { publishedVersion: version, draftChanged: false, trigger: triggerOf(definition), limits: limitsOf(definition), contentHash: input.hash, origin: 'code', originSource: input.source, originDetail: input.detail, missing: false, enabledBySource, enabled },
+            { publishedVersion: version, draftChanged: false, trigger: triggerOf(definition), limits: limitsOf(definition), runners: runnersOf(definition), contentHash: input.hash, origin: 'code', originSource: input.source, originDetail: input.detail, missing: false, enabledBySource, enabled },
             { updatedAt: now, updatedBy: by },
         );
         if (version !== existing.publishedVersion) await this.emit('flow:published', existing, { version });
