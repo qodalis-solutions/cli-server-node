@@ -68,4 +68,35 @@ curl -s $BASE/runs/<runId>                             # status, output, state
 Errors are `{ "error": "<code>", "message": "...", "field"?: "..." }` with details (for example `issues` of an invalid
 definition). Lists are `{ items, total }`.
 
+## Terminal
+
+```
+flows list [--q text] [--enabled true|false] [--skip n] [--take n] [--json]
+flows show <name> | flows validate <name> | flows steps
+flows publish <name> [--note text] | flows enable <name> | flows disable <name>
+flows duplicate <name> --as <new-name>
+flows delete <name> --yes [--force]
+flows run <name> [--input '<json>'] [--draft] [--wait]     # --wait: the final status; exit code 1 unless completed
+flows runs [--flow name] [--status s] [--skip n] [--take n] | flows runs show|cancel|retry <id>
+flows runs prune --older 30d --yes
+```
+
+Every command has `--json` (the service's answer, as the API gives it). Each sub-command declares its
+`requiredPermissions` (read commands `flows:read`, `duplicate` and `delete` `flows:edit`, `publish`, `enable`, `disable`
+`flows:publish`, `run`, `runs cancel` and `retry` `flows:run`, `runs prune` `flows:admin`); the bare `flows` and `flows runs`
+list and are checked by the service.
+
+## MCP
+
+With MCP enabled on the server the plugin adds: `flows_list`, `flows_get`, `flows_steps`, `flows_validate`,
+`flows_save_draft` (a definition object), `flows_publish`, `flows_set_enabled`, `flows_run` (`wait: true` waits up to 60
+seconds and returns the steps' statuses), `flows_runs`, `flows_run_get` (with its first 100 steps), `flows_run_retry`,
+`flows_run_cancel`. They need the permissions of the matching API routes; there is no delete tool.
+
+## Development
+
+`npm run copy-console` embeds the Console page from `@qodalis/console-module-flows`, the sibling `qodalis-console`
+checkout, or the folder named by `FLOWS_CONSOLE_DIST` (a build with `extension.js`, e.g. a Console worktree's
+`modules/flows/dist`).
+
 YAML, import and definition files are added by later slices of this plugin.

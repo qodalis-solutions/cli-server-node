@@ -1,0 +1,495 @@
+import {
+    CliCommandParameterDescriptor,
+    CliCommandProcessor,
+    CliPaging,
+    col,
+    getCliCaller,
+    getPositionals,
+    type CliOutputTone,
+    type CliProcessCommand,
+    type ICliCommandProcessor,
+    type ICliOutput,
+} from '@qodalis/cli-server-abstractions';
+import { callerFromAuth } from './controller';
+import { FlowsError } from './errors';
+import { parseDuration } from './model';
+import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
+
+/** The caller of the terminal command being run: the signed-in user, or (a server without sign-in) the system. */
+export function terminalCaller(): FlowsCaller {
+    return callerFromAuth(getCliCaller());
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+function fail(out: ICliOutput, err: unknown): number {
+    out.error(`Error: ${errorText(err)}`);
+    return 1;
+}
+
+const RUN_TONES: Record<string, CliOutputTone> = { queued: 'info', running: 'info', waiting: 'warning', completed: 'success', failed: 'error', timed_out: 'error', cancelled: 'muted', skipped: 'muted' };
+const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
+const yesParam = new CliCommandParameterDescriptor('yes', 'Confirm the action', false, 'boolean');
+const pagingParams = () => [...CliPaging.parameters()];
+
+const arg = (command: CliProcessCommand, name: string): string | undefined => {
+    const v = command.args?.[name];
+    return v === undefined || v === true || v === false || v === '' ? undefined : String(v);
+};
+const flag = (command: CliProcessCommand, name: string): boolean => command.args?.[name] === true || command.args?.[name] === 'true';
+const positional = (command: CliProcessCommand) => getPositionals(command);
+
+/** `--skip`/`--take` as the `page`/`size` of the lists. */
+function pageQuery(page: { skip: number; take: number }): { page: number; size: number } {
+    const size = Math.min(Math.max(page.take, 1), 100);
+    return { page: Math.floor(page.skip / size) + 1, size };
+}
+
+const json = (out: ICliOutput, value: unknown) => out.text(JSON.stringify(value, null, 2));
+
+/** Final answer of a run for the terminal: status, output or error; exit code 0 only for completed. */
+function printRun(out: ICliOutput, run: { id: string; status: string; output?: unknown; error?: { code: string; message: string; nodeId?: string } | null }): number {
+    const text = `Run ${run.id}: ${run.status}`;
+    if (run.status === 'completed') out.success(text);
+    else if (run.status === 'cancelled') out.warning(text);
+    else if (run.status === 'failed' || run.status === 'timed_out') out.error(text);
+    else out.info(text);
+    if (run.output !== null && run.output !== undefined) out.text(`Output: ${JSON.stringify(run.output)}`);
+    if (run.error) out.error(`Error ${run.error.code}${run.error.nodeId ? ` at ${run.error.nodeId}` : ''}: ${run.error.message}`);
+    return run.status === 'completed' ? 0 : 1;
+}
+
+abstract class FlowsProcessor extends CliCommandProcessor {
+    constructor(protected readonly service: FlowsService) {
+        super();
+    }
+}
+
+const nameOf = (command: CliProcessCommand, usage: string): string => {
+    const name = positional(command)[0];
+    if (!name) throw new FlowsError(400, 'invalid_input', `name the flow: ${usage}`);
+    return name;
+};
+
+class ListProcessor extends FlowsProcessor {
+    command = 'list';
+    description = 'Lists the flows: name, state, trigger and last run';
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [
+        new CliCommandParameterDescriptor('q', 'Text in the name or title', false, 'string'),
+        new CliCommandParameterDescriptor('enabled', 'Only enabled (true) or disabled (false) flows', false, 'string'),
+        jsonParam,
+        ...pagingParams(),
+    ];
+    examples = [{ command: 'flows list --enabled true' }];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const page = CliPaging.from(command);
+            const result = await this.service.list(terminalCaller(), { q: arg(command, 'q'), enabled: arg(command, 'enabled'), ...pageQuery(page) });
+            if (command.args?.json) {
+                json(out, result);
+                return 0;
+            }
+            if (result.items.length === 0) {
+                out.info('No flows.');
+                return 0;
+            }
+            out.table(
+                result.items.map((f) => [f.name, f.title, f.enabled ? 'enabled' : 'disabled', f.publishedVersion === null ? '' : `v${f.publishedVersion}${f.hasDraftChanges ? '*' : ''}`, f.trigger.type, f.lastRun?.status ?? '', f.lastRun?.startedAt ?? '']),
+                [col.code('Name'), col.text('Title'), col.status('State', { enabled: 'success', disabled: 'muted' }), col.text('Version'), col.text('Trigger'), col.status('Last run', RUN_TONES), col.datetime('Last started')],
+                { page, total: result.total, rowCommand: result.items.map((f) => `flows show ${f.name}`) },
+            );
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class ShowProcessor extends FlowsProcessor {
+    command = 'show';
+    description = 'One flow: state, trigger, steps and the problems of its draft';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const flow = await this.service.get(terminalCaller(), nameOf(command, 'flows show <name>'));
+            if (command.args?.json) {
+                json(out, flow);
+                return 0;
+            }
+            out.heading(`${flow.name}: ${flow.title}`, { icon: 'file' });
+            out.keyValue([
+                { key: 'State', value: flow.enabled ? 'enabled' : 'disabled' },
+                { key: 'Published', value: flow.publishedVersion === null ? 'not yet' : `v${flow.publishedVersion}${flow.hasDraftChanges ? ' (the draft has changes)' : ''}` },
+                { key: 'Trigger', value: flow.trigger.type },
+                { key: 'Origin', value: flow.origin },
+                { key: 'Draft revision', value: String(flow.draftRevision) },
+                { key: 'Description', value: flow.description },
+            ]);
+            out.table(
+                flow.definition.nodes.map((n) => [n.id, n.type, flow.definition.edges.filter((e) => e.from === n.id).map((e) => `${e.port}→${e.to}`).join(', ')]),
+                [col.code('Step'), col.text('Type'), col.text('Next')],
+            );
+            for (const issue of flow.issues) (issue.severity === 'error' ? out.error : out.warning).call(out, `${issue.field}: ${issue.message}`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class ValidateProcessor extends FlowsProcessor {
+    command = 'validate';
+    description = 'Checks the draft of a flow and lists the problems';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const result = await this.service.validate(terminalCaller(), nameOf(command, 'flows validate <name>'));
+            if (command.args?.json) json(out, result);
+            else if (result.valid && result.issues.length === 0) out.success('The draft is valid.');
+            else {
+                out.table(
+                    result.issues.map((i) => [i.severity, i.code, i.field, i.message]),
+                    [col.status('Severity', { error: 'error', warning: 'warning' }), col.code('Code'), col.text('Field'), col.text('Message')],
+                );
+                if (result.valid) out.success('The draft is valid (warnings only).');
+            }
+            return result.valid ? 0 : 1;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class PublishProcessor extends FlowsProcessor {
+    command = 'publish';
+    description = 'Publishes the draft of a flow as a new version';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.publish];
+    parameters = [new CliCommandParameterDescriptor('note', 'A note kept with the version', false, 'string'), jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const name = nameOf(command, 'flows publish <name>');
+            const result = await this.service.publish(terminalCaller(), name, { note: arg(command, 'note') });
+            if (command.args?.json) json(out, result);
+            else out.success(`${name} is published as version ${result.version}.`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class EnableProcessor extends FlowsProcessor {
+    requiredPermissions = [FlowsPermissions.publish];
+    acceptsValue = true;
+    parameters = [jsonParam];
+    constructor(
+        service: FlowsService,
+        readonly command: 'enable' | 'disable',
+    ) {
+        super(service);
+    }
+    get description(): string {
+        return this.command === 'enable' ? 'Enables a published flow: its event and schedule triggers act' : 'Disables a flow: its triggers stop acting (runs in progress finish)';
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const name = nameOf(command, `flows ${this.command} <name>`);
+            const flow = await this.service.setEnabled(terminalCaller(), name, this.command === 'enable');
+            if (command.args?.json) json(out, flow);
+            else out.success(`${name} is ${this.command}d.`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class DuplicateProcessor extends FlowsProcessor {
+    command = 'duplicate';
+    description = 'Copies a flow (its draft) under a new name';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.edit];
+    parameters = [new CliCommandParameterDescriptor('as', 'The new name', true, 'string'), jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const flow = await this.service.duplicate(terminalCaller(), nameOf(command, 'flows duplicate <name> --as <new-name>'), { name: arg(command, 'as') });
+            if (command.args?.json) json(out, flow);
+            else out.success(`${flow.name} created from the draft.`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class DeleteProcessor extends FlowsProcessor {
+    command = 'delete';
+    description = 'Deletes a flow and its runs (needs --yes; --force also when runs are active)';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.edit];
+    parameters = [yesParam, new CliCommandParameterDescriptor('force', 'Delete even when runs are active (they are cancelled)', false, 'boolean')];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const name = nameOf(command, 'flows delete <name> --yes [--force]');
+            if (!flag(command, 'yes')) return fail(out, `this deletes ${name} and its runs: add --yes to confirm`);
+            await this.service.remove(terminalCaller(), name, { force: flag(command, 'force') });
+            out.success(`${name} is deleted.`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunProcessor extends FlowsProcessor {
+    command = 'run';
+    description = 'Runs a flow by hand: --input <json>, --draft for the draft, --wait for the final status';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.run];
+    parameters = [
+        new CliCommandParameterDescriptor('input', "The input as JSON: --input '{\"name\":\"Ana\"}'", false, 'string'),
+        new CliCommandParameterDescriptor('draft', 'Run the draft instead of the published version', false, 'boolean'),
+        new CliCommandParameterDescriptor('wait', 'Wait for the run to finish (exit code 1 unless completed)', false, 'boolean'),
+        jsonParam,
+    ];
+    examples = [{ command: "flows run hello --input '{\"name\":\"Ana\"}' --wait" }];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
+        try {
+            const name = nameOf(command, 'flows run <name> [--input <json>] [--draft] [--wait]');
+            let input: unknown;
+            const raw = arg(command, 'input');
+            if (raw !== undefined) {
+                try {
+                    input = JSON.parse(raw);
+                } catch {
+                    return fail(out, '--input must be valid JSON');
+                }
+            }
+            const caller = terminalCaller();
+            const started = await this.service.startRun(name, { input, version: flag(command, 'draft') ? 'draft' : undefined }, caller);
+            if (!flag(command, 'wait')) {
+                if (command.args?.json) json(out, started);
+                else out.success(`Run ${started.runId} is queued.`);
+                return 0;
+            }
+            const run = await this.service.waitForRun(caller, started.runId, { signal });
+            if (command.args?.json) {
+                json(out, run);
+                return run.status === 'completed' ? 0 : 1;
+            }
+            return printRun(out, run);
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class StepsProcessor extends FlowsProcessor {
+    command = 'steps';
+    description = 'The step catalog: type, group, title, availability and the permissions it needs';
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const catalog = this.service.stepCatalog(terminalCaller());
+            if (command.args?.json) {
+                json(out, catalog);
+                return 0;
+            }
+            out.table(
+                catalog.map((s) => [s.type, s.group, s.title, s.available, s.requiredPermissions.join(', ')]),
+                [col.code('Type'), col.text('Group'), col.text('Title'), col.bool('Available'), col.text('Permissions')],
+            );
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunsListProcessor extends FlowsProcessor {
+    command = 'list';
+    description = 'Lists runs, newest first';
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [
+        new CliCommandParameterDescriptor('flow', 'Only runs of this flow', false, 'string'),
+        new CliCommandParameterDescriptor('status', 'queued, running, waiting, completed, failed, cancelled, timed_out (a comma separated list)', false, 'string'),
+        jsonParam,
+        ...pagingParams(),
+    ];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const page = CliPaging.from(command);
+            const result = await this.service.runs(terminalCaller(), { flow: arg(command, 'flow'), status: arg(command, 'status'), ...pageQuery(page) });
+            if (command.args?.json) {
+                json(out, result);
+                return 0;
+            }
+            if (result.items.length === 0) {
+                out.info('No runs.');
+                return 0;
+            }
+            out.table(
+                result.items.map((r) => [r.id, r.flowName, r.status, r.startedBy?.userName ?? '', r.createdAt, r.completedAt ?? '']),
+                [col.code('Run'), col.text('Flow'), col.status('Status', RUN_TONES), col.text('Started by'), col.datetime('Created'), col.datetime('Completed')],
+                { page, total: result.total, rowCommand: result.items.map((r) => `flows runs show ${r.id}`) },
+            );
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunsShowProcessor extends FlowsProcessor {
+    command = 'show';
+    description = 'One run with its steps';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const id = positional(command)[0];
+            if (!id) return fail(out, 'name the run: flows runs show <id>');
+            const caller = terminalCaller();
+            const run = await this.service.run(caller, id);
+            const steps = await this.service.steps(caller, id, { size: 100 });
+            if (command.args?.json) {
+                json(out, { ...run, steps: steps.items });
+                return 0;
+            }
+            out.heading(`Run ${run.id}`, { icon: 'file' });
+            out.keyValue([
+                { key: 'Flow', value: `${run.flowName}${run.flowVersion ? ` v${run.flowVersion}` : ' (draft)'}` },
+                { key: 'Status', value: run.status },
+                { key: 'Created', value: run.createdAt },
+                { key: 'Completed', value: run.completedAt ?? '' },
+                { key: 'Error', value: run.error ? `${run.error.code}: ${run.error.message}` : '' },
+                { key: 'Output', value: run.output === null || run.output === undefined ? '' : JSON.stringify(run.output) },
+            ]);
+            out.table(
+                steps.items.map((s) => [s.seq, s.nodeId, s.type, s.status, s.attempt, s.port ?? '', s.error?.message ?? '']),
+                [col.number('#'), col.code('Step'), col.text('Type'), col.status('Status', RUN_TONES), col.number('Attempt'), col.text('Port'), col.text('Error')],
+            );
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunsActionProcessor extends FlowsProcessor {
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.run];
+    parameters = [jsonParam];
+    constructor(
+        service: FlowsService,
+        readonly command: 'cancel' | 'retry',
+    ) {
+        super(service);
+    }
+    get description(): string {
+        return this.command === 'cancel' ? 'Cancels a run (a running step gets the abort signal)' : 'Retries a failed or timed out run from the step that failed';
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const id = positional(command)[0];
+            if (!id) return fail(out, `name the run: flows runs ${this.command} <id>`);
+            const result = this.command === 'cancel' ? await this.service.cancel(terminalCaller(), id) : await this.service.retry(terminalCaller(), id);
+            if (command.args?.json) json(out, result);
+            else out.success(this.command === 'cancel' ? `Run ${id} is being cancelled.` : `Run ${id} is queued again.`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunsPruneProcessor extends FlowsProcessor {
+    command = 'prune';
+    description = 'Deletes finished runs older than a duration (needs --yes)';
+    requiredPermissions = [FlowsPermissions.admin];
+    parameters = [new CliCommandParameterDescriptor('older', 'Older than: 30d, 12h, 90m (at least 1m)', true, 'string'), yesParam, jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const older = arg(command, 'older');
+            const ms = older === undefined ? undefined : parseDuration(older);
+            if (ms === undefined) return fail(out, '--older must be a duration such as 30d, 12h or 90m');
+            if (!flag(command, 'yes')) return fail(out, `this deletes finished runs older than ${older}: add --yes to confirm`);
+            const result = await this.service.pruneRuns(terminalCaller(), ms);
+            if (command.args?.json) json(out, result);
+            else out.success(`${result.removed} run(s) deleted.`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunsProcessor extends CliCommandProcessor {
+    command = 'runs';
+    description = 'Runs: list (default), show, cancel, retry, prune';
+    processors: ICliCommandProcessor[];
+    private readonly list: RunsListProcessor;
+    constructor(service: FlowsService) {
+        super();
+        this.list = new RunsListProcessor(service);
+        this.processors = [this.list, new RunsShowProcessor(service), new RunsActionProcessor(service, 'cancel'), new RunsActionProcessor(service, 'retry'), new RunsPruneProcessor(service)];
+    }
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
+        return this.list.handleOutputAsync(command, out);
+    }
+}
+
+/**
+ * `flows`: `list`, `show`, `validate`, `publish`, `enable`, `disable`, `duplicate`, `delete`, `run`, `steps` and
+ * `runs [list|show|cancel|retry|prune]`. The YAML commands (`check`, `import`, `export`, `sources`) come with their slice.
+ */
+export class CliFlowsCommandProcessor extends CliCommandProcessor {
+    command = 'flows';
+    description = 'Flows: automations of triggers, commands, HTTP calls, events and notifications; their versions and runs';
+    module = 'flows';
+    icon = '🔀';
+    processors: ICliCommandProcessor[];
+    private readonly list: ListProcessor;
+
+    constructor(service: FlowsService) {
+        super();
+        this.list = new ListProcessor(service);
+        this.processors = [
+            this.list,
+            new ShowProcessor(service),
+            new ValidateProcessor(service),
+            new PublishProcessor(service),
+            new EnableProcessor(service, 'enable'),
+            new EnableProcessor(service, 'disable'),
+            new DuplicateProcessor(service),
+            new DeleteProcessor(service),
+            new RunProcessor(service),
+            new RunsProcessor(service),
+            new StepsProcessor(service),
+        ];
+    }
+
+    handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        return this.list.handleOutputAsync(command, out);
+    }
+}

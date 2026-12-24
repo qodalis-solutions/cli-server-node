@@ -63,3 +63,5 @@ export { CliFlowsBuilder, DEFAULT_FLOWS_SETTINGS, PRUNE_JOB_ID, checkStepName, F
 export { createFlowsController, flowsErrorHandler, callerOf } from './controller';
 export { FLOWS_EVENTS } from './events';
 export { FLOWS_CONSOLE_MODULE, flowsConsolePage } from './console-page';
+export { CliFlowsCommandProcessor, terminalCaller } from './commands';
+export { FlowsMcpToolProvider, MCP_MAX_WAIT_MS, type FlowsMcpTool } from './mcp';

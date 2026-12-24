@@ -614,4 +614,33 @@ export class FlowsService {
         this.options.onRunQueued?.();
         return { runId: id };
     }
+
+    /** Deletes finished runs older than `olderThanMs` (`flows runs prune`); returns how many. */
+    async pruneRuns(caller: FlowsCaller, olderThanMs: number): Promise<{ removed: number }> {
+        this.require(caller, FlowsPermissions.admin);
+        if (!Number.isFinite(olderThanMs) || olderThanMs < 60_000) throw FlowsError.invalidField('older', 'older must be a duration of at least 1m');
+        const before = new Date((this.options.clock ?? (() => new Date()))().getTime() - olderThanMs).toISOString();
+        const removed = await this.store.pruneRuns(before);
+        await this.audit('flows.runs.prune', caller, 'flows', `Pruned ${removed} finished run(s) older than ${before}`, { removed, before });
+        return { removed };
+    }
+
+    /**
+     * Waits until a run is finished (completed, failed, cancelled or timed_out), polling the store; resolves with the run
+     * as `run()` shows it. Gives up with the run as it is after `timeoutMs` (default the setting maxRunSeconds) or when
+     * `signal` aborts.
+     */
+    async waitForRun(caller: FlowsCaller, id: string, options: { timeoutMs?: number; signal?: AbortSignal; pollMs?: number } = {}): Promise<FlowRunView> {
+        const limit = Date.now() + (options.timeoutMs ?? (this.options.settings?.maxRunSeconds ?? 86_400) * 1000);
+        const poll = options.pollMs ?? 200;
+        for (;;) {
+            const run = await this.run(caller, id);
+            if (['completed', 'failed', 'cancelled', 'timed_out'].includes(run.status) || options.signal?.aborted || Date.now() >= limit) return run;
+            await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, poll);
+                timer.unref?.();
+                options.signal?.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true });
+            });
+        }
+    }
 }

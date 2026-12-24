@@ -11,7 +11,11 @@ type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system, who may do everything. */
 export function callerOf(req: Request): FlowsCaller {
-    const auth = (req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth;
+    return callerFromAuth((req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth);
+}
+
+/** The caller of an auth context (a request's, a terminal command's, an MCP call's): the user, or without one the system. */
+export function callerFromAuth(auth: AuthLike | undefined): FlowsCaller {
     if (!auth) return SYSTEM_CALLER;
     return { userId: auth.userId, userName: auth.userName, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
 }

@@ -7,6 +7,7 @@ import type {
     CliInstalledPlugin,
     CliPluginCommandExecutor,
     CliPluginLogger,
+    ICliModule,
     FlowStepType,
     ICliEventBus,
     ICliNotifications,
@@ -15,6 +16,8 @@ import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-
 import { CompiledCache } from './compile';
 import { flowsConsolePage } from './console-page';
 import { FLOWS_PERMISSION_ENTRIES, FLOWS_PREFIX, createFlowsController } from './controller';
+import { CliFlowsCommandProcessor } from './commands';
+import { FlowsMcpToolProvider } from './mcp';
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
 import { MemoryFlowsStore } from './memory-store';
@@ -59,6 +62,9 @@ export interface CliFlowsPluginResult {
     /** The events the plugin publishes, added to the server's event catalog. */
     events: CliEventDeclaration[];
     consolePages: CliConsoleModulePage[];
+    /** The `flows` terminal command. */
+    module: ICliModule;
+    mcpProviders: FlowsMcpToolProvider[];
     /** "Needs attention": the memory store notice, the triggers' drops and unusable triggers. */
     attentionProviders: Array<{ name: string; getAsync(): CliAttentionItemInput[] }>;
     service: FlowsService;
@@ -351,6 +357,15 @@ export class CliFlowsBuilder {
             installedPlugin: flowsInstalledPlugin,
             events: FLOWS_EVENTS,
             consolePages: page ? [page] : [],
+            module: {
+                name: 'flows',
+                version: flowsInstalledPlugin.version ?? '1.0.0',
+                description: 'Flows: automations, their versions and runs',
+                author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
+                icon: '🔀',
+                processors: [new CliFlowsCommandProcessor(service)],
+            },
+            mcpProviders: [new FlowsMcpToolProvider(service)],
             attentionProviders: [
                 {
                     name: 'flows',

@@ -1,0 +1,179 @@
+import { callerFromAuth } from './controller';
+import { FlowsError } from './errors';
+import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
+
+// The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
+type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[] };
+type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
+type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };
+
+export interface FlowsMcpTool {
+    name: string;
+    description: string;
+    inputSchema: { type: 'object'; properties: Record<string, PropertySchema>; required: string[]; additionalProperties: false };
+    requiredPermissions: string[];
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+}
+
+/** The longest `flows_run` waits for the run to finish (an MCP call should not hang). */
+export const MCP_MAX_WAIT_MS = 60_000;
+
+const schema = (properties: Record<string, PropertySchema>, required: string[] = []): FlowsMcpTool['inputSchema'] => ({ type: 'object', properties, required, additionalProperties: false });
+const json = (value: unknown, text?: string): ToolResult => {
+    const structured = (Array.isArray(value) ? { items: value } : value) as Record<string, unknown>;
+    return { text: text ?? JSON.stringify(value, null, 2), structured, isError: false };
+};
+const paging = { page: { type: 'integer', description: 'Page, from 1', default: 1 }, size: { type: 'integer', description: 'Rows per page (1-100)', default: 20 } } as const;
+
+/**
+ * The flows tools, with the permissions of the API: the reads need `flows:read`, `flows_save_draft` `flows:edit`,
+ * `flows_publish` and `flows_set_enabled` `flows:publish`, `flows_run`, `flows_run_retry` and `flows_run_cancel` `flows:run`.
+ * There is no delete tool.
+ */
+export class FlowsMcpToolProvider {
+    readonly name = 'flows';
+
+    constructor(private readonly service: FlowsService) {}
+
+    getTools(): FlowsMcpTool[] {
+        const s = this.service;
+        const guarded =
+            (fn: (args: Record<string, unknown>, caller: FlowsCaller) => Promise<ToolResult>) =>
+            async (args: Record<string, unknown>, context: ToolContext): Promise<ToolResult> => {
+                try {
+                    return await fn(args, callerFromAuth(context.auth));
+                } catch (err) {
+                    if (err instanceof FlowsError) return { text: JSON.stringify(err.toBody()), structured: err.toBody(), isError: true };
+                    return { text: err instanceof Error ? err.message : String(err), isError: true };
+                }
+            };
+        const name = { type: 'string', description: 'The flow name (or id)' } as const;
+        return [
+            {
+                name: 'flows_list',
+                description: 'Lists the flows (name, title, enabled, published version, trigger, last run), filtered by text or enabled state',
+                inputSchema: schema({ q: { type: 'string', description: 'Text in the name or title' }, enabled: { type: 'boolean' }, ...paging }),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json(await s.list(caller, { q: args.q, enabled: args.enabled, page: args.page, size: args.size }))),
+            },
+            {
+                name: 'flows_get',
+                description: 'One flow with its draft definition (nodes and edges), draft revision and the problems of the draft',
+                inputSchema: schema({ name }, ['name']),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json(await s.get(caller, String(args.name ?? '')))),
+            },
+            {
+                name: 'flows_steps',
+                description: 'The step catalog: every step type with its config schema (JSON Schema), ports, group, availability and the permissions it needs. Read it before writing a flow',
+                inputSchema: schema({}),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (_args, caller) => json(s.stepCatalog(caller))),
+            },
+            {
+                name: 'flows_validate',
+                description: 'Checks the draft of a flow, or a definition object given in `definition` (nothing is saved); returns { valid, issues } with code, field and message per problem',
+                inputSchema: schema({ name, definition: { type: 'object', description: 'A definition to check instead of the saved draft' } }, ['name']),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json(await s.validate(caller, String(args.name ?? ''), { definition: args.definition }))),
+            },
+            {
+                name: 'flows_save_draft',
+                description:
+                    'Creates a flow, or saves the draft of an existing one, from a definition object ({schema:1, nodes, edges}). Write the flow, validate it with flows_validate, save the draft, publish it with flows_publish, then run it with flows_run. For an existing flow pass expectedRevision (the draftRevision from flows_get)',
+                inputSchema: schema(
+                    {
+                        name: { type: 'string', description: 'Lowercase letters, digits and dashes' },
+                        title: { type: 'string' },
+                        description: { type: 'string' },
+                        definition: { type: 'object', description: 'The flow definition: schema, nodes (id, type, config), edges (id, from, to, port)' },
+                        expectedRevision: { type: 'integer', description: 'The draftRevision you loaded; required to change an existing flow' },
+                    },
+                    ['name', 'definition'],
+                ),
+                requiredPermissions: [FlowsPermissions.edit],
+                call: guarded(async (args, caller) => {
+                    const flowName = String(args.name ?? '');
+                    let exists = true;
+                    try {
+                        await s.get(caller, flowName);
+                    } catch (err) {
+                        if (err instanceof FlowsError && err.code === 'not_found') exists = false;
+                        else throw err;
+                    }
+                    if (!exists) return json(await s.create(caller, { name: flowName, title: args.title, description: args.description, definition: args.definition }));
+                    return json(await s.saveDraft(caller, flowName, { title: args.title, description: args.description, definition: args.definition, expectedRevision: args.expectedRevision }));
+                }),
+            },
+            {
+                name: 'flows_publish',
+                description: 'Publishes the draft as a new version (it must be valid; the publisher must hold every permission the definition lists); a published flow can be run and enabled',
+                inputSchema: schema({ name, note: { type: 'string', description: 'A note kept with the version' } }, ['name']),
+                requiredPermissions: [FlowsPermissions.publish],
+                call: guarded(async (args, caller) => json(await s.publish(caller, String(args.name ?? ''), { note: args.note }))),
+            },
+            {
+                name: 'flows_set_enabled',
+                description: 'Enables or disables a published flow: while enabled its event and schedule triggers start runs',
+                inputSchema: schema({ name, enabled: { type: 'boolean' } }, ['name', 'enabled']),
+                requiredPermissions: [FlowsPermissions.publish],
+                call: guarded(async (args, caller) => json(await s.setEnabled(caller, String(args.name ?? ''), args.enabled === true))),
+            },
+            {
+                name: 'flows_run',
+                description: 'Runs a flow by hand with an optional input object (the published version, or the draft with draft: true). With wait: true it waits up to 60 seconds and returns the run and its steps statuses; otherwise it returns the run id, to read with flows_run_get',
+                inputSchema: schema({ name, input: { type: 'object', description: 'The input of the manual trigger' }, draft: { type: 'boolean', description: 'Run the draft instead of the published version', default: false }, wait: { type: 'boolean', description: 'Wait for the run to finish (at most 60 s)', default: false } }, ['name']),
+                requiredPermissions: [FlowsPermissions.run],
+                call: guarded(async (args, caller) => {
+                    const started = await s.startRun(String(args.name ?? ''), { input: args.input, version: args.draft === true ? 'draft' : undefined }, caller);
+                    if (args.wait !== true) return json(started, `Run ${started.runId} is queued`);
+                    const run = await s.waitForRun(caller, started.runId, { timeoutMs: MCP_MAX_WAIT_MS });
+                    const steps = await s.steps(caller, started.runId, { size: 100 });
+                    const finished = ['completed', 'failed', 'cancelled', 'timed_out'].includes(run.status);
+                    const { definition: _definition, state: _state, ...summary } = run;
+                    return json({ ...summary, finished, steps: steps.items.map((x) => ({ nodeId: x.nodeId, type: x.type, status: x.status, error: x.error })) }, `Run ${run.id}: ${run.status}${finished ? '' : ' (still running)'}`);
+                }),
+            },
+            {
+                name: 'flows_runs',
+                description: 'Lists runs, newest first, filtered by flow name or status (queued, running, waiting, completed, failed, cancelled, timed_out)',
+                inputSchema: schema({ flow: { type: 'string', description: 'A flow name' }, status: { type: 'string', description: 'One status or a comma separated list' }, ...paging }),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json(await s.runs(caller, { flow: args.flow, status: args.status, page: args.page, size: args.size }))),
+            },
+            {
+                name: 'flows_run_get',
+                description: 'One run (status, input, output, error, state) with its first 100 steps (status, attempt, port, error per step)',
+                inputSchema: schema({ id: { type: 'string', description: 'The run id' } }, ['id']),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const id = String(args.id ?? '');
+                    const run = await s.run(caller, id);
+                    const steps = await s.steps(caller, id, { size: 100 });
+                    return json({ ...run, steps: steps.items, stepsTotal: steps.total });
+                }),
+            },
+            {
+                name: 'flows_run_retry',
+                description: 'Retries a failed or timed out run from the step that failed',
+                inputSchema: schema({ id: { type: 'string', description: 'The run id' } }, ['id']),
+                requiredPermissions: [FlowsPermissions.run],
+                call: guarded(async (args, caller) => json(await s.retry(caller, String(args.id ?? '')))),
+            },
+            {
+                name: 'flows_run_cancel',
+                description: 'Cancels a run that has not finished; a running step gets the abort signal',
+                inputSchema: schema({ id: { type: 'string', description: 'The run id' } }, ['id']),
+                requiredPermissions: [FlowsPermissions.run],
+                call: guarded(async (args, caller) => json(await s.cancel(caller, String(args.id ?? '')))),
+            },
+        ];
+    }
+}
