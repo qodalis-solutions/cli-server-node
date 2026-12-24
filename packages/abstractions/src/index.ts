@@ -334,3 +334,34 @@ export {
     writeYamlDocuments,
 } from './definitions/definition-yaml';
 export type { YamlProblem, YamlPos, YamlLib, YamlOrdered, PlainValue } from './definitions/definition-yaml';
+
+// Expression language (shared by the flows and jobs plugins)
+export {
+    FlowExpressionError,
+    MAX_EXPRESSION_LENGTH,
+    MAX_EXPRESSION_DEPTH,
+    parseExpression,
+    checkExpression,
+    isTruthy,
+    compactJson,
+    toText,
+    evaluate,
+    parseTemplate,
+    checkTemplate,
+    renderTemplate,
+    renderConfig,
+} from './expressions/expression';
+export type { FlowExpressionErrorCode, FlowExpressionNode, FlowEvalOptions, FlowTemplatePart, FlowTemplate } from './expressions/expression';
+
+// Parameters (custom action inputs, flow params, job params)
+export {
+    PARAMETER_TYPES,
+    PARAMETER_NAME_PATTERN,
+    MAX_PARAMETERS,
+    ParameterValuesError,
+    validateParameters,
+    canonicalizeParameters,
+    parametersToSchema,
+    checkParameterValues,
+} from './definitions/parameters';
+export type { ParameterDefinition, ParameterType, ParameterIssue } from './definitions/parameters';
