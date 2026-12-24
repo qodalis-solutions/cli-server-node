@@ -1,0 +1,63 @@
+/** Names of the YAML format (contract section 8): short and full step types, snake_case and camelCase keys, the reserved step keys. */
+
+/** The built-in step types by their short name. */
+export const SHORT_STEP_TYPES: Readonly<Record<string, string>> = {
+    set: 'control.set',
+    if: 'control.if',
+    switch: 'control.switch',
+    wait: 'control.wait',
+    command: 'action.command',
+    http: 'action.http',
+    publish_event: 'action.publishEvent',
+    notify: 'action.notify',
+    end: 'control.end',
+    fail: 'control.fail',
+};
+
+export const SHORT_TRIGGER_TYPES: Readonly<Record<string, string>> = {
+    manual: 'trigger.manual',
+    event: 'trigger.event',
+    schedule: 'trigger.schedule',
+};
+
+const FULL_TO_SHORT: Readonly<Record<string, string>> = Object.fromEntries([...Object.entries(SHORT_STEP_TYPES), ...Object.entries(SHORT_TRIGGER_TYPES)].map(([short, full]) => [full, short]));
+
+/** The type a written `type` value names: a short built-in name becomes the full one; anything else is taken as written. */
+export function fullTypeName(written: string, trigger = false): string {
+    const table = trigger ? SHORT_TRIGGER_TYPES : SHORT_STEP_TYPES;
+    return Object.prototype.hasOwnProperty.call(table, written) ? table[written] : written;
+}
+
+/** What the writer writes for a type: the short name of a built-in one, else the full name. */
+export function shortTypeName(full: string): string {
+    return Object.prototype.hasOwnProperty.call(FULL_TO_SHORT, full) ? FULL_TO_SHORT[full] : full;
+}
+
+/** True for the types whose settings are written on the step itself (the built-in ones). */
+export function isBuiltInType(full: string): boolean {
+    return Object.prototype.hasOwnProperty.call(FULL_TO_SHORT, full);
+}
+
+/** `expectStatus` → `expect_status`. */
+export function camelToSnake(name: string): string {
+    return name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+}
+
+/** `expect_status` → `expectStatus`. */
+export function snakeToCamel(name: string): string {
+    return name.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
+}
+
+/** The keys of a step that are not settings. */
+export const STEP_RESERVED_KEYS: readonly string[] = ['id', 'name', 'type', 'with', 'next', 'then', 'else', 'cases', 'default', 'retry', 'timeout', 'on_error'];
+
+/** The keys of a document, in the order they are written. */
+export const DOCUMENT_KEYS: readonly string[] = ['name', 'title', 'description', 'enabled', 'permissions', 'variables', 'limits', 'trigger', 'steps', 'layout'];
+
+/** The wiring keys of a step type (`next` unless the type has its own ports). */
+export function wiringKeys(full: string): string[] {
+    if (full === 'control.end' || full === 'control.fail') return [];
+    if (full === 'control.if') return ['then', 'else', 'on_error'];
+    if (full === 'control.switch') return ['cases', 'default', 'on_error'];
+    return ['next', 'on_error'];
+}

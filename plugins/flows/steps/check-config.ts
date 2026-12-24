@@ -73,6 +73,8 @@ function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue
     // An expression field of a rendered config holds the expression's value, of any type
     if (RENDERED && schema.format === 'expression') return;
     if (type === 'string') {
+        // `acceptsNumbers`: a number is taken as its text (`expectStatus: [200]`, contract 3.4)
+        if (typeof value === 'number' && Number.isFinite(value) && (schema as { acceptsNumbers?: boolean }).acceptsNumbers === true) return;
         if (typeof value !== 'string') return bad('a string');
         if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return bad(`one of ${schema.enum.join(', ')}`);
         const format = schema.format;

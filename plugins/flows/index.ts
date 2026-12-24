@@ -56,6 +56,9 @@ export { createSecretResolver, SecretMasker, type FlowSecretResolver, type FlowS
 export { CONTROL_EXECUTORS } from './steps/control';
 export { FlowTriggerIndex, FlowTriggers, scheduleJobId, MAX_TRIGGER_HOPS, type FlowsJobScheduler, type FlowTriggersOptions, type EventTriggerEntry } from './triggers';
 export { isValid, validateDefinition, type FlowValidationContext } from './validate';
+export { readFlowYaml, type FlowYamlDocument, type FlowYamlError, type FlowYamlReadOptions, MAX_YAML_BYTES } from './yaml/read';
+export { writeFlowYaml, type FlowYamlInput } from './yaml/write';
+export { flowYamlSchema, buildFlowYamlSchema } from './yaml/schema';
 export { flowsInstalledPlugin, FLOWS_PLUGIN_ID } from './package-info';
 /** The plugin's entry point (`builder.addPlugin(flowsPluginEntry, options)`). */
 export * as flowsPluginEntry from './plugin';

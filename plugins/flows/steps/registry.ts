@@ -265,7 +265,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
                 url: str('URL'),
                 headers: { type: 'object', title: 'Headers' },
                 body: { title: 'Body', description: 'A string is sent as is, anything else as JSON' },
-                expectStatus: { type: 'array', title: 'Expected status', description: 'Codes or classes such as 200, "2xx"; default 2xx', items: { type: 'string' } },
+                expectStatus: { type: 'array', title: 'Expected status', description: 'Codes or classes such as 200, "2xx"; default 2xx', items: { type: 'string', acceptsNumbers: true } },
             },
             ['url'],
         ),
