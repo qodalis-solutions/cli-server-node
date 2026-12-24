@@ -2,7 +2,12 @@ import { randomUUID } from 'crypto';
 import {
     FlowStepError,
     PagingError,
+    ParameterValuesError,
+    checkParameterValues,
+    parametersToSchema,
+    validateParameters,
     hasCliPermission,
+    type ParameterDefinition,
     cliEventBusWithSource,
     pagingOf,
     type AuditEntry,
@@ -109,6 +114,8 @@ export interface SourceFlowInput {
 
 export interface FlowView extends FlowListRow {
     originTitle?: string;
+    /** The JSON Schema of what the manual trigger of the draft asks for: from its `params`, or its own `inputSchema`; absent when it asks for nothing (the run dialog builds its form from it). */
+    inputSchema?: Record<string, unknown>;
     definition: FlowDefinition;
     draftRevision: number;
     issues: FlowIssue[];
@@ -117,6 +124,15 @@ export interface FlowView extends FlowListRow {
 export interface FlowRunView extends Omit<FlowRunRecord, 'claimToken' | 'leaseUntil' | 'draftDefinition'> {
     /** The definition the run executes: its version's, or its copy of the draft. */
     definition: FlowDefinition | null;
+}
+
+/** The schema a manual trigger asks its input to fit: built from `params`, or the written `inputSchema`. */
+export function manualInputSchema(definition: FlowDefinition): Record<string, unknown> | undefined {
+    const trigger = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
+    if (trigger?.type !== 'trigger.manual') return undefined;
+    const config = trigger.config as Record<string, unknown>;
+    if (Array.isArray(config.params) && validateParameters(config.params, 'params').length === 0) return parametersToSchema(config.params as ParameterDefinition[]);
+    return isObject(config.inputSchema) ? config.inputSchema : undefined;
 }
 
 const MANUAL_DEFINITION = (): FlowDefinition => ({ schema: 1, nodes: [{ id: TRIGGER_NODE_ID, type: 'trigger.manual', config: {} }], edges: [] });
@@ -234,7 +250,8 @@ export class FlowsService {
 
     private view(flow: FlowRecord): FlowView {
         const { draft, draftRevision, ...row } = flow;
-        return { ...this.titled(row), definition: draft, draftRevision, issues: this.issuesOf(draft) };
+        const inputSchema = manualInputSchema(draft);
+        return { ...this.titled(row), ...(inputSchema ? { inputSchema } : {}), definition: draft, draftRevision, issues: this.issuesOf(draft) };
     }
 
     /** A row with the title of the source it comes from. */
@@ -540,9 +557,18 @@ export class FlowsService {
         }
 
         const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
-        const schema = triggerNode?.type === 'trigger.manual' && isObject(triggerNode.config.inputSchema) ? triggerNode.config.inputSchema : undefined;
-        const input = body.input === undefined ? {} : body.input;
-        if (schema) {
+        const manual = triggerNode?.type === 'trigger.manual' ? triggerNode.config : undefined;
+        const schema = isObject(manual?.inputSchema) ? manual!.inputSchema : undefined;
+        let input: unknown = body.input === undefined ? {} : body.input;
+        if (Array.isArray(manual?.params)) {
+            // Parameters: the shared check, defaults applied, no value the list does not name
+            try {
+                input = checkParameterValues(manual!.params as ParameterDefinition[], body.input);
+            } catch (err) {
+                if (err instanceof ParameterValuesError) throw FlowsError.invalidInput(err.field || undefined, err.message);
+                throw err;
+            }
+        } else if (schema) {
             const problem = checkInput(schema, input);
             if (problem) throw FlowsError.invalidInput(problem.field, problem.message);
         }

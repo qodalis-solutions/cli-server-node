@@ -131,6 +131,10 @@ a flow made in the Console; a flow of a file or of code is never overwritten). B
 `flows import --definition <yaml|json> [--overwrite]`. **MCP**: `flows_schema`, `flows_check_yaml`, `flows_import`,
 `flows_export`, and `flows_save_draft` accepts `yaml` instead of `definition`.
 
+## Parameters
+
+The manual trigger takes `params`, the shared parameter list (`name`, `title`, `description`, `type` string|text|number|boolean|select|json, `required`, `default`, `options`), instead of a raw `inputSchema` (both at once is an issue). A run's input is checked against it with the defaults applied (400 `invalid_input` with the `field`; a name the list does not have is refused) and arrives as `trigger.input`. The flow detail carries `inputSchema` (built from `params`, or the written schema) for the run dialog. A schedule trigger takes `input`, an object passed to every run as `trigger.input` (next to `scheduledAt`). In YAML they are `trigger.params` and `trigger.input`; keys are written in the order `params`, `input_schema` (manual) and `cron`, `time_zone`, `input` (schedule).
+
 ## Add your own step
 
 Where a step comes from: built in (`trigger.*`, `control.*`, `action.*`); **a plugin's own** (`<pluginId>.<name>`), the way to

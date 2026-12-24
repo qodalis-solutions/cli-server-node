@@ -517,7 +517,10 @@ export class FlowTriggers {
             this.drop(row);
             return undefined;
         }
-        const run = this.newRun(row, now.toISOString(), `schedule:${flowId}:${scheduledAt}`, { kind: 'schedule', scheduledAt }, { scheduledAt }, randomUUID(), 0);
+        // The fixed input of the trigger is in the published document: one read per occurrence (a schedule fires rarely)
+        const input = (await this.store.getVersion(flowId, row.publishedVersion))?.definition.nodes.find((n) => n.id === 'trigger')?.config.input;
+        const fixed = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+        const run = this.newRun(row, now.toISOString(), `schedule:${flowId}:${scheduledAt}`, { kind: 'schedule', scheduledAt, input: { ...fixed, scheduledAt } }, { ...fixed, scheduledAt }, randomUUID(), 0);
         if (!(await this.store.insertRun(run))) return undefined;
         this.options.wake?.();
         return run.id;

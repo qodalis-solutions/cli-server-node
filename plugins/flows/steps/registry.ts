@@ -140,7 +140,10 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         title: 'Manual',
         icon: '▶️',
         description: 'Starts when someone runs the flow: the Console, `flows run`, the API, MCP or a job',
-        configSchema: objectSchema({ inputSchema: { type: 'object', title: 'Input schema', description: 'The schema (subset) the run input is checked against' } }),
+        configSchema: objectSchema({
+            params: { type: 'array', title: 'Parameters', description: 'What a run is asked for (name, title, type, required, default, options): the values arrive as trigger.input. Instead of an input schema', items: { type: 'object', additionalProperties: true } },
+            inputSchema: { type: 'object', title: 'Input schema', description: 'The schema (subset) the run input is checked against; not together with parameters' },
+        }),
     });
     trigger({
         type: 'trigger.event',
@@ -164,6 +167,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
             {
                 cron: str('Cron', { format: 'cron', description: '5 fields: minute hour day-of-month month day-of-week' }),
                 timeZone: str('Time zone', { format: 'time-zone', description: 'An IANA time zone, UTC by default' }),
+                input: { type: 'object', title: 'Input', description: 'Fixed values passed to every run as trigger.input (the run also gets scheduledAt)' },
             },
             ['cron'],
         ),

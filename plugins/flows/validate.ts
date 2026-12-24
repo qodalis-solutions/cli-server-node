@@ -1,4 +1,4 @@
-import { missingPermissions } from '@qodalis/cli-server-abstractions';
+import { missingPermissions, validateParameters } from '@qodalis/cli-server-abstractions';
 import {
     MAX_DEFINITION_BYTES,
     MAX_EDGES,
@@ -213,6 +213,10 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         }
         if (trigger) {
             if (node.policy !== undefined && node.policy !== null) out.push(problem('invalid_field', 'a trigger has no policy', { nodeId: node.id, field: 'policy' }));
+            if (node.type === 'trigger.manual' && config.params !== undefined) {
+                if (config.inputSchema !== undefined) out.push(problem('invalid_field', 'a manual trigger takes params or an input schema, not both', { nodeId: node.id, field: 'inputSchema' }));
+                for (const p of validateParameters(config.params, 'params')) out.push(problem(p.code, p.message, { nodeId: node.id, field: p.field }));
+            }
         } else checkPolicy(node, errorFrom.has(node.id), out);
 
         const required = [...(step.requiredPermissions ?? [])];
