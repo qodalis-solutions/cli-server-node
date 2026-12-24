@@ -105,7 +105,7 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                         col('ClaimToken', t.key, true), col('LeaseUntil', t.time, true),
                     ],
                     ['Id'],
-                    [unique('FlowRuns', 'DedupKey', 'DedupKey', true), index('FlowRuns', 'Status_WakeAt', ['Status', 'WakeAt']), index('FlowRuns', 'FlowId_CreatedAt', ['FlowId', 'CreatedAt']), index('FlowRuns', 'CompletedAt', ['CompletedAt'])],
+                    [unique('FlowRuns', 'DedupKey', 'DedupKey', true), index('FlowRuns', 'Status_WakeAt', ['Status', 'WakeAt']), index('FlowRuns', 'FlowId_CreatedAt', ['FlowId', 'CreatedAt']), index('FlowRuns', 'CompletedAt', ['CompletedAt']), index('FlowRuns', 'CreatedAt', ['CreatedAt'])],
                 );
                 await create(
                     'FlowRunSteps',

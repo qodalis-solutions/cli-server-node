@@ -774,6 +774,15 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
         db.close();
     });
 
+    it('the runs table has the indexes of the contract, including CreatedAt for the newest-first listing', async () => {
+        const { db } = await setup();
+        const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'QcliFlowRuns' AND name LIKE 'IX_%'").all() as Array<{ name: string }>).map((i) => i.name).sort();
+        expect(indexes).toEqual(['IX_QcliFlowRuns_CompletedAt', 'IX_QcliFlowRuns_CreatedAt', 'IX_QcliFlowRuns_FlowId_CreatedAt', 'IX_QcliFlowRuns_Status_WakeAt']);
+        const plan = db.prepare("EXPLAIN QUERY PLAN SELECT \"Id\" FROM \"QcliFlowRuns\" ORDER BY \"CreatedAt\" DESC, \"Id\" DESC LIMIT 20").all() as Array<{ detail: string }>;
+        expect(plan.map((r) => r.detail).join(' ')).toContain('IX_QcliFlowRuns_CreatedAt');
+        db.close();
+    });
+
     it('a batch of runs is one transaction and a new flow is a single statement', async () => {
         const { db, rec, store, f } = await setup();
         rec.reset();
