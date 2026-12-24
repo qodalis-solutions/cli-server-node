@@ -2,6 +2,7 @@ import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions'
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { FlowsError } from './errors';
 import { FlowsPermissions, SYSTEM_CALLER, type FlowsCaller, type FlowsService } from './service';
+import type { FlowActionsService } from './actions/service';
 import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
 import { createHash } from 'crypto';
@@ -58,7 +59,7 @@ const versionOf = (value: string): number => (/^\d+$/.test(value) ? Number(value
  * The API of section 11 over the service: thin, every decision (permissions, limits, errors) is the service's. The
  * routes of YAML, import and sources are added by their own slices.
  */
-export function createFlowsController(service: FlowsService, registry: FlowStepRegistry): Router {
+export function createFlowsController(service: FlowsService, registry: FlowStepRegistry, actions?: FlowActionsService): Router {
     const router = Router();
     // The YAML routes take at most 256 KB (a bigger body is 413 too_large; the server's own parser has read it by now)
     router.use(['/yaml', '/yaml/check', '/import'], (req, res, next) => {
@@ -131,6 +132,22 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
     router.post('/yaml', wrap(async (req, res) => void res.json(await service.toYaml(callerOf(req), body(req)))));
     router.post('/import', wrap(async (req, res) => void res.json(await service.importYaml(callerOf(req), body(req)))));
 
+    if (actions) {
+        // Custom actions (section 7a), before the `/:id` routes of flows (`actions` is a reserved flow name)
+        router.get('/actions', wrap(async (req, res) => void res.json(await actions.list(callerOf(req), req.query as Record<string, unknown>))));
+        router.post('/actions/validate', wrap(async (req, res) => void res.json(await actions.validate(callerOf(req), body(req)))));
+        router.post('/actions', wrap(async (req, res) => void res.status(201).json(await actions.create(callerOf(req), body(req)))));
+        router.get('/actions/:id', wrap(async (req, res) => void res.json(await actions.get(callerOf(req), req.params.id))));
+        router.put('/actions/:id', wrap(async (req, res) => void res.json(await actions.update(callerOf(req), req.params.id, body(req)))));
+        router.delete(
+            '/actions/:id',
+            wrap(async (req, res) => {
+                await actions.remove(callerOf(req), req.params.id, { force: flag(req.query.force) });
+                res.status(204).end();
+            }),
+        );
+        router.post('/actions/:id/test', wrap(async (req, res) => void res.json(await actions.test(callerOf(req), req.params.id, body(req)))));
+    }
     router.get('/runs', wrap(async (req, res) => void res.json(await service.runs(callerOf(req), req.query as Record<string, unknown>))));
     router.get('/runs/:id', wrap(async (req, res) => void res.json(await service.run(callerOf(req), req.params.id))));
     router.get('/runs/:id/steps', wrap(async (req, res) => void res.json(await service.steps(callerOf(req), req.params.id, req.query as Record<string, unknown>))));

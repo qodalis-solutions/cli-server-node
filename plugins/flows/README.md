@@ -133,6 +133,11 @@ a flow made in the Console; a flow of a file or of code is never overwritten). B
 
 ## Add your own step
 
+Where a step comes from: built in (`trigger.*`, `control.*`, `action.*`); **a plugin's own** (`<pluginId>.<name>`), the way to
+ship steps from code: any plugin defines them with the abstractions and shares them as `flows.steps:<pluginId>`, with no
+dependency on this package (`messaging.send` and `jobs.trigger` are made this way); the host's (`addStep` on the builder); and
+[custom actions](#custom-actions) (`custom.<name>`), which a person defines in the Console without code.
+
 A step type is a record with a config schema and an `execute`. The contract is in `@qodalis/cli-server-abstractions`
 (`FlowStepType`, `FlowStepContext`, `FlowStepResult`, `FlowStepError`), so a plugin does not depend on this package.
 
@@ -175,6 +180,61 @@ export const shout: FlowStepType = {
 Steps shipped with the plugins: `messaging.send` (config `channel`, `to`, `subject`, `body`, `template`, `data`; output
 `{ messageId }`; needs `messaging:send`) and `jobs.trigger` (config `job`, an id or a name; output `{ runId }`; needs `jobs:manage`).
 In YAML their settings go under `with`.
+
+## Custom actions
+
+A custom action is a step type a person defines without code, in the Console, the terminal, the API or in the host's code. A
+stored definition becomes the step `custom.<name>`: its `inputs` are the step's settings, `run` is one of the kinds of a runtime
+job (`command`, `http`, `flow`) and runs through the same shared actions, `output` shapes the result.
+
+```yaml
+name: create_ticket            # ^[a-z][a-z0-9_]{0,39}$, unique; the type is custom.create_ticket
+title: Create a ticket
+description: Opens a ticket in the help desk.
+icon: "🎫"
+group: Help desk               # palette group, default "Custom"
+inputs:
+  - name: subject              # ^[a-z][a-zA-Z0-9_]{0,39}$
+    title: Subject
+    type: string               # string | text | number | boolean | select | json
+    required: true
+  - name: priority
+    type: select
+    options: [low, normal, high]
+    default: normal
+run:
+  type: http                   # command | http | flow
+  method: POST
+  url: https://desk.example.com/api/tickets
+  headers: { Authorization: "Bearer {{ secrets.desk }}" }
+  body: { subject: "{{ input.subject }}", priority: "{{ input.priority }}" }
+output: result.body.id         # optional; default: the whole result
+```
+
+- Every text of `run` is a template over `{ input, secrets, run, flow }` (`input`: the step's settings with the defaults filled
+  in); secrets are masked in the stored run like everywhere. `output` is an expression over `{ input, result }`, or an object or
+  list whose texts are templates over the same (`output: { id: "{{ result.body.id }}" }`): the expression language has no object
+  literal. `result` is `{ exitCode, outputs, text }` (command), `{ status, headers, body }` (http) or `{ runId, status, output }`
+  (flow; `wait: false` answers `{ runId, status: started }`).
+- **Permissions**: an action has no identity, it runs as the flow that uses it. The step needs `http:request` (http) or
+  `flows:run` (flow) in the flow's `permissions`; a command is checked against them when it runs. `POST /actions/{id}/test` runs
+  the action as the caller and needs `flows:run` and the same permission, so a test cannot do what the caller may not.
+- A failure keeps its code (`http_status`, `command_failed`, `permission_denied`, ...) and output, so the error branch works as for
+  the built-in actions. A flow may use an action before it is saved on this server: the type is then `unknown_type`.
+- Not versioned with the flow: a run uses the action as it is when the step runs. Deleting one a flow uses answers 409 `in_use`
+  with the flow names (drafts and published versions); `force=true` deletes it, publishing then answers `unknown_type` and a run
+  fails the step with `step_unavailable`.
+- API `/api/v1/qcli/flows/actions`: `GET /` (`q`, paged), `GET /{idOrName}`, `POST /` (201), `PUT /{id}` (`expectedRevision`, 409
+  `conflict` with the current `revision`), `DELETE /{id}?force=true`, `POST /{id}/test` (`{ input }` → `{ status, output?, error?,
+  durationMs }`), `POST /validate`. Terminal `flows actions list|show|create|update|delete|test` (each `--json`; definitions are
+  YAML or JSON text, `continue_on_error` and `expect_status` are accepted). MCP `flows_actions_list`, `flows_action_get`,
+  `flows_action_save`, `flows_action_delete`, `flows_action_test`. Events `flow:action-created|updated|deleted`; audit
+  `flows.action.create|update|delete|test`.
+- In a flow's YAML: `type: custom.create_ticket` with its settings under `with`. In a runtime job the kind is `custom.<name>`.
+- Stored in the table `QcliFlowActions` (migration 2 of `qcli-flows`) or in memory; a change moves the step catalog's `ETag`;
+  other instances look at one cheap stamp every 30 seconds (`setActionRefresh(ms)`).
+- **In code**: `new CliFlowsBuilder().addAction({ name: 'greet', inputs: [...], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } })`.
+  It has origin `code`: listed, usable, read-only (409 `code_action` on update and delete) and its name cannot be taken by a stored one.
 
 ## Flows from files and code
 

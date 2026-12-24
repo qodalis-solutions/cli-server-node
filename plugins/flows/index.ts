@@ -82,3 +82,9 @@ export {
     type FlowFilesOptions,
     type PluginFlowSourceSource,
 } from './sources';
+export { FlowActionsService, REFRESH_MS as ACTION_REFRESH_MS, type FlowActionView, type ActionsCaller } from './actions/service';
+export { validateAction, canonicalizeAction, configSchemaOf, typeOfAction, ACTION_PREFIX, ACTION_NAME_PATTERN, INPUT_NAME_PATTERN, MAX_ACTION_INPUTS, type ActionDefinition, type ActionInput, type ActionRun, type ActionInputType } from './actions/model';
+export { createActionStep, type ActionStepDeps, type ActionFlowsPort } from './actions/step';
+export { parseActionText } from './actions/parse';
+export { FlowsActionsProcessor } from './actions/commands';
+export type { FlowActionRecord } from './store';

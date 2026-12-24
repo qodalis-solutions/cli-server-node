@@ -1,4 +1,5 @@
 import type { Router } from 'express';
+import { hasCliPermission } from '@qodalis/cli-server-abstractions';
 import type {
     AuditEntry,
     CliAttentionItemInput,
@@ -21,10 +22,12 @@ import { FlowsMcpToolProvider } from './mcp';
 import { PluginSteps, pluginStepsFromServices, stepNameProblem } from './plugin-steps';
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
+import { FlowActionsService } from './actions/service';
+import type { ActionDefinition } from './actions/model';
 import { MemoryFlowsStore } from './memory-store';
 import { flowsInstalledPlugin } from './package-info';
 import { createSecretResolver, type FlowSecretResolver, type FlowSecretSources } from './secrets';
-import { FlowsService } from './service';
+import { FlowsService, SYSTEM_CALLER } from './service';
 import { SqlFlowsStore, type FlowsTableOptions } from './sql-store';
 import { FlowStepRegistry, registerBuiltInSteps } from './steps/registry';
 import type { FlowsStore } from './store';
@@ -67,6 +70,8 @@ export interface CliFlowsPluginResult {
     /** "Needs attention": the memory store notice, the triggers' drops and unusable triggers. */
     attentionProviders: Array<{ name: string; getAsync(): CliAttentionItemInput[] }>;
     service: FlowsService;
+    /** Custom actions (contract section 7a). */
+    actions: FlowActionsService;
     /** The service other plugins use, shared as `flows` when the server mounts the plugin (the jobs plugin's flow jobs). */
     shared: Array<{ name: string; value: unknown }>;
     store: FlowsStore;
@@ -126,11 +131,13 @@ export class CliFlowsBuilder {
     private backgroundWork = true;
     private fetchFn?: import('@qodalis/cli-server-abstractions').GuardedFetchFn;
     private readonly codeFlows: Array<string | object> = [];
+    private readonly codeActions: object[] = [];
     private readonly definitionSourceList: IFlowDefinitionSource[] = [];
     private stateDirValue?: string;
     private settingsSourcesFn?: () => { signature: string; sources: IFlowDefinitionSource[] };
     private pluginSourcesFn?: PluginFlowSourceSource;
     private sourceDebounceMs?: number;
+    private actionRefreshMs = 30_000;
 
     /** Keeps flows and runs in memory (the default; lost on a restart). */
     useMemory(): this {
@@ -249,6 +256,12 @@ export class CliFlowsBuilder {
         return this;
     }
 
+    /** A custom action written in code (contract section 7a): the step type `custom.<name>`; read-only in the Console (origin `code`). A wrong definition throws at `build()`. */
+    addAction(definition: ActionDefinition | object): this {
+        this.codeActions.push(definition);
+        return this;
+    }
+
     /** Flow files (`*.flow.yaml`, `*.flow.yml`, `*.flow.json`) by path or glob (`*`, `**`), relative to `baseDir` (default the working directory). Watched. */
     addFlowFiles(patterns: string[], options: FlowFilesOptions = {}): this {
         return this.addDefinitionSource(flowFiles(patterns, options));
@@ -288,6 +301,12 @@ export class CliFlowsBuilder {
     setPluginDefinitionSources(get: PluginFlowSourceSource): this {
         this.pluginSourcesFn = get;
         this.pluginSourcesExplicit = true;
+        return this;
+    }
+
+    /** How often the custom actions are looked at for another instance's change (30 s by default; tests). 0 turns the timer off. */
+    setActionRefresh(ms: number): this {
+        this.actionRefreshMs = ms;
         return this;
     }
 
@@ -370,6 +389,26 @@ export class CliFlowsBuilder {
             onRunQueued: () => worker.wake(),
             originTitle: (source) => holderSources.current?.titleOf(source),
         });
+        const flowsPort = {
+            start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }) =>
+                service.startRun(flow, { input }, { userId: caller.userId, userName: caller.userName, permissions: caller.permissions, can: (p) => hasCliPermission(caller.permissions, p) }),
+            wait: async (runId: string, signal: AbortSignal) => {
+                const run = await service.waitForRun(SYSTEM_CALLER, runId, { signal, pollMs: 100 });
+                return { status: run.status, output: run.output, error: run.error };
+            },
+            cancel: async (runId: string) => void (await service.cancel(SYSTEM_CALLER, runId)),
+        };
+        const actions = new FlowActionsService({
+            store,
+            registry,
+            eventBus: lazyBus,
+            audit: this.auditFn,
+            logger: this.loggerRef,
+            clock: this.clock,
+            secrets,
+            steps: { executor: this.executorFn, http: { fetch: this.fetchFn, allowedHosts: () => settings().httpAllowedHosts }, flows: () => flowsPort },
+        });
+        for (const action of this.codeActions) actions.addCode(action);
         const sources = new FlowSources({
             service,
             store,
@@ -425,14 +464,15 @@ export class CliFlowsBuilder {
         const storeReady = store.ready();
         storeReady.catch((err) => this.loggerRef?.warn(`flows: schema failed: ${String(err)}`));
         // The definition sources load once the store is ready; a fault of a source with failOnError rejects `ready` (the plugin then fails to start)
-        const ready = storeReady.then(() => sources.start());
+        // The custom actions are registered before the sources load: a flow in a file may use one
+        const ready = storeReady.then(() => actions.start(this.actionRefreshMs)).then(() => sources.start());
         ready.catch(() => undefined);
         if (bus) start();
 
         const page = flowsConsolePage(this.consoleDir);
         return {
             prefix: FLOWS_PREFIX,
-            router: createFlowsController(service, registry),
+            router: createFlowsController(service, registry, actions),
             routePermissions: [{ path: FLOWS_PREFIX, read: 'flows:read', write: 'flows:read' }],
             permissions: FLOWS_PERMISSION_ENTRIES,
             installedPlugin: flowsInstalledPlugin,
@@ -444,9 +484,9 @@ export class CliFlowsBuilder {
                 description: 'Flows: automations, their versions and runs',
                 author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
                 icon: '🔀',
-                processors: [new CliFlowsCommandProcessor(service)],
+                processors: [new CliFlowsCommandProcessor(service, actions)],
             },
-            mcpProviders: [new FlowsMcpToolProvider(service, registry)],
+            mcpProviders: [new FlowsMcpToolProvider(service, registry, actions)],
             attentionProviders: [
                 {
                     name: 'flows',
@@ -460,6 +500,7 @@ export class CliFlowsBuilder {
                 },
             ],
             service,
+            actions,
             shared: [{ name: 'flows', value: service }],
             store,
             registry,
@@ -493,6 +534,7 @@ export class CliFlowsBuilder {
                 if (pruneTimer) clearInterval(pruneTimer);
                 if (pruneJobRegistered) scheduler?.unregister?.(PRUNE_JOB_ID);
                 triggers.dispose();
+                actions.dispose();
                 sources.dispose();
                 await worker.drain();
                 await store.close();

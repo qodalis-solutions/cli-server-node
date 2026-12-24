@@ -47,6 +47,8 @@ describe('CliEventCatalog', () => {
         const catalog = cli.builder.pluginServices.get(EVENTS_CATALOG_SERVICE) as CliEventCatalog;
         expect(catalog.find('mine:done')?.source).toBe('mine');
         expect(catalog.find('command:executed')?.source).toBe('core');
+        // every event the server publishes by itself is declared
+        expect(catalog.find('server:restarting')).toMatchObject({ source: 'core', permission: 'admin:access', group: 'Server' });
     });
 });
 

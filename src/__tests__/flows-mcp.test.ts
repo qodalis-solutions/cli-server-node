@@ -28,7 +28,7 @@ afterEach(async () => {
     }
 });
 
-const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_retry', 'flows_run_cancel'];
+const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test'];
 
 async function start() {
     const cli = createCliServer({ allowAnonymousAdmin: true, mcp: true });
@@ -58,7 +58,7 @@ async function start() {
 }
 
 describe('flows MCP tools', () => {
-    it('every tool has a schema, its permissions and the right hints; there is no delete tool', async () => {
+    it('every tool has a schema, its permissions and the right hints; only flows_action_delete is destructive', async () => {
         const { flows } = await start();
         const tools = flows.mcpProviders[0].getTools();
         expect(tools.map((t) => t.name)).toEqual(TOOLS);
@@ -66,11 +66,11 @@ describe('flows MCP tools', () => {
             expect(t.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
             expect(t.description.length).toBeGreaterThan(20);
             expect(t.requiredPermissions.length).toBe(1);
-            expect(t.annotations?.destructiveHint).toBeUndefined();
+            expect(t.annotations?.destructiveHint).toBe(t.name === 'flows_action_delete' ? true : undefined);
         }
         const perm = Object.fromEntries(tools.map((t) => [t.name, t.requiredPermissions[0]]));
         expect(perm).toMatchObject({ flows_list: 'flows:read', flows_steps: 'flows:read', flows_save_draft: 'flows:edit', flows_publish: 'flows:publish', flows_set_enabled: 'flows:publish', flows_run: 'flows:run', flows_run_retry: 'flows:run', flows_run_cancel: 'flows:run', flows_run_get: 'flows:read', flows_sources: 'flows:admin' });
-        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_export', 'flows_validate', 'flows_runs', 'flows_run_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
+        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_export', 'flows_validate', 'flows_runs', 'flows_run_get', 'flows_actions_list', 'flows_action_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
         expect(tools.find((t) => t.name === 'flows_save_draft')!.description).toMatch(/validate.*save the draft.*publish.*run/is);
         expect(tools.find((t) => t.name === 'flows_run')!.inputSchema.properties.wait).toMatchObject({ type: 'boolean' });
     });
@@ -81,8 +81,8 @@ describe('flows MCP tools', () => {
         const names = async (token: string) => (await rpc('tools/list', {}, token)).body.result.tools.map((t: any) => t.name).filter((n: string) => own.has(n));
         expect((await names(tokens.root)).sort()).toEqual([...TOOLS].sort());
         expect(await names(tokens.none)).toEqual([]);
-        expect((await names(tokens.reader)).sort()).toEqual(['flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run_get', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
-        expect((await names(tokens.runner)).sort()).toEqual(['flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.reader)).sort()).toEqual(['flows_action_get', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run_get', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.runner)).sort()).toEqual(['flows_action_get', 'flows_action_test', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
     });
 
     it('save, validate, publish, run (queued and with wait), runs, run_get, retry, cancel, enable: they call the service', async () => {

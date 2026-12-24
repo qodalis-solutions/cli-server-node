@@ -15,5 +15,8 @@ export const FLOWS_EVENTS: CliEventDeclaration[] = [
     { type: 'flow:run-completed', description: 'A run completed', group: 'Flows', permission: 'flows:read', sample: RUN },
     { type: 'flow:run-failed', description: 'A run failed or timed out (status failed or timed_out)', group: 'Flows', permission: 'flows:read', sample: { ...RUN, status: 'failed', error: { code: 'command_failed', message: 'exit 1', nodeId: 'notify' } } },
     { type: 'flow:run-cancelled', description: 'A run was cancelled', group: 'Flows', permission: 'flows:read', sample: { ...RUN, status: 'cancelled' } },
+    { type: 'flow:action-created', description: 'A custom action was created', group: 'Flows', permission: 'flows:read', sample: { name: 'create_ticket', type: 'custom.create_ticket' } },
+    { type: 'flow:action-updated', description: 'A custom action was changed', group: 'Flows', permission: 'flows:read', sample: { name: 'create_ticket', type: 'custom.create_ticket', revision: 2 } },
+    { type: 'flow:action-deleted', description: 'A custom action was deleted', group: 'Flows', permission: 'flows:read', sample: { name: 'create_ticket', type: 'custom.create_ticket' } },
     { type: 'flow:source-error', description: 'A flow definition source failed to load', group: 'Flows', permission: 'flows:admin', sample: { source: 'files', detail: 'flows/a.flow.yaml', message: 'line 3, column 1: bad key' } },
 ];

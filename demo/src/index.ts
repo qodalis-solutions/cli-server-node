@@ -25,7 +25,7 @@ import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
 import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
 import { COMMANDS_EXECUTOR_SERVICE, DATA_EXPLORER_SERVICE, type CliPluginCommandExecutor, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
 import { demoReports, seedDemoSalesData } from './demo-reports';
-import { helloFromCodeFlow, rollDiceStep } from './demo-flows';
+import { greetAction, helloFromCodeFlow, rollDiceStep } from './demo-flows';
 import { RestJsonProvider } from './demo-rest-provider';
 import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
 import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
@@ -618,6 +618,7 @@ const flowsPlugin = new CliFlowsBuilder()
     .useDatabase(databasesPlugin, 'demo')
     .addStep(rollDiceStep)
     .addFlow(helloFromCodeFlow)
+    .addAction(greetAction)
     .addFlowDirectory(path.resolve(demoDir, 'flows'), { baseDir: demoDir, id: 'demo-flows', title: 'demo/flows' })
     .setSettings(() => ({ httpAllowedHosts: demoHttpHosts }))
     .setScheduler(jobsPlugin.scheduler)

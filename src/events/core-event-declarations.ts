@@ -36,4 +36,11 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         permission: 'admin:access',
         sample: { pending: [] },
     },
+    {
+        type: 'server:restarting',
+        description: 'The server is restarting now (an administrator asked for it)',
+        group: 'Server',
+        permission: 'admin:access',
+        sample: { by: 'root', pending: [], mode: 'supervisor' },
+    },
 ];

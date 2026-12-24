@@ -156,7 +156,7 @@ export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
     };
 }
 
-const RESERVED_NAMES = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources']);
+const RESERVED_NAMES = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources', 'actions']);
 
 export class FlowsService {
     private readonly store: FlowsStore;

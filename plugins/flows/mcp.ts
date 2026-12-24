@@ -3,6 +3,8 @@ import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
 import { FlowsError } from './errors';
 import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
+import type { FlowActionsService } from './actions/service';
+import { parseActionText } from './actions/parse';
 
 // The server's MCP tool shapes, repeated here so the plugin does not depend on @qodalis/cli-server-node
 type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[] };
@@ -39,6 +41,7 @@ export class FlowsMcpToolProvider {
     constructor(
         private readonly service: FlowsService,
         private readonly registry?: FlowStepRegistry,
+        private readonly actions?: FlowActionsService,
     ) {}
 
     getTools(): FlowsMcpTool[] {
@@ -54,7 +57,7 @@ export class FlowsMcpToolProvider {
                 }
             };
         const name = { type: 'string', description: 'The flow name (or id)' } as const;
-        return [
+        const tools: FlowsMcpTool[] = [
             {
                 name: 'flows_list',
                 description: 'Lists the flows (name, title, enabled, published version, trigger, last run), filtered by text or enabled state',
@@ -244,5 +247,63 @@ export class FlowsMcpToolProvider {
                 call: guarded(async (args, caller) => json(await s.cancel(caller, String(args.id ?? '')))),
             },
         ];
+        const a = this.actions;
+        if (a) {
+            const actionName = { type: 'string', description: 'The action name (or id)' } as const;
+            tools.push(
+                {
+                    name: 'flows_actions_list',
+                    description: 'Lists the custom actions (step types custom.<name> defined without code): name, title, group, origin (ui or code) and revision',
+                    inputSchema: schema({ q: { type: 'string', description: 'Text in the name or title' }, ...paging }),
+                    requiredPermissions: [FlowsPermissions.read],
+                    annotations: { readOnlyHint: true },
+                    call: guarded(async (args, caller) => json(await a.list(caller, { q: args.q, page: args.page, size: args.size }))),
+                },
+                {
+                    name: 'flows_action_get',
+                    description: 'One custom action with its definition (inputs, run, output)',
+                    inputSchema: schema({ name: actionName }, ['name']),
+                    requiredPermissions: [FlowsPermissions.read],
+                    annotations: { readOnlyHint: true },
+                    call: guarded(async (args, caller) => json(await a.get(caller, String(args.name ?? '')))),
+                },
+                {
+                    name: 'flows_action_save',
+                    description: 'Creates a custom action, or replaces it when it exists (the name cannot change). The definition is an object { name, title, inputs, run, output } or YAML/JSON text in `yaml`; nothing is saved when it has problems',
+                    inputSchema: schema({ definition: { type: 'object', description: 'The action definition' }, yaml: { type: 'string', description: 'The action as YAML or JSON text (instead of definition)' } }),
+                    requiredPermissions: [FlowsPermissions.edit],
+                    call: guarded(async (args, caller) => {
+                        const definition = (typeof args.yaml === 'string' ? parseActionText(args.yaml) : args.definition) as { name?: string } | undefined;
+                        const name = String(definition?.name ?? '');
+                        let current: { revision: number } | undefined;
+                        try {
+                            current = await a.get(caller, name);
+                        } catch (err) {
+                            if (!(err instanceof FlowsError && err.code === 'not_found')) throw err;
+                        }
+                        return json(current ? await a.update(caller, name, { definition, expectedRevision: current.revision }) : await a.create(caller, { definition }));
+                    }),
+                },
+                {
+                    name: 'flows_action_delete',
+                    description: 'Deletes a custom action; 409 in_use (with the flows) unless force is true, then flows that use it fail their step',
+                    inputSchema: schema({ name: actionName, force: { type: 'boolean', default: false } }, ['name']),
+                    requiredPermissions: [FlowsPermissions.edit],
+                    annotations: { destructiveHint: true },
+                    call: guarded(async (args, caller) => {
+                        await a.remove(caller, String(args.name ?? ''), { force: args.force === true });
+                        return json({ deleted: String(args.name ?? '') });
+                    }),
+                },
+                {
+                    name: 'flows_action_test',
+                    description: 'Runs a custom action once as the caller with the given input (not stored); needs flows:run and the permissions of the action kind (http:request for http, flows:run for flow)',
+                    inputSchema: schema({ name: actionName, input: { type: 'object', description: 'The values of the inputs' } }, ['name']),
+                    requiredPermissions: [FlowsPermissions.run],
+                    call: guarded(async (args, caller) => json(await a.test(caller, String(args.name ?? ''), { input: args.input }))),
+                },
+            );
+        }
+        return tools;
     }
 }

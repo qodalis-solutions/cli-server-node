@@ -29,3 +29,15 @@ export const helloFromCodeFlow = {
     trigger: { type: 'manual' },
     steps: [{ id: 'say', type: 'notify', title: 'Hello from code', message: 'This flow lives in demo/src/demo-flows.ts.' }],
 };
+
+/** A custom action added in code (`addAction`): the step type `custom.greet`, read-only in the Console (origin `code`). Actions made in the Console need no code. */
+export const greetAction = {
+    name: 'greet',
+    title: 'Greet someone',
+    description: 'Says hello with a terminal command.',
+    icon: '👋',
+    group: 'Demo',
+    inputs: [{ name: 'name', title: 'Name', type: 'string', required: true, default: 'world' }],
+    run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] },
+    output: { greeting: '{{ result.text }}' },
+};
