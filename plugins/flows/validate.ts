@@ -15,6 +15,7 @@ import {
     type FlowIssue,
     type FlowNode,
 } from './model';
+import { checkExpression } from './expression';
 import { checkConfig } from './steps/check-config';
 import { validateTaskConfig } from './tasks/model';
 import type { FlowStepRegistry } from './steps/registry';
@@ -209,6 +210,13 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         const config = isObject(node.config) ? node.config : {};
         for (const found of checkConfig(step.configSchema, config)) out.push({ ...found, nodeId: node.id });
 
+        if (node.type === 'control.waitForEvent' && typeof config.filter === 'string' && config.filter.trim() && !config.filter.includes('{{')) {
+            const error = checkExpression(config.filter);
+            if (error) out.push(problem('invalid_expression', `filter: ${error.message} (position ${error.position})`, { nodeId: node.id, field: 'filter' }));
+        }
+        if (node.type === 'control.loop' && typeof config.as === 'string' && config.as && !/^[a-z][a-zA-Z0-9_]{0,39}$/.test(config.as)) {
+            out.push(problem('invalid_field', 'as must be a variable name: a letter, then letters, digits and _', { nodeId: node.id, field: 'as' }));
+        }
         if (node.type === 'human.task') for (const p of validateTaskConfig(config)) out.push(problem(p.code, p.message, { nodeId: node.id, field: p.field }));
 
         if (node.type === 'control.wait') {
@@ -278,7 +286,8 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
     }
 
     // Cycles that pass through no wait
-    const waits = new Set(unique.filter((n) => n.type === 'control.wait').map((n) => n.id));
+    // A wait (also a task or an event wait), or a loop, makes a cycle harmless: a loop is the one cycle allowed without a wait
+    const waits = new Set(unique.filter((n) => ['control.wait', 'control.waitForEvent', 'human.task', 'control.loop'].includes(n.type)).map((n) => n.id));
     for (const id of cyclesWithoutWait(
         unique.map((n) => n.id),
         waits,

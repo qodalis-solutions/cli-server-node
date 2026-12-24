@@ -345,6 +345,34 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         configSchema: objectSchema({ flow: str('Flow', { format: 'flow' }), input: { type: 'object', title: 'Input', description: 'Strings are templates' }, wait: { type: 'boolean', title: 'Wait', default: true } }, ['flow']),
         outputSchema: { type: 'object' },
     });
+    registry.register({
+        type: 'control.loop',
+        title: 'For each',
+        group: 'control',
+        icon: '🔂',
+        description: 'Goes through a list, one item at a time: leaves by `each` with `vars.<as>` and `vars.<as>_index` set (lead the body back to this step), then by `done` with `{ count }`. At most 1,000 items; every pass counts toward the run\'s step limit',
+        ports: ['each', 'done'],
+        inline: true,
+        configSchema: objectSchema({ items: str('Items', { format: 'expression', description: 'An expression giving a list' }), as: str('Variable', { description: 'The variable name of the current item (default item)', default: 'item' }) }, ['items']),
+        outputSchema: objectSchema({ index: { type: 'integer' }, count: { type: 'integer' } }),
+    });
+    registry.register({
+        type: 'control.waitForEvent',
+        title: 'Wait for an event',
+        group: 'control',
+        icon: '📡',
+        description: 'Waits until an event matches (a type or `ns:*`, and the filter, an expression over `event`), at most `timeout` (30 days at most); then leaves by `out` with `{ event }`, or by `timeout`',
+        ports: ['out', 'timeout'],
+        configSchema: objectSchema(
+            {
+                event: str('Event', { format: 'event-type', description: 'An exact event type, or `ns:*`' }),
+                filter: str('Filter', { format: 'event-filter', description: 'An expression over { event: { type, id, data, timestamp, source }, data }; written without braces' }),
+                timeout: str('Timeout', { format: 'duration', description: 'How long to wait, for example 30m or 2d (at most 30 days)' }),
+            },
+            ['event', 'timeout'],
+        ),
+        outputSchema: objectSchema({ event: { type: 'object' } }),
+    });
     const deps = options.deps;
     if (deps) {
         const attach = (type: string, ready: boolean, reason: string, execute: () => FlowStepType['execute']) => {

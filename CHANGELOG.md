@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Flows: for each and wait for an event** (spec section 7d): `control.loop` [`loop`] (ports `each`, `done`; the cursor is kept in `vars`; cycles through a loop, a task or an event wait are no longer `cycle_without_wait`) and `control.waitForEvent` [`wait_for_event`] (in-memory index of waiting runs; YAML `on_timeout:`). YAML ports of these steps come from `PORT_KEYS`.
 - **Flows: run a flow** (spec section 7d): `control.subflow` [`run_flow`] starts another flow and waits for it through a signal (no worker is held); `FlowStepResult.wait.note` shows what a run waits for in its step row; the engine hook `onRunEnd` replaces `onTaskRunEnd`.
 - **Flows: log and check** (spec section 7d): `action.log` [`log`] writes to the server log and the step row; `control.assert` [`check`] fails with `check_failed` when its condition is false.
 - **Flows: who may start a flow; lanes** (spec section 7c): a flow may carry `runners` (users, groups, permission; YAML `runners:`). Empty: anyone with `flows:run`, as before; set: starting it by hand (`POST /flows/{id}/run`, `flows run`, MCP, a `flows.run` subflow step) needs `flows:run` and a match, or `flows:admin` (403 `not_runner`). Triggers are not checked. The flow list and detail carry `canRun` for the caller, kept in a column of the flow (`RunnersJson`, migration 4 of `qcli-flows`) so the list reads no document. A node may carry `lane` (a short text, YAML `lane:` on a step), kept with the layout and with no effect on a run.

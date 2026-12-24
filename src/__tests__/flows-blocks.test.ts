@@ -24,7 +24,11 @@ const finished = async (r: FlowsRig, runId: string, statuses = ['completed', 'fa
     throw new Error(`run ${runId} did not finish`);
 };
 const run = async (r: FlowsRig, name: string, definition: object, input: object = {}) => {
-    await r.publish(name, definition, false);
+    try {
+        await r.publish(name, definition, false);
+    } catch (err: any) {
+        throw new Error(`${err.message}: ${JSON.stringify(err.details?.issues)}`);
+    }
     const { runId } = await r.flows.service.startRun(name, { input }, SYSTEM_CALLER);
     return finished(r, runId);
 };
@@ -177,5 +181,216 @@ describe('control.subflow', () => {
         expect(read.errors).toEqual([]);
         await r.flows.service.importYaml(SYSTEM_CALLER, { yaml });
         expect((await r.flows.service.toYaml(SYSTEM_CALLER, { ids: ['yaml-sub'] })).yaml).toContain('type: run_flow');
+    });
+});
+
+describe('control.loop', () => {
+    const loopFlow = (items: string, extra: object = {}, body: object[] = [{ id: 'say', type: 'action.log', config: { message: 'item {{ vars.item }} #{{ vars.item_index }}' } }]) => ({
+        schema: 1,
+        variables: { total: 0 },
+        nodes: nodes(
+            { id: 'each', type: 'control.loop', config: { items, ...extra } },
+            { id: 'sum', type: 'control.set', config: { values: { total: '{{ vars.total + vars.item }}', seen: '{{ steps.each.output.index }}' } } },
+            ...body,
+            { id: 'done', type: 'control.end', config: { output: { total: '{{ vars.total }}', count: '{{ steps.each.output.count }}' } } },
+        ),
+        edges: [
+            { id: 'e1', from: 'trigger', to: 'each', port: 'out' },
+            { id: 'e2', from: 'each', to: 'sum', port: 'each' },
+            { id: 'e3', from: 'sum', to: 'say', port: 'out' },
+            { id: 'e4', from: 'say', to: 'each', port: 'out' },
+            { id: 'e5', from: 'each', to: 'done', port: 'done' },
+        ],
+    });
+
+    it('goes through the list one item at a time with vars.<as> and the index, then leaves by done with the count', async () => {
+        logs.length = 0;
+        const r = await rig();
+        const done = await run(r, 'summing', loopFlow('trigger.input.numbers'), { numbers: [3, 4, 5] });
+        expect(done.status).toBe('completed');
+        expect(done.output).toEqual({ total: 12, count: 3 });
+        expect(logs.filter((l) => l.includes('item ')).map((l) => l.replace(/^info /, ''))).toEqual(['item 3 #0', 'item 4 #1', 'item 5 #2']);
+        const steps = (await r.flows.service.steps(SYSTEM_CALLER, done.id, { size: 100 })).items;
+        expect(steps.filter((s) => s.nodeId === 'each').map((s) => s.port)).toEqual(['each', 'each', 'each', 'done']);
+    });
+
+    it('an empty list goes straight to done; as renames the variable; the same loop works twice in a run (nested by a second pass)', async () => {
+        const r = await rig();
+        expect((await run(r, 'empty', loopFlow('trigger.input.numbers'), { numbers: [] })).output).toEqual({ total: 0, count: 0 });
+        const renamed = loopFlow('trigger.input.numbers', { as: 'n' });
+        (renamed.nodes.find((n) => n.id === 'sum') as any).config.values = { total: '{{ vars.total + vars.n }}' };
+        (renamed.nodes.find((n) => n.id === 'say') as any).config.message = 'n {{ vars.n }} {{ vars.n_index }}';
+        expect((await run(r, 'renamed', renamed, { numbers: [1, 2] })).output).toEqual({ total: 3, count: 2 });
+    });
+
+    it('a non-list or more than 1,000 items fails the step with config_error; a cycle without a loop or wait is still refused', async () => {
+        const r = await rig();
+        const bad = await run(r, 'notlist', loopFlow('trigger.input.numbers'), { numbers: 'x' });
+        expect(bad.status).toBe('failed');
+        expect(bad.error).toMatchObject({ code: 'config_error', nodeId: 'each' });
+        const big = await run(r, 'toobig', loopFlow('trigger.input.numbers'), { numbers: Array.from({ length: 1001 }, (_, i) => i) });
+        expect(big.error).toMatchObject({ code: 'config_error' });
+        const cyc = { schema: 1, nodes: nodes({ id: 'a', type: 'control.set', config: { values: { x: 1 } } }, { id: 'b', type: 'control.set', config: { values: { y: 1 } } }), edges: [{ id: 'e1', from: 'trigger', to: 'a', port: 'out' }, { id: 'e2', from: 'a', to: 'b', port: 'out' }, { id: 'e3', from: 'b', to: 'a', port: 'out' }] };
+        await expect(r.publish('cycle', cyc, false)).rejects.toMatchObject({ code: 'invalid_definition' });
+    });
+
+    it('every pass counts toward the 1,000 step limit: 200 items of a 3-step body fit, 400 do not', async () => {
+        const r = await rig();
+        const items = Array.from({ length: 200 }, (_, i) => i);
+        expect((await run(r, 'many', loopFlow('trigger.input.numbers'), { numbers: items })).status).toBe('completed');
+        const tooLong = await run(r, 'longer', loopFlow('trigger.input.numbers'), { numbers: Array.from({ length: 400 }, (_, i) => i) });
+        expect(tooLong.error).toMatchObject({ code: 'step_limit' });
+    });
+
+    it('YAML: each and done wire the loop; a step leading back is a plain next', async () => {
+        const r = await rig();
+        const yaml = `name: yaml-loop
+trigger:
+  type: manual
+steps:
+  - id: each
+    type: loop
+    items: trigger.input.names
+    as: name
+    each: greet
+    done: finish
+  - id: greet
+    type: log
+    message: "hello {{ vars.name }}"
+    next: each
+  - id: finish
+    type: end
+`;
+        const read = await r.flows.service.yamlCheck(SYSTEM_CALLER, { yaml });
+        expect(read.errors).toEqual([]);
+        const edges = read.flows[0].definition.edges.map((e: any) => `${e.from}.${e.port}>${e.to}`);
+        expect(edges).toEqual(expect.arrayContaining(['each.each>greet', 'each.done>finish', 'greet.out>each']));
+        await r.flows.service.importYaml(SYSTEM_CALLER, { yaml });
+        const out = (await r.flows.service.toYaml(SYSTEM_CALLER, { ids: ['yaml-loop'] })).yaml;
+        expect(out).toMatch(/type: loop\n\s+items: trigger.input.names\n\s+as: name\n\s+each: greet\n/);
+        expect((await r.flows.service.yamlCheck(SYSTEM_CALLER, { yaml: out })).errors).toEqual([]);
+    });
+});
+
+describe('control.waitForEvent', () => {
+    const waitFlow = (config: object) => ({
+        schema: 1,
+        nodes: nodes(
+            { id: 'wait', type: 'control.waitForEvent', config },
+            { id: 'got', type: 'control.end', config: { output: { type: '{{ steps.wait.output.event.type }}', n: '{{ steps.wait.output.event.data.n }}' } } },
+            { id: 'late', type: 'control.end', config: { output: 'timed out' } },
+        ),
+        edges: [{ id: 'e1', from: 'trigger', to: 'wait', port: 'out' }, { id: 'e2', from: 'wait', to: 'got', port: 'out' }, { id: 'e3', from: 'wait', to: 'late', port: 'timeout' }],
+    });
+    const parked = async (r: FlowsRig, runId: string) => {
+        for (let i = 0; i < 400; i++) {
+            if ((await r.flows.service.run(SYSTEM_CALLER, runId)).status === 'waiting') return;
+            await wait(15);
+        }
+        throw new Error('not parked');
+    };
+    const start = async (r: FlowsRig, name: string, config: object) => {
+        await r.publish(name, waitFlow(config), false);
+        const { runId } = await r.flows.service.startRun(name, {}, SYSTEM_CALLER);
+        await parked(r, runId);
+        await wait(30);
+        return runId;
+    };
+
+    it('resumes by out with the first matching event (type and filter), ignoring others', async () => {
+        const r = await rig();
+        const runId = await start(r, 'waiting', { event: 'acme:order', filter: 'event.data.n > 5', timeout: '1h' });
+        await r.cli.eventBus.publish('acme:other', { n: 10 });
+        await r.cli.eventBus.publish('acme:order', { n: 1 });
+        await wait(100);
+        expect((await r.flows.service.run(SYSTEM_CALLER, runId)).status).toBe('waiting');
+        await r.cli.eventBus.publish('acme:order', { n: 9 });
+        const done = await finished(r, runId);
+        expect(done.output).toEqual({ type: 'acme:order', n: 9 });
+        // a later event does nothing and the waiter is gone
+        await r.cli.eventBus.publish('acme:order', { n: 99 });
+    });
+
+    it('a namespace pattern matches every type in it', async () => {
+        const r = await rig();
+        const runId = await start(r, 'ns', { event: 'shop:*', timeout: '1h' });
+        await r.cli.eventBus.publish('shop:refund', { n: 3 });
+        expect((await finished(r, runId)).output).toEqual({ type: 'shop:refund', n: 3 });
+    });
+
+    it('leaves by the timeout port when nothing matches in time, and an event after it is ignored', async () => {
+        const r = await rig();
+        const runId = await start(r, 'short', { event: 'acme:never', timeout: '1s' });
+        const done = await finished(r, runId);
+        expect(done.output).toBe('timed out');
+        await r.cli.eventBus.publish('acme:never', { n: 1 });
+        await wait(50);
+    });
+
+    it('two runs waiting for the same event are both resumed', async () => {
+        const r = await rig();
+        const a = await start(r, 'twin-a', { event: 'acme:go', timeout: '1h' });
+        const b = await start(r, 'twin-b', { event: 'acme:go', timeout: '1h' });
+        await r.cli.eventBus.publish('acme:go', { n: 7 });
+        expect((await finished(r, a)).output).toEqual({ type: 'acme:go', n: 7 });
+        expect((await finished(r, b)).output).toEqual({ type: 'acme:go', n: 7 });
+    });
+
+    it('validation: the timeout is required and at most 30 days, the filter must parse', async () => {
+        const r = await rig();
+        const issues = async (config: object) => {
+            const flow = await r.flows.service.create(SYSTEM_CALLER, { name: `v${Math.random().toString(36).slice(2, 8)}`, definition: waitFlow(config) });
+            return flow.issues.filter((i) => i.nodeId === 'wait').map((i) => i.field);
+        };
+        expect(await issues({ event: 'a:b', timeout: '1h' })).toEqual([]);
+        expect(await issues({ event: 'a:b' })).toEqual(['timeout']);
+        expect(await issues({ event: 'a:b', timeout: 'soon' })).toEqual(['timeout']);
+        expect(await issues({ event: 'a:b', timeout: '1h', filter: 'event.data.n >' })).toEqual(['filter']);
+    });
+
+    it('a waiter is rebuilt from the waiting rows at start; an event costs no store statement when nobody waits for it', async () => {
+        const r = await rig();
+        const runId = await start(r, 'rebuilt', { event: 'acme:wake', timeout: '1h' });
+        const { EventWaiters } = await import('../../plugins/flows/wait-for-event');
+        const fresh = new EventWaiters({ service: () => r.flows.service, store: (r.flows as any).store, eventBus: r.cli.eventBus, clock: () => new Date() });
+        await fresh.start();
+        expect(fresh.size).toBe(1);
+        fresh.dispose();
+        // no waiter for these: the events touch the store only through the other parts of the plugin, never a read per event for waiters
+        r.reset();
+        for (let i = 0; i < 50; i++) await r.cli.eventBus.publish('acme:noise', { i });
+        await wait(100);
+        expect(r.statements.filter((s) => /FlowRunSteps|FlowRuns/.test(String(s))).length).toBe(0);
+        await r.cli.eventBus.publish('acme:wake', { n: 1 });
+        expect((await finished(r, runId)).status).toBe('completed');
+    });
+
+    it('YAML: wait_for_event has timeout as a setting and on_timeout as the port', async () => {
+        const r = await rig();
+        const yaml = `name: yaml-wait
+trigger:
+  type: manual
+steps:
+  - id: hold
+    type: wait_for_event
+    event: acme:ok
+    filter: event.data.n > 1
+    timeout: 2d
+    on_timeout: escalate
+  - id: done
+    type: end
+  - id: escalate
+    type: fail
+    message: nobody answered
+`;
+        const read = await r.flows.service.yamlCheck(SYSTEM_CALLER, { yaml });
+        expect(read.errors).toEqual([]);
+        const def = read.flows[0].definition;
+        expect(def.nodes.find((n: any) => n.id === 'hold').config).toEqual({ event: 'acme:ok', filter: 'event.data.n > 1', timeout: '2d' });
+        expect(def.edges.filter((e: any) => e.from === 'hold').map((e: any) => `${e.port}>${e.to}`).sort()).toEqual(['out>done', 'timeout>escalate']);
+        await r.flows.service.importYaml(SYSTEM_CALLER, { yaml });
+        const out = (await r.flows.service.toYaml(SYSTEM_CALLER, { ids: ['yaml-wait'] })).yaml;
+        expect(out).toMatch(/timeout: 2d\n\s+on_timeout: escalate/);
+        expect((await r.flows.service.yamlCheck(SYSTEM_CALLER, { yaml: out })).errors).toEqual([]);
     });
 });

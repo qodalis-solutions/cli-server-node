@@ -24,6 +24,7 @@ import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
 import { FlowActionsService } from './actions/service';
 import { SubflowService } from './subflow';
+import { EventWaiters } from './wait-for-event';
 import { FlowTasksService, type TaskDirectory } from './tasks/service';
 import { createTaskStep } from './tasks/step';
 import { usersDirectory } from './tasks/directory';
@@ -450,6 +451,9 @@ export class CliFlowsBuilder {
         holder.subflows = subflows;
         const subflowType = registry.get('control.subflow');
         if (subflowType) registry.register({ ...subflowType, ...subflows.step() }, 'flows');
+        const waiters = new EventWaiters({ service: () => service, store, eventBus: lazyBus, clock: this.clock, logger: this.loggerRef });
+        const waitType = registry.get('control.waitForEvent');
+        if (waitType) registry.register({ ...waitType, ...waiters.step() }, 'flows');
         service.setActorMatcher((caller, actors) => tasks.matches(caller, actors));
         registry.register(createTaskStep(tasks), 'flows');
         const sources = new FlowSources({
@@ -508,7 +512,7 @@ export class CliFlowsBuilder {
         storeReady.catch((err) => this.loggerRef?.warn(`flows: schema failed: ${String(err)}`));
         // The definition sources load once the store is ready; a fault of a source with failOnError rejects `ready` (the plugin then fails to start)
         // The custom actions are registered before the sources load: a flow in a file may use one
-        const ready = storeReady.then(() => (tasks.start(this.taskSweepMs), actions.start(this.actionRefreshMs))).then(() => sources.start());
+        const ready = storeReady.then(() => (tasks.start(this.taskSweepMs), actions.start(this.actionRefreshMs))).then(() => waiters.start()).then(() => sources.start());
         ready.catch(() => undefined);
         if (bus) start();
 
@@ -585,6 +589,7 @@ export class CliFlowsBuilder {
                 triggers.dispose();
                 actions.dispose();
                 tasks.dispose();
+                waiters.dispose();
                 sources.dispose();
                 await worker.drain();
                 await store.close();

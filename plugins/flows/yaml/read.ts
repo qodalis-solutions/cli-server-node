@@ -15,7 +15,7 @@ import {
 } from '../model';
 import type { FlowStepRegistry } from '../steps/registry';
 import { validateDefinition, type FlowValidationContext } from '../validate';
-import { DOCUMENT_KEYS, STEP_RESERVED_KEYS, camelToSnake, fullTypeName, isBuiltInType, snakeToCamel, wiringKeys } from './names';
+import { DOCUMENT_KEYS, PORT_KEYS, STEP_RESERVED_KEYS, camelToSnake, fullTypeName, isBuiltInType, snakeToCamel, wiringKeys } from './names';
 import { resolvePlain } from './scalars';
 
 /** One problem of a text: `line` and `column` count from 1 from the start of the whole text. */
@@ -422,9 +422,26 @@ class Reader extends YamlTreeReader {
                 }
                 continue;
             }
+            const portKeys = PORT_KEYS[type];
+            if (portKeys && key === portKeys.primary.key) {
+                hasNext = true;
+                explicitNext = this.target(e.value, known, key);
+                continue;
+            }
+            const other = portKeys?.others.find((o) => o.key === key);
+            if (other) {
+                const to = this.target(e.value, known, key);
+                if (to !== null) stepEdges.push({ port: other.port, to });
+                continue;
+            }
             if (isTask && taskKeys.has(key)) {
                 const to = this.target(e.value, known, key);
                 if (to !== null) stepEdges.push({ port: key, to });
+                continue;
+            }
+            if (key === 'timeout' && type === 'control.waitForEvent') {
+                // For this step `timeout` is the setting (how long to wait); the port is wired by `on_timeout`
+                config.timeout = this.toJs(e.value);
                 continue;
             }
             if (key === 'timeout') {
@@ -482,9 +499,10 @@ class Reader extends YamlTreeReader {
             config[property] = this.toJs(e.value);
         }
         if (this.errors.length > start) return undefined;
-        if (wiring.includes('next')) {
+        const primary = PORT_KEYS[type]?.primary ?? { key: 'next', port: 'out' };
+        if (wiring.includes(primary.key)) {
             const to = hasNext ? (explicitNext ?? undefined) : following;
-            if (to) stepEdges.push({ port: 'out', to });
+            if (to) stepEdges.push({ port: primary.port, to });
         }
         if (onErrorTarget) stepEdges.push({ port: 'error', to: onErrorTarget });
         for (const edge of stepEdges) if (edge.to) edges.push({ id: '', from: id, to: edge.to, port: edge.port });

@@ -16,6 +16,11 @@ const TABLE: Record<string, { group: string; ports: string[]; required: string[]
     'control.wait': { group: 'control', ports: ['out'], required: [], permissions: [] },
     'control.end': { group: 'control', ports: [], required: [], permissions: [] },
     'control.fail': { group: 'control', ports: [], required: ['message'], permissions: [] },
+    'control.assert': { group: 'control', ports: ['out'], required: ['condition'], permissions: [] },
+    'control.subflow': { group: 'control', ports: ['out'], required: ['flow'], permissions: ['flows:run'] },
+    'control.loop': { group: 'control', ports: ['each', 'done'], required: ['items'], permissions: [] },
+    'control.waitForEvent': { group: 'control', ports: ['out', 'timeout'], required: ['event', 'timeout'], permissions: [] },
+    'action.log': { group: 'action', ports: ['out'], required: ['message'], permissions: [] },
     'action.command': { group: 'action', ports: ['out'], required: ['command'], permissions: ['commands:execute'] },
     'action.http': { group: 'action', ports: ['out'], required: ['url'], permissions: ['http:request'] },
     'action.publishEvent': { group: 'action', ports: ['out'], required: ['event'], permissions: ['events:publish'] },
@@ -40,14 +45,15 @@ describe('built-in step metadata', () => {
     });
 
     it('control steps are inline (pure) and actions are not', () => {
-        for (const type of ['control.set', 'control.if', 'control.switch', 'control.end', 'control.fail']) expect(registry.get(type)!.inline, type).toBe(true);
-        for (const type of ['control.wait', 'action.command', 'action.http', 'action.publishEvent', 'action.notify']) expect(registry.get(type)!.inline, type).toBeUndefined();
+        for (const type of ['control.set', 'control.if', 'control.switch', 'control.end', 'control.fail', 'control.assert', 'control.loop', 'action.log']) expect(registry.get(type)!.inline, type).toBe(true);
+        for (const type of ['control.wait', 'control.subflow', 'control.waitForEvent', 'action.command', 'action.http', 'action.publishEvent', 'action.notify']) expect(registry.get(type)!.inline, type).toBeUndefined();
     });
 
     it('the control steps carry their executor, triggers and actions only metadata until the action steps are built', () => {
         for (const entry of registry.catalog()) {
             const execute = registry.get(entry.type)!.execute;
-            if (entry.group === 'control') expect(execute, entry.type).toBeTypeOf('function');
+            // control.subflow gets its executor from the plugin (it needs the service)
+            if ((entry.group === 'control' && !['control.subflow', 'control.waitForEvent'].includes(entry.type)) || entry.type === 'action.log') expect(execute, entry.type).toBeTypeOf('function');
             else expect(execute, entry.type).toBeUndefined();
         }
     });

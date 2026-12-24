@@ -16,6 +16,8 @@ export const SHORT_STEP_TYPES: Readonly<Record<string, string>> = {
     log: 'action.log',
     check: 'control.assert',
     run_flow: 'control.subflow',
+    loop: 'control.loop',
+    wait_for_event: 'control.waitForEvent',
 };
 
 export const SHORT_TRIGGER_TYPES: Readonly<Record<string, string>> = {
@@ -50,12 +52,23 @@ export const STEP_RESERVED_KEYS: readonly string[] = ['id', 'name', 'lane', 'typ
 /** The keys of a document, in the order they are written. */
 export const DOCUMENT_KEYS: readonly string[] = ['name', 'title', 'description', 'enabled', 'permissions', 'runners', 'variables', 'limits', 'trigger', 'steps', 'layout'];
 
+/**
+ * Steps whose ports are not the usual `out`: the key that wires the primary port (the one that defaults to the following step
+ * in the list) and the keys of the other ports (each written always, `end` when unwired).
+ */
+export const PORT_KEYS: Readonly<Record<string, { primary: { key: string; port: string }; others: ReadonlyArray<{ key: string; port: string }> }>> = {
+    'control.loop': { primary: { key: 'done', port: 'done' }, others: [{ key: 'each', port: 'each' }] },
+    'control.waitForEvent': { primary: { key: 'next', port: 'out' }, others: [{ key: 'on_timeout', port: 'timeout' }] },
+};
+
 /** The wiring keys of a step type (`next` unless the type has its own ports). */
 export function wiringKeys(full: string): string[] {
     // A task's wiring keys are its outcomes and `timeout`, read from its settings (see `taskWiringKeys`)
     if (full === 'human.task') return ['on_error'];
     if (full === 'control.end' || full === 'control.fail') return [];
     if (full === 'control.if') return ['then', 'else', 'on_error'];
+    const ports = PORT_KEYS[full];
+    if (ports) return [ports.primary.key, ...ports.others.map((o) => o.key), 'on_error'];
     if (full === 'control.switch') return ['cases', 'default', 'on_error'];
     return ['next', 'on_error'];
 }

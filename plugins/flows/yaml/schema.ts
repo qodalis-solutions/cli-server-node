@@ -23,6 +23,9 @@ function wiringSchema(type: string): Json {
         else if (key === 'else') out.else = target('The step when the condition is false: a step id or end');
         else if (key === 'cases') out.cases = { type: 'object', description: 'case: step id or end, in order', additionalProperties: { type: 'string' } };
         else if (key === 'default') out.default = target('The step when no case matches: a step id or end');
+        else if (key === 'each') out.each = target('The first step of the loop body, which leads back to this step: a step id or end');
+        else if (key === 'done') out.done = target('The step after the last item: a step id or end (the following step in the list when left out)');
+        else if (key === 'on_timeout') out.on_timeout = target('The step when the timeout passes: a step id or end');
         else if (key === 'on_error') out.on_error = { type: 'string', description: 'A step id to go to on error, or continue, or fail' };
     }
     return out;
