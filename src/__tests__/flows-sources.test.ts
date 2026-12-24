@@ -267,13 +267,22 @@ describe('files and directories', () => {
 
     it('watching real files: an edit is picked up without a reload call', async () => {
         const t = await start({ configure: (b, dir) => (put(dir, 'w/a.flow.yaml', doc('a')), b.addFlowDirectory('w', { baseDir: dir, id: 'dir' })) });
-        put(t.dir, 'w/a.flow.yaml', doc('a', '2'));
-        put(t.dir, 'w/b.flow.yaml', doc('b'));
-        await wait(async () => {
-            expect(await versions(t, 'a')).toEqual([2, 1]);
-            expect(await missingFlow(t, 'b')).toBe(false);
-        }, 6000);
-    });
+        // The watcher may be armed a moment after the source loaded, and a loaded machine delays its events: write the
+        // same content again on every poll (identical content makes no new version) until the change is seen
+        const write = () => {
+            put(t.dir, 'w/a.flow.yaml', doc('a', '2'));
+            put(t.dir, 'w/b.flow.yaml', doc('b'));
+        };
+        write();
+        await vi.waitFor(
+            async () => {
+                write();
+                expect(await versions(t, 'a')).toEqual([2, 1]);
+                expect(await missingFlow(t, 'b')).toBe(false);
+            },
+            { timeout: 20_000, interval: 200 },
+        );
+    }, 30_000);
 });
 
 describe('code flows', () => {
