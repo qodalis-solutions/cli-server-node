@@ -3,7 +3,7 @@
  * the canonical form and the validation. JSON is camelCase; YAML writes the same keys in snake_case (yaml.ts).
  */
 import { CronExpressionParser } from 'cron-parser';
-import { canonicalizeParameters, checkTemplate, expressionRoots, parseTemplate, validateParameters, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { validateRunKind, canonicalizeParameters, checkTemplate, expressionRoots, parseTemplate, validateParameters, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
 import { normalizeJobTags, isValidTimeZone } from '../cli-job-scheduler';
 import { parseInterval } from '../interval-parser';
 
@@ -275,33 +275,13 @@ function validateRun(run: Record<string, unknown>, issues: JobIssue[], context: 
     const keys = runKeys(type);
     for (const key of Object.keys(run)) if (!keys.includes(key)) issues.push(issue('invalid_field', `run.${key}`, `run.${key} is not a setting of a ${type} job`));
     const field = (key: string) => `run.${key}`;
-    if (type === 'command') {
-        const commands = run.commands;
-        if (!Array.isArray(commands) || commands.length === 0) issues.push(issue('missing_field', field('commands'), 'run.commands needs at least one command'));
-        else if (commands.length > 50 || commands.some((c) => typeof c !== 'string' || c.trim() === '' || c.length > 4000)) issues.push(issue('invalid_field', field('commands'), 'run.commands must be a list of at most 50 command lines'));
-        if (run.continueOnError !== undefined && typeof run.continueOnError !== 'boolean') issues.push(issue('invalid_field', field('continueOnError'), 'run.continue_on_error must be true or false'));
-    } else if (type === 'http') {
-        needs('http:request', 'an HTTP job');
-        if (typeof run.url !== 'string' || run.url === '') issues.push(issue('missing_field', field('url'), 'run.url is required'));
-        else {
-            try {
-                const url = new URL(run.url);
-                if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('scheme');
-            } catch {
-                issues.push(issue('invalid_field', field('url'), 'run.url must be an http or https URL'));
-            }
+    if (type === 'command' || type === 'http' || type === 'flow') {
+        issues.push(...(validateRunKind(run, 'run') as JobIssue[]));
+        if (type === 'http') needs('http:request', 'an HTTP job');
+        if (type === 'flow') {
+            needs('flows:run', 'a flow job');
+            if (!context.flows && !context.deferFlows) issues.push(issue('flows_required', 'run.type', 'a flow job needs the flows plugin'));
         }
-        if (run.method !== undefined && !['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(String(run.method).toUpperCase())) issues.push(issue('invalid_field', field('method'), 'run.method must be GET, POST, PUT, PATCH, DELETE or HEAD'));
-        if (run.headers !== undefined && !(isObject(run.headers) && Object.values(run.headers).every((v) => typeof v === 'string'))) issues.push(issue('invalid_field', field('headers'), 'run.headers must be an object of text values'));
-        if (run.expectStatus !== undefined) {
-            const ok = Array.isArray(run.expectStatus) && run.expectStatus.every((s) => (typeof s === 'number' && Number.isInteger(s) && s >= 100 && s <= 599) || (typeof s === 'string' && /^([1-5]xx|[1-5][0-9]{2})$/i.test(s)));
-            if (!ok) issues.push(issue('invalid_field', field('expectStatus'), 'run.expect_status must be a list of statuses such as 200 or 2xx'));
-        }
-    } else if (type === 'flow') {
-        needs('flows:run', 'a flow job');
-        if (typeof run.flow !== 'string' || run.flow === '') issues.push(issue('missing_field', field('flow'), 'run.flow is required (the name of a flow)'));
-        if (run.wait !== undefined && typeof run.wait !== 'boolean') issues.push(issue('invalid_field', field('wait'), 'run.wait must be true or false'));
-        if (!context.flows && !context.deferFlows) issues.push(issue('flows_required', 'run.type', 'a flow job needs the flows plugin'));
     } else if (type.includes('.')) {
         if (!context.flows) {
             if (!context.deferFlows) issues.push(issue('flows_required', 'run.type', `${type} is a step of the flows plugin, which is not installed`));

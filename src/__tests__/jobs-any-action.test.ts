@@ -80,6 +80,18 @@ describe('which kinds a job may have', () => {
         expect(types.filter((t) => t === 'command' || t === 'http')).toHaveLength(2);
     });
 
+    it('every kind carries its group and the permissions a job of that kind needs', async () => {
+        const h = await build(true);
+        const kinds = h.jobs.definitions.kinds();
+        const k = (type: string) => kinds.find((x) => x.type === type)!;
+        expect(k('command')).toMatchObject({ requiredPermissions: [] });
+        expect('group' in k('command')).toBe(false);
+        expect(k('http').requiredPermissions).toEqual(['http:request']);
+        expect(k('flow').requiredPermissions).toEqual(['flows:run']);
+        expect(k('action.publishEvent')).toMatchObject({ group: 'action', requiredPermissions: ['events:publish'] });
+        expect(k('jobs.trigger')).toMatchObject({ group: 'Jobs', requiredPermissions: ['jobs:manage'] });
+    });
+
     it('a control or trigger type, action.command and action.http are refused as a kind', async () => {
         const h = await build(true);
         for (const type of ['control.set', 'trigger.manual', 'action.command', 'action.http']) {

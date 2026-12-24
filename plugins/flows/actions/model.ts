@@ -1,4 +1,4 @@
-import { expressionRoots, canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { validateRunKind, expressionRoots, canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
 import { checkTemplate, checkExpression, parseExpression, parseTemplate, type FlowExpressionNode } from '../expression';
 import type { FlowIssue } from '../model';
 
@@ -8,8 +8,6 @@ export { PARAMETER_NAME_PATTERN as INPUT_NAME_PATTERN, MAX_PARAMETERS as MAX_ACT
 export const DEFAULT_ACTION_GROUP = 'Custom';
 export const ACTION_PREFIX = 'custom.';
 export const RUN_KINDS = ['command', 'http', 'flow'] as const;
-const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
-const MAX_COMMANDS = 50;
 
 /** The inputs of an action are the shared parameter list (contract section 7b). */
 export type ActionInput = ParameterDefinition;
@@ -98,23 +96,7 @@ export function validateAction(definition: unknown): FlowIssue[] {
     else {
         const kind = String(run.type);
         if (!(RUN_KINDS as readonly string[]).includes(kind)) issues.push(issue('invalid_field', 'run.type', `run.type must be one of ${RUN_KINDS.join(', ')}`));
-        else if (kind === 'command') {
-            if (!Array.isArray(run.commands) || run.commands.length === 0 || run.commands.length > MAX_COMMANDS || run.commands.some((c) => typeof c !== 'string' || c.trim() === '')) {
-                issues.push(issue('missing_field', 'run.commands', `run.commands must be a list of 1 to ${MAX_COMMANDS} commands`));
-            }
-            if (run.continueOnError !== undefined && typeof run.continueOnError !== 'boolean') issues.push(issue('invalid_field', 'run.continueOnError', 'continueOnError must be true or false'));
-        } else if (kind === 'http') {
-            if (typeof run.url !== 'string' || run.url.trim() === '') issues.push(issue('missing_field', 'run.url', 'run.url is required'));
-            if (run.method !== undefined && !HTTP_METHODS.includes(String(run.method).toUpperCase())) issues.push(issue('invalid_field', 'run.method', `method must be one of ${HTTP_METHODS.join(', ')}`));
-            if (run.headers !== undefined && !isObject(run.headers)) issues.push(issue('invalid_field', 'run.headers', 'headers must be an object'));
-            if (run.expectStatus !== undefined && (!Array.isArray(run.expectStatus) || run.expectStatus.some((s) => !(typeof s === 'number' || (typeof s === 'string' && /^([1-5]\d\d|[1-5]xx)$/.test(s)))))) {
-                issues.push(issue('invalid_field', 'run.expectStatus', 'expectStatus is a list of codes or classes such as 200 and "2xx"'));
-            }
-        } else if (kind === 'flow') {
-            if (typeof run.flow !== 'string' || run.flow.trim() === '') issues.push(issue('missing_field', 'run.flow', 'run.flow is required: the name of the flow to start'));
-            if (run.input !== undefined && !isObject(run.input)) issues.push(issue('invalid_field', 'run.input', 'input must be an object'));
-            if (run.wait !== undefined && typeof run.wait !== 'boolean') issues.push(issue('invalid_field', 'run.wait', 'wait must be true or false'));
-        }
+        else issues.push(...(validateRunKind(run, 'run') as FlowIssue[]));
         checkTemplates(Object.fromEntries(Object.entries(run).filter(([k]) => k !== 'type')), 'run', RUN_ROOTS, issues);
     }
     if (d.output !== undefined && d.output !== null) {

@@ -4,6 +4,10 @@ import { isActionKind } from './model';
 export interface JobKindInfo {
     type: string;
     title: string;
+    /** The step type's group ("Jobs", "Messaging", "action"); absent for the built-in kinds. */
+    group?: string;
+    /** What a job of this kind must be allowed to do: the Console adds it to the job's permissions when the kind is chosen. */
+    requiredPermissions: string[];
     /** The JSON Schema subset of the kind's settings; property names are the keys of `run` (of `run.with` for a flows step type). */
     configSchema: Record<string, unknown>;
     available: boolean;
@@ -15,6 +19,7 @@ export interface FlowStepKindSource {
     group: string;
     ports: string[];
     available: boolean;
+    requiredPermissions?: string[];
     configSchema: Record<string, unknown>;
 }
 
@@ -22,6 +27,7 @@ const COMMAND_KIND: JobKindInfo = {
     type: 'command',
     title: 'Command',
     available: true,
+    requiredPermissions: [],
     configSchema: {
         type: 'object',
         required: ['commands'],
@@ -36,6 +42,7 @@ const HTTP_KIND: JobKindInfo = {
     type: 'http',
     title: 'HTTP request',
     available: true,
+    requiredPermissions: ['http:request'],
     configSchema: {
         type: 'object',
         required: ['url'],
@@ -53,6 +60,7 @@ const FLOW_KIND: JobKindInfo = {
     type: 'flow',
     title: 'Flow',
     available: false,
+    requiredPermissions: ['flows:run'],
     configSchema: {
         type: 'object',
         required: ['flow'],
@@ -74,7 +82,7 @@ export function jobKinds(flowsInstalled: boolean, steps: FlowStepKindSource[] = 
     if (flowsInstalled) {
         for (const step of steps) {
             if (!step.available || !isActionKind(step.type, step.ports)) continue;
-            kinds.push({ type: step.type, title: step.title, configSchema: step.configSchema, available: true });
+            kinds.push({ type: step.type, title: step.title, group: step.group, requiredPermissions: step.requiredPermissions ?? [], configSchema: step.configSchema, available: true });
         }
     }
     return kinds;

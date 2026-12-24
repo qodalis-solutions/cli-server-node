@@ -366,3 +366,7 @@ export {
     checkParameterValues,
 } from './definitions/parameters';
 export type { ParameterDefinition, ParameterType, ParameterIssue } from './definitions/parameters';
+
+// The shared check of a job's and an action's `run` (command, http, flow)
+export { RUN_KIND_TYPES, RUN_HTTP_METHODS, MAX_RUN_COMMANDS, validateRunKind } from './definitions/run-kinds';
+export type { RunKindIssue } from './definitions/run-kinds';
