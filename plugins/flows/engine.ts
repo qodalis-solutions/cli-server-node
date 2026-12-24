@@ -438,7 +438,9 @@ export class FlowEngine {
         row.port = null;
         row.completedAt = this.iso();
         this.setRow(w, row);
-        w.state.steps[node.id] = { error };
+        // What the step had when it failed (an HTTP answer, a command's text) is readable by the error branch; over 1 MB only a preview is kept
+        const kept = failure.output === undefined ? undefined : sizeOf(failure.output) > MAX_OUTPUT_BYTES ? { truncated: true, preview: JSON.stringify(failure.output).slice(0, ROW_PREVIEW_CHARS) } : failure.output;
+        w.state.steps[node.id] = kept === undefined ? { error } : { error, output: kept };
         if (endRun || policy.onError === 'fail') {
             w.state.tokens = [];
             await this.finish(w, 'failed', { error: { ...error, nodeId: node.id } });

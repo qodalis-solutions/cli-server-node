@@ -567,10 +567,22 @@ describe('flows end to end (memory store, real worker, triggers, service and ste
             const badRun = await e.finished(String((await e.scheduler.fire(bad.id)).runId));
             expect(badRun.status).toBe('completed');
             expect(badRun.state.vars.verdict).toBe('no data: http_status');
-            expect(badRun.state.steps.forecast).toEqual({ error: { code: 'http_status', message: 'HTTP 503' } });
-            // The answer of a failed call is not in the state (only code and message are); the step row keeps it
+            // The answer of a failed call is in the state too, so the error branch can read it
+            expect(badRun.state.steps.forecast).toEqual({ error: { code: 'http_status', message: 'HTTP 503' }, output: { status: 503, headers: expect.any(Object), body: 'down' } });
             const rows = (await e.store.listSteps(badRun.id, { page: 1, size: 10, skip: 0 })).items;
             expect(rows[0]).toMatchObject({ nodeId: 'forecast', status: 'failed', output: { status: 503, body: 'down' } });
+            await e.stop();
+        });
+
+        it('an error branch reads the body of the failed answer', async () => {
+            const e = await e2e({ local });
+            const def = weather('/down');
+            def.nodes.push({ id: 'peek', type: 'control.if', config: { condition: "steps.forecast.output.status == 503 && steps.forecast.output.body == 'down'" } }, { id: 'seen', type: 'control.set', config: { values: { saw: 'the body' } } });
+            def.edges = def.edges.map((x) => (x.id === 'e3' ? { ...x, to: 'peek' } : x));
+            def.edges.push({ id: 'e7', from: 'peek', to: 'seen', port: 'true' });
+            const flow = await e.publish('weather-peek', def);
+            const run = await e.finished(String((await e.scheduler.fire(flow.id)).runId));
+            expect(run).toMatchObject({ status: 'completed', state: { vars: { saw: 'the body' } } });
             await e.stop();
         });
 
