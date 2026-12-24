@@ -26,7 +26,9 @@ afterEach(async () => {
     for (const d of open.splice(0)) await d.dispose();
 });
 
+let skew = 0;
 async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }): Promise<Demo> {
+    skew = 0;
     const cli = createCliServer({ allowAnonymousAdmin: true });
     const notes: Demo['notes'] = [];
     const requests: string[] = [];
@@ -51,8 +53,10 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         .addFlow(helloFromCodeFlow)
         .addFlowDirectory(join(DEMO, 'flows'), { baseDir: DEMO, id: 'demo-flows', title: 'demo/flows' })
         .setHttpClient(fetch)
-        .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'] }))
+        .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'], maxRunSeconds: 3 * 86_400 }))
         .setScheduler(jobs.scheduler)
+        .setClock(() => new Date(Date.now() + skew))
+        .setTaskDirectory(() => ({ groupsOf: async (id) => (id === 'ana' ? ['admin'] : []) }))
         .setExecutor(executor)
         .setNotifications(() => notifications)
         .build();
@@ -96,6 +100,8 @@ describe('the demo examples', () => {
             ['failed-job-alert', 'code'],
             ['hello', 'code'],
             ['hello-from-code', 'code'],
+            ['nightly-report', 'code'],
+            ['refund-approval', 'code'],
             ['roll-dice', 'code'],
             ['weather-check', 'code'],
             ['welcome-user', 'code'],
@@ -184,6 +190,55 @@ describe('the demo examples', () => {
         expect(d.notes.find((n) => n.title === 'Flows demo')).toMatchObject({ message: 'Hello, the daily job!' });
         const done = await waitUntil(async () => (await d.jobs.scheduler.queryExecutions({ jobIds: ['def:daily-hello'], limit: 5 })).items.find((e) => e.status === 'completed'));
         expect(done.status).toBe('completed');
+    });
+
+    const person = (userId: string, permissions: string[] = ['flows:tasks']) => ({ userId, userName: userId, permissions, can: (p: string) => permissions.includes(p) });
+    const openTask = (d: Demo) => waitUntil(async () => (await d.flows.service.runs(SYSTEM_CALLER, { flow: 'refund-approval' })).items[0] && (await d.flows.tasks.list(person('ana'), {})).items[0]);
+
+    it('refund-approval waits at a task for the group admin: approving pays, rejecting refuses, and each says so in a notification', async () => {
+        const d = await startDemo();
+        const started = await d.flows.service.startRun('refund-approval', { input: { amount: 120, order: 'A-17', customer: 'Dana' } }, SYSTEM_CALLER);
+        const task = await openTask(d);
+        expect(task).toMatchObject({ title: 'Refund 120 for order A-17?', actors: { groups: ['admin'] }, outcomes: [{ name: 'approve' }, { name: 'reject' }], form: [{ name: 'note', type: 'text' }] });
+        expect(new Date(task.dueAt!).getTime() - new Date(task.createdAt).getTime()).toBe(2 * 86_400_000);
+        expect((await d.flows.tasks.list(person('bob'), {})).total).toBe(0);
+        await d.flows.tasks.complete(person('ana'), task.id, { outcome: 'approve', values: { note: 'ok, small amount' } });
+        const done = await d.flows.service.waitForRun(SYSTEM_CALLER, started.runId, { pollMs: 20, timeoutMs: 10_000 });
+        expect(done.output).toEqual({ result: 'approved', order: 'A-17', by: 'ana' });
+        expect(d.notes.find((n) => n.title === 'Refund approved: order A-17')).toMatchObject({ message: '120 goes back to Dana. ok, small amount' });
+
+        const second = await d.flows.service.startRun('refund-approval', { input: { amount: 9000, order: 'B-2' } }, SYSTEM_CALLER);
+        const t2 = await waitUntil(async () => (await d.flows.tasks.list(person('ana'), {})).items.find((t) => t.runId === second.runId));
+        await d.flows.tasks.complete(person('ana'), t2.id, { outcome: 'reject', values: { note: 'too much' } });
+        expect((await d.flows.service.waitForRun(SYSTEM_CALLER, second.runId, { pollMs: 20, timeoutMs: 10_000 })).output).toEqual({ result: 'rejected', order: 'B-2' });
+        expect(d.notes.find((n) => n.title === 'Refund rejected: order B-2')).toMatchObject({ message: 'ana says: too much', severity: 'warning' });
+    });
+
+    it('refund-approval: nobody answers, the run leaves by the timeout branch (the clock is moved past the due time)', async () => {
+        const d = await startDemo();
+        const started = await d.flows.service.startRun('refund-approval', { input: { amount: 5, order: 'C-3' } }, SYSTEM_CALLER);
+        const task = await openTask(d);
+        // a reminder a day in, the due time two days in; the missing amount is refused
+        expect(new Date(task.remindAt!).getTime() - new Date(task.createdAt).getTime()).toBe(86_400_000);
+        expect(await d.flows.service.startRun('refund-approval', { input: { order: 'x' } }, SYSTEM_CALLER).catch((e: { code?: string }) => e.code)).toBe('invalid_input');
+        // 2.5 days later: past the due time, inside maxRunSeconds (the demo raises it to 3 days; the default of one day would time the run out first)
+        skew = 2.5 * 86_400_000;
+        d.flows.service['options'].onRunQueued?.();
+        const done = await d.flows.service.waitForRun(SYSTEM_CALLER, started.runId, { pollMs: 20, timeoutMs: 10_000 });
+        expect(done.status).toBe('completed');
+        expect(done.output).toEqual({ result: 'expired', order: 'C-3' });
+        expect(d.notes.find((n) => n.title === 'Nobody answered the refund of order C-3')).toMatchObject({ severity: 'error' });
+        expect((await d.flows.tasks.list(person('ana'), { status: 'expired' })).items.map((t) => t.runId)).toContain(started.runId);
+    });
+
+    it('nightly-report goes through the list with a loop, starts hello for each name and checks the count', async () => {
+        const d = await startDemo();
+        const result = await run(d, 'nightly-report');
+        expect(result.status).toBe('completed');
+        expect(result.output).toEqual({ greeted: 3 });
+        const hellos = await finished(d, 'hello', 3);
+        expect(hellos.length).toBe(3);
+        expect(d.notes.filter((n) => n.title === 'Flows demo').map((n) => n.message).sort()).toEqual(['Hello, Ana!', 'Hello, Elena!', 'Hello, Mihai!']);
     });
 
     it('the demo copies equal the canonical fixtures byte for byte', () => {
