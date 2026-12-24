@@ -56,6 +56,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/identity-github/index.ts',
             ),
+            '@qodalis/cli-server-plugin-flows': path.resolve(
+                __dirname,
+                'plugins/flows/index.ts',
+            ),
             '@qodalis/cli-server-plugin-messaging': path.resolve(
                 __dirname,
                 'plugins/messaging/index.ts',

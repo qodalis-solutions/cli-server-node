@@ -1,0 +1,70 @@
+import type { CliCaller } from '../cli-caller';
+import type { CliPluginLogger } from '../plugin-entry';
+
+/** A JSON Schema subset (section 7 of the flows contract): `type`, `properties`, `required`, `enum`, `format`, ranges. */
+export type FlowJsonSchema = Record<string, unknown>;
+
+/** What expressions and templates read while a flow runs (`trigger`, `steps`, `vars`, `run`, `flow`, `secrets`). */
+export interface FlowContext {
+    trigger: unknown;
+    steps: Record<string, { output?: unknown; error?: { code: string; message: string } }>;
+    vars: Record<string, unknown>;
+    run: { id: string; correlationId: string; startedAt?: string };
+    flow: { id: string; name: string; version: number };
+    /** Only while a step's config is rendered. */
+    secrets?: Record<string, unknown>;
+}
+
+/** A step type of the flow registry: the built-in ones and those plugins add (`<pluginId>.<name>`). */
+export interface FlowStepType {
+    /** `<group>.<name>`, e.g. `action.http`, `messaging.send`. */
+    type: string;
+    title: string;
+    /** `trigger`, `control`, `action` or a plugin's own heading. */
+    group: 'trigger' | 'control' | 'action' | (string & {});
+    icon?: string;
+    description?: string;
+    /** The output ports; a function reads the node's config (`control.switch`). */
+    ports: string[] | ((config: Record<string, unknown>) => string[]);
+    configSchema: FlowJsonSchema;
+    outputSchema?: FlowJsonSchema;
+    /** Permissions a flow using the step must grant (`permissions` of the definition). */
+    requiredPermissions?: string[];
+    /** False hides the type from new flows (a plugin that is gone, a trigger that needs the jobs plugin). */
+    available?: () => boolean;
+    /** Pure: no side effect, so the engine may run it again without a round trip. */
+    inline?: boolean;
+    execute?(ctx: FlowStepContext): Promise<FlowStepResult>;
+}
+
+export interface FlowStepContext {
+    /** The node's config, templates already rendered and checked against the schema. */
+    config: Record<string, unknown>;
+    context: FlowContext;
+    /** `<runId>:<nodeId>:<visit>`: the same on a retry or a resume. */
+    idempotencyKey: string;
+    signal: AbortSignal;
+    caller: CliCaller;
+    logger: CliPluginLogger;
+    now(): Date;
+    flow: { id: string; name: string; version: number };
+    runId: string;
+    nodeId: string;
+}
+
+export type FlowStepResult =
+    | { port: string; output?: unknown; vars?: Record<string, unknown> }
+    | { wait: { until: string } }
+    | { end: 'completed' | 'failed'; output?: unknown; error?: { code: string; message: string } };
+
+/** A step fails by throwing this (any other exception is the code `step_error`). */
+export class FlowStepError extends Error {
+    constructor(
+        readonly code: string,
+        message: string,
+        readonly output?: unknown,
+    ) {
+        super(message);
+        this.name = 'FlowStepError';
+    }
+}

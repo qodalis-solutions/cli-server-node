@@ -1,0 +1,267 @@
+import type { FlowJsonSchema, FlowStepType } from '@qodalis/cli-server-abstractions';
+
+type Schema = Record<string, unknown>;
+
+export interface FlowStepCatalogEntry {
+    type: string;
+    title: string;
+    group: string;
+    icon?: string;
+    description?: string;
+    /** The ports of the default config (`control.switch` answers `["default"]`). */
+    ports: string[];
+    configSchema: FlowJsonSchema;
+    outputSchema?: FlowJsonSchema;
+    requiredPermissions: string[];
+    available: boolean;
+    /** `flows` for the built-in types, else the plugin that added it. */
+    plugin: string;
+}
+
+/** The step types flows can use: the built-in ones, and those plugins and the host add. */
+export class FlowStepRegistry {
+    private readonly steps = new Map<string, { step: FlowStepType; plugin: string }>();
+
+    /** Adds a type, or replaces the one of the same name (a plugin collected again after `server:plugins-changed`). */
+    register(step: FlowStepType, plugin = 'flows'): void {
+        this.steps.set(step.type, { step, plugin });
+    }
+
+    unregister(type: string): boolean {
+        return this.steps.delete(type);
+    }
+
+    get(type: string): FlowStepType | undefined {
+        return this.steps.get(type)?.step;
+    }
+
+    has(type: string): boolean {
+        return this.steps.has(type);
+    }
+
+    pluginOf(type: string): string | undefined {
+        return this.steps.get(type)?.plugin;
+    }
+
+    /** The type is registered and `available` (a type whose plugin is gone is listed but cannot be used). */
+    isAvailable(type: string): boolean {
+        const step = this.get(type);
+        return !!step && (step.available?.() ?? true);
+    }
+
+    /** The output ports of a type for a config. */
+    ports(type: string, config: Record<string, unknown> = {}): string[] {
+        const step = this.get(type);
+        if (!step) return [];
+        return typeof step.ports === 'function' ? step.ports(config) : [...step.ports];
+    }
+
+    /** The ports a node can have: its type's, plus `error` unless it is a trigger, `control.end` or `control.fail`. */
+    nodePorts(type: string, config: Record<string, unknown> = {}): string[] {
+        const step = this.get(type);
+        if (!step) return [];
+        const ports = this.ports(type, config);
+        return step.group === 'trigger' || type === 'control.end' || type === 'control.fail' ? ports : [...ports, 'error'];
+    }
+
+    /** `GET /flows/steps`: every type, sorted by group then type. */
+    catalog(): FlowStepCatalogEntry[] {
+        return [...this.steps.values()]
+            .map(({ step, plugin }): FlowStepCatalogEntry => ({
+                type: step.type,
+                title: step.title,
+                group: step.group,
+                ...(step.icon ? { icon: step.icon } : {}),
+                ...(step.description ? { description: step.description } : {}),
+                ports: this.ports(step.type, {}),
+                configSchema: step.configSchema,
+                ...(step.outputSchema ? { outputSchema: step.outputSchema } : {}),
+                requiredPermissions: [...(step.requiredPermissions ?? [])],
+                available: step.available?.() ?? true,
+                plugin,
+            }))
+            .sort((a, b) => a.group.localeCompare(b.group) || a.type.localeCompare(b.type));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Built-in types
+
+const str = (title: string, extra: Schema = {}): Schema => ({ type: 'string', title, ...extra });
+const objectSchema = (properties: Record<string, Schema>, required: string[] = []): Schema => ({ type: 'object', properties, ...(required.length ? { required } : {}) });
+
+export interface BuiltInStepOptions {
+    /** `trigger.schedule` is available only with the jobs plugin (default: available). */
+    scheduleAvailable?: () => boolean;
+}
+
+/** Registers the metadata of the built-in step types (their `execute` comes with the engine). */
+export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltInStepOptions = {}): void {
+    const trigger = (step: Omit<FlowStepType, 'group' | 'ports'>) => registry.register({ ...step, group: 'trigger', ports: ['out'] });
+    trigger({
+        type: 'trigger.manual',
+        title: 'Manual',
+        icon: '▶️',
+        description: 'Starts when someone runs the flow: the Console, `flows run`, the API, MCP or a job',
+        configSchema: objectSchema({ inputSchema: { type: 'object', title: 'Input schema', description: 'The schema (subset) the run input is checked against' } }),
+    });
+    trigger({
+        type: 'trigger.event',
+        title: 'Event',
+        icon: '⚡',
+        description: 'Starts when a matching event is published and the filter is true',
+        configSchema: objectSchema(
+            {
+                event: str('Event', { format: 'event-type', description: 'An exact event type, or `ns:*`' }),
+                filter: str('Filter', { format: 'expression', description: 'An expression over { event, data, id, timestamp, source }' }),
+            },
+            ['event'],
+        ),
+    });
+    trigger({
+        type: 'trigger.schedule',
+        title: 'Schedule',
+        icon: '⏰',
+        description: 'Starts when the time comes (needs the jobs plugin)',
+        configSchema: objectSchema(
+            {
+                cron: str('Cron', { format: 'cron', description: '5 fields: minute hour day-of-month month day-of-week' }),
+                timeZone: str('Time zone', { format: 'time-zone', description: 'An IANA time zone, UTC by default' }),
+            },
+            ['cron'],
+        ),
+        ...(options.scheduleAvailable ? { available: options.scheduleAvailable } : {}),
+    });
+
+    registry.register({
+        type: 'control.set',
+        title: 'Set variables',
+        group: 'control',
+        icon: '📝',
+        description: 'Sets variables: the rendered values are merged into `vars`',
+        ports: ['out'],
+        inline: true,
+        configSchema: objectSchema({ values: { type: 'object', title: 'Values', description: 'Name to value; strings are templates' } }, ['values']),
+        outputSchema: { type: 'object' },
+    });
+    registry.register({
+        type: 'control.if',
+        title: 'If',
+        group: 'control',
+        icon: '🔀',
+        description: 'Follows `true` or `false` by the truthiness of the condition',
+        ports: ['true', 'false'],
+        inline: true,
+        configSchema: objectSchema({ condition: str('Condition', { format: 'expression' }) }, ['condition']),
+        outputSchema: objectSchema({ result: { type: 'boolean' } }),
+    });
+    registry.register({
+        type: 'control.switch',
+        title: 'Switch',
+        group: 'control',
+        icon: '🔱',
+        description: 'Follows the case equal to the value\'s text, else `default`',
+        ports: (config) => {
+            const cases = Array.isArray(config?.cases) ? (config.cases as unknown[]).filter((c): c is string => typeof c === 'string') : [];
+            return [...new Set(cases)].map((c) => `case:${c}`).concat('default');
+        },
+        inline: true,
+        configSchema: objectSchema({ value: str('Value', { format: 'expression' }), cases: { type: 'array', title: 'Cases', items: { type: 'string' } } }, ['value', 'cases']),
+        outputSchema: objectSchema({ matched: { type: 'string' } }),
+    });
+    registry.register({
+        type: 'control.wait',
+        title: 'Wait',
+        group: 'control',
+        icon: '⏳',
+        description: 'Waits for a duration, or until a time (at most 30 days); exactly one of the two',
+        ports: ['out'],
+        configSchema: objectSchema({
+            duration: str('Duration', { format: 'duration', description: 'For example 30s, 5m, 1.5h' }),
+            until: str('Until', { description: 'A template giving an ISO time' }),
+        }),
+        outputSchema: objectSchema({ resumedAt: { type: 'string' } }),
+    });
+    registry.register({
+        type: 'control.end',
+        title: 'End',
+        group: 'control',
+        icon: '🏁',
+        description: 'Completes the run with this output',
+        ports: [],
+        inline: true,
+        configSchema: objectSchema({ output: { title: 'Output', description: 'Any JSON value; strings are templates' } }),
+    });
+    registry.register({
+        type: 'control.fail',
+        title: 'Fail',
+        group: 'control',
+        icon: '🛑',
+        description: 'Fails the run with `{ code: "failed", message }`',
+        ports: [],
+        inline: true,
+        configSchema: objectSchema({ message: str('Message') }, ['message']),
+    });
+
+    registry.register({
+        type: 'action.command',
+        title: 'Run a command',
+        group: 'action',
+        icon: '💻',
+        description: 'Runs a terminal command as the flow; a non-zero exit is the error `command_failed`',
+        ports: ['out'],
+        requiredPermissions: ['commands:execute'],
+        configSchema: objectSchema({ command: str('Command', { format: 'command' }) }, ['command']),
+        outputSchema: objectSchema({ exitCode: { type: 'integer' }, outputs: { type: 'array' }, text: { type: 'string' } }),
+    });
+    registry.register({
+        type: 'action.http',
+        title: 'HTTP request',
+        group: 'action',
+        icon: '🌐',
+        description: 'Calls an HTTP API (public hosts only; `httpAllowedHosts` narrows them)',
+        ports: ['out'],
+        requiredPermissions: ['http:request'],
+        configSchema: objectSchema(
+            {
+                method: str('Method', { enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'], default: 'GET' }),
+                url: str('URL'),
+                headers: { type: 'object', title: 'Headers' },
+                body: { title: 'Body', description: 'A string is sent as is, anything else as JSON' },
+                expectStatus: { type: 'array', title: 'Expected status', description: 'Codes or classes such as 200, "2xx"; default 2xx', items: { type: 'string' } },
+            },
+            ['url'],
+        ),
+        outputSchema: objectSchema({ status: { type: 'integer' }, headers: { type: 'object' }, body: {}, truncated: { type: 'boolean' } }),
+    });
+    registry.register({
+        type: 'action.publishEvent',
+        title: 'Publish an event',
+        group: 'action',
+        icon: '📣',
+        description: 'Publishes an event on the server\'s bus (source `flows`)',
+        ports: ['out'],
+        requiredPermissions: ['events:publish'],
+        configSchema: objectSchema({ event: str('Event', { format: 'event-type' }), data: { type: 'object', title: 'Data' } }, ['event']),
+        outputSchema: objectSchema({ id: { type: 'string' } }),
+    });
+    registry.register({
+        type: 'action.notify',
+        title: 'Notify',
+        group: 'action',
+        icon: '🔔',
+        description: 'Creates a system notification with the key `flows:<flowId>:<nodeId>`',
+        ports: ['out'],
+        configSchema: objectSchema(
+            {
+                severity: str('Severity', { enum: ['info', 'warning', 'error'], default: 'info' }),
+                title: str('Title'),
+                message: str('Message', { format: 'multiline' }),
+                link: str('Link'),
+                requiredPermission: str('Required permission', { format: 'permission' }),
+            },
+            ['title', 'message'],
+        ),
+        outputSchema: objectSchema({ key: { type: 'string' } }),
+    });
+}

@@ -1,0 +1,159 @@
+{
+    "name": "@qodalis/cli-server-plugin-flows",
+    "version": "1.0.0-beta.54",
+    "description": "Flows for the Qodalis CLI server: automations of triggers, commands, HTTP calls, events and notifications, built in the Console, written as YAML or kept in files, run durably with retries and history",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "flows",
+        "automation",
+        "workflow",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/flows"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
+    },
+    "peerDependencies": {
+        "express": "^4.18.0"
+    },
+    "devDependencies": {
+        "@types/express": "^4.17.21",
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "flows",
+        "entry": "./dist/plugin.js",
+        "order": 60,
+        "optional": {
+            "jobs": "*",
+            "databases": "*",
+            "messaging": "*"
+        },
+        "provides": [
+            "flows"
+        ],
+        "title": "Flows",
+        "icon": "🔀",
+        "config": {
+            "entries": [
+                {
+                    "key": "database",
+                    "label": "Database",
+                    "description": "The name of a database of the databases plugin that keeps flows and runs; empty: in memory (lost on a restart)",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 64
+                    },
+                    "requiresRestart": true
+                },
+                {
+                    "key": "definitionFiles",
+                    "label": "Definition files",
+                    "description": "Paths or globs (*, **) of *.flow.yaml files, relative to the server data directory; flows are reloaded when the files change",
+                    "type": "string[]",
+                    "default": [],
+                    "validation": {
+                        "max": 100
+                    }
+                },
+                {
+                    "key": "definitionDirectory",
+                    "label": "Definition directory",
+                    "description": "A directory whose *.flow.yaml files are flows (relative to the server data directory); empty: none",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "definitionMode",
+                    "label": "Definition mode",
+                    "description": "code: the flows of these files are read-only and follow the file; seed: new flows are imported once as editable flows",
+                    "type": "enum",
+                    "default": "code",
+                    "validation": {
+                        "options": [
+                            "code",
+                            "seed"
+                        ]
+                    }
+                },
+                {
+                    "key": "httpAllowedHosts",
+                    "label": "HTTP allowed hosts",
+                    "description": "Host names the HTTP step may call (entries may start with *.); empty: any public host",
+                    "type": "string[]",
+                    "default": [],
+                    "validation": {
+                        "max": 100
+                    }
+                },
+                {
+                    "key": "maxRunSeconds",
+                    "label": "Max run seconds",
+                    "description": "A run older than this ends timed_out",
+                    "type": "number",
+                    "default": 86400,
+                    "validation": {
+                        "min": 1,
+                        "max": 31536000
+                    }
+                },
+                {
+                    "key": "runRetentionDays",
+                    "label": "Run retention days",
+                    "description": "Finished runs older than this are deleted once a day",
+                    "type": "number",
+                    "default": 30,
+                    "validation": {
+                        "min": 1,
+                        "max": 3650
+                    }
+                },
+                {
+                    "key": "workerIntervalMs",
+                    "label": "Worker interval (ms)",
+                    "description": "How often a server instance looks for runs to advance",
+                    "type": "number",
+                    "default": 2000,
+                    "validation": {
+                        "min": 200,
+                        "max": 60000
+                    }
+                },
+                {
+                    "key": "maxParallelRuns",
+                    "label": "Parallel runs",
+                    "description": "Runs one server instance advances at a time",
+                    "type": "number",
+                    "default": 10,
+                    "validation": {
+                        "min": 1,
+                        "max": 100
+                    }
+                }
+            ]
+        }
+    }
+}
