@@ -838,17 +838,33 @@ export class SqlFlowsStore implements FlowsStore {
             const where: string[] = [];
             const params: unknown[] = [];
             if (query.flowId) (where.push(`${q('FlowId')} = ?`), params.push(query.flowId));
-            if (query.status !== undefined) {
-                const statuses = Array.isArray(query.status) ? query.status : [query.status];
-                where.push(`${q('Status')} IN (${marks(statuses.length)})`);
-                params.push(...statuses);
-            }
             if (query.from) (where.push(`${q('CreatedAt')} >= ?`), params.push(query.from));
             if (query.to) (where.push(`${q('CreatedAt')} < ?`), params.push(query.to));
+            const statuses = query.status === undefined ? [] : Array.isArray(query.status) ? query.status : [query.status];
+            const p = SqlFlowsStore.paging(db.dialect, query.paging);
+            const order = `${q('CreatedAt')} DESC, ${q('Id')} DESC`;
+            const cols = SqlFlowsStore.cols(q, RUN_LIST_COLUMNS);
+            if (statuses.length >= 2) {
+                // One query per status, each on the (Status, CreatedAt) index and cut at what the page can need, then the cut of the
+                // union: the cost follows the page and not the history (one `Status IN (...)` condition made planners sort every run)
+                const clause = (extra: string) => ` WHERE ${[extra, ...where].join(' AND ')}`;
+                const cut = SqlFlowsStore.paging(db.dialect, { page: 1, size: query.paging.skip + query.paging.size, skip: 0 });
+                const rows = await db.query<Row>(
+                    statuses
+                        .map((_, i) => `SELECT ${cols} FROM (SELECT ${cols} FROM ${t('FlowRuns')}${clause(`${q('Status')} = ?`)} ORDER BY ${order}${cut.sql}) AS ${q(`s${i}`)}`)
+                        .join(' UNION ALL ') + ` ORDER BY ${order}${p.sql}`,
+                    [...statuses.flatMap((status) => [status, ...params, ...cut.params]), ...p.params],
+                );
+                const counted = await db.query<Row>(
+                    `SELECT SUM(${q('N')}) AS ${q('N')} FROM (${statuses.map(() => `SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')}${clause(`${q('Status')} = ?`)}`).join(' UNION ALL ')}) AS ${q('counts')}`,
+                    statuses.flatMap((status) => [status, ...params]),
+                );
+                return { items: rows.map(SqlFlowsStore.runList), total: num(counted[0]?.N) };
+            }
+            if (statuses.length === 1) (where.push(`${q('Status')} = ?`), params.push(statuses[0]));
             const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')}${clause}`, params))[0]?.N);
-            const p = SqlFlowsStore.paging(db.dialect, query.paging);
-            const rows = await db.query<Row>(`SELECT ${SqlFlowsStore.cols(q, RUN_LIST_COLUMNS)} FROM ${t('FlowRuns')}${clause} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${p.sql}`, [...params, ...p.params]);
+            const rows = await db.query<Row>(`SELECT ${cols} FROM ${t('FlowRuns')}${clause} ORDER BY ${order}${p.sql}`, [...params, ...p.params]);
             return { items: rows.map(SqlFlowsStore.runList), total };
         });
     }

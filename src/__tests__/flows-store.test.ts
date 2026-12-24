@@ -873,6 +873,49 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
         db.close();
     });
 
+    it('a runs list filtered by statuses is a UNION of one indexed query per status: no scan of the runs table, same answers', async () => {
+        const db = new Database(':memory:');
+        const seen: Array<{ sql: string; params: unknown[] }> = [];
+        const inner = sqliteConnection(db);
+        const connection = { dialect: inner.dialect, database: inner.database, session: <T>(fn: (s: any) => Promise<T>) => inner.session((s) => fn({ dialect: s.dialect, query: async (sql: string, params?: unknown[]) => (seen.push({ sql, params: params ?? [] }), s.query(sql, params)), exec: (x: string) => s.exec(x) })) };
+        const store = new SqlFlowsStore({ connection: connection as never });
+        await store.ready();
+        const f = flow();
+        const g = flow({ name: 'other' });
+        await store.insertFlow(f);
+        await store.insertFlow(g);
+        const statuses = ['queued', 'completed', 'failed', 'cancelled'] as const;
+        for (let i = 0; i < 120; i++) await store.insertRun({ ...run(i % 2 ? f.id : g.id), id: `r${String(i).padStart(3, '0')}`, status: statuses[i % 4], createdAt: at(i) } as never);
+        const memory = new MemoryFlowsStore();
+        await memory.insertFlow(f);
+        await memory.insertFlow(g);
+        for (let i = 0; i < 120; i++) await memory.insertRun({ ...run(i % 2 ? f.id : g.id), id: `r${String(i).padStart(3, '0')}`, status: statuses[i % 4], createdAt: at(i) } as never);
+        seen.length = 0;
+        for (const query of [
+            { status: ['queued', 'failed'], paging: paging(1, 10) },
+            { status: ['completed', 'failed', 'cancelled'], paging: paging(3, 7) },
+            { status: ['queued', 'failed'], flowId: f.id, paging: paging(1, 50) },
+            { status: ['queued', 'cancelled'], from: at(20), to: at(100), paging: paging(2, 5) },
+        ] as const) {
+            const a = await store.listRuns(query as never);
+            const b = await memory.listRuns(query as never);
+            expect(a.total).toBe(b.total);
+            expect(a.items.map((r) => r.id)).toEqual(b.items.map((r) => r.id));
+        }
+        const lists = seen.filter((s) => /UNION ALL/.test(s.sql) && /ORDER BY/.test(s.sql));
+        expect(lists.length).toBeGreaterThanOrEqual(4);
+        for (const { sql, params } of seen.filter((s) => /UNION ALL/.test(s.sql))) {
+            // The statement is a union (one branch per status), and the plan never walks the whole runs table
+            expect(sql.match(/UNION ALL/g)!.length).toBeGreaterThanOrEqual(1);
+            const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as Array<{ detail: string }>;
+            for (const step of plan) expect(step.detail, `${step.detail} in ${sql}`).not.toMatch(/^SCAN (QcliFlowRuns|"QcliFlowRuns")\b(?! USING)/);
+            // every branch searches the runs table by an index (the status index; with a flow filter the planner may take the flow's)
+            const searches = plan.filter((s) => /^SEARCH QcliFlowRuns USING (COVERING )?INDEX/.test(s.detail));
+            expect(searches.length, JSON.stringify(plan)).toBeGreaterThanOrEqual(sql.match(/UNION ALL/g)!.length + 1);
+        }
+        db.close();
+    });
+
     it('the action stamp is one statement', async () => {
         const { db, rec, store } = await setup();
         rec.reset();
