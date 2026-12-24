@@ -33,10 +33,24 @@ export class FlowStepRegistry {
     /** Adds a type, or replaces the one of the same name (a plugin collected again after `server:plugins-changed`). */
     register(step: FlowStepType, plugin = 'flows'): void {
         this.steps.set(step.type, { step, plugin });
+        this.changes++;
     }
 
     unregister(type: string): boolean {
+        this.changes++;
         return this.steps.delete(type);
+    }
+
+    private changes = 0;
+
+    /**
+     * Changes with every registration and with the availability of any type (the notify type follows its service), so a
+     * catalog built for one signature is good until the next: the `ETag` of `GET /steps` is derived from it.
+     */
+    signature(): string {
+        let out = String(this.changes);
+        for (const { step } of this.steps.values()) out += (step.available?.() ?? true) ? '1' : '0';
+        return out;
     }
 
     get(type: string): FlowStepType | undefined {

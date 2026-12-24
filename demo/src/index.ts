@@ -20,9 +20,10 @@ import { CliAdminBuilder } from '@qodalis/cli-server-plugin-admin';
 import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
 import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
 import { CliReportsBuilder } from '@qodalis/cli-server-plugin-reports';
+import { CliFlowsBuilder } from '@qodalis/cli-server-plugin-flows';
 import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
 import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
-import { DATA_EXPLORER_SERVICE, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE, DATA_EXPLORER_SERVICE, type CliPluginCommandExecutor, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
 import { demoReports, seedDemoSalesData } from './demo-reports';
 import { RestJsonProvider } from './demo-rest-provider';
 import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
@@ -596,6 +597,18 @@ const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '.
 reportsBuilder = reportsBuilder.addDefinitionFiles('reports/*.json', { baseDir: demoDir });
 const reportsPlugin = reportsBuilder.build();
 mountPlugin(reportsPlugin);
+
+// Flows: automations (triggers, commands, HTTP calls, events, notifications) built in the Console or through the API
+// (/api/v1/qcli/flows), run durably. Kept in memory here (lost on a restart); schedule triggers use the jobs plugin.
+const flowsPlugin = new CliFlowsBuilder()
+    .useMemory()
+    .setScheduler(jobsPlugin.scheduler)
+    .setExecutor(() => builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
+    .setNotifications(() => builder.notifications)
+    .setEventCatalog(() => builder.pluginServices.get<{ find(type: string): { permission?: string } | undefined }>('events.catalog'))
+    .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
+    .build();
+mountPlugin(flowsPlugin);
 restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);
 
 // -----------------------------------------------------------

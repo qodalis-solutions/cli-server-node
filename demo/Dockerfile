@@ -18,6 +18,7 @@ COPY plugins/identity/package.json plugins/identity/
 COPY plugins/identity-github/package.json plugins/identity-github/
 COPY plugins/databases/package.json plugins/databases/
 COPY plugins/content/package.json plugins/content/
+COPY plugins/flows/package.json plugins/flows/
 COPY plugins/reports/package.json plugins/reports/
 COPY plugins/reports-xlsx/package.json plugins/reports-xlsx/
 COPY plugins/reports-pdf/package.json plugins/reports-pdf/
@@ -60,6 +61,7 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../databases && node scripts/copy-console.js && npx tsc \
     && cd ../docker && node scripts/copy-console.js && npx tsc \
     && cd ../content && node scripts/copy-console.js && npx tsc \
+    && cd ../flows && node scripts/copy-console.js && npx tsc \
     && cd ../reports && node scripts/copy-console.js && npx tsc \
     && cd ../reports-xlsx && npx tsc \
     && cd ../reports-pdf && npx tsc \

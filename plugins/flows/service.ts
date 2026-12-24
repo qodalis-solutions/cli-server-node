@@ -127,6 +127,8 @@ export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
     };
 }
 
+const RESERVED_NAMES = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources']);
+
 export class FlowsService {
     private readonly store: FlowsStore;
     private readonly registry: FlowStepRegistry;
@@ -220,6 +222,8 @@ export class FlowsService {
     }
 
     private static checkName(name: unknown): string {
+        // These would be shadowed by the routes of the API (`GET /flows/steps`, `/runs`, ...)
+        if (typeof name === 'string' && RESERVED_NAMES.has(name)) throw FlowsError.invalidField('name', `${name} is a reserved name`);
         if (typeof name !== 'string' || !FLOW_NAME_PATTERN.test(name)) throw FlowsError.invalidField('name', 'name must start with a letter and have 1 to 60 lowercase letters, digits or hyphens');
         return name;
     }

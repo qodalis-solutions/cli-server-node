@@ -334,6 +334,7 @@ Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plu
 | [`@qodalis/cli-server-plugin-config-redis`](plugins/config-redis/README.md) | `CliRedisConfigStore`: a [config provider](#config-providers)'s settings in Redis, one hash per section, versioned writes checked atomically |
 | [`@qodalis/cli-server-plugin-databases`](plugins/databases/README.md) | The server's relational databases (PostgreSQL, MySQL, SQL Server, SQLite): size, load and largest tables, and versioned migrations applied under a lock, run and tracked from the Console, the terminal (`databases`), MCP and the API |
 | [`@qodalis/cli-server-plugin-messaging`](plugins/messaging/README.md) | Send email, SMS, push and chat through provider plugins: queued, retried delivery with failover, templates, a delivery log, suppressions, webhooks and rate limits, run from the Console, the terminal (`messaging`), MCP and the API; providers: [`-smtp`](plugins/messaging-smtp/README.md), [`-resend`](plugins/messaging-resend/README.md), [`-fcm`](plugins/messaging-fcm/README.md), [`-telegram`](plugins/messaging-telegram/README.md) |
+| [`@qodalis/cli-server-plugin-flows`](plugins/flows/README.md) | Flows: automations of a trigger (manual, event, schedule) and steps (commands, HTTP calls, events, notifications, waits, branches), kept as drafts and published versions, run durably with retries and history; HTTP API at `/api/v1/qcli/flows` and the Console's Flows page |
 | [`@qodalis/cli-server-plugin-content`](plugins/content/README.md) | Articles and news links, categories, tags, feed importers (RSS, Atom), comments with moderation and a public read API (JSON, feeds, sitemap), run from the Console, the terminal (`content`), MCP and the API |
 | [`@qodalis/cli-server-plugin-audit`](plugins/audit/README.md) | The audit log: its entries, in-memory store and `GET/DELETE /api/v1/qcli/audit` |
 | [`@qodalis/cli-server-plugin-admin`](plugins/admin/README.md) | Qodalis Console at `/qcli/admin` (status, configuration through the [config providers](#config-providers), logs) and the `admin` command |
@@ -629,6 +630,7 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 | config-redis | yes | URL (required secret), key prefix, expiry |
 | databases | yes | name, dialect, connection (required secret), migrations folder, apply on startup |
 | content | yes | database (a databases plugin database; empty: in memory), public base URL, feed title and description, cache seconds; `sources` and `configure(builder)` from code |
+| flows | yes | database (empty: in memory), definition files and directory, definition mode, HTTP allowed hosts, max run seconds, run retention days, worker interval, parallel runs; `steps`, `secrets` and `configure(builder)` as options |
 | messaging | yes | database (empty: in memory), secret, public URL, messages per recipient per hour, retention days, dev provider (`console`, `capture`); `recipientResolver` and `configure(builder)` from code; the provider packages (`messaging-smtp`, `-resend`, `-fcm`, `-telegram`) have no settings of their own: they add provider types |
 | docker | yes | endpoint (required; no default), TLS files and verify, more hosts (JSON), read only, hide and protect patterns, timeout; the demo server enables it only with `QCLI_DOCKER_ENDPOINT` |
 | public-api, portal | yes | public-api: path, title, OpenAPI file, server URL, quota, retention (needs the users plugin); portal (`portal-plugin`): path, name, logo (needs docs or public-api) |
@@ -680,6 +682,7 @@ The Console core holds only the server's own pages; every plugin page is a Conso
 | Databases (Overview cards) | databases plugin (at `/qcli/databases`) | `databases:read` | `new CliDatabasesBuilder().setConsoleDir(false)` |
 | Content | content plugin (at `/qcli/content`) | `content:read` | `new CliContentBuilder().setConsoleDir(false)` |
 | Messaging | messaging plugin (at `/qcli/messaging`) | `messaging:read` | `new CliMessagingBuilder().setConsoleDir(false)` |
+| Flows | flows plugin (at `/qcli/modules/flows`; the Console module is not published yet, so the page appears once `@qodalis/console-module-flows` is installed or `FLOWS_CONSOLE_DIST` points `npm run copy-console` at a build) | `flows:read` | `new CliFlowsBuilder().setConsoleDir(false)` |
 | Docker (Overview card) | docker plugin (`CliDockerBuilder`, or its entry point) | `docker:read` | `new CliDockerBuilder().setConsoleDir(false)` |
 | Weather (Overview card) | weather plugin (`CliWeatherBuilder`, or its entry point) | none | `new CliWeatherBuilder().setConsoleDir(false)` |
 
@@ -792,7 +795,7 @@ naming both. The catalog is the plugin service `events.catalog` (`add(source, en
 - `events catalog [--q text] [--page n] [--size n] [--json]` lists it in the terminal (`events:read`).
 - `events publish <type> [--data <json>]` publishes an event with source `manual`, so it can be told from a real one (`events:publish`): the audience is the catalog entry's `permission` when the type declares one, else everyone.
 
-The core and the jobs, users, audit, admin, messaging, reports, docker and databases plugins declare their events;
+The core and the jobs, users, audit, admin, messaging, reports, flows (`flow:created`, `flow:updated`, `flow:deleted`, `flow:published`, `flow:enabled`, `flow:disabled`, `flow:run-started`, `flow:run-waiting`, `flow:run-completed`, `flow:run-failed`, `flow:run-cancelled`, `flow:source-error`), docker and databases plugins declare their events;
 `reports.schedules.changed` and `session-kicked` are internal and stay undeclared.
 
 `user:updated` covers profile, password, enabled/disabled and group membership changes; `session:closed` covers

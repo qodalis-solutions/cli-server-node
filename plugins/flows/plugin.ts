@@ -1,10 +1,15 @@
 /**
  * The entry point of the flows plugin (`qodalis.entry`, `builder.addPlugin`): automations of one trigger and steps that
  * run commands, call HTTP APIs, publish events, notify, wait and branch, written in the Console's builder, as YAML, in
- * files or in code, and run durably. This slice has the step contract, the definition model, the expression language,
- * the step registry and validation; the store, engine, triggers, API and Console come with the next ones.
+ * files or in code, and run durably. With a `database` setting it keeps flows and runs in that database of the databases
+ * plugin; without one, in memory. The jobs plugin runs the schedule triggers and the daily prune, `commands.executor`
+ * runs commands, `events.catalog` gives published events their audience. Other plugins add step types as the service
+ * `flows.steps:<pluginId>` or through the shared `flows` service (`registerStep`).
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
+import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { CliFlowsBuilder, type FlowsPluginScheduler } from './builder';
 
 export const plugin: CliPluginEntryInfo = {
     id: 'flows',
@@ -31,6 +36,56 @@ export const settings: CliConfigSettingDefinition[] = [
 ];
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    await context.settings({ title: 'Flows', description: 'Automations: triggers, commands, HTTP calls, events and notifications', settings });
-    // Nothing is mounted yet: the store, engine, triggers and API follow
+    const provider = await context.settings({ title: 'Flows', description: 'Automations: triggers, commands, HTTP calls, events and notifications', settings });
+    const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
+    const number = (key: string, fallback: number) => {
+        const n = Number(provider.value('settings', key));
+        return Number.isFinite(n) && n > 0 ? n : fallback;
+    };
+    const list = (key: string): string[] => {
+        const v = provider.value('settings', key);
+        return (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
+    };
+    const builder = new CliFlowsBuilder();
+    const database = text('database');
+    if (database) {
+        const databases = context.services.get<CliDatabases>('databases');
+        if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before flows, or empty the database setting');
+        builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
+    } else {
+        builder.useMemory();
+    }
+    builder
+        .setSettings(() => ({
+            maxRunSeconds: number('maxRunSeconds', 86_400),
+            runRetentionDays: number('runRetentionDays', 30),
+            workerIntervalMs: number('workerIntervalMs', 2000),
+            maxParallelRuns: number('maxParallelRuns', 10),
+            httpAllowedHosts: list('httpAllowedHosts'),
+        }))
+        .setExecutor(() => context.services.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
+        .setEventCatalog(() => context.services.get<{ find(type: string): { permission?: string } | undefined }>('events.catalog'))
+        .setNotifications(() => context.notifications as ICliNotifications | undefined)
+        .setSecretService(() => context.services.get<{ get(name: string): string | null | undefined }>('flows.secrets'))
+        .setScheduler(context.services.get<FlowsPluginScheduler>('jobs.scheduler'))
+        .setAudit((entry) => context.audit(entry))
+        .setLogger(context.logger)
+        .setPluginSteps(() => {
+            const names = (context.services as { names?(prefix: string): string[] }).names?.('flows.steps:') ?? [];
+            return names.map((name) => {
+                const value = context.services.get<FlowStepType[] | (() => FlowStepType[])>(name);
+                return { plugin: name.slice('flows.steps:'.length), steps: typeof value === 'function' ? value() : (value ?? []) };
+            });
+        });
+    if (context.options.secrets) builder.setSecrets(context.options.secrets as never);
+    for (const step of (context.options.steps as FlowStepType[] | undefined) ?? []) builder.addStep(step);
+    if (context.options.background === false) builder.background(false);
+    const configure = context.options.configure as ((builder: CliFlowsBuilder) => void) | undefined;
+    if (typeof configure === 'function') configure(builder);
+    const result = builder.build();
+    await result.ready;
+    if (typeof context.provide === 'function') context.provide('flows', result.service);
+    else context.services.set('flows', result.service);
+    (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('flows', () => result.dispose());
+    return result;
 }

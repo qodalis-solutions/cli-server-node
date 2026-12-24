@@ -1,0 +1,127 @@
+import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { Router, json, type NextFunction, type Request, type Response } from 'express';
+import { FlowsError } from './errors';
+import { FlowsPermissions, SYSTEM_CALLER, type FlowsCaller, type FlowsService } from './service';
+import type { FlowStepRegistry } from './steps/registry';
+import { createHash } from 'crypto';
+
+export const FLOWS_PREFIX = '/api/v1/qcli/flows';
+
+type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
+
+/** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system, who may do everything. */
+export function callerOf(req: Request): FlowsCaller {
+    const auth = (req as Request & { qcliServerAuth?: AuthLike }).qcliServerAuth;
+    if (!auth) return SYSTEM_CALLER;
+    return { userId: auth.userId, userName: auth.userName, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
+}
+
+/** Answers a {@link FlowsError} as `{ error, message, field?, ...details }`, a paging error and a bad body as 400; the rest goes on to the server's handler. */
+export function flowsErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
+    if (err instanceof FlowsError) {
+        res.status(err.status).json(err.toBody());
+        return;
+    }
+    if (err instanceof PagingError) {
+        res.status(400).json({ error: 'invalid_field', message: err.message, field: err.field });
+        return;
+    }
+    const type = err && typeof err === 'object' ? (err as { type?: string }).type : undefined;
+    if (type === 'entity.parse.failed') {
+        res.status(400).json({ error: 'invalid_json', message: 'the body is not valid JSON' });
+        return;
+    }
+    if (type === 'entity.too.large') {
+        res.status(413).json({ error: 'too_large', message: 'the body is too large' });
+        return;
+    }
+    next(err);
+}
+
+const wrap = (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response, next: NextFunction) => {
+    fn(req, res).catch(next);
+};
+
+const body = (req: Request): Record<string, unknown> => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : {});
+const flag = (value: unknown): boolean => value === true || value === 'true' || value === '1';
+
+/** A version number of a path: a whole number, else 404 (there is no such version). */
+const versionOf = (value: string): number => (/^\d+$/.test(value) ? Number(value) : Number.NaN);
+
+/**
+ * The API of section 11 over the service: thin, every decision (permissions, limits, errors) is the service's. The
+ * routes of YAML, import and sources are added by their own slices.
+ */
+export function createFlowsController(service: FlowsService, registry: FlowStepRegistry): Router {
+    const router = Router();
+    router.use(json({ limit: '2mb' }));
+
+    // The step catalog is built once per registry change; the ETag lets the Console keep it for the session
+    let cached: { signature: string; etag: string; text: string } | undefined;
+    router.get(
+        '/steps',
+        wrap(async (req, res) => {
+            const caller = callerOf(req);
+            const entries = service.stepCatalog(caller);
+            const signature = registry.signature();
+            if (!cached || cached.signature !== signature) {
+                const text = JSON.stringify(entries);
+                cached = { signature, text, etag: `"${createHash('sha1').update(text).digest('hex').slice(0, 20)}"` };
+            }
+            res.setHeader('ETag', cached.etag);
+            res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+            if (req.headers['if-none-match'] === cached.etag) {
+                res.status(304).end();
+                return;
+            }
+            res.type('application/json').send(cached.text);
+        }),
+    );
+
+    router.get('/runs', wrap(async (req, res) => void res.json(await service.runs(callerOf(req), req.query as Record<string, unknown>))));
+    router.get('/runs/:id', wrap(async (req, res) => void res.json(await service.run(callerOf(req), req.params.id))));
+    router.get('/runs/:id/steps', wrap(async (req, res) => void res.json(await service.steps(callerOf(req), req.params.id, req.query as Record<string, unknown>))));
+    router.post('/runs/:id/cancel', wrap(async (req, res) => void res.json(await service.cancel(callerOf(req), req.params.id))));
+    router.post('/runs/:id/retry', wrap(async (req, res) => void res.json(await service.retry(callerOf(req), req.params.id))));
+
+    router.get('/', wrap(async (req, res) => void res.json(await service.list(callerOf(req), req.query as Record<string, unknown>))));
+    router.post('/', wrap(async (req, res) => void res.status(201).json(await service.create(callerOf(req), body(req)))));
+    router.get('/:id', wrap(async (req, res) => void res.json(await service.get(callerOf(req), req.params.id))));
+    router.put('/:id', wrap(async (req, res) => void res.json(await service.saveDraft(callerOf(req), req.params.id, body(req)))));
+    router.delete(
+        '/:id',
+        wrap(async (req, res) => {
+            await service.remove(callerOf(req), req.params.id, { force: flag(req.query.force) });
+            res.status(204).end();
+        }),
+    );
+    router.post('/:id/duplicate', wrap(async (req, res) => void res.status(201).json(await service.duplicate(callerOf(req), req.params.id, body(req)))));
+    router.post('/:id/validate', wrap(async (req, res) => void res.json(await service.validate(callerOf(req), req.params.id, body(req)))));
+    router.post('/:id/publish', wrap(async (req, res) => void res.json(await service.publish(callerOf(req), req.params.id, body(req)))));
+    router.post('/:id/enable', wrap(async (req, res) => void res.json(await service.setEnabled(callerOf(req), req.params.id, true))));
+    router.post('/:id/disable', wrap(async (req, res) => void res.json(await service.setEnabled(callerOf(req), req.params.id, false))));
+    router.get('/:id/versions', wrap(async (req, res) => void res.json(await service.versions(callerOf(req), req.params.id, req.query as Record<string, unknown>))));
+    router.get('/:id/versions/:n', wrap(async (req, res) => void res.json(await service.version(callerOf(req), req.params.id, versionOf(req.params.n)))));
+    router.post('/:id/versions/:n/restore', wrap(async (req, res) => void res.json(await service.restore(callerOf(req), req.params.id, versionOf(req.params.n)))));
+    router.post(
+        '/:id/run',
+        wrap(async (req, res) => {
+            const b = body(req);
+            const version = b.version === undefined || b.version === null ? undefined : b.version === 'draft' ? 'draft' : typeof b.version === 'number' ? b.version : Number.NaN;
+            if (typeof version === 'number' && !Number.isInteger(version)) throw FlowsError.invalidField('version', "version must be a version number or 'draft'");
+            res.status(202).json(await service.startRun(req.params.id, { input: b.input, version }, callerOf(req)));
+        }),
+    );
+
+    router.use(flowsErrorHandler);
+    return router;
+}
+
+/** The permissions of the plugin (catalog group "Flows"). */
+export const FLOWS_PERMISSION_ENTRIES = [
+    { name: FlowsPermissions.read, description: 'See flows, their versions, runs and the step catalog', group: 'Flows' },
+    { name: FlowsPermissions.edit, description: 'Create, edit, duplicate, restore and delete flows', group: 'Flows' },
+    { name: FlowsPermissions.publish, description: 'Publish flows and enable or disable them', group: 'Flows' },
+    { name: FlowsPermissions.run, description: 'Run flows by hand, cancel and retry runs', group: 'Flows' },
+    { name: FlowsPermissions.admin, description: 'Definition sources and pruning', group: 'Flows' },
+];

@@ -59,3 +59,7 @@ export { isValid, validateDefinition, type FlowValidationContext } from './valid
 export { flowsInstalledPlugin, FLOWS_PLUGIN_ID } from './package-info';
 /** The plugin's entry point (`builder.addPlugin(flowsPluginEntry, options)`). */
 export * as flowsPluginEntry from './plugin';
+export { CliFlowsBuilder, DEFAULT_FLOWS_SETTINGS, PRUNE_JOB_ID, checkStepName, FLOWS_PREFIX, FLOWS_PERMISSION_ENTRIES, type CliFlowsPluginResult, type FlowsRuntimeSettings } from './builder';
+export { createFlowsController, flowsErrorHandler, callerOf } from './controller';
+export { FLOWS_EVENTS } from './events';
+export { FLOWS_CONSOLE_MODULE, flowsConsolePage } from './console-page';
