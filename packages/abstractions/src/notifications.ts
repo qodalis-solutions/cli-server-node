@@ -33,6 +33,8 @@ export interface CliNotificationInput {
     link?: string;
     /** Only users holding this permission see it (on a server without sign-in everyone sees everything). */
     requiredPermission?: string;
+    /** Only these accounts (user ids) see it, on top of `requiredPermission` (on a server without sign-in everyone sees everything). */
+    audienceUsers?: string[];
     /** Machine-readable details (at most 8 KB of JSON). */
     data?: Record<string, unknown>;
 }
@@ -48,6 +50,7 @@ export interface CliNotification {
     message: string;
     link?: string;
     requiredPermission?: string;
+    audienceUsers?: string[];
     data?: Record<string, unknown>;
     /** When the key was first published (ISO 8601 UTC). */
     createdAt: string;
@@ -139,6 +142,13 @@ export function normalizeCliNotificationInput(input: CliNotificationInput): CliN
         }
         requiredPermission = i.requiredPermission;
     }
+    let audienceUsers: string[] | undefined;
+    if (i.audienceUsers !== undefined && i.audienceUsers !== null) {
+        if (!Array.isArray(i.audienceUsers) || i.audienceUsers.length === 0 || i.audienceUsers.length > 500 || i.audienceUsers.some((u) => typeof u !== 'string' || u === '' || u.length > 200)) {
+            throw new Error('notification audienceUsers must be 1-500 user ids');
+        }
+        audienceUsers = [...new Set(i.audienceUsers)];
+    }
     let data: Record<string, unknown> | undefined;
     if (i.data !== undefined && i.data !== null) {
         if (typeof i.data !== 'object' || Array.isArray(i.data)) throw new Error('notification data must be an object');
@@ -154,6 +164,7 @@ export function normalizeCliNotificationInput(input: CliNotificationInput): CliN
         message,
         ...(link ? { link } : {}),
         ...(requiredPermission ? { requiredPermission } : {}),
+        ...(audienceUsers ? { audienceUsers } : {}),
         ...(data ? { data } : {}),
     };
 }

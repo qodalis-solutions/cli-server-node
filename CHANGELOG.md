@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Users: the flow step `users.notify`** (spec section 7d) and **notifications for named accounts**: `CliNotificationInput.audienceUsers` (user ids; only they see it, on top of `requiredPermission`; their sockets get the change events). `users.notify` resolves users, group members and permission holders when it runs; shared as `flows.steps:users`; the users plugin gets the server's notifications through `setNotifications`.
 - **Docker: the flow step `docker.container`** (spec section 7d): start, stop or restart a container as the flow (`docker:manage`), through the plugin's own rules and audit; shared as `flows.steps:docker`.
 - **Filesystem: the flow steps `filesystem.read` and `filesystem.write`** (spec section 7d): through the server's file storage (its allowed folders and read-only rule apply), `files:read` and `files:write`; shared as `flows.steps:filesystem` by the server when a storage is set.
 - **Databases: the flow step `databases.query`** (spec section 7d): one statement on a database of the plugin with bound named parameters, rows capped (100 default, 1,000 at most), read-only unless `write: true` (needs `databases:migrate`); shared as `flows.steps:databases`.

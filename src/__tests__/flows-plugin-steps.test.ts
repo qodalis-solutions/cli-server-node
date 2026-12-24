@@ -222,3 +222,60 @@ describe('docker.container', () => {
         expect(noPerm.issues.map((i) => i.code)).toContain('missing_permission');
     });
 });
+
+describe('users.notify', () => {
+    it('notifies the named users, the members of groups and the holders of a permission, and only they see it', async () => {
+        const request = (await import('supertest')).default;
+        const { createCliServer } = await import('../create-cli-server');
+        const { protect } = await import('./command-test-helpers');
+        const cli = createCliServer({ allowAnonymousAdmin: true });
+        const { plugin, tokens } = await protect(cli, { ann: ['flows:read'], bob: ['flows:read'], cara: ['flows:read', 'jobs:read'], dave: ['flows:read'] });
+        void plugin;
+        const flows = mountFlows(cli);
+        const entry = flows.service.stepCatalog(SYSTEM_CALLER).find((e) => e.type === 'users.notify');
+        expect(entry).toMatchObject({ group: 'Users', available: true, requiredPermissions: ['users:read'] });
+        const ours = new Set(['Hello ann', 'To groups', 'To holders']);
+        const seen = async (who: string) => ((await request(cli.app).get('/api/v1/qcli/notifications').set('Authorization', `Bearer ${tokens[who]}`)).body.items as Array<{ title: string }>).map((n) => n.title).filter((t) => ours.has(t)).sort();
+        const perms = ['users:read'];
+        const names = await runFlow(flows, 'n-users', single('users.notify', { actors: { users: ['ann', 'nobody-here'] }, title: 'Hello ann', message: 'Just you', link: '/flows' }, perms));
+        expect(names.output).toEqual({ count: 1 });
+        expect(await seen('ann')).toEqual(['Hello ann']);
+        expect(await seen('bob')).toEqual([]);
+        const group = await runFlow(flows, 'n-group', single('users.notify', { actors: { groups: ['bobs', 'caras'] }, title: 'To groups', message: 'm' }, perms));
+        expect(group.output).toEqual({ count: 2 });
+        expect(await seen('bob')).toEqual(['To groups']);
+        expect(await seen('cara')).toEqual(['To groups']);
+        expect(await seen('dave')).toEqual([]);
+        const holders = await runFlow(flows, 'n-perm', single('users.notify', { actors: { permission: 'jobs:read' }, title: 'To holders', message: 'm' }, perms));
+        // cara's group and root's (the administrators hold every permission)
+        expect(holders.output).toEqual({ count: 2 });
+        expect(await seen('cara')).toEqual(['To groups', 'To holders']);
+        expect(await seen('dave')).toEqual([]);
+        // nobody matched: nothing is sent, the step still completes
+        expect((await runFlow(flows, 'n-none', single('users.notify', { actors: { users: ['ghost'] }, title: 'x', message: 'm' }, perms))).output).toEqual({ count: 0 });
+        expect(((await runFlow(flows, 'n-empty', single('users.notify', { actors: {}, title: 'x' }, perms))).output as any).error).toBe('config_error');
+    });
+});
+
+describe('notifications for named accounts (audienceUsers)', () => {
+    it('only the named accounts see it, on top of requiredPermission; a server without sign-in shows it to its one reader; invalid lists are refused', async () => {
+        const { CliNotificationService } = await import('../notifications/cli-notification-service');
+        const service = new CliNotificationService({ file: false } as never);
+        const base = { kind: 'test', severity: 'info' as const, title: 'T', message: 'm' };
+        service.notify({ ...base, key: 'a', audienceUsers: ['u1', 'u2'] });
+        service.notify({ ...base, key: 'b', audienceUsers: ['u1'], requiredPermission: 'x:y' });
+        const viewer = (userId: string, perms: string[] = []) => ({ userId, can: (p: string) => perms.includes(p) });
+        expect(service.list(viewer('u1', ['x:y'])).items.map((n) => n.key).sort()).toEqual(['a', 'b']);
+        expect(service.list(viewer('u1')).items.map((n) => n.key)).toEqual(['a']);
+        expect(service.list(viewer('u3', ['x:y'])).items).toEqual([]);
+        expect(service.list({ userId: 'anonymous', can: () => true }).items.length).toBe(2);
+        expect(() => service.notify({ ...base, key: 'c', audienceUsers: [] })).toThrow(/audienceUsers/);
+        expect(() => service.notify({ ...base, key: 'c', audienceUsers: [1 as never] })).toThrow(/audienceUsers/);
+        // changing the audience is a change: unread again
+        const first = service.list(viewer('u1')).items[0];
+        service.markRead(viewer('u1'), first.id);
+        service.notify({ ...base, key: 'a', audienceUsers: ['u1', 'u2', 'u4'] });
+        expect(service.list(viewer('u4')).items.map((n) => n.key)).toEqual(['a']);
+        expect(service.list(viewer('u1')).items.find((n) => n.key === 'a')!.read).toBe(false);
+    });
+});

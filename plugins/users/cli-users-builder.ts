@@ -1,6 +1,7 @@
 import { Router, json, Request, Response, NextFunction, RequestHandler } from 'express';
-import type { CliConsoleModulePage, ICliConfigProvider, ICliConfigStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import type { CliConsoleModulePage, FlowStepType, ICliConfigProvider, ICliConfigStore, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { createUsersConfigProvider } from './users-config-provider';
+import { createUsersFlowSteps } from './flow-steps';
 import { CliAuditBuilder, CliAuditGuard, CliAuditPluginResult, ICliAuditStore } from '@qodalis/cli-server-plugin-audit';
 import { AuthAdapter, TokenUsageProvider, User, UsersBroadcastFn, UsersModuleOptions } from './models';
 import {
@@ -68,6 +69,10 @@ export interface UsersPluginResult {
     consolePages: CliConsoleModulePage[];
     /** @deprecated Use `consolePages`; the same pages, for servers built before the rename. */
     dashboardPages: CliConsoleModulePage[];
+    /** Shared with the flows plugin as the service `flows.steps:users`. */
+    flowSteps: { plugin: 'users'; steps: FlowStepType[] };
+    /** Called by `mountPlugin` with the server's notifications (`users.notify`). */
+    setNotifications(notifications: ICliNotifications): void;
     /** The `users` config provider (sessions, lockout, passwords), registered by `mountPlugin`. */
     configProviders: ICliConfigProvider[];
     apiTokenStore: ICliApiTokenStore;
@@ -135,6 +140,13 @@ export class CliUsersBuilder {
     private consoleDir?: string | false;
     private usersConsoleDir?: string | false;
     private configStore?: ICliConfigStore;
+    private notificationsFn: () => ICliNotifications | undefined = () => undefined;
+
+    /** The server's notifications, for the flow step `users.notify`. */
+    setNotifications(get: () => ICliNotifications | undefined): this {
+        this.notificationsFn = get;
+        return this;
+    }
 
     /** Merge raw options (`UsersModuleOptions`). */
     setOptions(options: UsersModuleOptions): this {
@@ -540,6 +552,7 @@ export class CliUsersBuilder {
         }, options.cleanupIntervalMs ?? DEFAULT_CLEANUP_INTERVAL_MS);
         cleanupInterval.unref?.();
 
+        let mounted: ICliNotifications | undefined;
         return {
             prefix: '/api/v1/qcli',
             router,
@@ -547,6 +560,9 @@ export class CliUsersBuilder {
             authService,
             directory,
             userStore,
+            flowSteps: { plugin: 'users', steps: createUsersFlowSteps(() => userStore, () => groupStore, () => mounted ?? this.notificationsFn()) },
+            // `mountPlugin` hands the server's notifications over
+            setNotifications: (notifications) => void (mounted = notifications),
             sessionStore,
             credentialStore,
             groupStore,

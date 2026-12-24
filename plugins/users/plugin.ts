@@ -48,7 +48,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     // The code's other options (adapters, stores, origins), then the stores shared by users-postgres, then the settings
     const codeOptions = Object.fromEntries(Object.entries(context.options).filter(([key]) => !SETTING_KEYS.has(key))) as UsersModuleOptions;
     const shared = context.services.get<SharedUsersStores>('users.stores');
-    const builder = new CliUsersBuilder().setOptions({
+    const builder = new CliUsersBuilder().setNotifications(() => context.notifications).setOptions({
         ...codeOptions,
         ...(shared && !codeOptions.userStore
             ? {

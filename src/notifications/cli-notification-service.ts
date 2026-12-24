@@ -66,8 +66,8 @@ export interface CliNotificationChangedData extends Record<string, unknown> {
     item?: Omit<CliNotification, 'read'>;
 }
 
-const contentOf = (n: Pick<StoredNotification, 'kind' | 'severity' | 'title' | 'message' | 'link' | 'requiredPermission' | 'data'>) =>
-    JSON.stringify([n.kind, n.severity, n.title, n.message, n.link ?? null, n.requiredPermission ?? null, n.data ?? null]);
+const contentOf = (n: Pick<StoredNotification, 'kind' | 'severity' | 'title' | 'message' | 'link' | 'requiredPermission' | 'audienceUsers' | 'data'>) =>
+    JSON.stringify([n.kind, n.severity, n.title, n.message, n.link ?? null, n.requiredPermission ?? null, n.audienceUsers ?? null, n.data ?? null]);
 
 /**
  * The server's notifications (`builder.notifications`): sources publish with {@link notify} (a key updates its
@@ -132,6 +132,7 @@ export class CliNotificationService implements ICliNotifications {
             existing.message = n.message;
             setOptional(existing, 'link', n.link);
             setOptional(existing, 'requiredPermission', n.requiredPermission);
+            setOptional(existing, 'audienceUsers', n.audienceUsers);
             setOptional(existing, 'data', n.data);
             existing.updatedAt = now;
             // Changed: unread (and shown) again for everyone
@@ -244,7 +245,9 @@ export class CliNotificationService implements ICliNotifications {
     // ---------------------------------------------------------------- internals
 
     private canSee(viewer: CliNotificationViewer, n: StoredNotification): boolean {
-        return !n.requiredPermission || viewer.can(n.requiredPermission);
+        if (n.requiredPermission && !viewer.can(n.requiredPermission)) return false;
+        // A server without sign-in has one shared reader, who sees everything
+        return !n.audienceUsers || viewer.userId === ANONYMOUS_NOTIFICATION_READER || n.audienceUsers.includes(viewer.userId);
     }
 
     private visibleTo(viewer: CliNotificationViewer): StoredNotification[] {
@@ -286,6 +289,11 @@ export class CliNotificationService implements ICliNotifications {
         };
         // Read and dismiss concern one user; the rest everyone who may see the notification
         const audience: CliEventAudience = userId ? { userId } : n?.requiredPermission ? { permission: n.requiredPermission } : {};
+        if (!userId && n?.audienceUsers) {
+            // Only the named accounts hear of it (and of its resolution)
+            for (const id of n.audienceUsers) void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, { userId: id });
+            return;
+        }
         void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, audience);
     }
 
@@ -340,7 +348,7 @@ export class CliNotificationService implements ICliNotifications {
     }
 }
 
-function setOptional<K extends 'link' | 'requiredPermission' | 'data'>(target: StoredNotification, key: K, value: StoredNotification[K] | undefined): void {
+function setOptional<K extends 'link' | 'requiredPermission' | 'audienceUsers' | 'data'>(target: StoredNotification, key: K, value: StoredNotification[K] | undefined): void {
     if (value === undefined) delete target[key];
     else target[key] = value;
 }
