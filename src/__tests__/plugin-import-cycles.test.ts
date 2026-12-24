@@ -59,8 +59,9 @@ describe('plugin entry points', () => {
             const entry = join(PLUGINS, name, pkg.qodalis.entry);
             if (!existsSync(main) || !existsSync(entry)) continue; // not built
             for (const order of [[main, entry], [entry, main]]) {
+                // `settings` is optional in an entry (CliPluginEntry has no such member): a provider-style plugin (messaging-smtp, ...) declares none
                 const script = `for (const f of ${JSON.stringify(order)}) { const m = require(f); if (!m) throw new Error('empty ' + f); }
-                    const e = require(${JSON.stringify(entry)}); if (typeof e.createPlugin !== 'function' || !e.plugin || !Array.isArray(e.settings)) throw new Error('incomplete entry');`;
+                    const e = require(${JSON.stringify(entry)}); if (typeof e.createPlugin !== 'function' || !e.plugin || (e.settings !== undefined && !Array.isArray(e.settings))) throw new Error('incomplete entry');`;
                 const run = spawnSync(process.execPath, ['-e', script], { cwd: join(PLUGINS, name), encoding: 'utf8', timeout: 30_000 });
                 const output = run.stderr || run.stdout;
                 // A dependency not installed next to this checkout is not a load-order failure
