@@ -174,6 +174,7 @@ it is kept with the layout and has no effect on a run.
 |---|---|
 | `action.log` (`log`) | `level` (`info` default, `debug`, `warning`, `error`), `message` (template), `data` (object): writes to the server log and the step row. |
 | `control.assert` (`check`) | `condition` (expression), `message`: continues by `out` when true, else fails with `check_failed` (the `error` port or `on_error` decides). |
+| `control.subflow` (`run_flow`) | `flow` (name), `input` (object of templates), `wait` (default true): starts another flow; with `wait` the step ends with that run's output or fails with `subflow_failed` (its error in the message); cancelling this run cancels it. The child run keeps the correlation id with `hops + 1` (at most 7 levels, then `too_deep`). The flow must grant `flows:run`. A child that ends before its parent has parked is retried for about 45 seconds. |
 
 ## Add your own step
 

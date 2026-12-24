@@ -15,6 +15,7 @@ export const SHORT_STEP_TYPES: Readonly<Record<string, string>> = {
     task: 'human.task',
     log: 'action.log',
     check: 'control.assert',
+    run_flow: 'control.subflow',
 };
 
 export const SHORT_TRIGGER_TYPES: Readonly<Record<string, string>> = {

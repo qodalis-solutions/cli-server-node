@@ -334,6 +334,17 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         configSchema: objectSchema({ condition: str('Condition', { format: 'expression' }), message: str('Message', { description: 'What a failure says' }) }, ['condition']),
         outputSchema: objectSchema({ result: { type: 'boolean' } }),
     });
+    registry.register({
+        type: 'control.subflow',
+        title: 'Run a flow',
+        group: 'control',
+        icon: '🔁',
+        description: 'Starts another flow with this input. With `wait` (default) the step ends with that run\'s output, or fails with `subflow_failed`; cancelling this run cancels it. Counts against the depth limit of flows that start flows',
+        ports: ['out'],
+        requiredPermissions: ['flows:run'],
+        configSchema: objectSchema({ flow: str('Flow', { format: 'flow' }), input: { type: 'object', title: 'Input', description: 'Strings are templates' }, wait: { type: 'boolean', title: 'Wait', default: true } }, ['flow']),
+        outputSchema: { type: 'object' },
+    });
     const deps = options.deps;
     if (deps) {
         const attach = (type: string, ready: boolean, reason: string, execute: () => FlowStepType['execute']) => {

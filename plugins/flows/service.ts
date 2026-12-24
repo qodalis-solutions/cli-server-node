@@ -116,6 +116,9 @@ export interface SourceFlowInput {
     detail: string | null;
 }
 
+/** What started a run by hand: a person, or a `control.subflow` step of another run (which waits for it, or not). */
+export type FlowRunOrigin = { kind: 'manual' } | { kind: 'flow'; parent: { runId: string; nodeId: string; visit: number }; wait: boolean; hops: number; correlationId: string };
+
 export interface FlowView extends FlowListRow {
     /** The caller may start the flow by hand (`flows:run` and, when the flow names runners, a match): the Run button follows it. */
     canRun?: boolean;
@@ -559,7 +562,7 @@ export class FlowsService {
         idOrName: string,
         body: { input?: unknown; version?: number | 'draft' } = {},
         caller: FlowsCaller = SYSTEM_CALLER,
-        origin: { kind: 'manual' } = { kind: 'manual' },
+        origin: FlowRunOrigin = { kind: 'manual' },
     ): Promise<{ runId: string }> {
         this.require(caller, FlowsPermissions.run);
         const flow = await this.load(idOrName);
@@ -617,14 +620,14 @@ export class FlowsService {
             flowVersion,
             status: 'queued',
             error: null,
-            correlationId: randomUUID(),
-            hops: 0,
+            correlationId: origin.kind === 'flow' ? origin.correlationId : randomUUID(),
+            hops: origin.kind === 'flow' ? origin.hops : 0,
             cancelRequested: false,
             startedBy: by,
             createdAt: this.now(),
             startedAt: null,
             completedAt: null,
-            trigger: { kind: origin.kind, input, data: input, by },
+            trigger: { kind: origin.kind, input, data: input, by, ...(origin.kind === 'flow' ? { parent: origin.parent, wait: origin.wait } : {}) },
             input,
             state: { tokens: [{ id: randomUUID(), nodeId: TRIGGER_NODE_ID, visit: 1, attempt: 1 }], vars: clone(definition.variables ?? {}), steps: {}, visits: {}, stepCount: 0 },
             output: null,

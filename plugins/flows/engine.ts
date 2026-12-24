@@ -44,8 +44,11 @@ export interface FlowEngineOptions {
     eventBus: ICliEventBus;
     logger?: CliPluginLogger;
     settings: { maxRunSeconds: number; workerIntervalMs?: number };
-    /** A run with a task step ended: its open tasks are closed. */
-    onTaskRunEnd?: (runId: string) => void;
+    /**
+     * A run ended: told only for runs that can have something to clean up (a graph with a task or subflow step, or a run
+     * another run started), so a plain flow costs nothing here.
+     */
+    onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean }) => void;
     /** Resolves `secrets.<NAME>` while a step's config is rendered. */
     secrets?: FlowSecretResolver;
     /** Test hook: a scripted executor for a node id, used instead of its step type's `execute`. */
@@ -105,12 +108,14 @@ export function retryDelayMs(strategy: string, delayMs: number, attempt: number)
 /** The wake time of a wait for a signal that has no deadline: far enough never to be due. */
 export const NO_DEADLINE = '9999-12-31T23:59:59.999Z';
 
-const taskGraphs = new WeakMap<object, boolean>();
-const hasTaskNode = (graph: CompiledGraph): boolean => {
-    let known = taskGraphs.get(graph);
-    if (known === undefined) {
-        known = [...graph.nodes.values()].some((n) => n.type === 'human.task');
-        taskGraphs.set(graph, known);
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const kindsOf = new WeakMap<object, { task: boolean; subflow: boolean }>();
+const nodeKinds = (graph: CompiledGraph): { task: boolean; subflow: boolean } => {
+    let known = kindsOf.get(graph);
+    if (!known) {
+        const types = new Set([...graph.nodes.values()].map((n) => n.type));
+        known = { task: types.has('human.task'), subflow: types.has('control.subflow') };
+        kindsOf.set(graph, known);
     }
     return known;
 };
@@ -402,6 +407,7 @@ export class FlowEngine {
             row.status = 'waiting';
             row.completedAt = null;
             row.error = null;
+            if (result.wait.note !== undefined) row.output = limitRow(w.masker.value(result.wait.note));
             this.setRow(w, row);
             state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt, wait: true, ...(result.wait.signal ? { signal: true as const } : {}) }];
             return this.park(w, wakeAt);
@@ -516,8 +522,11 @@ export class FlowEngine {
         const error = result.error ? { ...result.error, message: w.masker.text(result.error.message) } : null;
         const ok = await this.checkpoint(w, { status, output: result.output ?? null, error, completedAt: this.iso(), wakeAt: null, claimToken: null, leaseUntil: null });
         if (ok) await this.emit(w, status === 'timed_out' ? 'flow:run-failed' : `flow:run-${status}`);
-        // A run that can ask people closes the tasks it left open (a flow without a task step costs nothing here)
-        if (ok && this.options.onTaskRunEnd && hasTaskNode(w.graph)) this.options.onTaskRunEnd(w.run.id);
+        if (ok && this.options.onRunEnd) {
+            const flags = nodeKinds(w.graph);
+            const child = isObject(w.run.trigger) && (w.run.trigger as { kind?: unknown }).kind === 'flow';
+            if (flags.task || flags.subflow || child) this.options.onRunEnd(w.run, flags);
+        }
     }
 
     // ------------------------------------------------------------------ checkpoints

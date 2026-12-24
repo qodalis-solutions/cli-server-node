@@ -23,6 +23,7 @@ import { PluginSteps, pluginStepsFromServices, stepNameProblem } from './plugin-
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
 import { FlowActionsService } from './actions/service';
+import { SubflowService } from './subflow';
 import { FlowTasksService, type TaskDirectory } from './tasks/service';
 import { createTaskStep } from './tasks/step';
 import { usersDirectory } from './tasks/directory';
@@ -372,7 +373,7 @@ export class CliFlowsBuilder {
         const compiled = new CompiledCache(registry);
         const secrets: FlowSecretResolver = createSecretResolver({ ...this.secretSources, service: (name) => this.secretServiceFn()?.get(name) });
         let permissionCatalog: { all(): Array<{ name: string }> } | undefined;
-        const holder: { worker?: FlowWorker; triggers?: FlowTriggers; tasks?: FlowTasksService } = {};
+        const holder: { worker?: FlowWorker; triggers?: FlowTriggers; tasks?: FlowTasksService; subflows?: SubflowService } = {};
         const runtime = {
             get maxRunSeconds() {
                 return settings().maxRunSeconds;
@@ -384,7 +385,10 @@ export class CliFlowsBuilder {
                 return settings().maxParallelRuns;
             },
         };
-        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), onTaskRunEnd: (runId) => void holder.tasks?.cancelForRun(runId).catch((err) => this.loggerRef?.warn(`flows: closing the tasks of run ${runId}: ${String(err)}`)) });
+        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), onRunEnd: (run, flags) => {
+                if (flags.task) void holder.tasks?.cancelForRun(run.id).catch((err) => this.loggerRef?.warn(`flows: closing the tasks of run ${run.id}: ${String(err)}`));
+                void holder.subflows?.onRunEnd(run, flags).catch((err) => this.loggerRef?.warn(`flows: after the run ${run.id} ended: ${String(err)}`));
+            } });
         const worker = new FlowWorker({
             store,
             engine,
@@ -442,6 +446,10 @@ export class CliFlowsBuilder {
             clock: this.clock,
         });
         holder.tasks = tasks;
+        const subflows = new SubflowService(() => service, store, this.loggerRef);
+        holder.subflows = subflows;
+        const subflowType = registry.get('control.subflow');
+        if (subflowType) registry.register({ ...subflowType, ...subflows.step() }, 'flows');
         service.setActorMatcher((caller, actors) => tasks.matches(caller, actors));
         registry.register(createTaskStep(tasks), 'flows');
         const sources = new FlowSources({

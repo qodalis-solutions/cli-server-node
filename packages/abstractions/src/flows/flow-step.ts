@@ -79,7 +79,7 @@ export type FlowStepResult =
      * result (the node then completes by the result's port) and, if `until` passes first, by the port `timeout` with the output
      * `{ timedOut: true }`. Without `until` a signal wait lasts until the signal (or the run's end).
      */
-    | { wait: { until?: string; signal?: true } }
+    | { wait: { until?: string; signal?: true; /** Shown as the output of the waiting step row (what the run waits for). */ note?: unknown } }
     | { end: 'completed' | 'failed'; output?: unknown; error?: { code: string; message: string } };
 
 /** A step fails by throwing this (any other exception is the code `step_error`). */
