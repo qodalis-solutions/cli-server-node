@@ -48,6 +48,14 @@ export default defineConfig({
                 __dirname,
                 'plugins/reports-pdf/index.ts',
             ),
+            '@qodalis/cli-server-plugin-identity': path.resolve(
+                __dirname,
+                'plugins/identity/index.ts',
+            ),
+            '@qodalis/cli-server-plugin-identity-github': path.resolve(
+                __dirname,
+                'plugins/identity-github/index.ts',
+            ),
             '@qodalis/cli-server-plugin-messaging': path.resolve(
                 __dirname,
                 'plugins/messaging/index.ts',

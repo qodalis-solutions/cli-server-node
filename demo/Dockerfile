@@ -14,6 +14,8 @@ COPY plugins/weather/package.json plugins/weather/
 COPY plugins/jobs/package.json plugins/jobs/
 COPY plugins/audit/package.json plugins/audit/
 COPY plugins/users/package.json plugins/users/
+COPY plugins/identity/package.json plugins/identity/
+COPY plugins/identity-github/package.json plugins/identity-github/
 COPY plugins/databases/package.json plugins/databases/
 COPY plugins/content/package.json plugins/content/
 COPY plugins/reports/package.json plugins/reports/
@@ -53,6 +55,8 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../jobs && node scripts/copy-console.js && npx tsc \
     && cd ../audit && node scripts/copy-console.js && npx tsc \
     && cd ../users && node scripts/copy-console.js && npx tsc \
+    && cd ../identity && npx tsc \
+    && cd ../identity-github && npx tsc \
     && cd ../databases && node scripts/copy-console.js && npx tsc \
     && cd ../docker && node scripts/copy-console.js && npx tsc \
     && cd ../content && node scripts/copy-console.js && npx tsc \
@@ -90,7 +94,7 @@ RUN npx tsc
 
 # Providers import their host plugin (a peer dependency) at runtime; node resolves it from the provider's real path
 # (/app/plugins/<provider>), so the host plugins must be reachable from /app/node_modules
-RUN for host in messaging reports; do ln -s ../../plugins/$host /app/node_modules/@qodalis/cli-server-plugin-$host; done
+RUN for host in messaging reports users identity; do ln -sfn ../../plugins/$host /app/node_modules/@qodalis/cli-server-plugin-$host; done
 
 FROM node:22-alpine
 WORKDIR /app

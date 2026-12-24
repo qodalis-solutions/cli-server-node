@@ -60,6 +60,8 @@ jobs:
           cd ../audit && npx tsc
           cd ../users && npx tsc
           cd ../users-postgres && npx tsc
+          cd ../identity && npx tsc
+          cd ../identity-github && npx tsc
           cd ../config-redis && npx tsc
           cd ../public-api && npx tsc
           cd ../docs && npx tsc
@@ -152,6 +154,8 @@ jobs:
           publish_pkg plugins/messaging-telegram
           publish_pkg plugins/docker
           publish_pkg plugins/users-postgres
+          publish_pkg plugins/identity
+          publish_pkg plugins/identity-github
           publish_pkg plugins/config-redis
           publish_pkg plugins/admin
           publish_pkg plugins/public-api
