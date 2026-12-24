@@ -563,6 +563,24 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
+    async runCounts(flowIds: string[]): Promise<Map<string, { queued: number; active: number }>> {
+        if (flowIds.length === 0) return new Map();
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(
+                `SELECT ${q('FlowId')}, ${q('Status')}, COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${marks(ACTIVE_RUN_STATUSES.length)}) AND ${q('FlowId')} IN (${marks(flowIds.length)}) GROUP BY ${q('FlowId')}, ${q('Status')}`,
+                [...ACTIVE_RUN_STATUSES, ...flowIds],
+            );
+            const counts = new Map<string, { queued: number; active: number }>();
+            for (const r of rows) {
+                const c = counts.get(String(r.FlowId)) ?? { queued: 0, active: 0 };
+                if (String(r.Status) === 'queued') c.queued += num(r.N);
+                else c.active += num(r.N);
+                counts.set(String(r.FlowId), c);
+            }
+            return counts;
+        });
+    }
+
     async queuedRunCount(flowId: string): Promise<number> {
         return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ? AND ${q('Status')} = 'queued'`, [flowId]))[0]?.N));
     }

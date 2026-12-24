@@ -54,6 +54,7 @@ export { FlowEngine, retryDelayMs, REAL_TIMER, type FlowEngineOptions, type Flow
 export { FlowWorker, type FlowWorkerOptions } from './worker';
 export { createSecretResolver, SecretMasker, type FlowSecretResolver, type FlowSecretSources } from './secrets';
 export { CONTROL_EXECUTORS } from './steps/control';
+export { FlowTriggerIndex, FlowTriggers, scheduleJobId, MAX_TRIGGER_HOPS, type FlowsJobScheduler, type FlowTriggersOptions, type EventTriggerEntry } from './triggers';
 export { isValid, validateDefinition, type FlowValidationContext } from './validate';
 export { flowsInstalledPlugin, FLOWS_PLUGIN_ID } from './package-info';
 /** The plugin's entry point (`builder.addPlugin(flowsPluginEntry, options)`). */

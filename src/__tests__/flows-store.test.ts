@@ -332,6 +332,26 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('runCounts answers queued and held runs of the given flows only, finished ones not', async () => {
+            await fresh();
+            const a = flow({ name: 'a' });
+            const b = flow({ name: 'b' });
+            await store.insertFlow(a);
+            await store.insertFlow(b);
+            await store.insertRuns([
+                run(a.id),
+                run(a.id),
+                run(a.id, { status: 'running', claimToken: 'x', leaseUntil: at(900) }),
+                run(a.id, { status: 'waiting', wakeAt: at(900) }),
+                run(a.id, { status: 'completed', completedAt: at(3) }),
+                run(b.id),
+            ]);
+            expect(await store.runCounts([a.id])).toEqual(new Map([[a.id, { queued: 2, active: 2 }]]));
+            expect((await store.runCounts([a.id, b.id])).get(b.id)).toEqual({ queued: 1, active: 0 });
+            expect((await store.runCounts([])).size).toBe(0);
+            await done();
+        });
+
         it('claimRuns takes the oldest first and no more than the limit', async () => {
             await fresh();
             const f = flow();

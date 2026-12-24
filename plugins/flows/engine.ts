@@ -136,6 +136,8 @@ export class FlowEngine {
             announceStart: run.startedAt === null,
             trimmed: false,
         };
+        // A run created without reading the definition (event and schedule starts) begins with its initial variables
+        if (w.state.stepCount === 0 && w.state.tokens[0]?.nodeId === TRIGGER_NODE_ID && Object.keys(w.state.vars).length === 0) w.state.vars = structuredClone(w.graph.variables) as Record<string, unknown>;
         try {
             if (missing) await this.finish(w, 'failed', { error: { code: 'definition_missing', message: `the definition of version ${run.flowVersion} of flow ${run.flowName} is gone` } });
             else await this.loop(w);

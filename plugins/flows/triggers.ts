@@ -1,0 +1,522 @@
+import { randomUUID } from 'crypto';
+import type { AuditEntry, CliAttentionItemInput, CliEvent, CliPluginLogger, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { evaluate, isTruthy, parseExpression, type FlowExpressionNode } from './expression';
+import { REAL_TIMER, type FlowTimer } from './engine';
+import { TRIGGER_NODE_ID } from './model';
+import type { FlowRunRecord, FlowsStore, FlowTriggerRow } from './store';
+
+/** The job scheduler a schedule trigger's job is registered on (the jobs plugin's `CliJobScheduler`, structurally, as reports uses it). */
+export interface FlowsJobScheduler {
+    register(job: { executeAsync(context: { properties: Record<string, unknown>; logger: { info(m: string): void } }): Promise<void> }, options: Record<string, unknown>): string;
+    unregister?(id: string): boolean;
+    updateOptionsAsync?(id: string, updates: Record<string, unknown>): Promise<void>;
+}
+
+/** An event is refused as a trigger when it is this many events deep (a loop through flows). */
+export const MAX_TRIGGER_HOPS = 8;
+export const MAX_PENDING_STARTS = 10_000;
+export const INSERT_BATCH_SIZE = 100;
+export const INDEX_CHECK_MS = 15_000;
+export const FULL_RECONCILE_MS = 300_000;
+const COUNT_REFRESH_MS = 1000;
+const LOCAL_CHANGE_EVENTS = new Set(['flow:published', 'flow:enabled', 'flow:disabled', 'flow:deleted', 'flow:updated']);
+
+export const scheduleJobId = (flowId: string) => `flows:${flowId}`;
+
+/** An event trigger of the index: the row with its filter parsed once. */
+export interface EventTriggerEntry extends FlowTriggerRow {
+    filter?: FlowExpressionNode;
+}
+
+/**
+ * The enabled, published flows by trigger, held in memory: exact event type to triggers and namespace (`ns:*`) to triggers,
+ * so an event that matches nothing costs two lookups. Built from `store.listTriggerFlows()`.
+ */
+export class FlowTriggerIndex {
+    private exact = new Map<string, EventTriggerEntry[]>();
+    private namespaces = new Map<string, EventTriggerEntry[]>();
+    private byId = new Map<string, FlowTriggerRow>();
+    private schedules: FlowTriggerRow[] = [];
+    /** Event triggers left out because their filter does not parse (flow id to the message). */
+    badFilters = new Map<string, { name: string; message: string }>();
+
+    rebuild(rows: FlowTriggerRow[]): void {
+        const exact = new Map<string, EventTriggerEntry[]>();
+        const namespaces = new Map<string, EventTriggerEntry[]>();
+        const byId = new Map<string, FlowTriggerRow>();
+        const schedules: FlowTriggerRow[] = [];
+        const bad = new Map<string, { name: string; message: string }>();
+        for (const row of rows) {
+            byId.set(row.id, row);
+            if (row.trigger.type === 'trigger.schedule') schedules.push(row);
+            if (row.trigger.type !== 'trigger.event' || !row.trigger.event) continue;
+            const entry: EventTriggerEntry = { ...row };
+            if (row.trigger.filter) {
+                try {
+                    entry.filter = parseExpression(row.trigger.filter);
+                } catch (err) {
+                    bad.set(row.id, { name: row.name, message: err instanceof Error ? err.message : String(err) });
+                    continue;
+                }
+            }
+            const pattern = row.trigger.event;
+            const map = pattern.endsWith(':*') ? namespaces : exact;
+            const key = pattern.endsWith(':*') ? pattern.slice(0, -1) : pattern;
+            const list = map.get(key);
+            if (list) list.push(entry);
+            else map.set(key, [entry]);
+        }
+        this.exact = exact;
+        this.namespaces = namespaces;
+        this.byId = byId;
+        this.schedules = schedules;
+        this.badFilters = bad;
+    }
+
+    /** The triggers an event type matches: one lookup by the exact type, one by its namespace. */
+    match(type: string): EventTriggerEntry[] {
+        const exact = this.exact.get(type);
+        const colon = type.indexOf(':');
+        const ns = colon >= 0 ? this.namespaces.get(type.slice(0, colon + 1)) : undefined;
+        if (!exact) return ns ?? NONE;
+        return ns ? [...exact, ...ns] : exact;
+    }
+
+    get(flowId: string): FlowTriggerRow | undefined {
+        return this.byId.get(flowId);
+    }
+
+    scheduleRows(): FlowTriggerRow[] {
+        return this.schedules;
+    }
+
+    /** `maxConcurrentRuns` of an enabled, published flow (a flow not in the index is unknown). */
+    limits(flowId: string): number | undefined {
+        return this.byId.get(flowId)?.limits.maxConcurrentRuns;
+    }
+
+    get size(): number {
+        return this.byId.size;
+    }
+}
+
+const NONE: EventTriggerEntry[] = [];
+
+export interface FlowTriggersOptions {
+    store: FlowsStore;
+    eventBus: ICliEventBus;
+    clock: () => Date;
+    index?: FlowTriggerIndex;
+    /** The shared `jobs.scheduler`; without it schedule triggers are unavailable. */
+    scheduler?: FlowsJobScheduler;
+    logger?: CliPluginLogger;
+    audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
+    /** Wakes the worker after runs were inserted. */
+    wake?: () => void;
+    timer?: FlowTimer;
+    maxPending?: number;
+    batchSize?: number;
+    indexCheckMs?: number;
+    fullReconcileMs?: number;
+}
+
+interface PendingStart {
+    flowId: string;
+    run: FlowRunRecord;
+}
+
+/**
+ * Starts runs from events and schedules (contract sections 6 and 9a). The event handler never waits for the store: a
+ * start is checked against in-memory counters and put on a bounded queue that a background writer drains in batches.
+ */
+export class FlowTriggers {
+    readonly index: FlowTriggerIndex;
+    private readonly store: FlowsStore;
+    private readonly timer: FlowTimer;
+    private readonly queue: PendingStart[] = [];
+    private readonly pending = new Map<string, number>();
+    private readonly counts = new Map<string, { queued: number; active: number }>();
+    private readonly drops = new Map<string, { name: string; buckets: Map<number, number> }>();
+    private readonly refusedAt = new Map<string, number>();
+    private readonly jobs = new Map<string, string>();
+    private unsubscribe?: () => void;
+    private checkHandle: unknown;
+    private drainHandle: unknown;
+    private syncHandle: unknown;
+    private refreshHandle: unknown;
+    private readonly stale = new Set<string>();
+    private stamp?: { count: number; latest: string | null };
+    private ticks = 0;
+    private draining = false;
+    private syncing: Promise<void> | undefined;
+    private syncAgain = false;
+    private disposed = false;
+    private started = false;
+    /** Starts dropped over the life of the process (queue full, maxQueued, overlap skip), for tests and diagnostics. */
+    dropped = 0;
+
+    constructor(private readonly options: FlowTriggersOptions) {
+        this.store = options.store;
+        this.index = options.index ?? new FlowTriggerIndex();
+        this.timer = options.timer ?? REAL_TIMER;
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    async start(): Promise<void> {
+        if (this.started) return;
+        this.started = true;
+        await this.sync();
+        if (this.disposed) return;
+        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.onEvent(event));
+        this.scheduleCheck();
+    }
+
+    /** Stops listening, drops queued starts and unregisters the schedule jobs; leaves no timer. */
+    dispose(): void {
+        this.disposed = true;
+        this.unsubscribe?.();
+        this.unsubscribe = undefined;
+        for (const handle of [this.checkHandle, this.drainHandle, this.syncHandle, this.refreshHandle]) if (handle !== undefined) this.timer.clear(handle);
+        this.checkHandle = this.drainHandle = this.syncHandle = this.refreshHandle = undefined;
+        this.stale.clear();
+        this.queue.length = 0;
+        this.pending.clear();
+        for (const flowId of [...this.jobs.keys()]) this.removeJob(flowId);
+    }
+
+    private scheduleCheck(): void {
+        this.checkHandle = this.timer.set(() => {
+            if (this.disposed) return;
+            void this.check().finally(() => {
+                if (!this.disposed) this.scheduleCheck();
+            });
+        }, this.options.indexCheckMs ?? INDEX_CHECK_MS);
+    }
+
+    /** Every 15 s: one query for the change stamp, a rebuild only when it moved; a full reconcile every 5 minutes. */
+    private async check(): Promise<void> {
+        this.ticks++;
+        const every = Math.max(1, Math.round((this.options.fullReconcileMs ?? FULL_RECONCILE_MS) / (this.options.indexCheckMs ?? INDEX_CHECK_MS)));
+        try {
+            if (this.ticks % every === 0) return await this.sync();
+            await this.refreshCounts([...this.counts.keys()]);
+            const stamp = await this.store.changeStamp();
+            if (!this.stamp || stamp.count !== this.stamp.count || stamp.latest !== this.stamp.latest) await this.sync();
+        } catch (err) {
+            this.warn('checking the trigger index', err);
+        }
+    }
+
+    /** Rebuilds the index from the store and reconciles the schedule jobs (only those that changed). Concurrent calls are merged. */
+    sync(): Promise<void> {
+        if (this.syncing) {
+            this.syncAgain = true;
+            return this.syncing;
+        }
+        this.syncing = (async () => {
+            do {
+                this.syncAgain = false;
+                // The stamp first: a change made while the rows are read is seen by the next check
+                const stamp = await this.store.changeStamp();
+                const rows = await this.store.listTriggerFlows();
+                if (this.disposed) return;
+                this.index.rebuild(rows);
+                this.stamp = stamp;
+                this.reconcileJobs();
+                for (const [flowId, entry] of this.index.badFilters) this.options.logger?.warn(`flows: flow ${entry.name} (${flowId}): its trigger filter does not parse: ${entry.message}`);
+            } while (this.syncAgain && !this.disposed);
+        })().finally(() => {
+            this.syncing = undefined;
+        });
+        return this.syncing;
+    }
+
+    // ------------------------------------------------------------------ events
+
+    /** The handler of every event: no store call, no await. */
+    private onEvent(event: CliEvent): void {
+        if (this.disposed) return;
+        const type = event.type;
+        if (LOCAL_CHANGE_EVENTS.has(type) && event.source === 'flows') this.scheduleSync();
+        const matches = this.index.match(type);
+        if (matches.length === 0) return;
+        for (const trigger of matches) this.consider(trigger, event);
+    }
+
+    private scheduleCountRefresh(flowId: string): void {
+        this.stale.add(flowId);
+        if (this.refreshHandle !== undefined) return;
+        this.refreshHandle = this.timer.set(() => {
+            this.refreshHandle = undefined;
+            const ids = [...this.stale];
+            this.stale.clear();
+            if (!this.disposed) void this.refreshCounts(ids);
+        }, COUNT_REFRESH_MS);
+    }
+
+    private async refreshCounts(flowIds: string[]): Promise<void> {
+        if (flowIds.length === 0) return;
+        try {
+            const fresh = await this.store.runCounts(flowIds);
+            for (const id of flowIds) this.counts.set(id, fresh.get(id) ?? { queued: 0, active: 0 });
+        } catch (err) {
+            this.warn('refreshing the run counters', err);
+        }
+    }
+
+    private scheduleSync(): void {
+        if (this.syncHandle !== undefined) return;
+        this.syncHandle = this.timer.set(() => {
+            this.syncHandle = undefined;
+            if (!this.disposed) void this.sync().catch((err) => this.warn('re-syncing the triggers', err));
+        }, 0);
+    }
+
+    private consider(trigger: EventTriggerEntry, event: CliEvent): void {
+        // A flow never starts from its own run events
+        if (event.type.startsWith('flow:run-') && event.data.flowId === trigger.id) return;
+        if (trigger.filter) {
+            try {
+                if (!isTruthy(evaluate(trigger.filter, { event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }))) return;
+            } catch {
+                return;
+            }
+        }
+        const hops = event.hops ?? 0;
+        if (hops >= MAX_TRIGGER_HOPS) return this.refuse(trigger, event);
+        if (!this.admit(trigger)) return;
+        if (this.queue.length >= (this.options.maxPending ?? MAX_PENDING_STARTS)) {
+            this.drop(trigger);
+            return;
+        }
+        const now = this.options.clock().toISOString();
+        const run = this.newRun(trigger, now, `event:${trigger.id}:${event.id}`, { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }, event.data, event.correlationId ?? randomUUID(), hops);
+        this.queue.push({ flowId: trigger.id, run });
+        this.pending.set(trigger.id, (this.pending.get(trigger.id) ?? 0) + 1);
+        this.scheduleDrain();
+    }
+
+    /** `overlap: skip` and `maxQueued` against the counters (the store's counts as of the last batch plus the starts still queued here). */
+    private admit(trigger: FlowTriggerRow): boolean {
+        const c = this.counts.get(trigger.id) ?? { queued: 0, active: 0 };
+        const waiting = this.pending.get(trigger.id) ?? 0;
+        const { overlap, maxConcurrentRuns, maxQueued } = trigger.limits;
+        if ((overlap === 'skip' && c.queued + c.active + waiting >= maxConcurrentRuns) || c.queued + waiting >= maxQueued) {
+            // The counters only ever fall when the store says so: look again soon, so a finished run frees its slot
+            this.scheduleCountRefresh(trigger.id);
+            return this.drop(trigger);
+        }
+        return true;
+    }
+
+    private newRun(trigger: FlowTriggerRow, now: string, dedupKey: string, payload: Record<string, unknown>, input: unknown, correlationId: string, hops: number): FlowRunRecord {
+        return {
+            id: randomUUID(),
+            flowId: trigger.id,
+            flowName: trigger.name,
+            flowVersion: trigger.publishedVersion,
+            status: 'queued',
+            error: null,
+            correlationId,
+            hops,
+            cancelRequested: false,
+            startedBy: null,
+            createdAt: now,
+            startedAt: null,
+            completedAt: null,
+            trigger: payload,
+            input,
+            // The initial variables come from the version when the engine first advances the run
+            state: { tokens: [{ id: randomUUID(), nodeId: TRIGGER_NODE_ID, visit: 1, attempt: 1 }], vars: {}, steps: {}, visits: {}, stepCount: 0 },
+            output: null,
+            draftDefinition: null,
+            dedupKey,
+            wakeAt: null,
+            claimToken: null,
+            leaseUntil: null,
+        };
+    }
+
+    // ------------------------------------------------------------------ drops and refusals
+
+    /** Counts a dropped start per flow (hourly window); always false, so callers can `return this.drop(...)`. */
+    private drop(trigger: { id: string; name: string }): false {
+        this.dropped++;
+        const entry = this.drops.get(trigger.id) ?? { name: trigger.name, buckets: new Map<number, number>() };
+        entry.name = trigger.name;
+        const minute = Math.floor(this.options.clock().getTime() / 60_000);
+        entry.buckets.set(minute, (entry.buckets.get(minute) ?? 0) + 1);
+        this.drops.set(trigger.id, entry);
+        return false;
+    }
+
+    private refuse(trigger: FlowTriggerRow, event: CliEvent): void {
+        this.dropped++;
+        const minute = Math.floor(this.options.clock().getTime() / 60_000);
+        if (this.refusedAt.get(trigger.id) === minute) return;
+        this.refusedAt.set(trigger.id, minute);
+        if (!this.options.audit) return;
+        Promise.resolve(
+            this.options.audit({
+                event: 'flows.trigger.refused',
+                username: 'flows',
+                actor: 'flows',
+                target: `flow:${trigger.name}`,
+                details: `Refused ${event.type}: it is ${event.hops} events deep (at most ${MAX_TRIGGER_HOPS - 1})`,
+                properties: { flowId: trigger.id, event: event.type, eventId: event.id, hops: event.hops },
+            }),
+        ).catch((err) => this.warn('auditing a refused trigger', err));
+    }
+
+    /** One "needs attention" item per flow that dropped starts in the last hour, one per unusable trigger. */
+    attentionItems(): CliAttentionItemInput[] {
+        const now = this.options.clock();
+        const minute = Math.floor(now.getTime() / 60_000);
+        const items: CliAttentionItemInput[] = [];
+        for (const [flowId, entry] of this.drops) {
+            let total = 0;
+            for (const [bucket, n] of entry.buckets) {
+                if (bucket <= minute - 60) entry.buckets.delete(bucket);
+                else total += n;
+            }
+            if (total === 0) {
+                this.drops.delete(flowId);
+                continue;
+            }
+            items.push({ id: `flows.dropped:${flowId}`, level: 'warning', title: `${entry.name} dropped ${total.toLocaleString('en-US')} starts in the last hour`, detail: 'Its queue limit (maxQueued), its overlap setting or the start queue was full', count: total, time: now.toISOString(), path: `/flows/${entry.name}` });
+        }
+        for (const [flowId, entry] of this.index.badFilters) {
+            items.push({ id: `flows.filter:${flowId}`, level: 'error', title: `${entry.name}: the trigger filter does not parse`, detail: `${entry.message}. The trigger is switched off until the filter is fixed.`, path: `/flows/${entry.name}` });
+        }
+        if (!this.options.scheduler) {
+            for (const row of this.index.scheduleRows()) {
+                items.push({ id: `flows.schedule:${row.id}`, level: 'warning', title: `${row.name}: its schedule trigger is not running`, detail: 'The jobs plugin is not installed, so schedule triggers are unavailable', path: `/flows/${row.name}` });
+            }
+        }
+        return items;
+    }
+
+    // ------------------------------------------------------------------ the writer
+
+    private scheduleDrain(): void {
+        if (this.drainHandle !== undefined || this.draining) return;
+        this.drainHandle = this.timer.set(() => {
+            this.drainHandle = undefined;
+            void this.drain();
+        }, 0);
+    }
+
+    /** Inserts the queued starts in batches (one `insertRuns` each), refreshes the counters of their flows, wakes the worker. */
+    private async drain(): Promise<void> {
+        if (this.draining || this.disposed) return;
+        this.draining = true;
+        try {
+            while (this.queue.length && !this.disposed) {
+                const batch = this.queue.splice(0, this.options.batchSize ?? INSERT_BATCH_SIZE);
+                const flowIds = [...new Set(batch.map((s) => s.flowId))];
+                try {
+                    await this.store.insertRuns(batch.map((s) => s.run));
+                } catch (err) {
+                    this.warn(`inserting ${batch.length} runs`, err);
+                    for (const start of batch) this.drop({ id: start.flowId, name: start.run.flowName });
+                }
+                try {
+                    const fresh = await this.store.runCounts(flowIds);
+                    for (const id of flowIds) this.counts.set(id, fresh.get(id) ?? { queued: 0, active: 0 });
+                } catch (err) {
+                    this.warn('refreshing the run counters', err);
+                }
+                for (const start of batch) {
+                    const left = (this.pending.get(start.flowId) ?? 1) - 1;
+                    if (left > 0) this.pending.set(start.flowId, left);
+                    else this.pending.delete(start.flowId);
+                }
+                this.options.wake?.();
+            }
+        } finally {
+            this.draining = false;
+            if (this.queue.length && !this.disposed) this.scheduleDrain();
+        }
+    }
+
+    /** Resolves when the queue is empty and the writer is idle (tests and shutdown). */
+    async flush(): Promise<void> {
+        if (this.drainHandle !== undefined) {
+            this.timer.clear(this.drainHandle);
+            this.drainHandle = undefined;
+        }
+        while (this.queue.length || this.draining) {
+            if (!this.draining) await this.drain();
+            else await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+    }
+
+    // ------------------------------------------------------------------ schedules
+
+    private reconcileJobs(): void {
+        const scheduler = this.options.scheduler;
+        if (!scheduler) return;
+        const wanted = new Map(this.index.scheduleRows().map((row) => [row.id, row]));
+        for (const flowId of [...this.jobs.keys()]) if (!wanted.has(flowId)) this.removeJob(flowId);
+        for (const row of wanted.values()) {
+            const cron = row.trigger.cron ?? '';
+            const timeZone = row.trigger.timeZone;
+            const state = `${cron}|${timeZone ?? ''}|${row.name}`;
+            const known = this.jobs.get(row.id);
+            if (known === state) continue;
+            const id = scheduleJobId(row.id);
+            const description = `Runs the flow ${row.name} (${cron})`;
+            try {
+                if (known === undefined) {
+                    scheduler.register(
+                        {
+                            executeAsync: async (context) => {
+                                const run = await this.fire(row.id);
+                                if (run) Object.assign(context.properties, { runId: run });
+                                context.logger.info(run ? `Flow ${row.name} started run ${run}` : `Flow ${row.name}: no run started`);
+                            },
+                        },
+                        { id, name: `Flows: ${row.name}`, description, group: 'flows', tags: ['flows', `flow:${row.name}`], schedule: cron, ...(timeZone ? { timeZone } : {}), maxRetries: 0, overlapPolicy: 'skip', enabled: true },
+                    );
+                } else {
+                    scheduler.updateOptionsAsync?.(id, { schedule: cron, timeZone, description }).catch((err) => this.warn(`updating job ${id}`, err));
+                }
+                this.jobs.set(row.id, state);
+            } catch (err) {
+                this.warn(`registering job ${id}`, err);
+            }
+        }
+    }
+
+    private removeJob(flowId: string): void {
+        try {
+            this.options.scheduler?.unregister?.(scheduleJobId(flowId));
+        } catch (err) {
+            this.warn(`unregistering job ${scheduleJobId(flowId)}`, err);
+        }
+        this.jobs.delete(flowId);
+    }
+
+    /** The schedule's job body: queues a run of the published version, once per occurrence even when two instances fire. */
+    async fire(flowId: string): Promise<string | undefined> {
+        const row = this.index.get(flowId);
+        if (!row || this.disposed) return undefined;
+        const now = this.options.clock();
+        const scheduledAt = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
+        const counts = (await this.store.runCounts([flowId])).get(flowId) ?? { queued: 0, active: 0 };
+        const { overlap, maxConcurrentRuns, maxQueued } = row.limits;
+        if ((overlap === 'skip' && counts.queued + counts.active >= maxConcurrentRuns) || counts.queued >= maxQueued) {
+            this.drop(row);
+            return undefined;
+        }
+        const run = this.newRun(row, now.toISOString(), `schedule:${flowId}:${scheduledAt}`, { kind: 'schedule', scheduledAt }, { scheduledAt }, randomUUID(), 0);
+        if (!(await this.store.insertRun(run))) return undefined;
+        this.options.wake?.();
+        return run.id;
+    }
+
+    private warn(what: string, err: unknown): void {
+        this.options.logger?.warn(`flows: ${what}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+}

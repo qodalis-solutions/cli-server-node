@@ -273,6 +273,8 @@ export interface FlowsStore {
     /** Runs holding a slot (`running` + `waiting`) per flow, one grouped query; all flows when `flowIds` is omitted. */
     activeRunCounts(flowIds?: string[]): Promise<Map<string, number>>;
     /** `queued` runs of a flow (`limits.maxQueued`). */
+    /** Queued and held (running + waiting) runs of the given flows, in one grouped query (the trigger counters). */
+    runCounts(flowIds: string[]): Promise<Map<string, { queued: number; active: number }>>;
     queuedRunCount(flowId: string): Promise<number>;
     /** `queued`, `running` and `waiting` runs of a flow (deleting it). */
     unfinishedRunCount(flowId: string): Promise<number>;

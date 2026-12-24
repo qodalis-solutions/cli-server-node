@@ -205,6 +205,19 @@ export class MemoryFlowsStore implements FlowsStore {
         return counts;
     }
 
+    async runCounts(flowIds: string[]): Promise<Map<string, { queued: number; active: number }>> {
+        const only = new Set(flowIds);
+        const counts = new Map<string, { queued: number; active: number }>();
+        for (const run of this.runs.values()) {
+            if (!only.has(run.flowId) || !ACTIVE_RUN_STATUSES.includes(run.status)) continue;
+            const c = counts.get(run.flowId) ?? { queued: 0, active: 0 };
+            if (run.status === 'queued') c.queued++;
+            else c.active++;
+            counts.set(run.flowId, c);
+        }
+        return counts;
+    }
+
     async queuedRunCount(flowId: string): Promise<number> {
         return [...this.runs.values()].filter((r) => r.flowId === flowId && r.status === 'queued').length;
     }
