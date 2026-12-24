@@ -318,3 +318,19 @@ export type {
     DirectorySourceOptions,
     PackageSourceOptions,
 } from './definitions/definition-sources';
+
+export {
+    YamlTreeReader,
+    resolvePlain,
+    needsQuotes,
+    doubleQuoted,
+    isControl,
+    camelToSnake,
+    snakeToCamel,
+    byCodeUnits,
+    emitYamlMap,
+    emitYamlSeq,
+    yamlScalarText,
+    writeYamlDocuments,
+} from './definitions/definition-yaml';
+export type { YamlProblem, YamlPos, YamlLib, YamlOrdered, PlainValue } from './definitions/definition-yaml';

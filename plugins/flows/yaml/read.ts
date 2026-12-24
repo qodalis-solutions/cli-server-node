@@ -1,4 +1,6 @@
-import { LineCounter, isAlias, isMap, isScalar, isSeq, parseAllDocuments } from 'yaml';
+import * as yamlLib from 'yaml';
+import { isAlias, isMap, isScalar, isSeq } from 'yaml';
+import { YamlTreeReader, type YamlProblem } from '@qodalis/cli-server-abstractions';
 import {
     FLOW_NAME_PATTERN,
     NODE_ID_PATTERN,
@@ -16,13 +18,7 @@ import { DOCUMENT_KEYS, STEP_RESERVED_KEYS, camelToSnake, fullTypeName, isBuiltI
 import { resolvePlain } from './scalars';
 
 /** One problem of a text: `line` and `column` count from 1 from the start of the whole text. */
-export interface FlowYamlError {
-    line: number;
-    column: number;
-    code: string;
-    field?: string;
-    message: string;
-}
+export type FlowYamlError = YamlProblem;
 
 /** A flow read from YAML: the stored shape plus the line of its document and the warnings of its validation. */
 export interface FlowYamlDocument {
@@ -60,178 +56,16 @@ interface NodeSource {
     retryKeys: Map<string, Pos>;
 }
 
-class Reader {
-    readonly errors: FlowYamlError[] = [];
-    private readonly lines = new LineCounter();
-    private text = '';
-
+class Reader extends YamlTreeReader {
     constructor(
         private readonly registry: FlowStepRegistry,
         private readonly options: FlowYamlReadOptions,
-    ) {}
+    ) {
+        super(yamlLib);
+    }
 
     read(source: string): { flows: FlowYamlDocument[] } {
-        const flows: FlowYamlDocument[] = [];
-        if (Buffer.byteLength(source, 'utf8') > MAX_YAML_BYTES) {
-            this.error({ line: 1, column: 1 }, 'too_large', `a text is at most ${MAX_YAML_BYTES / 1024} KB`);
-            return { flows };
-        }
-        this.text = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
-        const documents = parseAllDocuments(this.text, { lineCounter: this.lines, version: '1.2', schema: 'core', uniqueKeys: false, keepSourceTokens: true });
-        for (const document of documents) {
-            if (document.errors.length > 0) {
-                const first = document.errors[0] as { linePos?: Array<{ line: number; col: number }>; message: string };
-                const at = first.linePos?.[0];
-                this.error(at ? { line: at.line, column: at.col } : { line: 1, column: 1 }, 'yaml_syntax', first.message.split('\n')[0]);
-                continue;
-            }
-            if (document.contents === null || document.contents === undefined) continue;
-            const before = this.errors.length;
-            this.scan(document.contents);
-            if (this.errors.length > before) continue;
-            const flow = this.readDocument(document.contents);
-            if (flow) flows.push(flow);
-        }
-        return { flows };
-    }
-
-    // ------------------------------------------------------------------------------------------------ positions
-
-    private pos(offset: number): Pos {
-        const p = this.lines.linePos(offset);
-        return { line: p.line, column: p.col };
-    }
-
-    private at(node: YNode): Pos {
-        return this.pos(Array.isArray(node?.range) ? node.range[0] : 0);
-    }
-
-    private error(at: Pos, code: string, message: string, field?: string): void {
-        this.errors.push({ line: at.line, column: at.column, code, ...(field !== undefined ? { field } : {}), message });
-    }
-
-    // ------------------------------------------------------------------------------------------------ the tree
-
-    /** Anchors, tags before a node: the offsets of their tokens, found by walking back from the node's start. */
-    private propertyTokens(node: YNode): Array<{ offset: number; anchor: boolean }> {
-        const out: Array<{ offset: number; anchor: boolean }> = [];
-        let i = node.range[0];
-        for (;;) {
-            let end = i;
-            while (end > 0 && /\s/.test(this.text[end - 1])) end--;
-            let start = end;
-            while (start > 0 && !/\s/.test(this.text[start - 1])) start--;
-            const token = this.text.slice(start, end);
-            if (token.startsWith('&')) out.push({ offset: start, anchor: true });
-            else if (token.startsWith('!')) out.push({ offset: start, anchor: false });
-            else break;
-            i = start;
-        }
-        return out.reverse();
-    }
-
-    /** Anchors, aliases, tags, merge keys and duplicate keys: the faults that make a document unreadable by contract. */
-    private scan(node: YNode): void {
-        if (node === null || node === undefined) return;
-        if (isAlias(node)) {
-            this.error(this.at(node), 'yaml_unsupported', 'aliases are not supported');
-            return;
-        }
-        if (node.anchor || node.tag) {
-            for (const token of this.propertyTokens(node)) {
-                if (token.anchor && node.anchor) this.error(this.pos(token.offset), 'yaml_unsupported', 'anchors are not supported');
-                else if (!token.anchor && node.tag) this.error(this.pos(token.offset), 'yaml_unsupported', 'tags are not supported');
-            }
-        }
-        if (isMap(node)) {
-            const seen = new Set<string>();
-            for (const pair of node.items as Array<{ key: YNode; value: YNode }>) {
-                const key = pair.key;
-                if (isScalar(key) && key.type === 'PLAIN' && String(key.source ?? key.value) === '<<') {
-                    this.error(this.at(key), 'yaml_unsupported', 'merge keys are not supported');
-                } else if (isScalar(key)) {
-                    const text = this.keyText(key);
-                    if (seen.has(text)) this.error(this.at(key), 'yaml_duplicate_key', `the key ${text} is written twice`);
-                    seen.add(text);
-                }
-                this.scan(key);
-                this.scan(pair.value);
-            }
-        } else if (isSeq(node)) for (const item of node.items) this.scan(item);
-    }
-
-    private keyText(key: YNode): string {
-        return key.type === 'PLAIN' ? String(key.source ?? key.value) : String(key.value);
-    }
-
-    private entries(map: YNode): Array<{ key: string; keyNode: YNode; value: YNode }> {
-        const out: Array<{ key: string; keyNode: YNode; value: YNode }> = [];
-        for (const pair of map.items as Array<{ key: YNode; value: YNode }>) {
-            if (!isScalar(pair.key)) {
-                this.error(this.at(pair.key), 'invalid_type', 'a key must be text');
-                continue;
-            }
-            out.push({ key: this.keyText(pair.key), keyNode: pair.key, value: pair.value });
-        }
-        return out;
-    }
-
-    /** A scalar's value by the reading rule; `undefined` (with an error) for `.inf` and `.nan`. */
-    private scalarValue(node: YNode): { ok: boolean; value?: unknown } {
-        if (node.type !== 'PLAIN') return { ok: true, value: String(node.value) };
-        const resolved = resolvePlain(String(node.source ?? node.value ?? ''));
-        if (resolved.kind === 'invalid') {
-            this.error(this.at(node), 'invalid_type', '.inf and .nan are not allowed');
-            return { ok: false };
-        }
-        return { ok: true, value: resolved.value };
-    }
-
-    /** Any value as JSON; `undefined` when a fault was reported. */
-    private toJs(node: YNode): unknown {
-        if (node === null || node === undefined) return null;
-        if (isScalar(node)) {
-            const r = this.scalarValue(node);
-            return r.ok ? r.value : undefined;
-        }
-        if (isSeq(node)) {
-            const out: unknown[] = [];
-            for (const item of node.items) out.push(this.toJs(item));
-            return out;
-        }
-        if (isMap(node)) {
-            const out: Record<string, unknown> = {};
-            for (const e of this.entries(node)) Object.defineProperty(out, e.key, { value: this.toJs(e.value), enumerable: true, writable: true, configurable: true });
-            return out;
-        }
-        this.error(this.at(node), 'invalid_type', 'this value cannot be read');
-        return undefined;
-    }
-
-    /** A text value: a scalar that is a string (quoted or not, by the reading rule); else `invalid_type`. */
-    private text_(node: YNode, what: string): string | undefined {
-        if (!isScalar(node)) {
-            this.error(this.at(node), 'invalid_type', `${what} must be text`);
-            return undefined;
-        }
-        const r = this.scalarValue(node);
-        if (!r.ok) return undefined;
-        if (typeof r.value !== 'string') {
-            this.error(this.at(node), 'invalid_type', `${what} must be text`);
-            return undefined;
-        }
-        return r.value;
-    }
-
-    private mapOf(node: YNode, what: string): YNode | undefined {
-        if (isMap(node)) return node;
-        this.error(this.at(node ?? { range: [0] }), 'invalid_type', `${what} must be a map`);
-        return undefined;
-    }
-
-    private firstKey(map: YNode): Pos {
-        const first = map.items?.[0]?.key;
-        return first ? this.at(first) : this.at(map);
+        return { flows: this.readDocuments(source, MAX_YAML_BYTES, (contents) => this.readDocument(contents)) };
     }
 
     // ------------------------------------------------------------------------------------------------ a document
