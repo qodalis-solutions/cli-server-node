@@ -1,0 +1,33 @@
+import { randomUUID } from 'crypto';
+import { FlowStepError, type FlowStepContext, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+
+/** `namespace:name`: a namespace of letters, digits, `_`, `.` and `-`, then a colon and a name. */
+const EVENT_TYPE = /^[A-Za-z][A-Za-z0-9_.-]*:[A-Za-z0-9_.:-]+$/;
+
+export interface PublishEventStepDeps {
+    eventBus: ICliEventBus;
+    /** The event catalog (`events.catalog`): a declared type gets its entry's permission as audience. */
+    catalog?: { find(type: string): { permission?: string } | undefined };
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** `action.publishEvent`: publishes an event in the run's chain (its correlation id, the trigger event as cause, one hop deeper). */
+export function createPublishEventStep(deps: PublishEventStepDeps): (ctx: FlowStepContext) => Promise<FlowStepResult> {
+    return async (ctx) => {
+        const type = String(ctx.config.event ?? '');
+        if (!EVENT_TYPE.test(type)) throw new FlowStepError('config_error', `event must be a type such as namespace:name, not "${type}"`);
+        const data = isObject(ctx.config.data) ? ctx.config.data : {};
+        const permission = deps.catalog?.find(type)?.permission;
+        const trigger = ctx.context.trigger as { kind?: string; id?: string } | null;
+        const id = randomUUID();
+        await deps.eventBus.publish(type, data, permission ? { permission } : undefined, {
+            id,
+            source: 'flows',
+            correlationId: ctx.context.run.correlationId,
+            ...(trigger?.kind === 'event' && typeof trigger.id === 'string' ? { causationId: trigger.id } : {}),
+            hops: (ctx.context.run.hops ?? 0) + 1,
+        });
+        return { port: 'out', output: { id } };
+    };
+}

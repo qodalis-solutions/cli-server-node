@@ -1,5 +1,10 @@
 import type { FlowJsonSchema, FlowStepType } from '@qodalis/cli-server-abstractions';
+import type { CliPluginCommandExecutor, GuardedFetchFn, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { createCommandStep } from './command';
 import { CONTROL_EXECUTORS } from './control';
+import { createHttpStep } from './http';
+import { createNotifyStep } from './notify';
+import { createPublishEventStep, type PublishEventStepDeps } from './publish-event';
 
 type Schema = Record<string, unknown>;
 
@@ -15,6 +20,8 @@ export interface FlowStepCatalogEntry {
     outputSchema?: FlowJsonSchema;
     requiredPermissions: string[];
     available: boolean;
+    /** Why a type is not available, when it says. */
+    unavailableReason?: string;
     /** `flows` for the built-in types, else the plugin that added it. */
     plugin: string;
 }
@@ -79,6 +86,7 @@ export class FlowStepRegistry {
                 ...(step.outputSchema ? { outputSchema: step.outputSchema } : {}),
                 requiredPermissions: [...(step.requiredPermissions ?? [])],
                 available: step.available?.() ?? true,
+                ...(step.unavailableReason?.() ? { unavailableReason: step.unavailableReason() } : {}),
                 plugin,
             }))
             .sort((a, b) => a.group.localeCompare(b.group) || a.type.localeCompare(b.type));
@@ -91,9 +99,23 @@ export class FlowStepRegistry {
 const str = (title: string, extra: Schema = {}): Schema => ({ type: 'string', title, ...extra });
 const objectSchema = (properties: Record<string, Schema>, required: string[] = []): Schema => ({ type: 'object', properties, ...(required.length ? { required } : {}) });
 
+/** What the built-in action steps need. A type whose dependency is missing is `available: false` with the reason. */
+export interface BuiltInStepDeps {
+    executor?: CliPluginCommandExecutor;
+    http?: { fetch?: GuardedFetchFn; allowedHosts: () => string[] };
+    eventBus?: ICliEventBus;
+    catalog?: PublishEventStepDeps['catalog'];
+    notifications?: () => ICliNotifications | undefined;
+}
+
 export interface BuiltInStepOptions {
     /** `trigger.schedule` is available only with the jobs plugin (default: available). */
     scheduleAvailable?: () => boolean;
+    /**
+     * The action steps' dependencies. Without `deps` (a registry made only to validate definitions) the action types are
+     * metadata that stays available; with it, a type whose dependency is missing is unavailable.
+     */
+    deps?: BuiltInStepDeps;
 }
 
 /** Registers the metadata of the built-in step types (their `execute` comes with the engine). */
@@ -265,6 +287,23 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         ),
         outputSchema: objectSchema({ key: { type: 'string' } }),
     });
+    const deps = options.deps;
+    if (deps) {
+        const attach = (type: string, ready: boolean, reason: string, execute: () => FlowStepType['execute']) => {
+            const step = registry.get(type);
+            if (!step) return;
+            registry.register(ready ? { ...step, execute: execute() } : { ...step, available: () => false, unavailableReason: () => reason }, 'flows');
+        };
+        attach('action.command', !!deps.executor, 'the server has no command executor (commands.executor)', () => createCommandStep({ executor: deps.executor! }));
+        attach('action.http', !!deps.http, 'the HTTP step is not configured', () => createHttpStep(deps.http!));
+        attach('action.publishEvent', !!deps.eventBus, 'the server has no event bus', () => createPublishEventStep({ eventBus: deps.eventBus!, catalog: deps.catalog }));
+        // Notifications may come up after the types are registered: the type follows the service
+        const notifyStep = registry.get('action.notify');
+        if (notifyStep) {
+            const execute = createNotifyStep({ notifications: deps.notifications ?? (() => undefined) });
+            registry.register({ ...notifyStep, execute, available: () => !!deps.notifications?.(), unavailableReason: () => (deps.notifications?.() ? undefined : 'the server has no notifications service') }, 'flows');
+        }
+    }
     for (const [type, execute] of Object.entries(CONTROL_EXECUTORS)) {
         const step = registry.get(type);
         if (step) registry.register({ ...step, execute }, 'flows');

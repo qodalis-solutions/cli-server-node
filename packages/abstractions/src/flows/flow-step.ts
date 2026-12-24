@@ -9,7 +9,7 @@ export interface FlowContext {
     trigger: unknown;
     steps: Record<string, { output?: unknown; error?: { code: string; message: string } }>;
     vars: Record<string, unknown>;
-    run: { id: string; correlationId: string; startedAt?: string };
+    run: { id: string; correlationId: string; hops?: number; startedAt?: string };
     flow: { id: string; name: string; version: number };
     /** Only while a step's config is rendered. */
     secrets?: Record<string, unknown>;
@@ -32,6 +32,8 @@ export interface FlowStepType {
     requiredPermissions?: string[];
     /** False hides the type from new flows (a plugin that is gone, a trigger that needs the jobs plugin). */
     available?: () => boolean;
+    /** Why the type is not available (shown by the catalog). */
+    unavailableReason?: () => string | undefined;
     /** Pure: no side effect, so the engine may run it again without a round trip. */
     inline?: boolean;
     execute?(ctx: FlowStepContext): Promise<FlowStepResult>;
@@ -44,6 +46,8 @@ export interface FlowStepContext {
     /** `<runId>:<nodeId>:<visit>`: the same on a retry or a resume. */
     idempotencyKey: string;
     signal: AbortSignal;
+    /** The policy timeout of the node in milliseconds (a step that makes a call passes it on). */
+    timeoutMs?: number;
     caller: CliCaller;
     logger: CliPluginLogger;
     now(): Date;

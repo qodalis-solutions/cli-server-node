@@ -5,6 +5,7 @@ import { TRIGGER_NODE_ID } from './model';
 import { SecretMasker, type FlowSecretResolver } from './secrets';
 import { checkRenderedConfig } from './steps/check-config';
 import type { FlowStepRegistry } from './steps/registry';
+import { missingPermissions } from '@qodalis/cli-server-abstractions';
 import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore } from './store';
 
 /** Timers the engine uses (tests drive them with a fake clock). */
@@ -57,6 +58,8 @@ const ABORTED = Symbol('aborted');
 interface StepFailure {
     code: string;
     message: string;
+    /** What the step had when it failed (a command's exit code and text, an HTTP answer): kept on the row. */
+    output?: unknown;
 }
 
 /** What one `advance` of a run holds. */
@@ -229,7 +232,7 @@ export class FlowEngine {
             trigger: w.run.trigger,
             steps: w.state.steps,
             vars: w.state.vars,
-            run: { id: w.run.id, correlationId: w.run.correlationId, ...(w.run.startedAt ? { startedAt: w.run.startedAt } : {}) },
+            run: { id: w.run.id, correlationId: w.run.correlationId, hops: w.run.hops, ...(w.run.startedAt ? { startedAt: w.run.startedAt } : {}) },
             flow: { id: w.run.flowId, name: w.run.flowName, version: w.run.flowVersion },
         };
     }
@@ -252,8 +255,13 @@ export class FlowEngine {
         const execute = this.options.executors?.[node.id] ?? step?.execute?.bind(step);
         let rendered: Record<string, unknown> | undefined;
         let failure: StepFailure | undefined;
-        if (!step || !this.options.registry.isAvailable(node.type) || !execute) {
+        const scripted = !!this.options.executors?.[node.id];
+        const missing = step ? missingPermissions(step.requiredPermissions ?? [], w.graph.permissions) : [];
+        if (!step || (!scripted && !this.options.registry.isAvailable(node.type)) || !execute) {
             failure = { code: 'step_unavailable', message: `the step type ${node.type} is not available` };
+        } else if (missing.length) {
+            // The flow must grant what its steps need, checked again at run time (the definition may predate a type's new requirement)
+            failure = { code: 'permission_denied', message: `the flow does not grant ${missing.join(', ')}, which ${node.type} needs` };
         } else {
             try {
                 rendered = node.render({ ...this.context(w), secrets: w.masker.reader(this.options.secrets) }, { now: () => this.now() }) as Record<string, unknown>;
@@ -281,7 +289,7 @@ export class FlowEngine {
     }
 
     private toFailure(err: unknown): StepFailure {
-        if (err instanceof FlowStepError) return { code: err.code, message: err.message };
+        if (err instanceof FlowStepError) return { code: err.code, message: err.message, output: err.output };
         return { code: 'step_error', message: err instanceof Error ? err.message : String(err) };
     }
 
@@ -294,6 +302,7 @@ export class FlowEngine {
             context: this.context(w),
             idempotencyKey: `${w.run.id}:${node.id}:${w.state.visits[node.id]}`,
             signal,
+            timeoutMs: node.policy.timeoutMs,
             caller: { userId: name, userName: name, permissions: [...w.graph.permissions] },
             logger: {
                 debug: (message, ...args) => logger?.debug(w.masker.text(String(message)), ...args.map(mask)),
@@ -415,6 +424,7 @@ export class FlowEngine {
     private async failStep(w: Work, node: CompiledNode, tok: FlowRunToken, row: FlowRunStepRecord, failure: StepFailure, endRun = false): Promise<boolean> {
         const error = { code: failure.code, message: w.masker.text(failure.message) };
         row.error = error;
+        if (failure.output !== undefined) row.output = limitRow(w.masker.value(failure.output));
         const policy = node.policy;
         if (!endRun && !NEVER_RETRIED.has(failure.code) && tok.attempt <= policy.retries) {
             row.status = 'waiting';
