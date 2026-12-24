@@ -899,7 +899,7 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
     it('the runs table has the indexes of the contract, including CreatedAt for the newest-first listing', async () => {
         const { db } = await setup();
         const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'QcliFlowRuns' AND name LIKE 'IX_%'").all() as Array<{ name: string }>).map((i) => i.name).sort();
-        expect(indexes).toEqual(['IX_QcliFlowRuns_CompletedAt', 'IX_QcliFlowRuns_CreatedAt', 'IX_QcliFlowRuns_FlowId_CreatedAt', 'IX_QcliFlowRuns_Status_WakeAt']);
+        expect(indexes).toEqual(['IX_QcliFlowRuns_CompletedAt', 'IX_QcliFlowRuns_CreatedAt', 'IX_QcliFlowRuns_FlowId_CreatedAt', 'IX_QcliFlowRuns_Status_CreatedAt', 'IX_QcliFlowRuns_Status_FlowId', 'IX_QcliFlowRuns_Status_WakeAt']);
         const plan = db.prepare("EXPLAIN QUERY PLAN SELECT \"Id\" FROM \"QcliFlowRuns\" ORDER BY \"CreatedAt\" DESC, \"Id\" DESC LIMIT 20").all() as Array<{ detail: string }>;
         expect(plan.map((r) => r.detail).join(' ')).toContain('IX_QcliFlowRuns_CreatedAt');
         db.close();
@@ -958,7 +958,7 @@ describe('flows store: two stores on one SQLite file', () => {
         let acted = false;
         const a = await open('race.db', async (sql) => {
             // After A has read its candidates, B claims them all
-            if (!acted && /FROM "QcliFlowRuns" WHERE \(/.test(sql) && /ORDER BY/.test(sql)) {
+            if (!acted && /UNION ALL/.test(sql)) {
                 acted = true;
                 await other!.claimRuns(at(100), 50, claim('B', at(200)), unlimited);
             }

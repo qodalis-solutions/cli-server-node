@@ -35,6 +35,8 @@ export class FlowWorker {
     private started = false;
     private draining = false;
     private ticking = false;
+    /** The last claim filled its batch: more runs are probably due, so the next claim does not wait for the poll. */
+    private backlog = false;
 
     constructor(private readonly options: FlowWorkerOptions) {
         this.timer = options.timer ?? REAL_TIMER;
@@ -76,8 +78,12 @@ export class FlowWorker {
         try {
             const now = this.options.clock();
             const token = randomUUID();
-            const claimed = await this.options.store.claimRuns(now.toISOString(), Math.min(free, MAX_CLAIM_PER_TICK), { token, leaseUntil: new Date(now.getTime() + LEASE_MS).toISOString() }, this.options.limits);
+            const wanted = Math.min(free, MAX_CLAIM_PER_TICK);
+            const claimed = await this.options.store.claimRuns(now.toISOString(), wanted, { token, leaseUntil: new Date(now.getTime() + LEASE_MS).toISOString() }, this.options.limits);
             for (const run of claimed) this.launch(run, token);
+            this.backlog = claimed.length >= wanted;
+            // A full batch with slots still free: claim again at once instead of waiting for the poll
+            if (this.backlog && free - claimed.length > 0) this.wake(0);
             return claimed.length;
         } finally {
             this.ticking = false;
@@ -91,6 +97,8 @@ export class FlowWorker {
             .catch((err) => this.logError(err, run.id))
             .finally(() => {
                 this.inFlight.delete(run.id);
+                // A slot is free and the last claim found more work than it could take: refill it without waiting for the poll
+                if (this.backlog) this.wake(0);
             });
         this.inFlight.set(run.id, { runId: run.id, token, ctrl, done });
     }

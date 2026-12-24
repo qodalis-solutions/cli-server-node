@@ -154,6 +154,12 @@ export class FlowTriggers {
     private started = false;
     /** Starts dropped over the life of the process (queue full, maxQueued, overlap skip), for tests and diagnostics. */
     dropped = 0;
+    /** The most starts the queue held at once (diagnostics and the smoke measurement). */
+    peakPending = 0;
+
+    get queuedStarts(): number {
+        return this.queue.length;
+    }
 
     constructor(private readonly options: FlowTriggersOptions) {
         this.store = options.store;
@@ -293,6 +299,7 @@ export class FlowTriggers {
         const now = this.options.clock().toISOString();
         const run = this.newRun(trigger, now, `event:${trigger.id}:${event.id}`, { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }, event.data, event.correlationId ?? randomUUID(), hops);
         this.queue.push({ flowId: trigger.id, run });
+        if (this.queue.length > this.peakPending) this.peakPending = this.queue.length;
         this.pending.set(trigger.id, (this.pending.get(trigger.id) ?? 0) + 1);
         this.scheduleDrain();
     }

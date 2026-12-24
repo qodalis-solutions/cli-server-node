@@ -76,10 +76,11 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
         '/steps',
         wrap(async (req, res) => {
             const caller = callerOf(req);
-            const entries = service.stepCatalog(caller);
+            if (!caller.can(FlowsPermissions.read)) throw FlowsError.forbidden(FlowsPermissions.read);
             const signature = registry.signature();
+            // Built (and serialized, and hashed) once per registry signature, not on every request
             if (!cached || cached.signature !== signature) {
-                const text = JSON.stringify(entries);
+                const text = JSON.stringify(service.stepCatalog(caller));
                 cached = { signature, text, etag: `"${createHash('sha1').update(text).digest('hex').slice(0, 20)}"` };
             }
             res.setHeader('ETag', cached.etag);

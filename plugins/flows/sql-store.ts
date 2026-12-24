@@ -107,7 +107,7 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                         col('ClaimToken', t.key, true), col('LeaseUntil', t.time, true),
                     ],
                     ['Id'],
-                    [unique('FlowRuns', 'DedupKey', 'DedupKey', true), index('FlowRuns', 'Status_WakeAt', ['Status', 'WakeAt']), index('FlowRuns', 'FlowId_CreatedAt', ['FlowId', 'CreatedAt']), index('FlowRuns', 'CompletedAt', ['CompletedAt']), index('FlowRuns', 'CreatedAt', ['CreatedAt'])],
+                    [unique('FlowRuns', 'DedupKey', 'DedupKey', true), index('FlowRuns', 'Status_WakeAt', ['Status', 'WakeAt']), index('FlowRuns', 'Status_CreatedAt', ['Status', 'CreatedAt']), index('FlowRuns', 'Status_FlowId', ['Status', 'FlowId']), index('FlowRuns', 'FlowId_CreatedAt', ['FlowId', 'CreatedAt']), index('FlowRuns', 'CompletedAt', ['CompletedAt']), index('FlowRuns', 'CreatedAt', ['CreatedAt'])],
                 );
                 await create(
                     'FlowRunSteps',
@@ -533,16 +533,31 @@ export class SqlFlowsStore implements FlowsStore {
         try {
             return await this.tx(async (db, t, q) => {
                 const existing = await this.dedupExists(db, t, q, runs.map((r) => r.dedupKey).filter((k): k is string => !!k));
-                let added = 0;
+                const fresh: FlowRunRecord[] = [];
                 for (const run of runs) {
                     if (run.dedupKey) {
                         if (existing.has(run.dedupKey)) continue;
                         existing.add(run.dedupKey);
                     }
-                    await SqlFlowsStore.insertRunRow(db, t, q, run);
-                    added++;
+                    fresh.push(run);
                 }
-                return added;
+                // Multi-row inserts of at most 50 rows (22 parameters a row, under every dialect's limit), then one last-run update per flow
+                for (let i = 0; i < fresh.length; i += 50) {
+                    const chunk = fresh.slice(i, i + 50);
+                    const names = SqlFlowsStore.runFields(chunk[0]).map(([n]) => n);
+                    const row = `(?, ${marks(names.length)})`;
+                    await db.query(
+                        `INSERT INTO ${t('FlowRuns')} (${q('Id')}, ${SqlFlowsStore.cols(q, names)}) VALUES ${chunk.map(() => row).join(', ')}`,
+                        chunk.flatMap((run) => [run.id, ...SqlFlowsStore.runFields(run).map(([, v]) => v)]),
+                    );
+                }
+                const latest = new Map<string, FlowRunRecord>();
+                for (const run of fresh) {
+                    const seen = latest.get(run.flowId);
+                    if (!seen || (run.startedAt ?? run.createdAt) >= (seen.startedAt ?? seen.createdAt)) latest.set(run.flowId, run);
+                }
+                for (const run of latest.values()) await SqlFlowsStore.touchLastRun(db, t, q, run);
+                return fresh.length;
             });
         } catch (err) {
             if (!isUniqueViolation(err)) throw err;
@@ -593,18 +608,28 @@ export class SqlFlowsStore implements FlowsStore {
         const picked = await this.session(async (db, t, q) => {
             const cap = Math.max(limit * CLAIM_CANDIDATE_FACTOR, 100);
             const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: cap, skip: 0 });
-            // The one query of an idle tick: ids and flows of what is due, oldest first (no document column)
+            // The one query of an idle tick: ids and flows of what is due, oldest first (no document column). One branch per
+            // kind of due run, each on its own index and cut at `cap`, so the cost follows the work taken and not the backlog
+            // (the old single OR condition sorted every queued run on each tick)
+            const branch = (where: string, order: string) => `SELECT * FROM (SELECT ${q('Id')}, ${q('FlowId')}, ${q('Status')}, ${q('CancelRequested')}, ${q('CreatedAt')} FROM ${t('FlowRuns')} WHERE ${where} ORDER BY ${order}${p.sql}) AS ${q('due')}`;
+            const outer = SqlFlowsStore.paging(db.dialect, { page: 1, size: cap, skip: 0 });
             const candidates = await db.query<Row>(
-                `SELECT ${q('Id')}, ${q('FlowId')}, ${q('Status')}, ${q('CancelRequested')} FROM ${t('FlowRuns')} WHERE ${SqlFlowsStore.dueCondition(q)} ORDER BY ${q('CreatedAt')}, ${q('Id')}${p.sql}`,
-                [now, now, ...p.params],
+                [
+                    branch(`${q('Status')} = 'queued'`, `${q('CreatedAt')}, ${q('Id')}`),
+                    branch(`${q('Status')} = 'waiting' AND ${q('WakeAt')} <= ?`, `${q('WakeAt')}, ${q('Id')}`),
+                    branch(`${q('Status')} = 'running' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)`, `${q('CreatedAt')}, ${q('Id')}`),
+                ].join(' UNION ALL ') + ` ORDER BY ${q('CreatedAt')}, ${q('Id')}${outer.sql}`,
+                // queued; waiting and due; running and unclaimed or expired (each cut at `cap`), then the cut of the union
+                [...p.params, now, ...p.params, now, ...p.params, ...outer.params],
             );
             if (candidates.length === 0) return [];
             const queuedFlows = [...new Set(candidates.filter((r) => r.Status === 'queued' && !flag(r.CancelRequested)).map((r) => String(r.FlowId)))];
             const active = new Map<string, number>();
             if (queuedFlows.length) {
+                // Grouped by flow over the (Status, FlowId) index alone: a `FlowId IN (...)` filter made planners walk each flow's whole history
                 const rows = await db.query<Row>(
-                    `SELECT ${q('FlowId')}, COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${marks(SLOT_RUN_STATUSES.length)}) AND ${q('FlowId')} IN (${marks(queuedFlows.length)}) GROUP BY ${q('FlowId')}`,
-                    [...SLOT_RUN_STATUSES, ...queuedFlows],
+                    `SELECT ${q('FlowId')}, COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${marks(SLOT_RUN_STATUSES.length)}) GROUP BY ${q('FlowId')}`,
+                    [...SLOT_RUN_STATUSES],
                 );
                 for (const r of rows) active.set(String(r.FlowId), num(r.N));
             }
@@ -650,7 +675,7 @@ export class SqlFlowsStore implements FlowsStore {
             const inserts = steps?.insert ?? [];
             if (inserts.length) {
                 await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ? AND ${q('Seq')} IN (${marks(inserts.length)})`, [run.id, ...inserts.map((s) => s.seq)]);
-                for (const step of inserts) await SqlFlowsStore.insertStep(db, t, q, step);
+                await SqlFlowsStore.insertSteps(db, t, q, inserts);
             }
             for (const step of steps?.update ?? []) await SqlFlowsStore.updateStep(db, t, q, step);
             await SqlFlowsStore.touchLastRun(db, t, q, run);
@@ -665,9 +690,15 @@ export class SqlFlowsStore implements FlowsStore {
         ];
     }
 
-    private static async insertStep(db: CliSqlSession, t: Table, q: Quote, step: FlowRunStepRecord): Promise<void> {
-        const fields = SqlFlowsStore.stepFields(step);
-        await db.query(`INSERT INTO ${t('FlowRunSteps')} (${q('RunId')}, ${q('Seq')}, ${SqlFlowsStore.cols(q, fields.map(([n]) => n))}) VALUES (?, ?, ${marks(fields.length)})`, [step.runId, step.seq, ...fields.map(([, v]) => v)]);
+    /** Step rows in multi-row inserts of at most 100 rows (13 parameters a row, under every dialect's limit), not one statement each. */
+    private static async insertSteps(db: CliSqlSession, t: Table, q: Quote, steps: FlowRunStepRecord[]): Promise<void> {
+        for (let i = 0; i < steps.length; i += 100) {
+            const chunk = steps.slice(i, i + 100);
+            const names = SqlFlowsStore.stepFields(chunk[0]).map(([n]) => n);
+            const row = `(?, ?, ${marks(names.length)})`;
+            const params = chunk.flatMap((step) => [step.runId, step.seq, ...SqlFlowsStore.stepFields(step).map(([, v]) => v)]);
+            await db.query(`INSERT INTO ${t('FlowRunSteps')} (${q('RunId')}, ${q('Seq')}, ${SqlFlowsStore.cols(q, names)}) VALUES ${chunk.map(() => row).join(', ')}`, params);
+        }
     }
 
     private static async updateStep(db: CliSqlSession, t: Table, q: Quote, step: FlowRunStepRecord): Promise<void> {
@@ -726,6 +757,8 @@ export class SqlFlowsStore implements FlowsStore {
             const active = marks(ACTIVE_RUN_STATUSES.length);
             if ((await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('Status')} IN (${active})${suffix}`, [runId, ...ACTIVE_RUN_STATUSES])).length === 0) return false;
             await db.query(`UPDATE ${t('FlowRuns')} SET ${q('CancelRequested')} = 1 WHERE ${q('Id')} = ? AND ${q('Status')} IN (${active})`, [runId, ...ACTIVE_RUN_STATUSES]);
+            // A waiting run is claimed at once, whatever its wake time: due since the epoch, so the claim query finds it by its index and never scans the waiting runs for a flag
+            await db.query(`UPDATE ${t('FlowRuns')} SET ${q('WakeAt')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'waiting'`, ['1970-01-01T00:00:00.000Z', runId]);
             return true;
         });
     }
