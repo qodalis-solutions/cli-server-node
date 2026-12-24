@@ -1,30 +1,19 @@
-import type { FlowJsonSchema } from '@qodalis/cli-server-abstractions';
+import { canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
 import { checkTemplate, checkExpression, parseExpression, parseTemplate, type FlowExpressionNode } from '../expression';
 import type { FlowIssue } from '../model';
 
 /** A custom action: a stored definition that becomes the step type `custom.<name>` (contract section 7a). */
 export const ACTION_NAME_PATTERN = /^[a-z][a-z0-9_]{0,39}$/;
-export const INPUT_NAME_PATTERN = /^[a-z][a-zA-Z0-9_]{0,39}$/;
-export const MAX_ACTION_INPUTS = 30;
+export { PARAMETER_NAME_PATTERN as INPUT_NAME_PATTERN, MAX_PARAMETERS as MAX_ACTION_INPUTS } from '@qodalis/cli-server-abstractions';
 export const DEFAULT_ACTION_GROUP = 'Custom';
 export const ACTION_PREFIX = 'custom.';
-export const INPUT_TYPES = ['string', 'text', 'number', 'boolean', 'select', 'json'] as const;
 export const RUN_KINDS = ['command', 'http', 'flow'] as const;
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 const MAX_COMMANDS = 50;
 
-export type ActionInputType = (typeof INPUT_TYPES)[number];
-
-export interface ActionInput {
-    name: string;
-    title?: string;
-    description?: string;
-    type: ActionInputType;
-    required?: boolean;
-    default?: unknown;
-    /** For `select`. */
-    options?: string[];
-}
+/** The inputs of an action are the shared parameter list (contract section 7b). */
+export type ActionInput = ParameterDefinition;
+export type ActionInputType = ParameterDefinition['type'];
 
 export interface ActionRun {
     type: 'command' | 'http' | 'flow';
@@ -62,17 +51,7 @@ export const typeOfAction = (name: string): string => `${ACTION_PREFIX}${name}`;
 export function canonicalizeAction(def: ActionDefinition): ActionDefinition {
     const out: ActionDefinition = { name: def.name } as ActionDefinition;
     for (const key of ['title', 'description', 'icon', 'group'] as const) if (typeof def[key] === 'string' && def[key] !== '') (out as unknown as Record<string, unknown>)[key] = def[key];
-    if (Array.isArray(def.inputs) && def.inputs.length) {
-        out.inputs = def.inputs.map((i) => {
-            const input: ActionInput = { name: i.name, type: i.type };
-            if (i.title) input.title = i.title;
-            if (i.description) input.description = i.description;
-            if (i.required) input.required = true;
-            if (i.default !== undefined && i.default !== null) input.default = i.default;
-            if (i.type === 'select' && Array.isArray(i.options)) input.options = i.options;
-            return input;
-        });
-    }
+    if (Array.isArray(def.inputs) && def.inputs.length) out.inputs = canonicalizeParameters(def.inputs);
     out.run = Object.fromEntries(Object.entries(def.run ?? {}).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))) as unknown as ActionRun;
     if ((typeof def.output === 'string' && def.output.trim()) || (def.output && typeof def.output === 'object')) out.output = def.output;
     return out;
@@ -138,24 +117,6 @@ function checkTemplates(value: unknown, field: string, allowed: string[], issues
     else if (isObject(value)) for (const [key, item] of Object.entries(value)) checkTemplates(item, `${field}.${key}`, allowed, issues);
 }
 
-function defaultMatches(input: ActionInput): boolean {
-    const v = input.default;
-    if (v === undefined || v === null) return true;
-    switch (input.type) {
-        case 'string':
-        case 'text':
-            return typeof v === 'string';
-        case 'number':
-            return typeof v === 'number' && Number.isFinite(v);
-        case 'boolean':
-            return typeof v === 'boolean';
-        case 'select':
-            return typeof v === 'string' && (input.options ?? []).includes(v);
-        case 'json':
-            return typeof v === 'object';
-    }
-}
-
 /** The problems of a definition (empty when it is fine). `field` is a dotted path (`inputs.0.name`, `run.url`). */
 export function validateAction(definition: unknown): FlowIssue[] {
     const issues: FlowIssue[] = [];
@@ -167,31 +128,11 @@ export function validateAction(definition: unknown): FlowIssue[] {
     if (d.icon !== undefined && !text(d.icon, 16)) issues.push(issue('invalid_field', 'icon', 'icon must be text of at most 16 characters'));
     if (d.group !== undefined && (!text(d.group, 60) || d.group === '' || /^(trigger|control|action)$/i.test(d.group))) issues.push(issue('invalid_field', 'group', 'group must be text of at most 60 characters, not trigger, control or action'));
 
-    if (d.inputs !== undefined) {
-        if (!Array.isArray(d.inputs)) issues.push(issue('invalid_field', 'inputs', 'inputs must be a list'));
-        else {
-            if (d.inputs.length > MAX_ACTION_INPUTS) issues.push(issue('invalid_field', 'inputs', `an action has at most ${MAX_ACTION_INPUTS} inputs`));
-            const seen = new Set<string>();
-            d.inputs.forEach((raw, i) => {
-                const at = (key: string) => `inputs.${i}.${key}`;
-                if (!isObject(raw)) return void issues.push(issue('invalid_field', `inputs.${i}`, 'an input must be an object'));
-                if (typeof raw.name !== 'string' || !INPUT_NAME_PATTERN.test(raw.name)) issues.push(issue('invalid_field', at('name'), 'name must match ^[a-z][a-zA-Z0-9_]{0,39}$'));
-                else if (seen.has(raw.name)) issues.push(issue('invalid_field', at('name'), `the input name ${raw.name} is used twice`));
-                else seen.add(raw.name);
-                if (raw.title !== undefined && !text(raw.title, 200)) issues.push(issue('invalid_field', at('title'), 'title must be text of at most 200 characters'));
-                if (raw.description !== undefined && !text(raw.description, 2000)) issues.push(issue('invalid_field', at('description'), 'description must be text of at most 2000 characters'));
-                if (!(INPUT_TYPES as readonly string[]).includes(String(raw.type))) return void issues.push(issue('invalid_field', at('type'), `type must be one of ${INPUT_TYPES.join(', ')}`));
-                if (raw.required !== undefined && typeof raw.required !== 'boolean') issues.push(issue('invalid_field', at('required'), 'required must be true or false'));
-                if (raw.type === 'select') {
-                    if (!Array.isArray(raw.options) || raw.options.length === 0 || raw.options.some((o) => typeof o !== 'string' || o === '') || new Set(raw.options).size !== raw.options.length) {
-                        issues.push(issue('missing_field', at('options'), 'a select needs options: a list of distinct, non-empty texts'));
-                    }
-                } else if (raw.options !== undefined) issues.push(issue('invalid_field', at('options'), 'only a select has options'));
-                if (!defaultMatches(raw as unknown as ActionInput)) issues.push(issue('invalid_field', at('default'), `the default does not match the type ${String(raw.type)}`));
-                if ((raw.type === 'string' || raw.type === 'text') && typeof raw.default === 'string') checkTemplates(raw.default, at('default'), ['input', 'secrets', 'run', 'flow'], issues);
-            });
-        }
-    }
+    issues.push(...(validateParameters(d.inputs, 'inputs', (value, at) => {
+        const found: FlowIssue[] = [];
+        checkTemplates(value, at, RUN_ROOTS, found);
+        return found as never;
+    }) as FlowIssue[]));
 
     const run = d.run;
     if (!isObject(run)) issues.push(issue('missing_field', 'run', 'run is required: what the action does'));
@@ -240,31 +181,5 @@ export const requiredPermissionsOf = (def: ActionDefinition): string[] => (def.r
 
 /** The settings form of the step: one property per input. */
 export function configSchemaOf(def: ActionDefinition): FlowJsonSchema {
-    const properties: Record<string, Record<string, unknown>> = {};
-    const required: string[] = [];
-    for (const input of def.inputs ?? []) {
-        const base: Record<string, unknown> = { title: input.title ?? input.name, ...(input.description ? { description: input.description } : {}), ...(input.default !== undefined ? { default: input.default } : {}) };
-        switch (input.type) {
-            case 'string':
-                properties[input.name] = { type: 'string', ...base };
-                break;
-            case 'text':
-                properties[input.name] = { type: 'string', format: 'multiline', ...base };
-                break;
-            case 'number':
-                properties[input.name] = { type: 'number', ...base };
-                break;
-            case 'boolean':
-                properties[input.name] = { type: 'boolean', ...base };
-                break;
-            case 'select':
-                properties[input.name] = { type: 'string', enum: input.options ?? [], ...base };
-                break;
-            case 'json':
-                properties[input.name] = base;
-                break;
-        }
-        if (input.required && input.default === undefined) required.push(input.name);
-    }
-    return { type: 'object', properties, ...(required.length ? { required } : {}) } as FlowJsonSchema;
+    return parametersToSchema(def.inputs) as FlowJsonSchema;
 }
