@@ -7,6 +7,8 @@ import { AdminAuthProvider, ADMIN_ACCESS_PERMISSION, errorMessage, errorStatus }
  */
 export interface AuthenticatedRequest extends Request {
     user?: JwtPayload;
+    /** Set by the provider middleware when the users plugin has a server access permission: whether the caller holds it. */
+    serverAccess?: boolean;
 }
 
 /**
@@ -15,11 +17,13 @@ export interface AuthenticatedRequest extends Request {
  * Skips authentication for the `/auth/login` path.
  *
  * @param secret JWT secret used to verify tokens.
+ * @param accountStatus `GET /auth/me`: with the users plugin's server access permission set, a caller who lacks it is let in
+ *   without `admin:access` (the route reports `serverAccess: false`).
  */
-export function createAuthMiddleware(secret: string, provider?: AdminAuthProvider, isExternal?: () => boolean): RequestHandler {
+export function createAuthMiddleware(secret: string, provider?: AdminAuthProvider, isExternal?: () => boolean, accountStatus = false): RequestHandler {
     if (provider) {
-        const sessions = createProviderAuthMiddleware(provider);
-        const host = provider.authenticateRequest ? createHostSessionMiddleware(provider) : undefined;
+        const sessions = createProviderAuthMiddleware(provider, accountStatus);
+        const host = provider.authenticateRequest ? createHostSessionMiddleware(provider, accountStatus) : undefined;
         // External sign-in mode: the Console sends the host application's own bearer token.
         return (req, res, next) => (host && isExternal?.() ? host : sessions)(req, res, next);
     }
@@ -53,14 +57,16 @@ export function createAuthMiddleware(secret: string, provider?: AdminAuthProvide
  * as any other request from the host app (its external auth adapter), and the user
  * needs `admin:access`.
  */
-function createHostSessionMiddleware(provider: AdminAuthProvider): RequestHandler {
+function createHostSessionMiddleware(provider: AdminAuthProvider, accountStatus: boolean): RequestHandler {
     return (req: Request, res: Response, next: NextFunction): void => {
         provider.authenticateRequest!(req).then(
             (ctx) => {
-                if (!provider.hasPermission(ctx, ADMIN_ACCESS_PERMISSION)) {
+                const noAccess = accountStatus && ctx.serverAccess === false;
+                if (!noAccess && !provider.hasPermission(ctx, ADMIN_ACCESS_PERMISSION)) {
                     res.status(403).json({ error: `forbidden: missing permission ${ADMIN_ACCESS_PERMISSION}` });
                     return;
                 }
+                (req as AuthenticatedRequest).serverAccess = ctx.serverAccess;
                 (req as AuthenticatedRequest).user = { username: ctx.userName, authenticatedAt: new Date().toISOString(), permissions: ctx.permissions };
                 next();
             },
@@ -82,7 +88,7 @@ function createHostSessionMiddleware(provider: AdminAuthProvider): RequestHandle
  * Auth middleware backed by the users plugin: a users session token with the
  * `admin:access` permission (and no pending password change).
  */
-function createProviderAuthMiddleware(provider: AdminAuthProvider): RequestHandler {
+function createProviderAuthMiddleware(provider: AdminAuthProvider, accountStatus: boolean): RequestHandler {
     return (req: Request, res: Response, next: NextFunction): void => {
         const authHeader = req.headers.authorization;
         if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -95,10 +101,12 @@ function createProviderAuthMiddleware(provider: AdminAuthProvider): RequestHandl
                     res.status(403).json({ error: 'password change required' });
                     return;
                 }
-                if (!provider.hasPermission(ctx, ADMIN_ACCESS_PERMISSION)) {
+                const noAccess = accountStatus && ctx.serverAccess === false;
+                if (!noAccess && !provider.hasPermission(ctx, ADMIN_ACCESS_PERMISSION)) {
                     res.status(403).json({ error: `forbidden: missing permission ${ADMIN_ACCESS_PERMISSION}` });
                     return;
                 }
+                (req as AuthenticatedRequest).serverAccess = ctx.serverAccess;
                 (req as AuthenticatedRequest).user = {
                     username: ctx.userName,
                     authenticatedAt: new Date(ctx.loginTime ?? Date.now()).toISOString(),

@@ -31,6 +31,8 @@ export interface UsersServerAuthContext {
     /** Set when the identity comes from an API token (no session). */
     tokenId?: string;
     permissions: string[];
+    /** Only when a server access permission applies: whether this caller may use the server (members of `admin` always may). */
+    serverAccess?: boolean;
     /** Adapter identities: the request the adapter accepted (see {@link EXTERNAL_REQUEST}). */
     [EXTERNAL_REQUEST]?: Request | IncomingMessage;
 }
@@ -85,8 +87,9 @@ export class UsersServerAuth {
     private serverReady: boolean;
     private notReadyLogged = false;
 
-    static toServerContext(ctx: AuthContext): UsersServerAuthContext {
+    static toServerContext(ctx: AuthContext, serverAccess?: boolean): UsersServerAuthContext {
         return {
+            ...(serverAccess !== undefined ? { serverAccess } : {}),
             userId: ctx.user.id,
             userName: ctx.user.name,
             ...(ctx.session ? { sessionId: ctx.session.id } : {}),
@@ -94,6 +97,16 @@ export class UsersServerAuth {
             permissions: [...ctx.permissions],
             ...(ctx.externalRequest ? { [EXTERNAL_REQUEST]: ctx.externalRequest } : {}),
         };
+    }
+
+    /** The permission needed to use the server at all (the gate reads it on every request); undefined: none. */
+    serverAccessPermission(): string | undefined {
+        return this.authenticator.serverAccessPermission;
+    }
+
+    /** The server context of an authenticated caller, with `serverAccess` when a permission applies. */
+    private contextOf(ctx: AuthContext): UsersServerAuthContext {
+        return UsersServerAuth.toServerContext(ctx, this.authenticator.serverAccessOf(ctx));
     }
 
     /**
@@ -113,7 +126,7 @@ export class UsersServerAuth {
         if (isHostToken(ctx)) {
             throw hostTokenRefused();
         }
-        return UsersServerAuth.toServerContext(this.requireNoPasswordChange(ctx));
+        return this.contextOf(this.requireNoPasswordChange(ctx));
     }
 
     /**
@@ -135,7 +148,7 @@ export class UsersServerAuth {
         const ctx = await this.authService.consumeTicket(ticket);
         // Tickets come from `POST /sessions/ws-ticket`, which refuses host tokens; never open a socket for one
         if (ctx && isHostToken(ctx)) throw hostTokenRefused();
-        return ctx ? UsersServerAuth.toServerContext(ctx) : undefined;
+        return ctx ? this.contextOf(ctx) : undefined;
     }
 
     /**
@@ -180,7 +193,7 @@ export class UsersServerAuth {
     async revalidate(ctx: UsersServerAuthContext, request?: IncomingMessage): Promise<UsersServerAuthContext | undefined> {
         if (ctx.tokenId) {
             const fresh = await this.authService.revalidate(ctx.userId, undefined, ctx.tokenId);
-            return fresh && !isHostToken(fresh) ? UsersServerAuth.toServerContext(fresh) : undefined;
+            return fresh && !isHostToken(fresh) ? this.contextOf(fresh) : undefined;
         }
         if (!ctx.sessionId && this.authenticator.hasAdapter) {
             const source = ctx[EXTERNAL_REQUEST] ?? request;
@@ -193,10 +206,10 @@ export class UsersServerAuth {
                 return undefined;
             }
             if (fresh.user.id !== ctx.userId || fresh.user.mustChangePassword) return undefined;
-            return UsersServerAuth.toServerContext(fresh);
+            return this.contextOf(fresh);
         }
         const fresh = await this.authService.revalidate(ctx.userId, ctx.sessionId);
-        return fresh ? UsersServerAuth.toServerContext(fresh) : undefined;
+        return fresh ? this.contextOf(fresh) : undefined;
     }
 
     /** Slides the session's idle expiry while its shell is in use. */
@@ -252,7 +265,7 @@ export class UsersServerAuth {
         };
     }
 
-    async authenticateToken(token: string): Promise<{ userName: string; permissions: string[]; mustChangePassword: boolean; loginTime: number }> {
+    async authenticateToken(token: string): Promise<{ userName: string; permissions: string[]; mustChangePassword: boolean; loginTime: number; serverAccess?: boolean }> {
         const ctx = await this.authService.authenticateToken(token);
         if (isHostToken(ctx)) {
             throw hostTokenRefused();
@@ -262,6 +275,8 @@ export class UsersServerAuth {
             permissions: ctx.permissions,
             mustChangePassword: !!ctx.user.mustChangePassword,
             loginTime: ctx.session?.createdAt ?? Date.now(),
+            // Present only when a server access permission is set (the Console shows its refusal page on false)
+            ...(this.authenticator.serverAccessPermission ? { serverAccess: this.authenticator.hasServerAccess(ctx) } : {}),
         };
     }
 

@@ -22,6 +22,7 @@ import {
     SessionMetadata,
     SessionPayload,
     SessionView,
+    SignInPolicy,
     User,
     TokenUsageProvider,
     UsersBroadcastFn,
@@ -74,6 +75,7 @@ export interface AuthServiceOptions {
     maxLoginAttempts?: number;
     lockoutMs?: number;
     minPasswordLength?: number;
+    serverAccessPermission?: string;
     maxSessionLifetimeMs?: number;
     /** Broadcasts `session-kicked` events over the events socket. */
     broadcast?: UsersBroadcastFn;
@@ -156,6 +158,14 @@ export class AuthService {
     maxLoginAttempts: number;
     lockoutMs: number;
     minPasswordLength: number;
+    /** The permission needed to use the server at all (trimmed; undefined: none), read on every request. */
+    get serverAccessPermission(): string | undefined {
+        return this._serverAccessPermission;
+    }
+    set serverAccessPermission(value: string | undefined) {
+        this._serverAccessPermission = typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    }
+    private _serverAccessPermission?: string;
     maxSessionLifetimeMs: number;
     readonly allowNonExpiringTokens: boolean;
     /** Users signed in by the host's auth adapter (no session) may create API tokens. */
@@ -169,6 +179,7 @@ export class AuthService {
     private broadcast?: UsersBroadcastFn;
     private eventBus?: ICliEventBus;
     private tokenUsageProvider?: TokenUsageProvider;
+    private signInPolicy?: SignInPolicy;
     private readonly lockouts = new Map<string, LockoutState>();
     private readonly tickets = new Map<string, TicketEntry>();
     private readonly sessionListeners = new Set<(event: UsersSessionEvent) => void>();
@@ -187,6 +198,7 @@ export class AuthService {
         this.maxLoginAttempts = options.maxLoginAttempts ?? DEFAULT_MAX_LOGIN_ATTEMPTS;
         this.lockoutMs = options.lockoutMs ?? DEFAULT_LOCKOUT_MS;
         this.minPasswordLength = options.minPasswordLength ?? DEFAULT_MIN_PASSWORD_LENGTH;
+        this.serverAccessPermission = options.serverAccessPermission;
         this.maxSessionLifetimeMs = options.maxSessionLifetimeMs ?? DEFAULT_MAX_SESSION_LIFETIME_MS;
         this.broadcast = options.broadcast;
         this.eventBus = options.eventBus;
@@ -504,6 +516,46 @@ export class AuthService {
             throw unauthorized('invalid credentials');
         }
 
+        // After the password is verified, so a refusal never tells a stranger who exists
+        const refusal = await this.signInPolicy?.(user, 'password');
+        if (refusal) {
+            await this.audit({
+                event: 'login_failed',
+                username: user.name,
+                userId: user.id,
+                details: refusal.message,
+                metadata: { remoteAddress: metadata.remoteAddress },
+            });
+            throw new HttpError(refusal.status ?? 403, refusal.message, refusal.code);
+        }
+
+        return this.openSession(user, metadata, 'Login successful');
+    }
+
+    /**
+     * The session a password login creates, for a sign-in that proved the identity another way (the identity
+     * plugin's providers): the same lifetime, metadata, events and `lastLoginAt`; 404 for an unknown user and 403
+     * `account disabled` for a disabled one. Audits `login` with `details`.
+     */
+    async createSessionFor(userId: string, metadata: SessionMetadata = {}, details = 'Login successful'): Promise<LoginResult> {
+        const user = await this.userStore.getUser(userId);
+        if (!user || user.id !== userId) {
+            throw notFound('user not found');
+        }
+        return this.openSession(user, metadata, details);
+    }
+
+    /** True when the user has a password (a user created by an external sign-in has none). */
+    async hasPassword(userId: string): Promise<boolean> {
+        return (await this.credentialStore.getCredentials(userId)) !== undefined;
+    }
+
+    /** Sets (or, with undefined, removes) the policy applied to password sign-ins (`login`). */
+    setSignInPolicy(policy: SignInPolicy | undefined): void {
+        this.signInPolicy = policy;
+    }
+
+    private async openSession(user: User, metadata: SessionMetadata, details: string): Promise<LoginResult> {
         if (user.disabled) {
             await this.audit({
                 event: 'login_failed',
@@ -524,7 +576,7 @@ export class AuthService {
             event: 'login',
             username: user.name,
             userId: user.id,
-            details: 'Login successful',
+            details,
             metadata: { remoteAddress: metadata.remoteAddress, sessionId: session.id },
         });
         await this.publishEvent(

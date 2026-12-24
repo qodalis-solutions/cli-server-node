@@ -9,6 +9,7 @@ import {
     isSameOrigin,
     authHasPermission,
 } from './cli-server-auth';
+import { hasServerAccess } from './server-access';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('WsUpgradeAuth');
@@ -93,6 +94,9 @@ export async function authorizeWsUpgrade(
     }
     if (!ctx) {
         return { ok: false, status: 401 };
+    }
+    if (!hasServerAccess(auth, ctx)) {
+        return { ok: false, status: 403 };
     }
     if (options.permission && !authHasPermission(auth, ctx, options.permission)) {
         return { ok: false, status: 403 };

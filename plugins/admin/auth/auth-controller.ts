@@ -41,7 +41,6 @@ export function createAuthController(
     isExternal: () => boolean = () => false,
 ): AuthControllerResult {
     const router = Router();
-    const authMiddleware = createAuthMiddleware(jwtSecret, provider, isExternal);
     const failedAttempts = new Map<string, FailedAttempt>();
 
     // Periodically clean up expired entries (every 5 minutes)
@@ -162,7 +161,7 @@ export function createAuthController(
         });
     });
 
-    router.get('/me', authMiddleware, (req: Request, res: Response): void => {
+    router.get('/me', createAuthMiddleware(jwtSecret, provider, isExternal, true), (req: Request, res: Response): void => {
         const authReq = req as AuthenticatedRequest;
         if (!authReq.user) {
             res.status(401).json({ error: 'Not authenticated' });
@@ -172,6 +171,8 @@ export function createAuthController(
         res.json({
             username: authReq.user.username,
             authenticatedAt: authReq.user.authenticatedAt,
+            // Only when the users plugin has a server access permission: false shows the Console's "cannot use this server" page
+            ...(authReq.serverAccess !== undefined ? { serverAccess: authReq.serverAccess } : {}),
         });
     });
 
