@@ -39,6 +39,8 @@ export interface TasksCaller {
 /** What the users plugin knows that tasks need: the groups of an account. */
 export interface TaskDirectory {
     groupsOf(userIdOrName: string): Promise<string[]>;
+    /** The ids of the enabled accounts named in `users` (ids or names) or members of `groups`, as of now. Without it a task's notification goes by permission only. */
+    resolvePeople?(users: string[], groups: string[]): Promise<string[]>;
 }
 
 export interface FlowTasksServiceOptions {
@@ -56,6 +58,7 @@ export interface FlowTasksServiceOptions {
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max: number): string | null => (typeof v === 'string' && v !== '' ? v.slice(0, max) : null);
 const notificationKey = (id: string) => `flows:task:${id}`;
+const permissionKey = (id: string) => `flows:task:${id}:permission`;
 
 /**
  * Tasks for people (contract section 7c): the step `human.task` creates one and the run waits for a signal; a person who matches the
@@ -163,21 +166,38 @@ export class FlowTasksService {
         await this.bus.publish(type, { taskId: task.id, runId: task.runId, flowId: task.flowId, flowName: task.flowName, nodeId: task.nodeId, title: task.title, ...extra }, { permission: TASKS_PERMISSION });
     }
 
-    private tell(task: FlowTaskRecord, reminder = false): void {
+    /**
+     * One notification for the people the actors name: the users and the members of the groups (resolved now) see it, nobody else;
+     * a second one, by the permission, for a permission actor. Without a directory that can resolve people, by the permission of tasks.
+     */
+    private async tell(task: FlowTaskRecord, reminder = false): Promise<void> {
         const notifications = this.options.notifications?.();
         if (!notifications) return;
         try {
-            notifications.notify({
-                key: notificationKey(task.id),
+            const base = {
                 kind: 'flows.task',
-                severity: reminder ? 'warning' : 'info',
+                severity: reminder ? ('warning' as const) : ('info' as const),
                 title: `${reminder ? 'Reminder: ' : ''}${task.title}`.slice(0, 200),
                 message: (task.description ?? `A task of the flow ${task.flowName} waits for you.`).slice(0, 2000),
                 link: `/flows/tasks/${task.id}`,
-                // Notifications can be addressed by permission only: users and groups see it through the permission of the tasks
-                requiredPermission: task.actors.permission ?? TASKS_PERMISSION,
                 data: { taskId: task.id, runId: task.runId, flow: task.flowName },
-            });
+            };
+            const { users = [], groups = [], permission } = task.actors;
+            const resolve = this.options.directory?.()?.resolvePeople;
+            if (!resolve) {
+                notifications.notify({ ...base, key: notificationKey(task.id), requiredPermission: permission ?? TASKS_PERMISSION });
+                return;
+            }
+            if (users.length || groups.length) {
+                const ids = await resolve(users, groups);
+                // A task for people who cannot be found is seen by nobody in the notifications; the task list still has it
+                if (ids.length) notifications.notify({ ...base, key: notificationKey(task.id), requiredPermission: TASKS_PERMISSION, audienceUsers: ids });
+                else notifications.resolve(notificationKey(task.id));
+            } else {
+                notifications.resolve(notificationKey(task.id));
+            }
+            if (permission) notifications.notify({ ...base, key: permissionKey(task.id), requiredPermission: permission });
+            else notifications.resolve(permissionKey(task.id));
         } catch (err) {
             this.options.logger?.warn(`flows: notifying task ${task.id}: ${String(err)}`);
         }
@@ -185,7 +205,9 @@ export class FlowTasksService {
 
     private untell(task: FlowTaskRecord): void {
         try {
-            this.options.notifications?.()?.resolve(notificationKey(task.id));
+            const notifications = this.options.notifications?.();
+            notifications?.resolve(notificationKey(task.id));
+            notifications?.resolve(permissionKey(task.id));
         } catch {
             // a notification nobody sees is not a failure
         }
@@ -239,7 +261,7 @@ export class FlowTasksService {
             createdAt: now.toISOString(),
         };
         if (!(await this.store.insertTask(task))) return (await this.store.getTaskByVisit(ctx.runId, ctx.nodeId, visit)) as FlowTaskRecord;
-        this.tell(task);
+        await this.tell(task);
         await this.emit('flow:task-created', task, { actors: task.actors, dueAt: task.dueAt });
         return task;
     }
@@ -351,7 +373,7 @@ export class FlowTasksService {
         if (actorsEmpty(actors)) throw FlowsError.invalidInput('actors', 'name at least one user, group or permission');
         if (!(await this.store.reassignTask(id, actors))) throw FlowsError.taskClosed('closed');
         const updated = await this.load(id);
-        this.tell(updated);
+        await this.tell(updated);
         await this.audit('flows.task.reassign', caller, updated, `Reassigned the task ${updated.title}`, { actors });
         return updated;
     }
@@ -387,7 +409,7 @@ export class FlowTasksService {
         for (const task of due) await this.expire(task);
         const remind = await this.store.remindableTasks(now, 100);
         for (const task of remind) {
-            this.tell(task, true);
+            await this.tell(task, true);
             await this.store.clearRemind(task.id);
         }
         return { expired: due.length, reminded: remind.length };

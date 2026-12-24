@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { usersDirectory } from '../../plugins/flows/tasks/directory';
 import { protect, runCommand } from './command-test-helpers';
 import type { UsersPluginResult } from '../../plugins/users/index';
 
@@ -33,7 +34,7 @@ async function start(configure?: (b: CliFlowsBuilder) => void) {
         .setConsoleDir(false)
         .setTaskSweep(0)
         .setNotifications(() => cli.notifications)
-        .setTaskDirectory(() => (users ? { groupsOf: async (id) => (await users!.userStore.getUser(id))?.groups ?? [] } : undefined));
+        .setTaskDirectory(() => (users ? usersDirectory({ get: () => ({ userStore: users!.userStore }) as never }) : undefined));
     configure?.(b);
     const flows = b.build();
     cli.mountPlugin(flows);
@@ -105,8 +106,44 @@ describe('the step and the lists', () => {
         expect((await t.api('get', `/tasks/${task.id}`, 'bob')).status).toBe(404);
         expect((await t.api('get', `/tasks/${task.id}`, 'cara')).body.id).toBe(task.id);
         const note = t.cli.notifications.get(`flows:task:${task.id}`)!;
-        expect(note).toMatchObject({ title: 'Approve 120', link: `/flows/tasks/${task.id}`, requiredPermission: 'flows:tasks' });
+        const annId = (await t.users.userStore.getUser('ann'))!.id;
+        expect(note).toMatchObject({ title: 'Approve 120', link: `/flows/tasks/${task.id}`, requiredPermission: 'flows:tasks', audienceUsers: [annId] });
         expect(t.events).toContain('flow:task-created');
+    });
+
+    it('the notification reaches the users named and the members of the groups named, resolved when it is made, and nobody else; a permission actor keeps the permission audience', async () => {
+        const t = await start();
+        // notifications are kept in the data directory between runs: a title of its own
+        const amount = 100_000 + Math.floor(Math.random() * 900_000);
+        const title = `Approve ${amount}`;
+        const id = async (name: string) => (await t.users.userStore.getUser(name))!.id;
+        const viewer = async (name: string, perms = ['flows:tasks']) => ({ userId: await id(name), can: (p: string) => perms.includes(p) });
+        const listed = async (name: string, perms?: string[]) => t.cli.notifications.list(await viewer(name, perms)).items.filter((n) => n.kind === 'flows.task' && n.title === title).map((n) => n.title);
+        await make(t, 'people', { actors: { users: ['bob'], groups: ['anns'] }, form: [] });
+        await startRun(t, 'people', { amount });
+        const task = await firstTask(t);
+        // bob by name, ann through her group anns; eve, who holds flows:tasks too, does not see it nor count it
+        expect(await listed('bob')).toEqual([title]);
+        expect(await listed('ann')).toEqual([title]);
+        expect(await listed('eve')).toEqual([]);
+        expect(t.cli.notifications.list(await viewer('eve'), { unread: true }).items.filter((n) => n.title === title)).toEqual([]);
+        expect(t.cli.notifications.list(await viewer('bob'), { unread: true }).items.filter((n) => n.title === title)).toHaveLength(1);
+        // a user who joins the group later is not told of a task that is already open (the groups are read when the notification is made)
+        // reassign to eve only: bob and ann lose it, eve gets it
+        await t.api('post', `/tasks/${task.id}/reassign`, 'cara', { actors: { users: ['eve'] } });
+        expect(await listed('eve')).toEqual([title]);
+        expect(await listed('bob')).toEqual([]);
+        expect(await listed('ann')).toEqual([]);
+        // a permission actor: everyone who holds the permission sees it, named users do not matter
+        await t.api('post', `/tasks/${task.id}/reassign`, 'cara', { actors: { permission: 'flows:read' } });
+        expect(await listed('ann', ['flows:tasks', 'flows:read'])).toEqual([title]);
+        expect(await listed('eve')).toEqual([]);
+        expect(t.cli.notifications.get(`flows:task:${task.id}:permission`)).toMatchObject({ requiredPermission: 'flows:read' });
+        expect(t.cli.notifications.get(`flows:task:${task.id}`)).toBeUndefined();
+        // answering removes every notification of the task
+        const done = await t.api('post', `/tasks/${task.id}/complete`, 'cara', { outcome: 'approve' });
+        expect(done.status).toBe(200);
+        expect(t.cli.notifications.get(`flows:task:${task.id}:permission`)).toBeUndefined();
     });
 
     it('scope=all and the flow and status filters; scope=all needs flows:admin', async () => {

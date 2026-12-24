@@ -143,6 +143,9 @@ The step `human.task` (YAML `type: task`) asks people and waits. Settings: `titl
 `due` (the run leaves by port `timeout`; at most 30 days) and `remind`. A task does not use up
 `maxRunSeconds`; only `maxRunDays` (30) bounds how long a run may wait.
 
+The task's notification (key `flows:task:<id>`, link `/flows/tasks/<id>`) is seen only by the users named in `actors` and the
+members of its groups, resolved when it is made; a permission actor gets a second one for everyone who holds the permission.
+
 ```yaml
 - id: approve
   type: task
