@@ -1,4 +1,5 @@
 import { ICliCommandProcessor, ICliModule, IDataExplorerProvider, DataExplorerProviderOptions } from '../abstractions';
+import { CliSelfServiceRoutes } from '../auth/server-access';
 import type { CliServerRuntimeOptions } from '../auth/cli-server-auth';
 import { FileSystemApiOptions, FileSystemOptions } from '../filesystem';
 import { IFileStorageProvider, OsFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
@@ -114,6 +115,14 @@ export class CliBuilder {
      * core's permissions, then the plugins', then the host's ({@link addPermissions}).
      */
     readonly permissions = new CliPermissionCatalog();
+    /** Routes a signed-in account without the users plugin's `serverAccessPermission` may still call. */
+    readonly selfServiceRoutes = new CliSelfServiceRoutes();
+
+    /** Lets every signed-in account call `method path` (`/prefix/*`: everything below it) even without the server access permission. */
+    addSelfServiceRoute(method: string, path: string): this {
+        this.selfServiceRoutes.add(method, path);
+        return this;
+    }
 
     /** The config providers and the store of their writable settings (see {@link addConfigProvider}). */
     readonly configRegistry = new CliConfigRegistry();

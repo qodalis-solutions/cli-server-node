@@ -119,6 +119,12 @@ export interface MountablePlugin {
      * `invalid public route: <entry>`. Only host-route plugins may declare prefixes.
      */
     publicRoutes?: string[];
+    /**
+     * Receives, when mounted, a function that opens one more public route later (a provider plugin that loads after
+     * its host plugin): `"GET /prefix/path"`, exact, under the plugin's own `prefix`; any other entry throws
+     * `invalid public route: <entry>`. The identity plugin opens each sign-in provider's `start` and `callback` this way.
+     */
+    setPublicRouteRegistrar?(add: (route: string) => void): void;
     /** MCP tool providers contributed by the plugin (used when the `mcp` option is on). */
     mcpProviders?: McpToolProvider[];
     /** Extra fields of `GET /capabilities` (a plugin's own block, e.g. `{ reports: { formats: [...] } }`), read per request. */
@@ -137,6 +143,12 @@ export interface MountablePlugin {
      * fails startup with `invalid route permission: <path>`.
      */
     routePermissions?: CliRoutePermission[];
+    /**
+     * Routes a signed-in account may call even without the users plugin's `serverAccessPermission`, as `"METHOD /path"`
+     * (`"METHOD /prefix/*"`: the prefix and everything below it), under the plugin's own `prefix`; any other entry fails
+     * startup with `invalid self-service route: <entry>`. They still need sign-in and their own permission.
+     */
+    selfServiceRoutes?: string[];
     /** Terminal commands the plugin brings, registered with `builder.addModule` when mounted. */
     module?: ICliModule;
     /** Permissions the plugin checks, added to the server's catalog (`GET /api/v1/qcli/permissions`) when mounted. */
@@ -538,6 +550,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             mcpPaths: mcpOptions ? [mcpPath] : [],
             cliRoutePrefixes,
             routePermissions,
+            selfServiceRoutes: builder.selfServiceRoutes,
         }),
     );
 
@@ -943,7 +956,18 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 if (claim.owner !== plugin && (isUnderPrefix(mountPath, claim.prefix) || isUnderPrefix(claim.prefix, mountPath))) throw new Error(`invalid mount ${mountPath}: it overlaps the public route prefix ${claim.prefix} of another plugin`);
             }
         }
+        for (const route of plugin.selfServiceRoutes ?? []) {
+            const [rawMethod, ...rest] = String(route).trim().split(/\s+/);
+            const path = rest.join(' ');
+            if (!rawMethod || !path.startsWith('/') || !underMount(normalizePath(path.endsWith('/*') ? path.slice(0, -2) || '/' : path))) {
+                throw new Error(`invalid self-service route: ${route}`);
+            }
+        }
         routePermissions.push(...declared);
+        for (const route of plugin.selfServiceRoutes ?? []) {
+            const [method, ...rest] = String(route).trim().split(/\s+/);
+            builder.selfServiceRoutes.add(method, rest.join(' '));
+        }
         claimedMounts.push({ owner: plugin, path: mount }, ...(plugin.assetRoutes ?? []).map((r) => ({ owner: plugin, path: normalizePath(r.prefix) })));
         if (plugin.permissions?.length) {
             // A name already in the catalog (the host's, or a plugin mounted twice) stays as registered, as on Python
@@ -964,6 +988,14 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             }
         } else {
             for (const entry of exact) publicRoutes.add(entry);
+            plugin.setPublicRouteRegistrar?.((route: string) => {
+                const [method, ...rest] = String(route).trim().split(/\s+/);
+                const path = rest.join(' ');
+                if (method?.toUpperCase() !== 'GET' || !path.startsWith('/') || path.endsWith('/*') || !underMount(normalizePath(path))) {
+                    throw new Error(`invalid public route: ${route}`);
+                }
+                publicRoutes.add(`GET ${normalizePath(path)}`);
+            });
         }
         if (plugin.serverAuth && plugin.serverAuth !== serverAuth) {
             setAuth(plugin.serverAuth);

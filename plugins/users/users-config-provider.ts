@@ -25,6 +25,7 @@ export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigF
         maxLoginAttempts: auth.maxLoginAttempts,
         lockout: formatCliConfigDuration(auth.lockoutMs),
         minPasswordLength: auth.minPasswordLength,
+        serverAccessPermission: auth.serverAccessPermission ?? '',
     };
     const ms = (value: CliConfigValue, fallback: string) => parseCliConfigDuration(typeof value === 'string' ? value : fallback) ?? parseCliConfigDuration(fallback)!;
     const whole = (value: CliConfigValue) => (Number.isInteger(value) ? undefined : 'must be a whole number');
@@ -99,6 +100,26 @@ export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigF
                         validation: { min: 1, max: 1024 },
                         validate: whole,
                         apply: (value) => (auth.minPasswordLength = typeof value === 'number' ? value : initial.minPasswordLength),
+                    },
+                ],
+            },
+            {
+                id: 'serverAccess',
+                title: 'Server access',
+                settings: [
+                    {
+                        key: 'serverAccessPermission',
+                        label: 'Server access permission',
+                        description:
+                            'Signed-in accounts without this permission can only sign out, change their password and manage their own tokens; empty: every account can use the server',
+                        type: 'string',
+                        default: initial.serverAccessPermission,
+                        // No lock-out: the caller sets only a permission they hold themselves (an empty value always)
+                        validate: (value, context) =>
+                            typeof value === 'string' && value.trim() && context && !context.hasPermission(value.trim())
+                                ? 'you do not hold this permission yourself'
+                                : undefined,
+                        apply: (value) => (auth.serverAccessPermission = typeof value === 'string' ? value : initial.serverAccessPermission),
                     },
                 ],
             },

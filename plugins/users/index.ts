@@ -2,7 +2,7 @@ export { CliUsersBuilder, generatePassword } from './cli-users-builder';
 export { UsersServerAuth, EXTERNAL_REQUEST, toQcliCaller, GUARD_ONLY_NEEDS_NO_CLI_ROUTES, ON_REFUSED } from './server-auth';
 export type { UsersServerAuthContext, UsersServerAttachment } from './server-auth';
 export { RequestAuthenticator } from './middleware/auth-middleware';
-export { hashToken, isOriginAllowed, isSameOrigin, requestOrigin } from './security';
+export { hashToken, isOriginAllowed, isSameOrigin, requestOrigin, RateLimiter, clientIp } from './security';
 export type { UsersPluginResult } from './cli-users-builder';
 export type {
     UsersModuleOptions,
@@ -16,6 +16,8 @@ export type {
     Session,
     SessionMetadata,
     SessionView,
+    SignInPolicy,
+    SignInRefusal,
     SessionPayload,
     LoginResult,
     AuditEntry,
@@ -69,13 +71,17 @@ export {
 } from './services/auth-service';
 export { ApiTokenManager } from './services/api-token-manager';
 export type { AuthContext, AuthServiceOptions, UsersSessionEvent } from './services/auth-service';
-export { DirectoryService } from './services/directory-service';
+export { DirectoryService, EMAIL_RE } from './services/directory-service';
+export type { Caller as DirectoryCaller } from './services/directory-service';
 export { hashPassword, verifyPasswordHash, PBKDF2_ITERATIONS } from './services/password-hasher';
 export {
     permissionMatches,
     hasPermission,
     mergePermissions,
     UsersPermissions,
+    ADMIN_GROUP,
+    USERS_GROUP,
+    inGroup,
     USERS_PERMISSION_ENTRIES,
     LocalPermissionCatalog,
 } from './permissions';

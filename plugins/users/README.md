@@ -50,6 +50,7 @@ Mounting the plugin protects the **whole** CLI server by default (`protectServer
 | `setMaxLoginAttempts(n)` | 5 | Consecutive failures before lockout (each within the lockout duration of the previous one; an older count resets) |
 | `setLockoutDuration(ms)` | 5 min | Lockout duration, and how long a failure count below the threshold is remembered |
 | `setMinPasswordLength(n)` | 8 | Password policy (max length is always 1024) |
+| `setServerAccessPermission(name)` | none | A permission every account needs to use the server at all, see [Server access permission](#server-access-permission) (also the `serverAccessPermission` setting) |
 | `setMaxSessionLifetime(ms)` | 12 h | Absolute session lifetime; `expiresAt` = min(idle, absolute) |
 | `setProtectServer(bool)` | `true` | Protect every server route and socket when mounted |
 | `setAllowedOrigins(list)` | server's | Origins accepted for adapter/cookie-mode state changes (CSRF) |
@@ -95,7 +96,15 @@ REST API and a host's own calls publish alike. The audit plugin it serves publis
 
 WebSockets take a single-use ticket: `POST /sessions/ws-ticket` → `201 { ticket, expiresIn: 30 }`, then `?ticket=<ticket>` on the upgrade URL (bound to the session, 30 s, consumed on first use). Bearer tokens are not accepted in WS query strings. `session-kicked` is sent only to sockets of the affected user. Events and logs sockets authenticated with a stored session are bound to it: when the session ends (logout, revoke/kick, user disabled or deleted, a password change becoming required, idle/absolute expiry) the socket is closed with 4401 `session ended`; for a revoke the events socket first receives `session-kicked`. Bound sockets are re-checked on every session/user/group change and after each expired-session sweep (`setCleanupInterval`, default 5 minutes). Sockets opened through an external auth adapter are re-checked through the adapter (see [External auth adapter](#external-auth-adapter)). Host routes can use `usersPlugin.requireAuth()` / `usersPlugin.requirePermission('deploy:run')`: 401/403 for auth failures (errors with a numeric `status` keep it and their message), while unexpected errors (e.g. a failing store or adapter) are logged and answered with 500 `{ "error": "internal server error" }`.
 
-While a user has `mustChangePassword`, only `GET/DELETE /sessions/current` and `PUT /users/{self}/password` work; everything else answers `403 { "error": "password change required" }`.
+While a user has `mustChangePassword` (checked before the server access permission), only `GET/DELETE /sessions/current` and `PUT /users/{self}/password` work; everything else answers `403 { "error": "password change required" }`.
+
+### Server access permission
+
+By default a signed-in account without any permission can still read the routes that need none (the commands list, the permission catalog, group names). `setServerAccessPermission('store:access')` (option `serverAccessPermission`, also the `serverAccessPermission` setting of the `users` config provider, changeable at run time, empty = none) closes that: a **signed-in** caller (session or `cli` API token) who does not hold the permission (through their groups; `*` and members of `admin` hold it; permission aliases apply) is refused on every route and socket the server protects with `403 { "error": "forbidden: this account cannot use this server", "code": "server_access" }`. Order of checks: authentication (401) → password change required → server access → the route's own permission. Public routes (no sign-in: sign-in itself, version, capabilities, health) are not affected, nor are `host` tokens and the host's own guards (`requireAuth`, `requirePermission`, `requireHostToken`: check the permission yourself when you want the rule there).
+
+Still allowed without the permission (**self-service**): `GET /api/v1/qcli/auth/me` (the Console's account status: the body carries `"serverAccess": false` for such a caller, `true` otherwise, and the field exists only when the option is set), `DELETE /sessions/current` (sign-out), `PUT /users/{own id}/password`, the caller's own API tokens (`/tokens`, unchanged rules), the identity plugin's own-account routes (`/identity/links`, `/link-intents`, `/links/confirm`, `DELETE /links/{provider}`), and the routes a host or plugin registers as self-service: `createCliServer(...).builder.addSelfServiceRoute('GET', '/api/v1/qcli/my/status')` (a path ending in `/*` is a prefix; exact method), or `selfServiceRoutes: ['GET /prefix/path']` on a mountable plugin (entries under its own prefix, else `invalid self-service route: <entry>` at mount). A self-service route still needs sign-in and its own permission. Socket upgrades are refused the way a missing permission is (events and logs: HTTP 403; shell and plugin sockets: close code 4403), and an open socket is closed with 4401 `permission removed` when its account loses access. A ticket (`POST /sessions/ws-ticket`) is not self-service, so such an account cannot open any socket.
+
+Details: self-service means the caller's own things, so without access `PUT /users/{id}/password` works only when `{id}` resolves to the caller's own account (403 `server_access` otherwise, even with `users:update`), and `/tokens` shows and revokes the caller's own tokens only (`?all=true` and another user's token: 403 `server_access`, even with `tokens:read` / `tokens:revoke`). Members of the group `admin` and `*` always have access, whatever the group's permissions, and the config API refuses to set `serverAccessPermission` to a permission the caller does not hold (400, `errors.serverAccessPermission`; an empty value is always accepted), so nobody locks themselves out. Only a server the plugin protects (`protectServer`) applies the rule; on an unprotected one it is ignored and `auth/me` has no `serverAccess`. Where a public route takes an optional sign-in (a plugin's public prefix), an account without access is anonymous. Open events and logs sockets are re-checked like the shell and closed with 4401 `permission removed`. `serverAccess` is also on `auth/me` when the host signs users in (external adapter). `host` tokens are never subject to the rule, but host routes mounted on the CLI app under the gate are refused for accounts without access like any other route, and a `cli` token scoped without the access permission is refused everywhere once the option is on.
 
 ## Settings at runtime
 
@@ -106,6 +115,7 @@ registered by `mountPlugin`):
 |---|---|---|
 | `sessions` | `sessionTimeout` (1m-30d), `maxSessionLifetime` (1m-365d) | yes |
 | `security` | `maxLoginAttempts` (1-100), `lockout` (1s-1d), `minPasswordLength` (1-1024) | yes |
+| `serverAccess` | `serverAccessPermission` (a permission name, empty = none) | yes |
 | `access` | `protectServer`, `signIn` (`users`, `external`, `guard-only`), `allowNonExpiringTokens`, `apiTokensWithExternalAuth`, `usersReadOnly`, `groupsReadOnly` | no (set in code) |
 
 Changes apply at once (the auth service reads them on every sign-in, request and password change) and are kept in the
@@ -449,6 +459,21 @@ command (`config get users`).
 | `token create <name>`, `token list` (`ls`), `token revoke <id>` (`rm`), `token permissions` | signed in (`tokens:revoke` for others' tokens) | API tokens |
 | `link approve <code> [--yes]`, `link deny <code>` | signed in | Approves or denies another terminal's link request (as the Console does) |
 | `last [user]`, `audit`, `audit clear` | `audit:read`, `audit:clear` | Sign-in history and the audit log (the [audit plugin](../audit/README.md)) |
+
+## Hooks for external sign-in
+
+What the [identity plugin](../identity/README.md) builds on, usable by a host that signs people in another way:
+
+| Member | Description |
+|---|---|
+| `authService.createSessionFor(userId, metadata?, details?)` | The session a password login creates (same lifetime, metadata, events, `lastLoginAt`, audit `login`), without a password; 404 for an unknown user, 403 `account disabled` |
+| `authService.hasPassword(userId)` | Whether the user has a password (a user created by a provider sign-in has none) |
+| `authService.setSignInPolicy(policy)` | `(user, 'password') => { code, message, status? } \| undefined`, consulted after a password was verified: a refusal answers `POST /sessions` with its status (default 403) and `{ error, code }` |
+| `usersPlugin.externalAuth`, `.options` | Whether a host auth adapter signs users in; the options the plugin was built with |
+
+A user who has no password (created by a provider sign-in) may set one with their session without `currentPassword` (`PUT /users/{id}/password`); once they have one, it is required as before.
+
+Error answers carry an optional `code` next to `error`; the ones that have none are unchanged.
 
 ## Install from the Console
 

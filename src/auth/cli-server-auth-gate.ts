@@ -5,6 +5,7 @@ import { ICliCommandRegistry } from '../services/cli-command-registry';
 import { authHasPermission, CliServerAuthContext, CliServerPermissions as P, ICliServerAuth } from './cli-server-auth';
 import { createLogger } from '../utils/logger';
 import { hostTokenRefusal } from './ws-upgrade-auth';
+import { CliSelfServiceRoutes, hasServerAccess, isBuiltInSelfService, SERVER_ACCESS_CODE, SERVER_ACCESS_REFUSED } from './server-access';
 
 const logger = createLogger('ServerAuth');
 
@@ -78,6 +79,8 @@ export interface ServerAuthGateOptions {
      * `path` needs `read`, any other method `write` (default `read`). `mountPlugin` adds them.
      */
     routePermissions?: readonly CliRoutePermission[];
+    /** Routes a signed-in account without the server access permission may still call (`addSelfServiceRoute`). */
+    selfServiceRoutes?: CliSelfServiceRoutes;
 }
 
 /** The permissions a protected server requires under a path (see `MountablePlugin.routePermissions`). */
@@ -187,6 +190,11 @@ export function createServerAuthGate(
         }
         gateAuth.authenticateRequest(req).then(
             (ctx) => {
+                // An account without the server access permission is anonymous here: the plugin gets no identity
+                if (!hasServerAccess(gateAuth, ctx)) {
+                    next();
+                    return;
+                }
                 req.qcliServerAuth = ctx;
                 runAsCliCaller(ctx, next);
             },
@@ -265,6 +273,11 @@ export function createServerAuthGate(
         function authenticate(): void {
             gateAuth.authenticateRequest(req).then(
                 (ctx) => {
+                    // After authentication (a required password change already answered), before the route's own permission
+                    if (!hasServerAccess(gateAuth, ctx) && !isBuiltInSelfService(method, path) && !options.selfServiceRoutes?.matches(method, path)) {
+                        res.status(403).json({ error: SERVER_ACCESS_REFUSED, code: SERVER_ACCESS_CODE });
+                        return;
+                    }
                     const missing = requiredServerPermissions(method, path, req.body, options).filter(
                         (p) => !authHasPermission(gateAuth, ctx, p),
                     );

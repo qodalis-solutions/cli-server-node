@@ -106,6 +106,22 @@ export interface SessionPayload {
     groupsReadOnly: boolean;
 }
 
+/**
+ * A refusal of a sign-in by the sign-in policy (`AuthService.setSignInPolicy`): answered with `status` (default 403)
+ * and `{ error: message, code }`.
+ */
+export interface SignInRefusal {
+    code: string;
+    message: string;
+    status?: number;
+}
+
+/**
+ * Decides whether a user whose password was just verified may sign in with a password (the identity plugin turns the
+ * password form off for everyone but the `admin` group). Return a refusal, or nothing to allow.
+ */
+export type SignInPolicy = (user: User, method: 'password') => SignInRefusal | undefined | Promise<SignInRefusal | undefined>;
+
 export interface LoginResult {
     token: string;
     session: SessionPayload;
@@ -355,6 +371,14 @@ export interface UsersModuleOptions {
     lockoutMs?: number;
     /** Minimum password length (default 8; maximum length is always 1024). */
     minPasswordLength?: number;
+    /**
+     * A permission name every account needs to use the server at all (default none: nothing changes). A signed-in
+     * account (session or `cli` API token) without it, through its groups (`*` holds everything), is refused on every
+     * route and socket the server protects with 403 `{ error: 'forbidden: this account cannot use this server', code: 'server_access' }`,
+     * except the self-service routes (sign-out, own password, own API tokens, `GET /auth/me`, the routes plugins register
+     * with `addSelfServiceRoute`). Also the `serverAccessPermission` setting of the `users` config provider (changeable at run time).
+     */
+    serverAccessPermission?: string;
     /** Absolute session lifetime in ms regardless of activity (default 12 hours). */
     maxSessionLifetimeMs?: number;
     /**

@@ -2,6 +2,10 @@
 
 Admin plugin for [Qodalis CLI Server (Node.js)](https://github.com/qodalis-solutions/cli-server-node): serves the **Qodalis Console** (the admin UI, at `/qcli/admin`) and its REST API: JWT authentication, server status, plugin management, configuration, log viewing and WebSocket client monitoring.
 
+## Framing
+
+Everything under `/qcli/admin` (pages and assets) is sent with `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so other sites cannot embed the Console. `setAllowFraming(['https://portal.example.com'])` (http(s) origins only) makes it `frame-ancestors 'self' <origins>` and drops `X-Frame-Options`.
+
 ## Install
 
 ```bash

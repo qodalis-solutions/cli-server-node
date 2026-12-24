@@ -6,6 +6,7 @@ import { CliShellSessionManager } from './cli-shell-session-manager';
 import { CliShellAuthMode, CliShellOptions } from './cli-shell-options';
 import { createLogger } from '../utils/logger';
 import { authHasPermission, CliServerAuthContext, ICliServerAuth } from '../auth/cli-server-auth';
+import { hasServerAccess, SERVER_ACCESS_REFUSED } from '../auth/server-access';
 import { authorizeWsUpgrade, hostTokenRefusal, rejectUpgrade } from '../auth/ws-upgrade-auth';
 import { ShellCloseCodes, effectiveSessionCheckIntervalMs } from './cli-shell-options';
 import { closeReason } from './cli-shell-session-manager';
@@ -327,6 +328,8 @@ export class CliEventSocketManager {
                 const refusal = await hostTokenRefusal(auth, request).catch(() => undefined);
                 if (refusal) return refuse(ShellCloseCodes.Forbidden, refusal);
                 if (auth.protectServer) return refuse(ShellCloseCodes.LoginRequired, 'login required');
+            } else if (auth.protectServer && !hasServerAccess(auth, ctx)) {
+                return refuse(ShellCloseCodes.Forbidden, SERVER_ACCESS_REFUSED);
             } else if (endpoint.permission && !authHasPermission(auth, ctx, endpoint.permission)) {
                 // A principal always needs the socket's permission, on a server that is not protected too (a users plugin without protectServer)
                 return refuse(ShellCloseCodes.Forbidden, 'forbidden');
@@ -335,7 +338,7 @@ export class CliEventSocketManager {
         if (ws.readyState !== WebSocket.OPEN) return;
         this._sessionBound.bind(ws, ctx, request);
         ws.on('close', () => this._sessionBound.unbind(ws));
-        if (auth && ctx && endpoint.permission) this._watchPermission(endpoint.permission, auth, ctx, ws, request);
+        if (auth && ctx && (endpoint.permission || auth.protectServer)) this._watchPermission(endpoint.permission, auth, ctx, ws, request);
         await endpoint.handle(ws, request, ctx);
     }
 
@@ -344,7 +347,7 @@ export class CliEventSocketManager {
      * check interval and on the auth provider's session events) and closed with 4401 `permission removed` when the user
      * no longer holds it. A session that ended is closed by the session binding.
      */
-    private _watchPermission(permission: string, auth: ICliServerAuth, ctx: CliServerAuthContext, ws: WebSocket, request: IncomingMessage): void {
+    private _watchPermission(permission: string | undefined, auth: ICliServerAuth, ctx: CliServerAuthContext, ws: WebSocket, request: IncomingMessage): void {
         if (!auth.revalidate) return;
         let checking = false;
         let current = ctx;
@@ -355,7 +358,7 @@ export class CliEventSocketManager {
                 const fresh = await auth.revalidate!(current, request);
                 if (fresh) {
                     current = { ...current, permissions: fresh.permissions };
-                    if (!authHasPermission(auth, fresh, permission)) ws.close(ShellCloseCodes.LoginRequired, closeReason('permission removed'));
+                    if ((auth.protectServer && !hasServerAccess(auth, fresh)) || (permission && !authHasPermission(auth, fresh, permission))) ws.close(ShellCloseCodes.LoginRequired, closeReason('permission removed'));
                 }
             } catch {
                 // an unreadable session is the session binding's to close

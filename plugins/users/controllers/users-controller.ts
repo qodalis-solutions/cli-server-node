@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { matchesText, pageOf, readPaging } from '@qodalis/cli-server-abstractions';
 import { AuthService, toUserJson } from '../services/auth-service';
 import { DirectoryService, bodyOf, callerOf, optionalBoolean } from '../services/directory-service';
-import { can, getAuth, requirePermission, PASSWORD_CHANGE_REQUIRED } from '../middleware/auth-middleware';
+import { can, getAuth, requirePermission, serverAccessRefused, PASSWORD_CHANGE_REQUIRED } from '../middleware/auth-middleware';
 import { asyncHandler, badRequest, forbidden, HttpError } from '../errors';
 import { UsersPermissions as P } from '../permissions';
 import { User } from '../models';
@@ -127,6 +127,11 @@ export function createUsersController(
         if (auth.apiToken) {
             throw forbidden('forbidden: API tokens cannot change passwords');
         }
+        // An account without the server access permission changes its own password only, whatever it may do otherwise
+        if (req.qcliNoServerAccess) {
+            const own = await directory.getUserOr404(req.params.idOrName).catch(() => undefined);
+            if (!own || own.id !== auth.user.id) throw serverAccessRefused();
+        }
         const caller = callerOf(auth);
         const body = bodyOf(req);
         const { target, privileged, isSelf } = await resolveSelfOr(req, P.UsersUpdate);
@@ -140,10 +145,12 @@ export function createUsersController(
         if (isSelf) {
             options.limitAttempt?.(req);
             const current = body.currentPassword;
-            if (!privileged && (typeof current !== 'string' || current.length === 0)) {
+            // A user created by an external sign-in has no password to prove: they may set one with their session
+            const hasPassword = await authService.hasPassword(target.id);
+            if (hasPassword && !privileged && (typeof current !== 'string' || current.length === 0)) {
                 throw badRequest('currentPassword is required');
             }
-            if (typeof current === 'string' && current.length > 0) {
+            if (hasPassword && typeof current === 'string' && current.length > 0) {
                 const valid = await authService.verifyPasswordWithLockout(target, current, {
                     actor: caller.name,
                     actorId: caller.id,

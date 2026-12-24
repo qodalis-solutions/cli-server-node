@@ -144,6 +144,7 @@ export class CliAdminBuilder {
     private _consoleDir?: string;
     private _enabledFeatures: string[] = [];
     private _authProvider?: AdminAuthProvider;
+    private _allowFraming: string[] = [];
     private _theme: AdminThemeDocument = validateAdminTheme(undefined);
     private _branding?: AdminBrandingDocument;
     private _configStore?: ICliConfigStore;
@@ -233,6 +234,20 @@ export class CliAdminBuilder {
      */
     setSignInUrl(url: string | undefined): CliAdminBuilder {
         this._config.signInUrl = url;
+        return this;
+    }
+
+    /**
+     * Origins allowed to embed the Console in a frame (default none: only the server's own origin may).
+     * The Console always sends `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`;
+     * with origins set the policy becomes `frame-ancestors 'self' <origins>` and `X-Frame-Options` is left out.
+     */
+    setAllowFraming(origins: string[] | undefined): CliAdminBuilder {
+        const list = (origins ?? []).map((o) => String(o).trim().replace(/\/+$/, ''));
+        for (const o of list) {
+            if (!/^https?:\/\/[^\s;,'"]+$/i.test(o)) throw new Error(`invalid framing origin: ${o}`);
+        }
+        this._allowFraming = list;
         return this;
     }
 
@@ -513,6 +528,13 @@ export class CliAdminBuilder {
 
         // Console SPA static file serving
         const consoleRouter = Router();
+        // The Console (pages and assets) is not embeddable by other sites: clickjacking
+        const framing = [...this._allowFraming];
+        consoleRouter.use((_req, res, next) => {
+            res.setHeader('Content-Security-Policy', `frame-ancestors 'self'${framing.length ? ` ${framing.join(' ')}` : ''}`);
+            if (!framing.length) res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+            next();
+        });
         const consoleDistDir = resolveConsoleDir(this._consoleDir);
 
         // Color scheme and branding, read by the Console before its first render

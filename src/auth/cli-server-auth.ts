@@ -13,6 +13,11 @@ export interface CliServerAuthContext {
     tokenId?: string;
     /** Effective permissions (`resource:action`, `*` wildcards). */
     permissions: string[];
+    /**
+     * Set by a provider with a server access permission: whether this caller may use the server (it counts members of `admin`
+     * and `*`). Absent: the permission is checked against `permissions`.
+     */
+    serverAccess?: boolean;
 }
 
 /**
@@ -57,6 +62,12 @@ export interface ICliServerAuth {
      * it serves no sign-in, so it is accepted only by a server without CLI routes.
      */
     readonly guardOnly?: boolean;
+    /**
+     * The permission an account needs to use the server at all (the users plugin's `serverAccessPermission`), read on
+     * every request; undefined or empty: none. A signed-in account without it is refused with 403
+     * `{ error, code: 'server_access' }` on every route and socket the server protects, but the self-service routes.
+     */
+    serverAccessPermission?(): string | undefined;
     /** True for routes the provider authenticates itself (its own API, its login). */
     handlesPath(path: string, method: string): boolean;
     /**

@@ -24,6 +24,7 @@ import {
 } from './cli-shell-options';
 import { newShellId, SHELL_ID_ENV, terminateProcessTree } from './process-tree';
 import { hostTokenRefusal } from '../auth/ws-upgrade-auth';
+import { hasServerAccess, SERVER_ACCESS_REFUSED } from '../auth/server-access';
 
 const logger = createLogger('ShellSession');
 
@@ -304,6 +305,9 @@ export class CliShellSessionManager {
                 }
                 return { ok: false, code: ShellCloseCodes.LoginRequired, reason: 'login required' };
             }
+            if (!hasServerAccess(this._auth!, ctx)) {
+                return { ok: false, code: ShellCloseCodes.Forbidden, reason: closeReason(SERVER_ACCESS_REFUSED) };
+            }
             if (!this._auth!.hasPermission(ctx, CliServerPermissions.ShellExecute)) {
                 return { ok: false, code: ShellCloseCodes.Forbidden, reason: 'forbidden' };
             }
@@ -508,7 +512,7 @@ export class CliShellSessionManager {
             fresh = undefined;
         }
         if (s.closed) return;
-        if (!fresh || !auth || !auth.hasPermission(fresh, CliServerPermissions.ShellExecute)) {
+        if (!fresh || !auth || !hasServerAccess(auth, fresh) || !auth.hasPermission(fresh, CliServerPermissions.ShellExecute)) {
             this.end(s, ShellCloseCodes.LoginRequired, 'session ended', fresh ? 'permission removed' : 'session ended');
         } else {
             s.ctx = { ...s.ctx, permissions: fresh.permissions };

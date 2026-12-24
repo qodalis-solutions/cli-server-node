@@ -100,6 +100,10 @@ export interface UsersPluginResult {
     getUser: (id: string) => Promise<User | undefined>;
     /** Guard-only mode (`setGuardOnly`): no routes, no seeding, no server protection. */
     guardOnly: boolean;
+    /** The host's auth adapter signs users in (`setAuthAdapter`): the password form and the plugin's sessions are not used. */
+    externalAuth: boolean;
+    /** The options the plugin was built with (read-only users, origins, proxy hops: what the identity plugin builds on). */
+    options: Readonly<UsersModuleOptions>;
     /** Stops the background session sweep. */
     dispose: () => void;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
@@ -299,6 +303,12 @@ export class CliUsersBuilder {
         return this;
     }
 
+    /** A permission every account needs to use the server at all (see {@link UsersModuleOptions.serverAccessPermission}); undefined or empty: none. */
+    setServerAccessPermission(permission: string | undefined): this {
+        this.options.serverAccessPermission = permission;
+        return this;
+    }
+
     /** Absolute session lifetime in milliseconds (default 12 hours). */
     setMaxSessionLifetime(ms: number): this {
         this.options.maxSessionLifetimeMs = ms;
@@ -399,6 +409,7 @@ export class CliUsersBuilder {
             maxLoginAttempts: options.maxLoginAttempts,
             lockoutMs: options.lockoutMs,
             minPasswordLength: options.minPasswordLength,
+            serverAccessPermission: options.serverAccessPermission,
             maxSessionLifetimeMs: options.maxSessionLifetimeMs,
             broadcast: broadcastFn,
             eventBus,
@@ -442,6 +453,7 @@ export class CliUsersBuilder {
         };
 
         const protectServer = guardOnly ? false : (options.protectServer ?? true);
+        authenticator.protectServer = protectServer;
         // Server catalogs this plugin already added its entries to (attach runs again on setAuth)
         const filledCatalogs = new WeakSet<object>();
         const serverAuth = new UsersServerAuth(authService, authenticator, protectServer, (server) => {
@@ -500,7 +512,7 @@ export class CliUsersBuilder {
                 requirePermission(permission),
                 (req, _res, next) => {
                     const request = req as Request & { qcliServerAuth?: unknown };
-                    request.qcliServerAuth ??= UsersServerAuth.toServerContext(getAuth(req));
+                    request.qcliServerAuth ??= UsersServerAuth.toServerContext(getAuth(req), authenticator.serverAccessOf(getAuth(req)));
                     next();
                 },
             ];
@@ -550,6 +562,8 @@ export class CliUsersBuilder {
                 return user && user.id === id ? user : undefined;
             },
             guardOnly,
+            externalAuth,
+            options,
             dispose: () => clearInterval(cleanupInterval),
             installedPlugin: usersInstalledPlugin,
             installedPlugins: [auditPlugin.installedPlugin],

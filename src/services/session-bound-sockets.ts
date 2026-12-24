@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'http';
 import { WebSocket } from 'ws';
 import { createLogger } from '../utils/logger';
+import { hasServerAccess } from '../auth/server-access';
 import { CliServerAuthContext, CliServerSessionEvent, ICliServerAuth } from '../auth/cli-server-auth';
 import { effectiveSessionCheckIntervalMs } from './cli-shell-options';
 
@@ -86,9 +87,10 @@ export class SessionBoundSockets {
         if (!ctx) return;
         if (ctx.sessionId || ctx.tokenId) {
             this._bound.set(ws, { ctx, request, external: false });
+            this.ensureTimer();
         } else if (this._auth?.revalidate) {
             this._bound.set(ws, { ctx, request, external: true });
-            this.ensureExternalTimer();
+            this.ensureTimer();
         }
     }
 
@@ -125,16 +127,21 @@ export class SessionBoundSockets {
             checks.push(
                 (async () => {
                     let alive: boolean;
+                    let reason: string | undefined;
                     try {
                         const fresh = await auth.revalidate!(entry.ctx, entry.request);
                         alive = !!fresh && (!entry.external || !permission || auth.hasPermission(fresh, permission));
+                        if (fresh && alive && !hasServerAccess(auth, fresh)) {
+                            alive = false;
+                            reason = 'permission removed';
+                        }
                         if (fresh && alive && entry.external) entry.ctx = { ...entry.ctx, permissions: fresh.permissions };
                     } catch (err) {
                         logger.warn('Socket session check failed; closing the socket: %s', (err as Error)?.message ?? err);
                         alive = false;
                     }
                     entry.checking = false;
-                    if (!alive && this._bound.get(ws) === entry) this.ended(ws, entry, !entry.external);
+                    if (!alive && this._bound.get(ws) === entry) this.ended(ws, entry, !entry.external && !reason, reason);
                 })(),
             );
         }
@@ -163,24 +170,25 @@ export class SessionBoundSockets {
     }
 
     /** Re-checks external-adapter sockets every `sessionCheckIntervalMs` while any is bound. */
-    private ensureExternalTimer(): void {
+    private ensureTimer(): void {
         if (this._externalTimer) return;
         const interval = effectiveSessionCheckIntervalMs(this._options.sessionCheckIntervalMs);
-        this._externalTimer = setInterval(() => void this.recheck(undefined, true), interval);
+        // Every socket is re-checked too while the server has a server access permission (it can change at run time)
+        this._externalTimer = setInterval(() => void this.recheck(undefined, !this._auth?.serverAccessPermission?.()), interval);
         this._externalTimer.unref?.();
     }
 
     private stopExternalTimerIfIdle(): void {
-        if (this._externalTimer && ![...this._bound.values()].some((e) => e.external)) {
+        if (this._externalTimer && this._bound.size === 0) {
             clearInterval(this._externalTimer);
             this._externalTimer = undefined;
         }
     }
 
     /** The session behind `ws` ended; `mayBeKicked`: a `session-kicked` event may still follow. */
-    private ended(ws: WebSocket, entry: Bound, mayBeKicked: boolean): void {
+    private ended(ws: WebSocket, entry: Bound, mayBeKicked: boolean, reason?: string): void {
         if (!this._options.awaitKick || !mayBeKicked) {
-            this.close(ws);
+            this.close(ws, reason);
             return;
         }
         if (entry.ending) return;
@@ -188,11 +196,11 @@ export class SessionBoundSockets {
         entry.ending.unref?.();
     }
 
-    private close(ws: WebSocket): void {
+    private close(ws: WebSocket, reason = SESSION_ENDED_REASON): void {
         this.unbind(ws);
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
             try {
-                ws.close(SESSION_ENDED_CLOSE_CODE, SESSION_ENDED_REASON);
+                ws.close(SESSION_ENDED_CLOSE_CODE, reason);
             } catch {
                 ws.terminate();
             }

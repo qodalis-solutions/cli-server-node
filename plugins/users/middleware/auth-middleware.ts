@@ -1,7 +1,8 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
+import { equivalentCliPermissions } from '@qodalis/cli-server-abstractions';
 import { AuthAdapter, QcliCaller } from '../models';
 import { AuthService, AuthContext, hostTokenRefused, isApiToken, isHostToken } from '../services/auth-service';
-import { asyncHandler, forbidden, unauthorized } from '../errors';
+import { asyncHandler, forbidden, HttpError, unauthorized } from '../errors';
 import { ADMIN_GROUP, hasPermission, inGroup, mergePermissions } from '../permissions';
 import { isOriginAllowed, isSameOrigin } from '../security';
 
@@ -12,6 +13,8 @@ declare global {
             qcliAuth?: AuthContext;
             /** The caller of a guarded host route (`requireAuth`, `requirePermission`, `requireHostToken`). */
             qcliCaller?: QcliCaller;
+            /** Set when the caller lacks the server access permission and reached a self-service route: it may act on its own account only. */
+            qcliNoServerAccess?: boolean;
         }
     }
 }
@@ -45,6 +48,30 @@ export class RequestAuthenticator {
         /** With an adapter, `qcli_pat_` bearer tokens are the plugin's API tokens, checked before the adapter. */
         private readonly apiTokensWithExternalAuth = false,
     ) {}
+
+    /** Only a server the plugin protects applies the server access permission (set by the builder). */
+    protectServer = true;
+
+    /** The permission needed to use the server at all (undefined: none, or the server is not protected), read on every request. */
+    get serverAccessPermission(): string | undefined {
+        return this.protectServer ? this.authService.serverAccessPermission : undefined;
+    }
+
+    /**
+     * True when the caller may use the server: no `serverAccessPermission` applies, or the caller is a member of the group
+     * `admin` (always, whatever that group's permissions), or holds the permission (`*` holds everything; aliases count).
+     */
+    hasServerAccess(ctx: AuthContext): boolean {
+        const permission = this.serverAccessPermission;
+        if (!permission) return true;
+        if (inGroup(ctx.user.groups, ADMIN_GROUP)) return true;
+        return equivalentCliPermissions(permission).some((p) => hasPermission(ctx.permissions, p));
+    }
+
+    /** `serverAccess` for a server context: undefined when no permission applies (the field stays absent). */
+    serverAccessOf(ctx: AuthContext): boolean | undefined {
+        return this.serverAccessPermission ? this.hasServerAccess(ctx) : undefined;
+    }
 
     /** True when a host auth adapter authenticates requests (no stored sessions). */
     get hasAdapter(): boolean {
@@ -126,6 +153,25 @@ function allowedDuringPasswordChange(req: Request): boolean {
     return false;
 }
 
+/** The 403 text (and `code`) of an account that lacks the server access permission. */
+export const SERVER_ACCESS_REFUSED = 'forbidden: this account cannot use this server';
+export const SERVER_ACCESS_CODE = 'server_access';
+
+export const serverAccessRefused = () => new HttpError(403, SERVER_ACCESS_REFUSED, SERVER_ACCESS_CODE);
+
+/**
+ * The users plugin's own routes an account without the server access permission may still call: sign-out,
+ * its own password change (the controller checks that the target is the caller) and its API tokens.
+ */
+function isOwnSelfService(req: Request): boolean {
+    const base = req.baseUrl.toLowerCase().replace(/\/+$/, '');
+    const path = req.path.toLowerCase().replace(/\/+$/, '');
+    const method = req.method.toUpperCase();
+    if (base.endsWith('/sessions') && path === '/current' && method === 'DELETE') return true;
+    if (base.endsWith('/users') && method === 'PUT' && /^\/[^/]+\/password$/.test(path)) return true;
+    return base.endsWith('/tokens');
+}
+
 /**
  * Users-plugin route middleware: authenticates and attaches `req.qcliAuth`;
  * refuses `host` tokens (403, whatever the route requires); blocks everything but
@@ -139,6 +185,12 @@ export function createAuthMiddleware(authenticator: RequestAuthenticator): Reque
         }
         if (ctx.user.mustChangePassword && !allowedDuringPasswordChange(req)) {
             throw forbidden(PASSWORD_CHANGE_REQUIRED);
+        }
+        // After sign-in and the password change, before the route's own permission (only a protected server applies it)
+        if (!authenticator.hasServerAccess(ctx)) {
+            if (!isOwnSelfService(req)) throw serverAccessRefused();
+            // The self-service routes act on the caller's own account only: the controllers check it
+            req.qcliNoServerAccess = true;
         }
         req.qcliAuth = ctx;
         next();

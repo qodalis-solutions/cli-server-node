@@ -3,7 +3,7 @@ import { Router, Request, Response } from 'express';
 import { ICliUserStore } from '../stores/interfaces';
 import { AuthService } from '../services/auth-service';
 import { bodyOf } from '../services/directory-service';
-import { can, getAuth } from '../middleware/auth-middleware';
+import { can, getAuth, serverAccessRefused } from '../middleware/auth-middleware';
 import { asyncHandler, badRequest, forbidden } from '../errors';
 import { UsersPermissions as P } from '../permissions';
 
@@ -24,6 +24,8 @@ export function createTokensController(authService: AuthService, userStore: ICli
             throw badRequest('all must be true or false');
         }
         const all = allParam === 'true';
+        // An account without the server access permission sees its own tokens only
+        if (all && req.qcliNoServerAccess) throw serverAccessRefused();
         if (all && !can(req, P.TokensRead)) {
             throw forbidden(`forbidden: missing permission ${P.TokensRead}`);
         }
@@ -61,6 +63,9 @@ export function createTokensController(authService: AuthService, userStore: ICli
 
     router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
         const auth = getAuth(req);
+        if (req.qcliNoServerAccess && !(await authService.listApiTokens(auth.user.id)).some((t) => t.id === req.params.id)) {
+            throw serverAccessRefused();
+        }
         await authService.revokeApiToken(auth, req.params.id, can(req, P.TokensRevoke));
         res.status(204).end();
     }));

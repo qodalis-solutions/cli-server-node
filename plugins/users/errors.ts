@@ -1,9 +1,9 @@
 import { Request, Response, NextFunction, RequestHandler, ErrorRequestHandler } from 'express';
 import { PagingError } from '@qodalis/cli-server-abstractions';
 
-/** An error carrying an HTTP status; rendered as `{ error: message }`. */
+/** An error carrying an HTTP status; rendered as `{ error: message }`, plus `code` when one is set. */
 export class HttpError extends Error {
-    constructor(public readonly status: number, message: string) {
+    constructor(public readonly status: number, message: string, public readonly code?: string) {
         super(message);
         this.name = 'HttpError';
     }
@@ -32,7 +32,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
         return;
     }
     if (err instanceof HttpError) {
-        res.status(err.status).json({ error: err.message });
+        res.status(err.status).json(err.code ? { error: err.message, code: err.code } : { error: err.message });
         return;
     }
     if (err instanceof PagingError) {
