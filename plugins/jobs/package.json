@@ -34,8 +34,10 @@
     },
     "dependencies": {
         "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29",
         "cron-parser": "^5.10.7",
-        "express": "^4.21.0"
+        "express": "^4.21.0",
+        "yaml": "2.9.1"
     },
     "devDependencies": {
         "@types/express": "^4.17.21",
@@ -46,6 +48,54 @@
         "plugin": "jobs",
         "entry": "./dist/plugin.js",
         "title": "Jobs",
-        "icon": "⏱️"
+        "icon": "⏱️",
+        "optional": {
+            "databases": "*"
+        },
+        "config": {
+            "entries": [
+                {
+                    "key": "database",
+                    "label": "Database",
+                    "description": "The name of a database of the databases plugin that keeps the definitions of jobs defined at runtime; empty: a JSON file in the server data directory",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 64
+                    },
+                    "requiresRestart": true
+                },
+                {
+                    "key": "definitionFiles",
+                    "label": "Definition files",
+                    "description": "Paths or globs (*, **) of *.job.yaml files, relative to the server data directory; jobs are reloaded when the files change",
+                    "type": "string[]",
+                    "default": [],
+                    "validation": {
+                        "max": 100
+                    }
+                },
+                {
+                    "key": "definitionDirectory",
+                    "label": "Definition directory",
+                    "description": "A directory whose *.job.yaml files are jobs (relative to the server data directory); empty: none",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 500
+                    }
+                },
+                {
+                    "key": "httpAllowedHosts",
+                    "label": "HTTP allowed hosts",
+                    "description": "Host names an HTTP job may call (entries may start with *.); empty: any public host",
+                    "type": "string[]",
+                    "default": [],
+                    "validation": {
+                        "max": 100
+                    }
+                }
+            ]
+        }
     }
 }

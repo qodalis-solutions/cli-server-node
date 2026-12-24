@@ -1,10 +1,13 @@
 import { randomUUID } from 'crypto';
 import {
+    FlowStepError,
     PagingError,
+    hasCliPermission,
     cliEventBusWithSource,
     pagingOf,
     type AuditEntry,
     type CliPluginLogger,
+    type FlowStepContext,
     type FlowStepType,
     type ICliEventBus,
     type PageRequest,
@@ -23,7 +26,8 @@ import {
 } from './model';
 import { readFlowYaml, type FlowYamlError } from './yaml/read';
 import { writeFlowYaml } from './yaml/write';
-import { checkInput } from './steps/check-config';
+import { checkInput, checkRenderedConfig } from './steps/check-config';
+import { checkExpression as checkExpressionText, evaluate as evaluateExpression, isTruthy } from './expression';
 import type { FlowStepCatalogEntry, FlowStepRegistry } from './steps/registry';
 import {
     ACTIVE_RUN_STATUSES,
@@ -770,6 +774,69 @@ export class FlowsService {
             result.push({ id: view.id, name: flow.name, created: !before });
         }
         return { flows: result };
+    }
+
+    // ------------------------------------------------------------------ for other plugins (runtime jobs)
+
+    /** Evaluates an expression of the flows language against `context` (the jobs plugin's event filters). Throws on a bad expression. */
+    evaluate(expression: string, context: unknown): unknown {
+        return evaluateExpression(expression, context);
+    }
+
+    /** True when the expression of a filter is truthy for `context`. */
+    matches(expression: string, context: unknown): boolean {
+        return isTruthy(evaluateExpression(expression, context));
+    }
+
+    /** The problem of an expression's text, or undefined when it parses. */
+    checkExpression(expression: string): string | undefined {
+        return checkExpressionText(expression)?.message;
+    }
+
+    /** A step type of the registry as a job sees it: undefined for an unknown type. */
+    stepKind(type: string): { title: string; available: boolean; ports: string[]; requiredPermissions: string[]; configSchema: Record<string, unknown> } | undefined {
+        const entry = this.registry.catalog().find((e) => e.type === type);
+        return entry ? { title: entry.title, available: entry.available, ports: [...entry.ports], requiredPermissions: [...entry.requiredPermissions], configSchema: entry.configSchema as Record<string, unknown> } : undefined;
+    }
+
+    /** The problems of a step type's settings, as data (no templates: a job has none). */
+    checkStepConfig(type: string, config: Record<string, unknown>): Array<{ field: string; message: string }> {
+        const step = this.registry.get(type);
+        if (!step) return [];
+        return checkRenderedConfig(step.configSchema, config).filter((i) => i.severity === 'error').map((i) => ({ field: i.field ?? '', message: i.message }));
+    }
+
+    /**
+     * Runs one step type once, outside any flow, as `caller` (a job's identity): the type must be available and have the
+     * port `out` only, the caller must hold its permissions, the settings are checked. Answers the step's output; a
+     * failing step throws its {@link FlowStepError}.
+     */
+    async runStep(type: string, config: Record<string, unknown>, caller: { userId?: string; userName?: string; permissions?: string[] }, options: { signal?: AbortSignal; idempotencyKey?: string; label?: string } = {}): Promise<{ output: unknown }> {
+        const step = this.registry.get(type);
+        if (!step || !this.registry.isAvailable(type)) throw new FlowStepError('step_unavailable', `the step type ${type} is not available`);
+        const ports = typeof step.ports === 'function' ? step.ports(config) : step.ports;
+        if (!step.execute || ports.length !== 1 || ports[0] !== 'out') throw new FlowStepError('config_error', `${type} cannot run as a job (it needs the single port out)`);
+        const held = caller.permissions ?? [];
+        const missing = (step.requiredPermissions ?? []).filter((p) => !hasCliPermission(held, p));
+        if (missing.length) throw new FlowStepError('permission_denied', `missing permission: ${missing.join(', ')}`);
+        const problems = this.checkStepConfig(type, config);
+        if (problems.length) throw new FlowStepError('config_error', problems[0].message);
+        const name = caller.userName ?? caller.userId ?? 'job';
+        const ctx: FlowStepContext = {
+            config,
+            context: { trigger: { kind: 'job' }, steps: {}, vars: {}, run: { id: options.label ?? name, correlationId: options.label ?? name }, flow: { id: name, name, version: 0 } },
+            idempotencyKey: options.idempotencyKey ?? `${name}:${randomUUID()}`,
+            signal: options.signal ?? new AbortController().signal,
+            caller: { userId: caller.userId ?? name, userName: name, permissions: held },
+            logger: this.options.logger ?? { debug() {}, info() {}, warn() {}, error() {} },
+            now: () => new Date(this.now()),
+            flow: { id: name, name, version: 0 },
+            runId: options.label ?? name,
+            nodeId: type,
+        };
+        const result = await step.execute(ctx);
+        if ('port' in result) return { output: result.output };
+        throw new FlowStepError('config_error', `${type} did not finish in one go`);
     }
 
     // ------------------------------------------------------------------ definition sources

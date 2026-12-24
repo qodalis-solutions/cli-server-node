@@ -273,6 +273,53 @@ saving changes: `0 9 * * *` with `America/New_York` runs at 09:00 New York time 
 the next run, the missed-run check at start, `updateOptionsAsync` and validation; job info (`GET /jobs`) shows `timeZone` for a cron job,
 and `PUT /jobs/:id { "timeZone": "Europe/Chisinau" }` sets it like `schedule` (an unknown zone answers 400 `INVALID_TIME_ZONE`; `null` goes back to the server's zone).
 
+## Jobs defined at runtime
+
+Besides jobs added in code, the plugin keeps **jobs defined at runtime**: created in the Console, through the API, the terminal, MCP, or as `*.job.yaml` files. Each is registered in the scheduler as `def:<name>` and has an `origin`: `code` (the host's code), `ui` (Console, API, terminal, MCP, import) or `file` (read-only, follows its file).
+
+```yaml
+name: prune-flow-runs
+title: Prune old flow runs
+schedule: 0 3 * * *
+time_zone: Europe/Bucharest
+permissions: [commands:execute, flows:admin]
+run:
+  type: command
+  commands: [flows runs prune --older 30d --yes]
+retry: { times: 2, delay: 1m, strategy: exponential }
+timeout: 10m
+notify_on_failure: true
+```
+
+- **Kinds** (`run.type`): `command` (commands in order, `continue_on_error`), `http` (`method`, `url`, `headers`, `body`, `expect_status`; guarded against private addresses, `httpAllowedHosts`), `flow` (starts a published flow and waits for it; needs the flows plugin, cancelling the job run cancels the flow run) and, with the flows plugin, any plugin step type with the single port `out` (`messaging.send`, `jobs.trigger`, ...), its settings under `with`.
+- **When**: exactly one of `schedule` (cron, `time_zone`), `interval` (at least `10s`) or `on_event` (an event type or `namespace:*`, with an optional `filter` expression, which needs the flows plugin). None of them: manual only.
+- **Identity and permissions**: a run executes as `job:<name>` with exactly the `permissions` listed. Saving needs `jobs:manage`, and an editor cannot grant a permission they lack (403 `permission_escalation`). Files and the system are trusted.
+- **Versions**: every save is a version (`definitionVersion` is recorded on each run); `expectedRevision` guards against lost updates (409 `conflict` with the current `revision`); a version can be restored (saved as a new one).
+- **Storage**: `<dataDir>/jobs/definitions.json` (atomic writes) or, with the `database` setting (or `useDatabase`/`useConnection`), the tables `QcliJobDefinitions` and `QcliJobDefinitionVersions` (migration source `qcli-jobs`).
+- **Files**: `addJobFiles(globs)`, `addJobDirectory(dir)`, `addPackageJobs`, or the settings `definitionFiles` / `definitionDirectory` (relative to the data directory). A broken file keeps the last good job and raises the attention item `jobs.source` and the notification `jobs:source:<id>`; a removed file unregisters the job and keeps its history.
+- **Notifications**: `notify_on_failure` raises `jobs:failed:<name>` after the last attempt and resolves it on the next good run.
+- **Scheduler limits**: runtime jobs default to no retry, always have a timeout (default `5m`, at most `24h`), and `on_event` jobs are started by the event bus through the scheduler's manual trigger. The test route runs the job once directly (not in the history, no retries or overlap policy).
+
+### Definitions API (`/api/v1/qcli/jobs/definitions`)
+
+| Method | Path | Permission | Answer |
+|---|---|---|---|
+| GET | `/schema` | `jobs:read` | JSON Schema of a job and `kinds[{type,title,configSchema,available}]`, with an `ETag` |
+| POST | `/yaml/check` | `jobs:read` | `{ jobs, errors }` with line and column |
+| POST | `/yaml` | `jobs:read` | `{ yaml }` for a `definition` or `ids` |
+| POST | `/import` | `jobs:manage` | 201 `{ definitions }` (all or none, `overwrite`) |
+| GET, POST | `/` | read / manage | paged `{ items, total }` (`q`, `origin`); 201 the definition |
+| GET, PUT, DELETE | `/{id}` | read / manage | the definition; update needs `expectedRevision`; 204 |
+| POST | `/{id}/test` | `jobs:manage` | `{ status, duration, error?, logs }` |
+| GET | `/{id}/versions[/{n}]` | `jobs:read` | versions |
+| POST | `/{id}/versions/{n}/restore` | `jobs:manage` | the definition |
+
+`{id}` is a name or `def:<name>`. Code jobs and file jobs answer 409 `code_job` on edit and delete. The jobs list and detail carry `origin`, `kind` and `definitionVersion`.
+
+### Terminal and MCP
+
+`jobs definitions list|show [--yaml]|create --definition|update|delete --yes|test|versions|restore <name> <n>|check|import [--overwrite]|export` (all with `--json`; `jobs:read` / `jobs:manage`). MCP tools: `jobs_definitions_list`, `_get`, `_schema`, `_check_yaml`, `_save`, `_delete`, `_test`. Audit entries: `jobs.definition.create|update|delete|restore|import|test`.
+
 ## Flow step
 
 With the flows plugin the jobs plugin adds the step `jobs.trigger` (config `job`, an id or a name; output `{ runId }`, the execution id; the flow must grant `jobs:manage`). See the flows plugin's README, "Add your own step".

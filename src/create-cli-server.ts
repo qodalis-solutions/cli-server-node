@@ -93,7 +93,7 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
-import type { CliAppOptions, FlowStepType, ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
+import type { CliAppOptions, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
 import type { CliAttentionService } from './health/attention-service';
@@ -141,6 +141,12 @@ export interface MountablePlugin {
      * mounted (a list, or a function returning one). The names are `<plugin>.<name>`.
      */
     flowSteps?: { plugin: string; steps: FlowStepType[] | (() => FlowStepType[]) };
+    /** Plugin services the plugin offers other plugins (`flows`), shared when mounted unless a service of that name exists. */
+    shared?: Array<{ name: string; value: unknown }>;
+    /** Receives the server's plugin services (`commands.executor`, `flows`, ...) when mounted: the plugin looks them up when it needs them. */
+    setServices?(services: { get<T = unknown>(name: string): T | undefined }): void;
+    /** Receives the server's notifications when mounted. */
+    setNotifications?(notifications: ICliNotifications): void;
     /** Extra fields of `GET /capabilities` (a plugin's own block, e.g. `{ reports: { formats: [...] } }`), read per request. */
     capabilities?: () => Record<string, unknown>;
     /** "Needs attention" contributors of the plugin (`GET /api/v1/qcli/attention`), registered when mounted. */
@@ -1107,6 +1113,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         // and the host's own audit plugin), keeps the first registration and its handler
         const pages = (plugin.consolePages ?? plugin.dashboardPages ?? []).filter((page) => !builder.consoleExtensions.some((e) => e.id === page.extension.id));
         for (const page of pages) builder.addConsoleExtension(page.extension);
+        plugin.setServices?.(builder.pluginServices);
+        plugin.setNotifications?.(notifications);
+        for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
         plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {

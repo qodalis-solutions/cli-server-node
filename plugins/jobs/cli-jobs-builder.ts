@@ -11,6 +11,18 @@ import {
     resolveCliEventBus,
 } from '@qodalis/cli-server-abstractions';
 import { Router } from 'express';
+import type { AuditEntry, CliAttentionItemInput, CliPluginCommandExecutor, CliPluginLogger, GuardedFetchFn, ICliModule, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
+import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import { CliJobsCommandProcessor } from './definitions/commands';
+import { createJobDefinitionsController } from './definitions/controller';
+import { JobFileSources, jobDirectory, jobFiles, packageJobs, type IJobDefinitionSource, type JobFilesOptions } from './definitions/files';
+import { JsonJobDefinitionStore } from './definitions/json-store';
+import { JobDefinitionsMcpToolProvider } from './definitions/mcp';
+import type { JobsFlowsService } from './definitions/runtime-job';
+import { JobDefinitionsService } from './definitions/service';
+import { SqlJobDefinitionStore, type JobsTableOptions } from './definitions/sql-store';
+import { MemoryJobDefinitionStore, type ICliJobDefinitionStore } from './definitions/store';
 import { createJobsAttentionProvider } from './jobs-attention';
 import type { FlowStepType, ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
 import { createJobsFlowSteps } from './flow-steps';
@@ -20,7 +32,7 @@ import { createCliJobsController } from './cli-jobs-controller';
 import { jobsInstalledPlugin } from './package-info';
 import { jobsConsolePage } from './console-page';
 import { createJobsConfigProvider } from './jobs-config-provider';
-import { JOBS_EVENTS } from './events';
+import { JOBS_EVENTS, JOB_DEFINITION_EVENTS } from './events';
 import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 export interface CliJobsPluginResult {
@@ -49,6 +61,22 @@ export interface CliJobsPluginResult {
     attentionProviders: ICliAttentionProvider[];
     /** The step `jobs.trigger`, for the flows plugin (the server shares it as `flows.steps:jobs`). */
     flowSteps: { plugin: 'jobs'; steps: FlowStepType[] };
+    /** Jobs defined at runtime (the Console, API, terminal and files): `/api/v1/qcli/jobs/definitions`. */
+    definitions: JobDefinitionsService;
+    /** The sources of job files (`addJobFiles`, `addJobDirectory`, the settings). */
+    sources: JobFileSources;
+    /** Resolves once the stored definitions are registered and the job files loaded; rejects when a source with `failOnError` fails or the store cannot be read. */
+    ready: Promise<void>;
+    /** The `jobs` terminal command (`jobs list`, `jobs definitions ...`). */
+    module: ICliModule;
+    /** The `jobs_definitions_*` MCP tools. */
+    mcpProviders: JobDefinitionsMcpToolProvider[];
+    /** The server's plugin services (`commands.executor`, `flows`), looked up when a runtime job runs; `mountPlugin` calls it. */
+    setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
+    /** The server's notifications (a failing job with `notify_on_failure`, a broken job file); `mountPlugin` calls it. */
+    setNotifications(notifications: ICliNotifications | undefined): void;
+    /** Stops watching job files and listening to events. */
+    dispose(): Promise<void>;
 }
 
 /**
@@ -72,6 +100,18 @@ export class CliJobsBuilder {
     private readonly _options: CliJobsOptions;
     private _consoleDir?: string | false;
     private _configStore?: ICliConfigStore;
+    private _definitionStore?: ICliJobDefinitionStore;
+    private _dataDir?: string;
+    private readonly _fileSources: IJobDefinitionSource[] = [];
+    private _settingsSources?: () => { signature: string; sources: IJobDefinitionSource[] };
+    private _executor?: () => CliPluginCommandExecutor | undefined;
+    private _flows?: () => JobsFlowsService | undefined;
+    private _notifications?: () => ICliNotifications | undefined;
+    private _httpAllowedHosts: () => string[] = () => [];
+    private _fetch?: GuardedFetchFn;
+    private _audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
+    private _logger?: CliPluginLogger;
+    private _sourceDebounceMs?: number;
 
     /**
      * @param options The plugin's options, e.g. the history retention:
@@ -131,6 +171,106 @@ export class CliJobsBuilder {
         return this.setConsoleDir(dir);
     }
 
+    /** Keeps the definitions of runtime jobs in `<dataDir>/jobs/definitions.json` (without a data directory or a database: in memory). */
+    setDataDir(dir: string): CliJobsBuilder {
+        this._dataDir = dir;
+        return this;
+    }
+
+    /** Keeps them in the tables `QcliJobDefinitions` and `QcliJobDefinitionVersions` of a database of the databases plugin (migration source `qcli-jobs`). */
+    useDatabase(databases: CliDatabases, name = 'main', options: JobsTableOptions = {}): CliJobsBuilder {
+        const runner = databases.database(name);
+        if (!runner) throw new Error(`unknown database: ${name}`);
+        const history = { tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables };
+        const store = new SqlJobDefinitionStore({ connection: runner.connection, ...history, ...options, history });
+        try {
+            runner.addSource(store.migrationSource);
+        } catch {
+            // already added
+        }
+        this._definitionStore = store;
+        return this;
+    }
+
+    useConnection(connection: CliSqlConnection, options: JobsTableOptions = {}): CliJobsBuilder {
+        this._definitionStore = new SqlJobDefinitionStore({ connection, ...options });
+        return this;
+    }
+
+    setDefinitionStore(store: ICliJobDefinitionStore): CliJobsBuilder {
+        this._definitionStore = store;
+        return this;
+    }
+
+    /** Job files (`*.job.yaml`, `*.job.yml`, `*.job.json`) by path or glob (`*`, `**`), relative to `baseDir` (default the working directory). Read-only jobs that follow their files. */
+    addJobFiles(patterns: string[], options: JobFilesOptions = {}): CliJobsBuilder {
+        this._fileSources.push(jobFiles(patterns, options));
+        return this;
+    }
+
+    /** Every job file of a directory (and its sub-directories with `recursive`). */
+    addJobDirectory(dir: string, options: JobFilesOptions & { recursive?: boolean } = {}): CliJobsBuilder {
+        this._fileSources.push(jobDirectory(dir, options));
+        return this;
+    }
+
+    /** The `jobs/` folder of an installed package (a package name) or of a directory. */
+    addPackageJobs(packageOrDir: string, options: JobFilesOptions & { folder?: string } = {}): CliJobsBuilder {
+        this._fileSources.push(packageJobs(packageOrDir, options));
+        return this;
+    }
+
+    /** The sources the plugin settings describe; rebuilt by `result.sources.refreshSettingsSources()` when a setting changes. */
+    setSettingsSources(factory: () => { signature: string; sources: IJobDefinitionSource[] }): CliJobsBuilder {
+        this._settingsSources = factory;
+        return this;
+    }
+
+    /** The command executor (default: the plugin service `commands.executor`, once `mountPlugin` hands the services over). */
+    setCommandExecutor(get: () => CliPluginCommandExecutor | undefined): CliJobsBuilder {
+        this._executor = get;
+        return this;
+    }
+
+    /** The flows service (default: the plugin service `flows`), looked up when a job runs: the flows plugin mounts after this one. */
+    setFlowsService(get: () => JobsFlowsService | undefined): CliJobsBuilder {
+        this._flows = get;
+        return this;
+    }
+
+    setNotifications(get: () => ICliNotifications | undefined): CliJobsBuilder {
+        this._notifications = get;
+        return this;
+    }
+
+    /** Host names an HTTP job may call (entries may start with `*.`); empty: any public host. */
+    setHttpAllowedHosts(get: () => string[]): CliJobsBuilder {
+        this._httpAllowedHosts = get;
+        return this;
+    }
+
+    /** The guarded HTTP client of HTTP jobs (tests reach a local server through one). */
+    setHttpClient(fetch: GuardedFetchFn): CliJobsBuilder {
+        this._fetch = fetch;
+        return this;
+    }
+
+    setAudit(fn: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void): CliJobsBuilder {
+        this._audit = fn;
+        return this;
+    }
+
+    setLogger(logger: CliPluginLogger): CliJobsBuilder {
+        this._logger = logger;
+        return this;
+    }
+
+    /** The debounce of file watching (500 ms by default; tests). */
+    setSourceDebounce(ms: number): CliJobsBuilder {
+        this._sourceDebounceMs = ms;
+        return this;
+    }
+
     /**
      * Build the plugin, returning the Express router and scheduler.
      *
@@ -150,7 +290,31 @@ export class CliJobsBuilder {
         const explicitBus = resolveCliEventBus(events);
         scheduler.setEventBus(explicitBus);
 
-        const router = createCliJobsController(scheduler, storage);
+        const store = this._definitionStore ?? (this._dataDir ? new JsonJobDefinitionStore(this._dataDir) : new MemoryJobDefinitionStore());
+        let services: { get<T = unknown>(name: string): T | undefined } | undefined;
+        let notifications: ICliNotifications | undefined;
+        const executor = (): CliPluginCommandExecutor | undefined => (this._executor ? this._executor() : services?.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE));
+        const flows = (): JobsFlowsService | undefined => (this._flows ? this._flows() : services?.get<JobsFlowsService>('flows'));
+        const notificationsGetter = (): ICliNotifications | undefined => (this._notifications ? this._notifications() : notifications);
+        const definitions = new JobDefinitionsService({
+            scheduler,
+            store,
+            deps: { executor, flows, notifications: notificationsGetter, httpAllowedHosts: this._httpAllowedHosts, fetch: this._fetch },
+            eventBus: () => scheduler.eventBus,
+            audit: this._audit,
+            logger: this._logger,
+        });
+        const sources = new JobFileSources({ service: definitions, notifications: notificationsGetter, eventBus: () => scheduler.eventBus, logger: this._logger, watchDebounceMs: this._sourceDebounceMs });
+        for (const source of this._fileSources) sources.add(source);
+        if (this._settingsSources) sources.useSettingsSources(this._settingsSources);
+        const ready = definitions.start().then(() => sources.start());
+        ready.catch(() => undefined);
+        if (explicitBus) definitions.setEventBus(explicitBus);
+
+        const root = Router();
+        root.use('/definitions', createJobDefinitionsController(definitions));
+        root.use(createCliJobsController(scheduler, storage));
+        const router = root;
         const page = jobsConsolePage(this._consoleDir);
 
         return {
@@ -158,14 +322,38 @@ export class CliJobsBuilder {
             router,
             scheduler,
             installedPlugin: jobsInstalledPlugin,
-            events: JOBS_EVENTS,
+            events: [...JOBS_EVENTS, ...JOB_DEFINITION_EVENTS],
             consolePages: page ? [page] : [],
             dashboardPages: page ? [page] : [],
             configProviders: [createJobsConfigProvider(scheduler).setStore(this._configStore)],
-            attentionProviders: [createJobsAttentionProvider(scheduler)],
+            attentionProviders: [createJobsAttentionProvider(scheduler), { name: 'jobs-sources', getAsync: (): CliAttentionItemInput[] => sources.attention() } as ICliAttentionProvider],
             flowSteps: { plugin: 'jobs', steps: createJobsFlowSteps(scheduler) },
+            definitions,
+            sources,
+            ready,
+            module: {
+                name: 'jobs',
+                version: jobsInstalledPlugin.version ?? '1.0.0',
+                description: 'Jobs: the scheduler\'s jobs and jobs defined at runtime',
+                author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
+                icon: '⏱️',
+                processors: [new CliJobsCommandProcessor(scheduler, definitions)],
+            },
+            mcpProviders: [new JobDefinitionsMcpToolProvider(definitions)],
+            setServices: (next) => {
+                services = next;
+            },
+            setNotifications: (next) => {
+                notifications = next;
+            },
             setEventBus: (eventBus) => {
                 if (!explicitBus) scheduler.setEventBus(eventBus);
+                definitions.setEventBus(explicitBus ?? eventBus);
+            },
+            dispose: async () => {
+                sources.dispose();
+                definitions.dispose();
+                await store.close();
             },
         };
     }

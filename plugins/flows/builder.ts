@@ -67,6 +67,8 @@ export interface CliFlowsPluginResult {
     /** "Needs attention": the memory store notice, the triggers' drops and unusable triggers. */
     attentionProviders: Array<{ name: string; getAsync(): CliAttentionItemInput[] }>;
     service: FlowsService;
+    /** The service other plugins use, shared as `flows` when the server mounts the plugin (the jobs plugin's flow jobs). */
+    shared: Array<{ name: string; value: unknown }>;
     store: FlowsStore;
     registry: FlowStepRegistry;
     worker: FlowWorker;
@@ -447,6 +449,7 @@ export class CliFlowsBuilder {
                 },
             ],
             service,
+            shared: [{ name: 'flows', value: service }],
             store,
             registry,
             worker,

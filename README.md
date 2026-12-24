@@ -341,7 +341,7 @@ Every WebSocket is also served without the version (`/ws/qcli/events`, ...). Plu
 | [`@qodalis/cli-server-plugin-public-api`](plugins/public-api/README.md) | Your public REST API: a host-token guard with per-account daily and per-minute quotas, usage per token, your OpenAPI document and Swagger UI at `/qcli/api` |
 | [`@qodalis/cli-server-plugin-docs`](plugins/docs/README.md) | Markdown guides from folders or code (front matter, variables), served as JSON at `/qcli/docs` and read with `docs` |
 | [`@qodalis/cli-server-plugin-portal`](plugins/portal/README.md) | The documentation portal (guides and API reference with code samples) at `/qcli/portal` |
-| [`@qodalis/cli-server-plugin-jobs`](plugins/jobs/README.md) | Cron and interval background jobs with history and REST management; `maxConcurrentRuns` per job and an overlap policy, never a job started twice |
+| [`@qodalis/cli-server-plugin-jobs`](plugins/jobs/README.md) | Cron and interval background jobs with history and REST management; `maxConcurrentRuns` per job and an overlap policy, never a job started twice; jobs defined at runtime (command, HTTP, flow, plugin step; Console, API, terminal, MCP, YAML and `*.job.yaml` files, versions, `/api/v1/qcli/jobs/definitions`) |
 | [`@qodalis/cli-server-plugin-filesystem`](plugins/filesystem/README.md) | File storage abstraction with in-memory and OS providers |
 | [`-filesystem-json`](plugins/filesystem-json/README.md), [`-filesystem-sqlite`](plugins/filesystem-sqlite/README.md), [`-filesystem-s3`](plugins/filesystem-s3/README.md) | JSON file, SQLite and Amazon S3 storage providers |
 | [`@qodalis/cli-server-plugin-data-explorer`](plugins/data-explorer/README.md) | Data explorer core |
@@ -621,7 +621,7 @@ Plugin settings are kept by the server's config store; while it keeps them in me
 
 | Official plugin | From the plugin store and code | Settings |
 |---|---|---|
-| weather, aws, docs, jobs, audit | yes | weather `defaultLocation`; aws `region`, `profile`, keys (secrets); docs `folder`, `basePath`, `title`, `name`; audit `maxEntries`; jobs its own `jobs` provider |
+| weather, aws, docs, jobs, audit | yes | weather `defaultLocation`; aws `region`, `profile`, keys (secrets); docs `folder`, `basePath`, `title`, `name`; audit `maxEntries`; jobs its own `jobs` provider and `jobs-definitions` (database, definition files, HTTP allowed hosts) |
 | filesystem, filesystem-json, filesystem-s3, filesystem-sqlite | yes | folders (required), a JSON file, an S3 bucket (required; keys as secrets), a SQLite file |
 | data-explorer-postgres, -mysql, -mssql, -mongo, -redis, -elasticsearch, -sql | yes | one source each: name, connection (a required secret), read-only (default), timeout, rows |
 | data-explorer | yes | rules for every source: read-only for all, a row cap, a rate limit |

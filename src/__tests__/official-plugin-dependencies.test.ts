@@ -51,6 +51,7 @@ describe('official plugins: dependencies', () => {
             flows: { optional: { databases: '*', jobs: '*', messaging: '*' } },
             identity: { requires: { users: '*' } },
             'identity-github': { requires: { identity: '*' } },
+            jobs: { optional: { databases: '*' } },
             portal: { optional: { docs: '*', 'public-api': '*' } },
             'public-api': { optional: { users: '*' } },
             reports: { optional: { 'data-explorer': '*', jobs: '*', messaging: '*' } },

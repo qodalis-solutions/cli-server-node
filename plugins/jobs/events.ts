@@ -15,3 +15,10 @@ export const JOBS_EVENTS: CliEventDeclaration[] = [
     { type: 'job:updated', description: "A job's settings were changed", group: 'Jobs', permission: 'jobs:read', sample: { jobId: 'cleanup' } },
     { type: 'job:runs-deleted', description: 'One run or several runs of a job were deleted', group: 'Jobs', permission: 'jobs:read', sample: { jobId: 'cleanup', count: 4 } },
 ];
+
+/** The events of jobs defined at runtime (added to the catalog with the others). */
+export const JOB_DEFINITION_EVENTS: CliEventDeclaration[] = [
+    { type: 'job:created', description: 'A job was defined at runtime (the Console, API, terminal or an import)', group: 'Jobs', permission: 'jobs:read', sample: { jobId: 'def:prune-flow-runs', name: 'prune-flow-runs', kind: 'command' } },
+    { type: 'job:deleted', description: 'A job defined at runtime was deleted', group: 'Jobs', permission: 'jobs:read', sample: { jobId: 'def:prune-flow-runs', name: 'prune-flow-runs' } },
+    { type: 'job:source-error', description: 'A job definition source (job files) failed to load', group: 'Jobs', permission: 'jobs:manage', sample: { source: 'files', message: 'Jobs: source files: a.job.yaml: line 3, column 1: ...', startup: false } },
+];

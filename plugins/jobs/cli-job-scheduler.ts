@@ -97,6 +97,12 @@ export interface JobDto {
     lastRunDuration?: number;
     /** The history limits that apply to the job, or null when its runs are all kept. */
     historyRetention: JobHistoryRetentionInfo | null;
+    /** Where the job comes from: `code` (registered by code), `ui` (defined at runtime) or `file` (a job file). */
+    origin?: 'code' | 'ui' | 'file';
+    /** The `run.type` of a runtime job. */
+    kind?: string;
+    /** The version of its definition a runtime job runs (every save is a version). */
+    definitionVersion?: number;
 }
 
 /** A job's effective history limits in job info (durations as interval strings, unset limits null). */
@@ -925,7 +931,19 @@ export class CliJobScheduler implements ICliJobScheduler {
         return this._storage;
     }
 
+    private _dtoDecorator?: (dto: JobDto) => JobDto;
+
+    /** Lets a plugin add fields to every job's DTO (the runtime jobs' `origin`, `kind` and `definitionVersion`). */
+    setDtoDecorator(decorate: ((dto: JobDto) => JobDto) | undefined): void {
+        this._dtoDecorator = decorate;
+    }
+
     private _toDto(reg: JobRegistration): JobDto {
+        const dto = this._baseDto(reg);
+        return this._dtoDecorator ? this._dtoDecorator(dto) : dto;
+    }
+
+    private _baseDto(reg: JobRegistration): JobDto {
         return {
             id: reg.id,
             name: reg.options.name ?? 'unnamed',
@@ -952,6 +970,7 @@ export class CliJobScheduler implements ICliJobScheduler {
             lastRunStatus: reg.lastRunStatus,
             lastRunDuration: reg.lastRunDuration,
             historyRetention: this._historyRetentionInfo(reg.options),
+            origin: 'code',
         };
     }
 
