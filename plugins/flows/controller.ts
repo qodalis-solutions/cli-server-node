@@ -92,6 +92,20 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
         }),
     );
 
+    // Definition sources (flows:admin, checked by the service)
+    router.get(
+        '/sources',
+        wrap(async (req, res) => {
+            res.json(service.listSources(callerOf(req)));
+        }),
+    );
+    router.post(
+        '/sources/:id/reload',
+        wrap(async (req, res) => {
+            res.json(await service.reloadSource(callerOf(req), req.params.id));
+        }),
+    );
+
     let schemaCache: { signature: string; etag: string; text: string } | undefined;
     router.get(
         '/schema',

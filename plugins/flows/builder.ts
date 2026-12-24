@@ -29,6 +29,7 @@ import { SqlFlowsStore, type FlowsTableOptions } from './sql-store';
 import { FlowStepRegistry, registerBuiltInSteps } from './steps/registry';
 import type { FlowsStore } from './store';
 import { FlowTriggers, type FlowsJobScheduler } from './triggers';
+import { FlowSources, flowDirectory, flowFiles, packageFlows, type FlowFilesOptions, type IFlowDefinitionSource, type PluginFlowSourceSource } from './sources';
 import { FlowWorker } from './worker';
 
 export { FLOWS_PREFIX, FLOWS_PERMISSION_ENTRIES };
@@ -70,7 +71,9 @@ export interface CliFlowsPluginResult {
     registry: FlowStepRegistry;
     worker: FlowWorker;
     triggers: FlowTriggers;
-    /** Resolves once the store is ready; rejects when the schema fails. */
+    /** The definition sources (code, files, directory, packages, other plugins'). */
+    sources: FlowSources;
+    /** Resolves once the store is ready and the definition sources loaded; rejects when the schema fails or a source with `failOnError` fails. */
     ready: Promise<void>;
     setEventBus(eventBus: ICliEventBus): void;
     /** The server's permission catalog: the permissions a flow may grant. */
@@ -111,6 +114,12 @@ export class CliFlowsBuilder {
     private consoleDir?: string | false;
     private backgroundWork = true;
     private fetchFn?: import('@qodalis/cli-server-abstractions').GuardedFetchFn;
+    private readonly codeFlows: Array<string | object> = [];
+    private readonly definitionSourceList: IFlowDefinitionSource[] = [];
+    private stateDirValue?: string;
+    private settingsSourcesFn?: () => { signature: string; sources: IFlowDefinitionSource[] };
+    private pluginSourcesFn?: PluginFlowSourceSource;
+    private sourceDebounceMs?: number;
 
     /** Keeps flows and runs in memory (the default; lost on a restart). */
     useMemory(): this {
@@ -222,6 +231,59 @@ export class CliFlowsBuilder {
         return this;
     }
 
+    /** A flow written in code: YAML text or an object in the document form (`name`, `title`, `steps`, ...). Read-only in the Console (origin `code`). */
+    addFlow(yamlOrObject: string | object): this {
+        this.codeFlows.push(yamlOrObject);
+        return this;
+    }
+
+    /** Flow files (`*.flow.yaml`, `*.flow.yml`, `*.flow.json`) by path or glob (`*`, `**`), relative to `baseDir` (default the working directory). Watched. */
+    addFlowFiles(patterns: string[], options: FlowFilesOptions = {}): this {
+        return this.addDefinitionSource(flowFiles(patterns, options));
+    }
+
+    /** Every flow file of a directory (and its sub-directories with `recursive`). Watched. */
+    addFlowDirectory(dir: string, options: FlowFilesOptions & { recursive?: boolean } = {}): this {
+        return this.addDefinitionSource(flowDirectory(dir, options));
+    }
+
+    /** The `flows/` folder of an installed package (a package name) or of a directory. */
+    addPackageFlows(packageOrDir: string, options: FlowFilesOptions & { folder?: string } = {}): this {
+        return this.addDefinitionSource(packageFlows(packageOrDir, options));
+    }
+
+    /** Your own source: `id`, `title`, `mode` (`code` | `seed`), `load()` returning `{ text | definition, detail }` items, optional `watch()`. */
+    addDefinitionSource(source: IFlowDefinitionSource): this {
+        if (!source || typeof source.id !== 'string') throw new Error('a definition source needs an id');
+        if (source.id === 'code' || source.id === 'ui') throw new Error(`the definition source id "${source.id}" is reserved`);
+        this.definitionSourceList.push(source);
+        return this;
+    }
+
+    /** Where the plugin keeps its state (the seeded names): a directory of its own. */
+    setStateDir(dir: string): this {
+        this.stateDirValue = dir;
+        return this;
+    }
+
+    /** The sources the plugin settings describe; rebuilt by `result.sources.refreshSettingsSources()` when a setting changes. */
+    setSettingsSources(factory: () => { signature: string; sources: IFlowDefinitionSource[] }): this {
+        this.settingsSourcesFn = factory;
+        return this;
+    }
+
+    /** Where the sources other plugins share (`flows.definitionSources:<pluginId>`) are read. */
+    setPluginDefinitionSources(get: PluginFlowSourceSource): this {
+        this.pluginSourcesFn = get;
+        return this;
+    }
+
+    /** The debounce of file watching (500 ms by default; tests). */
+    setSourceDebounce(ms: number): this {
+        this.sourceDebounceMs = ms;
+        return this;
+    }
+
     /** `false`: no worker, triggers or prune timer start (tests and tooling). */
     background(enabled: boolean): this {
         this.backgroundWork = enabled;
@@ -237,6 +299,7 @@ export class CliFlowsBuilder {
             publish: (type, data, audience, options) => (bus ? bus.publish(type, data, audience, options) : Promise.resolve()),
             subscribe: (pattern, handler) => (bus ? bus.subscribe(pattern, handler) : () => undefined),
         };
+        const holderSources: { current?: FlowSources } = {};
         const registry = new FlowStepRegistry();
         const scheduler = this.scheduler;
         // The command executor is a service the server has before any plugin mounts; notifications and the catalog are read live
@@ -292,7 +355,24 @@ export class CliFlowsBuilder {
             commandPermissions: (command) => this.executorFn()?.requiredPermissions(command) ?? [],
             settings: { get maxRunSeconds() { return settings().maxRunSeconds; }, get runRetentionDays() { return settings().runRetentionDays; } },
             onRunQueued: () => worker.wake(),
+            originTitle: (source) => holderSources.current?.titleOf(source),
         });
+        const sources = new FlowSources({
+            service,
+            store,
+            publish: (type, data, audience) => lazyBus.publish(type, data, audience as never),
+            notifications: this.notificationsFn,
+            logger: this.loggerRef,
+            clock: this.clock,
+            stateDir: this.stateDirValue,
+            watchDebounceMs: this.sourceDebounceMs,
+        });
+        holderSources.current = sources;
+        service.setSources({ list: () => sources.list() as never, reload: (id) => sources.reload(id) as never });
+        for (const flow of this.codeFlows) sources.addCode(flow);
+        for (const source of this.definitionSourceList) sources.add(source);
+        if (this.settingsSourcesFn) sources.useSettingsSources(this.settingsSourcesFn);
+        if (this.pluginSourcesFn) sources.usePluginSources(this.pluginSourcesFn);
 
         const prune = (olderThanMs: number): Promise<number> => store.pruneRuns(new Date(this.clock().getTime() - olderThanMs).toISOString());
         let pruneTimer: NodeJS.Timeout | undefined;
@@ -304,8 +384,7 @@ export class CliFlowsBuilder {
         const start = (): void => {
             if (started || !this.backgroundWork || !bus) return;
             started = true;
-            void store
-                .ready()
+            void ready
                 .then(async () => {
                     await triggers.start();
                     worker.start();
@@ -323,12 +402,18 @@ export class CliFlowsBuilder {
                         pruneTimer = setInterval(() => void prune(settings().runRetentionDays * DAY_MS).catch((err) => this.loggerRef?.warn(`flows: pruning runs: ${String(err)}`)), DAY_MS);
                         pruneTimer.unref?.();
                     }
-                    unsubscribePlugins = lazyBus.subscribe('server:plugins-changed', () => pluginSteps.collect());
+                    unsubscribePlugins = lazyBus.subscribe('server:plugins-changed', () => {
+                        pluginSteps.collect();
+                        void sources.collectPluginSources().catch((err) => this.loggerRef?.warn(`flows: collecting definition sources: ${String(err)}`));
+                    });
                 })
                 .catch((err) => this.loggerRef?.warn(`flows: startup failed: ${err instanceof Error ? err.message : String(err)}`));
         };
-        const ready = store.ready();
-        ready.catch((err) => this.loggerRef?.warn(`flows: schema failed: ${String(err)}`));
+        const storeReady = store.ready();
+        storeReady.catch((err) => this.loggerRef?.warn(`flows: schema failed: ${String(err)}`));
+        // The definition sources load once the store is ready; a fault of a source with failOnError rejects `ready` (the plugin then fails to start)
+        const ready = storeReady.then(() => sources.start());
+        ready.catch(() => undefined);
         if (bus) start();
 
         const page = flowsConsolePage(this.consoleDir);
@@ -357,6 +442,7 @@ export class CliFlowsBuilder {
                             ? [{ id: 'flows.memory', level: 'warning' as const, title: 'Flows are kept in memory and are lost on restart', detail: 'Set the database setting of the flows plugin to keep flows and their runs.' }]
                             : []),
                         ...triggers.attentionItems(),
+                        ...sources.attention(),
                     ],
                 },
             ],
@@ -365,6 +451,7 @@ export class CliFlowsBuilder {
             registry,
             worker,
             triggers,
+            sources,
             ready,
             setEventBus: (next) => {
                 bus = next;
@@ -379,6 +466,7 @@ export class CliFlowsBuilder {
                 if (pruneTimer) clearInterval(pruneTimer);
                 if (pruneJobRegistered) scheduler?.unregister?.(PRUNE_JOB_ID);
                 triggers.dispose();
+                sources.dispose();
                 await worker.drain();
                 await store.close();
             })()),

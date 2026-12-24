@@ -80,6 +80,17 @@ export class FlowsMcpToolProvider {
                 call: guarded(async (_args, caller) => json(s.stepCatalog(caller))),
             },
             {
+                name: 'flows_sources',
+                description: 'The flow definition sources (code, files, directory, package, other plugins): id, title, kind, mode (code or seed), number of flows, when loaded and the error of a failed load',
+                inputSchema: schema({}),
+                requiredPermissions: [FlowsPermissions.admin],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (_args, caller) => {
+                    const sources = s.listSources(caller) as Array<{ id: string; kind: string; mode: string; flows: number; error?: string }>;
+                    return json({ sources }, sources.map((o) => `${o.id} (${o.kind}, ${o.mode}): ${o.flows} flow(s)${o.error ? ` - ERROR ${o.error}` : ''}`).join('\n'));
+                }),
+            },
+            {
                 name: 'flows_schema',
                 description: 'The JSON Schema (draft 2020-12) of a flow written as YAML, built from the step types available now: the keys of a document, the settings of every step type, the wiring (next, then, else, cases, default, on_error). Read it before writing YAML',
                 inputSchema: schema({}),

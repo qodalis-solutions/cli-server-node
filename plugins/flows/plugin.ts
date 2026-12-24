@@ -9,7 +9,9 @@
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { isAbsolute, resolve } from 'path';
 import { pluginStepsFromServices } from './plugin-steps';
+import { flowDirectory, flowFiles, pluginSourcesFromServices, type IFlowDefinitionSource } from './sources';
 import { CliFlowsBuilder, type FlowsPluginScheduler } from './builder';
 
 export const plugin: CliPluginEntryInfo = {
@@ -37,7 +39,11 @@ export const settings: CliConfigSettingDefinition[] = [
 ];
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const provider = await context.settings({ title: 'Flows', description: 'Automations: triggers, commands, HTTP calls, events and notifications', settings });
+    // A change of a definition setting rebuilds the sources made from the settings (set once the plugin is built)
+    let onDefinitionSettings: (() => void) | undefined;
+    const apply = () => onDefinitionSettings?.();
+    const withApply = settings.map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
+    const provider = await context.settings({ title: 'Flows', description: 'Automations: triggers, commands, HTTP calls, events and notifications', settings: withApply });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const number = (key: string, fallback: number) => {
         const n = Number(provider.value('settings', key));
@@ -72,12 +78,26 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setAudit((entry) => context.audit(entry))
         .setLogger(context.logger)
         .setPluginSteps(pluginStepsFromServices(context.services));
+    // The sources the settings describe: paths are relative to the server's data directory, and a bad file never stops the server (failOnError false)
+    builder.setStateDir(context.dataDir).setSettingsSources(() => {
+        const files = list('definitionFiles');
+        const dir = text('definitionDirectory');
+        const mode = text('definitionMode') === 'seed' ? 'seed' : 'code';
+        const sources: IFlowDefinitionSource[] = [];
+        if (files.length) sources.push(flowFiles(files, { id: 'settings.files', title: 'definition files', mode, failOnError: false, baseDir: context.serverDataDir }));
+        if (dir) sources.push(flowDirectory(isAbsolute(dir) ? dir : resolve(context.serverDataDir, dir), { id: 'settings.directory', title: 'definition directory', mode, failOnError: false, baseDir: context.serverDataDir }));
+        return { signature: JSON.stringify([files, dir, mode]), sources };
+    });
+    builder.setPluginDefinitionSources(pluginSourcesFromServices(context.services));
+    for (const source of (context.options.definitionSources as IFlowDefinitionSource[] | undefined) ?? []) builder.addDefinitionSource(source);
+    for (const flow of (context.options.flows as Array<string | object> | undefined) ?? []) builder.addFlow(flow);
     if (context.options.secrets) builder.setSecrets(context.options.secrets as never);
     for (const step of (context.options.steps as FlowStepType[] | undefined) ?? []) builder.addStep(step);
     if (context.options.background === false) builder.background(false);
     const configure = context.options.configure as ((builder: CliFlowsBuilder) => void) | undefined;
     if (typeof configure === 'function') configure(builder);
     const result = builder.build();
+    onDefinitionSettings = () => void result.sources.refreshSettingsSources().catch((err) => context.logger.warn(`flows: definition settings: ${String(err)}`));
     await result.ready;
     if (typeof context.provide === 'function') context.provide('flows', result.service);
     else context.services.set('flows', result.service);

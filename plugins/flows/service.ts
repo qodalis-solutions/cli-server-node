@@ -76,9 +76,32 @@ export interface FlowsServiceOptions {
     settings?: FlowsServiceSettings;
     /** Called after a run is queued, so the worker looks for it now instead of at its next tick. */
     onRunQueued?(): void;
+    /** The title of a definition source (`originTitle` of a flow). */
+    originTitle?(source: string): string | undefined;
+}
+
+/** What the sources part of the service needs of the definition sources (set by the plugin once they exist). */
+export interface FlowSourcesPort {
+    list(): Array<Record<string, unknown>>;
+    reload(id: string): Promise<Record<string, unknown>>;
+}
+
+/** A flow a definition source holds, applied with the source's trust (no permission or escalation checks). */
+export interface SourceFlowInput {
+    name: string;
+    title: string;
+    description: string;
+    definition: unknown;
+    /** The document's `enabled` key; undefined when it has none. */
+    enabled?: boolean;
+    hash: string;
+    source: string;
+    /** The file the flow was read from; null for code. */
+    detail: string | null;
 }
 
 export interface FlowView extends FlowListRow {
+    originTitle?: string;
     definition: FlowDefinition;
     draftRevision: number;
     issues: FlowIssue[];
@@ -93,7 +116,7 @@ const MANUAL_DEFINITION = (): FlowDefinition => ({ schema: 1, nodes: [{ id: TRIG
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** JSON with sorted keys: structural comparison, the key order is not part of a definition. */
-function stable(value: unknown): string {
+export function stable(value: unknown): string {
     if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
     if (isObject(value)) {
         return `{${Object.keys(value)
@@ -204,7 +227,13 @@ export class FlowsService {
 
     private view(flow: FlowRecord): FlowView {
         const { draft, draftRevision, ...row } = flow;
-        return { ...row, definition: draft, draftRevision, issues: this.issuesOf(draft) };
+        return { ...this.titled(row), definition: draft, draftRevision, issues: this.issuesOf(draft) };
+    }
+
+    /** A row with the title of the source it comes from. */
+    private titled<T extends { originSource: string | null }>(row: T): T & { originTitle?: string } {
+        const title = row.originSource ? this.options.originTitle?.(row.originSource) : undefined;
+        return title ? { ...row, originTitle: title } : row;
     }
 
     private static row(flow: FlowRecord): FlowListRow {
@@ -255,7 +284,8 @@ export class FlowsService {
         }
         const q = typeof query.q === 'string' && query.q ? query.q : undefined;
         const origin = typeof query.origin === 'string' && query.origin ? query.origin : undefined;
-        return this.store.listFlows({ q, enabled, origin, paging });
+        const page = await this.store.listFlows({ q, enabled, origin, paging });
+        return { ...page, items: page.items.map((row) => this.titled(row)) };
     }
 
     async get(caller: FlowsCaller, idOrName: string): Promise<FlowView> {
@@ -741,4 +771,163 @@ export class FlowsService {
         }
         return { flows: result };
     }
+
+    // ------------------------------------------------------------------ definition sources
+
+    private sourcesPort?: FlowSourcesPort;
+
+    setSources(port: FlowSourcesPort): void {
+        this.sourcesPort = port;
+    }
+
+    /** The definition sources with their state (flows:admin). */
+    listSources(caller: FlowsCaller): Array<Record<string, unknown>> {
+        this.require(caller, FlowsPermissions.admin);
+        return this.sourcesPort?.list() ?? [];
+    }
+
+    async reloadSource(caller: FlowsCaller, id: string): Promise<Record<string, unknown>> {
+        this.require(caller, FlowsPermissions.admin);
+        if (!this.sourcesPort) throw FlowsError.notFound('source');
+        const info = await this.sourcesPort.reload(id);
+        await this.audit('flows.source.reload', caller, `flows-source:${id}`, `Reloaded the flow definition source ${id}`, { source: id });
+        return info;
+    }
+
+    /** Reads source text like the API does (the permission catalog and command permissions count as warnings). */
+    readSourceText(text: string) {
+        return this.readYaml(text);
+    }
+
+    /** The problems of a definition (a source checks its flows before applying them). */
+    definitionIssues(definition: unknown): FlowIssue[] {
+        return this.issuesOf(this.definitionOf(definition));
+    }
+
+    /** A flow by name, for a source's conflict checks (no permission: sources are the system). */
+    async findForSource(name: string): Promise<{ origin: string; originSource: string | null; missing: boolean } | undefined> {
+        const flow = await this.store.getFlow(name);
+        return flow ? { origin: flow.origin, originSource: flow.originSource, missing: flow.missing } : undefined;
+    }
+
+    /** The names of the code flows a source owns (also those it no longer lists). */
+    async sourceFlowNames(source: string): Promise<string[]> {
+        const names: string[] = [];
+        for (let page = 1; ; page++) {
+            const rows = await this.store.listFlows({ origin: source, paging: { page, size: 200, skip: (page - 1) * 200 } });
+            for (const row of rows.items) if (row.origin === 'code' && row.originSource === source) names.push(row.name);
+            if (rows.items.length < 200) return names;
+        }
+    }
+
+    /** Code flows whose source is not one of `known` and which are not yet marked missing (a source taken out of the configuration). */
+    async orphanedSourceFlows(known: (source: string) => boolean): Promise<Array<{ name: string; originSource: string }>> {
+        const found: Array<{ name: string; originSource: string }> = [];
+        for (let page = 1; ; page++) {
+            const rows = await this.store.listFlows({ origin: 'code', paging: { page, size: 200, skip: (page - 1) * 200 } });
+            for (const row of rows.items) if (row.origin === 'code' && !row.missing && row.originSource && !known(row.originSource)) found.push({ name: row.name, originSource: row.originSource });
+            if (rows.items.length < 200) return found;
+        }
+    }
+
+    /**
+     * Creates or updates the code flow of a source: a changed content hash publishes a new version (note `from <detail>`),
+     * an unchanged one does nothing, a missing one that came back is restored. `enabled` follows the document when it has
+     * the key (then the Console may not change it), else a new flow is enabled and an existing one keeps its state.
+     */
+    async applySourceFlow(input: SourceFlowInput): Promise<'created' | 'updated' | 'restored' | 'unchanged'> {
+        const definition = this.definitionOf(input.definition);
+        const existing = await this.store.getFlow(input.name);
+        if (existing && existing.origin !== 'code') throw FlowsError.nameTaken(input.name);
+        const now = this.now();
+        const by = 'system';
+        const enabledBySource = input.enabled !== undefined;
+        const note = `from ${input.detail ?? 'code'}`;
+        if (!existing) {
+            const enabled = input.enabled ?? true;
+            const flow: FlowRecord = {
+                id: randomUUID(),
+                name: input.name,
+                title: input.title,
+                description: input.description,
+                enabled,
+                publishedVersion: 1,
+                hasDraftChanges: false,
+                trigger: triggerOf(definition),
+                limits: limitsOf(definition),
+                origin: 'code',
+                originSource: input.source,
+                originDetail: input.detail,
+                contentHash: input.hash,
+                missing: false,
+                enabledBySource,
+                lastRun: null,
+                createdAt: now,
+                createdBy: by,
+                updatedAt: now,
+                updatedBy: by,
+                draft: definition,
+                draftRevision: 1,
+            };
+            await this.insert(flow);
+            await this.store.insertVersion({ flowId: flow.id, version: 1, definition: clone(definition), note, publishedAt: now, publishedBy: by });
+            await this.emit('flow:created', flow);
+            await this.emit('flow:published', flow, { version: 1 });
+            if (enabled) await this.emit('flow:enabled', flow);
+            return 'created';
+        }
+        const restoring = existing.missing;
+        const enabled = input.enabled ?? (restoring ? true : existing.enabled);
+        const sameDetail = existing.originSource === input.source && existing.originDetail === input.detail;
+        if (existing.contentHash === input.hash && !restoring && sameDetail) return 'unchanged';
+        let version = existing.publishedVersion;
+        if (existing.contentHash !== input.hash || existing.publishedVersion === null) {
+            const next: FlowRecord = { ...existing, title: input.title, description: input.description, draft: definition, hasDraftChanges: false, updatedAt: now, updatedBy: by };
+            if (!(await this.store.updateFlow(next, existing.draftRevision))) throw FlowsError.conflict((await this.store.getFlow(existing.id))?.draftRevision ?? existing.draftRevision);
+            const newest = (await this.store.listVersions(existing.id, { page: 1, size: 1, skip: 0 })).items[0];
+            version = Math.max(newest?.version ?? 0, existing.publishedVersion ?? 0) + 1;
+            await this.store.insertVersion({ flowId: existing.id, version, definition: clone(definition), note, publishedAt: now, publishedBy: by });
+        }
+        await this.store.setFlowState(
+            existing.id,
+            { publishedVersion: version, draftChanged: false, trigger: triggerOf(definition), limits: limitsOf(definition), contentHash: input.hash, origin: 'code', originSource: input.source, originDetail: input.detail, missing: false, enabledBySource, enabled },
+            { updatedAt: now, updatedBy: by },
+        );
+        if (version !== existing.publishedVersion) await this.emit('flow:published', existing, { version });
+        if (enabled !== existing.enabled) await this.emit(enabled ? 'flow:enabled' : 'flow:disabled', existing);
+        return restoring ? 'restored' : 'updated';
+    }
+
+    /** A flow a source no longer has: disabled and marked `missing`; its versions and runs stay. */
+    async markSourceFlowsMissing(source: string, names: string[]): Promise<void> {
+        const now = this.now();
+        for (const name of names) {
+            const flow = await this.store.getFlow(name);
+            if (!flow || flow.origin !== 'code' || flow.originSource !== source || flow.missing) continue;
+            await this.store.setFlowState(flow.id, { missing: true, enabled: false }, { updatedAt: now, updatedBy: 'system' });
+            if (flow.enabled) await this.emit('flow:disabled', flow);
+        }
+    }
+
+    /**
+     * Imports a flow of a `seed` source once as a normal editable flow (origin `ui`, the source kept for information).
+     * False when the name exists. A document that marks the flow enabled has it published and enabled.
+     */
+    async seedFlow(input: Omit<SourceFlowInput, 'hash'>): Promise<boolean> {
+        const existing = await this.store.getFlow(input.name);
+        if (existing) {
+            // a code flow of this very source that the source gave up (its mode changed from code to seed): it becomes an editable flow
+            if (existing.origin !== 'code' || existing.originSource !== input.source || !existing.missing) return false;
+            await this.store.setFlowState(existing.id, { origin: 'ui', missing: false, enabledBySource: false, contentHash: null, originDetail: input.detail }, { updatedAt: this.now(), updatedBy: 'system' });
+            return true;
+        }
+        const view = await this.create(SYSTEM_CALLER, { name: input.name, title: input.title, description: input.description, definition: input.definition }, { audit: false });
+        await this.store.setFlowState(view.id, { originSource: input.source, originDetail: input.detail }, { updatedAt: this.now(), updatedBy: 'system' });
+        if (input.enabled === true) {
+            await this.publish(SYSTEM_CALLER, view.id, { note: `from ${input.detail ?? 'code'}` });
+            await this.setEnabled(SYSTEM_CALLER, view.id, true);
+        }
+        return true;
+    }
+
 }

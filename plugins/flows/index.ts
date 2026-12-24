@@ -69,3 +69,16 @@ export { FLOWS_CONSOLE_MODULE, flowsConsolePage } from './console-page';
 export { CliFlowsCommandProcessor, terminalCaller } from './commands';
 export { FlowsMcpToolProvider, MCP_MAX_WAIT_MS, type FlowsMcpTool } from './mcp';
 export { PluginSteps, pluginStepsFromServices, stepNameProblem, RESERVED_STEP_PREFIXES, type PluginStepSource } from './plugin-steps';
+export {
+    FlowSources,
+    flowFiles,
+    flowDirectory,
+    packageFlows,
+    pluginSourcesFromServices,
+    FLOW_FILE_EXTENSIONS,
+    type FlowSourceItem,
+    type FlowSourceRow,
+    type IFlowDefinitionSource,
+    type FlowFilesOptions,
+    type PluginFlowSourceSource,
+} from './sources';

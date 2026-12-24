@@ -327,6 +327,57 @@ class StepsProcessor extends FlowsProcessor {
     }
 }
 
+class SourcesReloadProcessor extends FlowsProcessor {
+    command = 'reload';
+    description = 'Reloads a definition source now (flows reload <id>); a fault keeps the previous flows and exits 1';
+    requiredPermissions = [FlowsPermissions.admin];
+    parameters = [jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const id = positional(command)[0];
+            if (!id) return fail(out, 'name the source: flows sources reload <id>');
+            const info = await this.service.reloadSource(terminalCaller(), id);
+            if (command.args?.json) json(out, info);
+            else out.success(`Source ${id} reloaded: ${String((info as { flows?: number }).flows ?? 0)} flow(s).`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class SourcesProcessor extends FlowsProcessor {
+    command = 'sources';
+    description = 'The flow definition sources (code, files, directory, package, plugins) with their state; `sources reload <id>` reloads one';
+    requiredPermissions = [FlowsPermissions.admin];
+    parameters = [jsonParam];
+    processors: ICliCommandProcessor[];
+
+    constructor(service: FlowsService) {
+        super(service);
+        this.processors = [new SourcesReloadProcessor(service)];
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const sources = this.service.listSources(terminalCaller()) as Array<{ id: string; title: string; kind: string; mode: string; flows: number; lastLoadedAt?: string; error?: string; reloadable: boolean }>;
+            if (command.args?.json) {
+                json(out, sources);
+                return 0;
+            }
+            out.table(
+                sources.map((s) => [s.id, s.title, s.kind, s.mode, s.flows, s.lastLoadedAt ?? '', s.error ?? '']),
+                [col.code('Id'), col.text('Title'), col.text('Kind'), col.text('Mode'), col.number('Flows'), col.text('Loaded'), col.text('Error')],
+                { rowCommand: sources.map((s) => (s.reloadable ? `flows sources reload ${s.id}` : 'flows sources')) },
+            );
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
 const definitionParam = new CliCommandParameterDescriptor('definition', 'The flow as YAML or JSON text', true, 'string');
 
 class CheckProcessor extends FlowsProcessor {
@@ -556,6 +607,7 @@ export class CliFlowsCommandProcessor extends CliCommandProcessor {
             new RunProcessor(service),
             new RunsProcessor(service),
             new StepsProcessor(service),
+            new SourcesProcessor(service),
             new CheckProcessor(service),
             new ExportProcessor(service),
             new ImportProcessor(service),

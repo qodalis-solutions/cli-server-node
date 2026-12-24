@@ -176,6 +176,41 @@ Steps shipped with the plugins: `messaging.send` (config `channel`, `to`, `subje
 `{ messageId }`; needs `messaging:send`) and `jobs.trigger` (config `job`, an id or a name; output `{ runId }`; needs `jobs:manage`).
 In YAML their settings go under `with`.
 
+## Flows from files and code
+
+A flow can live in a file, in a folder or in code instead of the Console. Such a flow has `origin: code`: the source owns it,
+the Console shows it read-only (editing, publishing, deleting or importing over it answers `409 code_flow`; Duplicate makes an
+editable copy). Files are `*.flow.yaml`, `*.flow.yml` or `*.flow.json` (the same document as "Flows as YAML"; one file may hold
+several flows, separated by `---`), other files are ignored.
+
+```ts
+new CliFlowsBuilder()
+    .addFlow(yamlTextOrObject)                              // source "code"
+    .addFlowFiles(['flows/*.flow.yaml'], { baseDir, mode })  // paths or globs (*, **)
+    .addFlowDirectory('flows', { recursive: true })
+    .addPackageFlows('@acme/flows-pack')                    // the package's flows/ folder (or a directory)
+    .addDefinitionSource({ id: 'mine', title: 'Mine', mode: 'code', load: async () => [{ text, detail: 'where' }], watch: (onChange) => unsubscribe });
+```
+
+- **Settings** (a store install): `definitionFiles`, `definitionDirectory`, `definitionMode`, paths relative to the server data
+  directory; they never stop the server (`failOnError: false`) and are rebuilt when a setting changes. Another plugin shares a
+  source as the service `flows.definitionSources:<id>` (a source, a list, or a function returning either).
+- **Mode `code`** (default): a new flow is created, published and enabled (`enabled: true` unless the document says otherwise);
+  a changed document (title, description, definition or `enabled`) publishes a new version with the note `from <file>`, an
+  unchanged one does nothing, a run in flight keeps its version. A flow the source no longer has is disabled and marked
+  `missing`; versions and runs stay and it comes back with the file. A document with an `enabled` key decides the state (the
+  Console may not enable or disable it, `409 code_flow`); without the key the Console may.
+- **Mode `seed`**: a flow whose name does not exist is imported once as a normal editable flow (a draft; published and enabled
+  if the document says `enabled: true`). Later edits of the file are ignored and a deleted seed is not re-created (the names are
+  remembered per source, in `seeded.json` of the plugin's state directory with a database store).
+- **Errors**: a source loads whole or not at all. At startup a fault stops the server (`ready` rejects) unless the source has
+  `failOnError: false`. On a reload the previous flows stay and the fault is an attention item (`flows.source`), a
+  notification `flows:source:<id>` (resolved by the next good load) and the event `flow:source-error`; the message is
+  `Flows: source <id>: <file>: line <n>, column <m>: <message>`. Two code sources, or a code source and a flow of the Console,
+  with one name are a source error (`the name "x" is also defined by ...`).
+- `GET /flows/sources` and `POST /flows/sources/{id}/reload` (`flows:admin`; `422 source_error` when the load fails, `409
+  not_reloadable` for `code`), `flows sources [reload <id>]`, MCP `flows_sources`, `originTitle` on every flow.
+
 ## Terminal
 
 ```
