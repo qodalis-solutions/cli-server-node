@@ -53,7 +53,7 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         .addFlow(helloFromCodeFlow)
         .addFlowDirectory(join(DEMO, 'flows'), { baseDir: DEMO, id: 'demo-flows', title: 'demo/flows' })
         .setHttpClient(fetch)
-        .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'], maxRunSeconds: 3 * 86_400 }))
+        .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'], maxRunSeconds: 7 * 86_400 }))
         .setScheduler(jobs.scheduler)
         .setClock(() => new Date(Date.now() + skew))
         .setTaskDirectory(() => ({ groupsOf: async (id) => (id === 'ana' ? ['admin'] : []) }))
@@ -93,14 +93,16 @@ const run = async (d: Demo, flow: string, input?: object) => {
 };
 
 describe('the demo examples', () => {
-    it('every demo flow and job file is valid: the five flows, the code flow and the four jobs load without errors', async () => {
+    it('every demo flow and job file is valid: every flow file, the code flow and the four jobs load without errors', async () => {
         const d = await startDemo();
         const flows = (await d.flows.service.list(SYSTEM_CALLER, { size: 100 })).items;
         expect(flows.map((f) => [f.name, f.origin]).sort()).toEqual([
             ['failed-job-alert', 'code'],
             ['hello', 'code'],
             ['hello-from-code', 'code'],
+            ['incident-response', 'code'],
             ['nightly-report', 'code'],
+            ['notify-on-call', 'code'],
             ['refund-approval', 'code'],
             ['roll-dice', 'code'],
             ['weather-check', 'code'],
@@ -221,7 +223,7 @@ describe('the demo examples', () => {
         // a reminder a day in, the due time two days in; the missing amount is refused
         expect(new Date(task.remindAt!).getTime() - new Date(task.createdAt).getTime()).toBe(86_400_000);
         expect(await d.flows.service.startRun('refund-approval', { input: { order: 'x' } }, SYSTEM_CALLER).catch((e: { code?: string }) => e.code)).toBe('invalid_input');
-        // 2.5 days later: past the due time, inside maxRunSeconds (the demo raises it to 3 days; the default of one day would time the run out first)
+        // 2.5 days later: past the due time, inside maxRunSeconds (the demo raises it to 7 days; the default of one day would time the run out first)
         skew = 2.5 * 86_400_000;
         d.flows.service['options'].onRunQueued?.();
         const done = await d.flows.service.waitForRun(SYSTEM_CALLER, started.runId, { pollMs: 20, timeoutMs: 10_000 });
@@ -239,6 +241,92 @@ describe('the demo examples', () => {
         const hellos = await finished(d, 'hello', 3);
         expect(hellos.length).toBe(3);
         expect(d.notes.filter((n) => n.title === 'Flows demo').map((n) => n.message).sort()).toEqual(['Hello, Ana!', 'Hello, Elena!', 'Hello, Mihai!']);
+    });
+
+    const until = <T>(read: () => Promise<T | undefined>) => waitUntil(read);
+    const nudge = async (d: Demo, ms: number) => {
+        skew += ms;
+        d.flows.service['options'].onRunQueued?.();
+    };
+    const runOf = async (d: Demo, flow: string, index = 0) => (await d.flows.service.runs(SYSTEM_CALLER, { flow })).items[index];
+    const registerJob = (d: Demo, fails: { value: boolean }) =>
+        d.jobs.scheduler.register(
+            {
+                executeAsync: async () => {
+                    if (fails.value) throw new Error('still broken');
+                },
+            },
+            { id: 'nightly-export', name: 'Nightly export', interval: '1h', maxRetries: 0 },
+        );
+    const fail = (d: Demo) => d.cli.eventBus.publish('job:failed', { jobId: 'nightly-export', error: 'the database is gone' });
+
+    it('incident-response: a job that recovers by itself ends the flow quietly; another job completing changes nothing', async () => {
+        const d = await startDemo();
+        await fail(d);
+        const waiting = await until(async () => {
+            const r = await runOf(d, 'incident-response');
+            return r?.status === 'waiting' ? r : undefined;
+        });
+        await d.cli.eventBus.publish('job:completed', { jobId: 'some-other-job' });
+        await new Promise((r) => setTimeout(r, 150));
+        expect((await runOf(d, 'incident-response')).status).toBe('waiting');
+        await d.cli.eventBus.publish('job:completed', { jobId: 'nightly-export' });
+        const done = await d.flows.service.waitForRun(SYSTEM_CALLER, waiting.id, { pollMs: 20, timeoutMs: 10_000 });
+        expect(done.output).toEqual({ result: 'recovered' });
+    });
+
+    it('incident-response: no recovery in ten minutes, an admin chooses to retry, the job runs again and the flow ends fixed', async () => {
+        const d = await startDemo();
+        registerJob(d, { value: false });
+        await fail(d);
+        await until(async () => ((await runOf(d, 'incident-response'))?.status === 'waiting' ? true : undefined));
+        await new Promise((r) => setTimeout(r, 100));
+        await nudge(d, 11 * 60_000);
+        const task = await until(async () => (await d.flows.tasks.list(person('ana'), {})).items[0]);
+        expect(task).toMatchObject({ title: 'Job nightly-export is still failing', outcomes: [{ name: 'rerun' }, { name: 'ignore' }, { name: 'escalate', style: 'danger' }] });
+        await d.flows.tasks.complete(person('ana'), task.id, { outcome: 'rerun' });
+        const run = await runOf(d, 'incident-response');
+        expect((await d.flows.service.waitForRun(SYSTEM_CALLER, run.id, { pollMs: 20, timeoutMs: 15_000 })).output).toEqual({ result: 'retried' });
+    });
+
+    it('incident-response: ignore ends quietly; escalate and a retry that keeps failing both call notify-on-call and publish incident:escalated', async () => {
+        const d = await startDemo();
+        const escalated: unknown[] = [];
+        d.cli.eventBus.subscribe('incident:escalated', (e) => void escalated.push(e.data));
+        const askFor = async (nth: number) => {
+            await fail(d);
+            const run = await until(async () => {
+                const items = (await d.flows.service.runs(SYSTEM_CALLER, { flow: 'incident-response' })).items;
+                return items.length >= nth ? items[0] : undefined;
+            });
+            await until(async () => ((await d.flows.service.run(SYSTEM_CALLER, run.id)).status === 'waiting' ? true : undefined));
+            await new Promise((r) => setTimeout(r, 100));
+            await nudge(d, 11 * 60_000);
+            const task = await until(async () => (await d.flows.tasks.list(person('ana'), {})).items.find((t) => t.runId === run.id));
+            return { run, task };
+        };
+        const a = await askFor(1);
+        await d.flows.tasks.complete(person('ana'), a.task.id, { outcome: 'ignore' });
+        expect((await d.flows.service.waitForRun(SYSTEM_CALLER, a.run.id, { pollMs: 20, timeoutMs: 10_000 })).output).toEqual({ result: 'ignored' });
+        const b = await askFor(2);
+        await d.flows.tasks.complete(person('ana'), b.task.id, { outcome: 'escalate' });
+        expect((await d.flows.service.waitForRun(SYSTEM_CALLER, b.run.id, { pollMs: 20, timeoutMs: 10_000 })).output).toEqual({ result: 'escalated' });
+        expect(escalated).toEqual([{ job: 'nightly-export' }]);
+        expect(d.notes.find((n) => n.title === 'On call: incident-response')).toMatchObject({ severity: 'error', message: 'Job nightly-export is down and nobody fixed it.' });
+        const sub = (await d.flows.service.runs(SYSTEM_CALLER, { flow: 'notify-on-call' })).items;
+        expect(sub.length).toBe(1);
+
+        // a retry that fails twice more ends in the error branch: the same escalation
+        registerJob(d, { value: true });
+        const c = await askFor(3);
+        await d.flows.tasks.complete(person('ana'), c.task.id, { outcome: 'rerun' });
+        for (let i = 0; i < 60; i++) {
+            if (['completed', 'failed'].includes((await d.flows.service.run(SYSTEM_CALLER, c.run.id)).status)) break;
+            await nudge(d, 60_000);
+            await new Promise((r) => setTimeout(r, 60));
+        }
+        expect((await d.flows.service.run(SYSTEM_CALLER, c.run.id)).output).toEqual({ result: 'escalated' });
+        expect(escalated.length).toBe(2);
     });
 
     it('the demo copies equal the canonical fixtures byte for byte', () => {
