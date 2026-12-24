@@ -27,6 +27,7 @@ import {
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
     FlowNameTakenError,
+    type FlowLimitColumns,
     type FlowListRow,
     type FlowRecord,
     type FlowRunRecord,
@@ -110,9 +111,20 @@ export function triggerOf(definition: FlowDefinition): FlowTrigger {
     const config = node?.config ?? {};
     const trigger: FlowTrigger = { type: node?.type ?? 'trigger.manual' };
     if (typeof config.event === 'string' && config.event) trigger.event = config.event;
+    if (typeof config.filter === 'string' && config.filter) trigger.filter = config.filter;
     if (typeof config.cron === 'string' && config.cron) trigger.cron = config.cron;
     if (typeof config.timeZone === 'string' && config.timeZone) trigger.timeZone = config.timeZone;
     return trigger;
+}
+
+/** The limits of a definition as the columns keep them (defaults filled in). */
+export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
+    const limits = definition.limits ?? {};
+    return {
+        maxConcurrentRuns: limits.maxConcurrentRuns ?? DEFAULT_LIMITS.maxConcurrentRuns,
+        overlap: limits.overlap ?? DEFAULT_LIMITS.overlap,
+        maxQueued: limits.maxQueued ?? DEFAULT_LIMITS.maxQueued,
+    };
 }
 
 export class FlowsService {
@@ -261,6 +273,7 @@ export class FlowsService {
             publishedVersion: null,
             hasDraftChanges: true,
             trigger: triggerOf(draft),
+            limits: limitsOf(draft),
             origin: 'ui',
             originSource: null,
             originDetail: null,
@@ -309,6 +322,7 @@ export class FlowsService {
             hasDraftChanges: await this.changedFromPublished(flow, draft),
             // The trigger columns are those of the published version while there is one
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
+            limits: flow.publishedVersion === null ? limitsOf(draft) : flow.limits,
             updatedAt: this.now(),
             updatedBy: this.actor(caller),
         };
@@ -352,6 +366,7 @@ export class FlowsService {
             publishedVersion: null,
             hasDraftChanges: true,
             trigger: triggerOf(source.draft),
+            limits: limitsOf(source.draft),
             origin: 'ui',
             originSource: null,
             originDetail: null,
@@ -396,7 +411,7 @@ export class FlowsService {
         const version = Math.max(newest?.version ?? 0, flow.publishedVersion ?? 0) + 1;
         const now = this.now();
         await this.store.insertVersion({ flowId: flow.id, version, definition: clone(flow.draft), note: note ?? null, publishedAt: now, publishedBy: this.actor(caller) });
-        await this.store.setFlowState(flow.id, { publishedVersion: version, draftChanged: false, trigger: triggerOf(flow.draft) }, { updatedAt: now, updatedBy: this.actor(caller) });
+        await this.store.setFlowState(flow.id, { publishedVersion: version, draftChanged: false, trigger: triggerOf(flow.draft), limits: limitsOf(flow.draft) }, { updatedAt: now, updatedBy: this.actor(caller) });
         await this.audit('flows.publish', caller, `flow:${flow.name}`, `Published version ${version} of flow ${flow.name}`, { flowId: flow.id, version });
         await this.emit('flow:published', flow, { version });
         return { version };
@@ -440,6 +455,7 @@ export class FlowsService {
             draft,
             hasDraftChanges: await this.changedFromPublished(flow, draft),
             trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
+            limits: flow.publishedVersion === null ? limitsOf(draft) : flow.limits,
             updatedAt: this.now(),
             updatedBy: this.actor(caller),
         };
@@ -488,7 +504,8 @@ export class FlowsService {
             if (problem) throw FlowsError.invalidInput(problem.field, problem.message);
         }
 
-        const limits = { ...DEFAULT_LIMITS, ...(definition.limits ?? {}) };
+        // The published version's limits are columns of the flow; another version or the draft brings its own
+        const limits = body.version === undefined ? flow.limits : limitsOf(definition);
         const unfinished = await this.store.unfinishedRunCount(flow.id);
         if (limits.overlap === 'skip' && unfinished >= limits.maxConcurrentRuns) throw FlowsError.flowBusy(`the flow already has ${unfinished} unfinished run(s) (overlap: skip)`);
         if ((await this.store.queuedRunCount(flow.id)) >= limits.maxQueued) throw FlowsError.flowBusy(`the flow has ${limits.maxQueued} queued runs (maxQueued)`);

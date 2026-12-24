@@ -36,6 +36,7 @@ function flow(over: Partial<FlowRecord> = {}): FlowRecord {
         publishedVersion: null,
         hasDraftChanges: true,
         trigger: { type: 'trigger.manual' },
+        limits: { maxConcurrentRuns: 10, overlap: 'queue', maxQueued: 1000 },
         origin: 'ui',
         originSource: null,
         originDetail: null,
@@ -226,15 +227,16 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
 
         it('listTriggerFlows answers enabled flows with a published version, trigger columns only', async () => {
             await fresh();
-            const a = flow({ name: 'a', enabled: true, publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y' } });
+            const lim = { maxConcurrentRuns: 3, overlap: 'skip' as const, maxQueued: 50 };
+            const a = flow({ name: 'a', enabled: true, publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y', filter: 'data.n > 1' }, limits: lim });
             await store.insertFlow(a);
             await store.insertFlow(flow({ name: 'b', enabled: false, publishedVersion: 1 }));
             await store.insertFlow(flow({ name: 'c', enabled: true, publishedVersion: null }));
             await store.insertFlow(flow({ name: 'd', enabled: true, publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' } }));
             const rows = await store.listTriggerFlows();
             expect(rows.sort((x, y) => x.name.localeCompare(y.name))).toEqual([
-                { id: a.id, name: 'a', publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y' } },
-                { id: rows[1].id, name: 'd', publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' } },
+                { id: a.id, name: 'a', publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y', filter: 'data.n > 1' }, limits: lim },
+                { id: rows[1].id, name: 'd', publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' }, limits: { maxConcurrentRuns: 10, overlap: 'queue', maxQueued: 1000 } },
             ]);
             await done();
         });
@@ -307,6 +309,26 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect(claimed[0].trigger).toEqual({ kind: 'manual', input: { a: 1 } });
             expect(await store.claimRuns(at(100), 10, claim('tok2'), unlimited)).toEqual([]);
             expect((await store.getRun(futureWait.id))?.status).toBe('waiting');
+            await done();
+        });
+
+        it('a run with a cancel requested is claimed at once, a waiting one whatever its wakeAt, and needs no slot', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const busy = run(f.id, { createdAt: at(1), status: 'running', claimToken: 'x', leaseUntil: at(900) });
+            const waiting = run(f.id, { createdAt: at(2), status: 'waiting', wakeAt: at(9_000_000) });
+            const queued = run(f.id, { createdAt: at(3) });
+            const queued2 = run(f.id, { createdAt: at(4) });
+            const farWait = run(f.id, { createdAt: at(5), status: 'waiting', wakeAt: at(9_000_000) });
+            await store.insertRuns([busy, waiting, queued, queued2, farWait]);
+            await store.requestCancel(waiting.id);
+            await store.requestCancel(queued2.id);
+            // The flow allows one run and holds one: queued waits for a slot, the cancelled ones do not
+            const claimed = await store.claimRuns(at(100), 10, claim(), () => 1);
+            expect(claimed.map((r) => r.id)).toEqual([waiting.id, queued2.id]);
+            expect(claimed.every((r) => r.cancelRequested)).toBe(true);
+            expect(await store.claimRuns(at(100), 10, claim('t2'), () => 1)).toEqual([]);
             await done();
         });
 
@@ -587,6 +609,19 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect((await store.listSteps(rb.id, paging())).total).toBe(1);
             // The dedup key is free again
             expect(await store.insertRun(run(b.id, { dedupKey: 'ka' }))).toBe(true);
+            await done();
+        });
+
+        it('keeps the filter and the limits with the flow: setFlowState and updateFlow write them, lists read them', async () => {
+            await fresh();
+            const f = flow({ enabled: true, publishedVersion: 1 });
+            await store.insertFlow(f);
+            await store.setFlowState(f.id, { trigger: { type: 'trigger.event', event: 'a:b', filter: 'data.x == 1' }, limits: { maxConcurrentRuns: 2, overlap: 'skip', maxQueued: 7 } }, { updatedAt: at(5) });
+            expect(await store.getFlow(f.id)).toMatchObject({ trigger: { type: 'trigger.event', event: 'a:b', filter: 'data.x == 1' }, limits: { maxConcurrentRuns: 2, overlap: 'skip', maxQueued: 7 } });
+            const [row] = await store.listTriggerFlows();
+            expect(row.limits).toEqual({ maxConcurrentRuns: 2, overlap: 'skip', maxQueued: 7 });
+            expect(await store.updateFlow({ ...(await store.getFlow(f.id))!, limits: { maxConcurrentRuns: 9, overlap: 'queue', maxQueued: 8 } }, 1)).toBe(true);
+            expect((await store.listFlows({ paging: paging() })).items[0].limits).toEqual({ maxConcurrentRuns: 9, overlap: 'queue', maxQueued: 8 });
             await done();
         });
 

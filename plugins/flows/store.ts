@@ -10,8 +10,17 @@ export type FlowOrigin = 'ui' | 'code';
 export interface FlowTrigger {
     type: string;
     event?: string;
+    /** The event trigger's filter expression. */
+    filter?: string;
     cron?: string;
     timeZone?: string;
+}
+
+/** The limits of the published version (else of the draft), kept as columns so the worker and the trigger index read no document. */
+export interface FlowLimitColumns {
+    maxConcurrentRuns: number;
+    overlap: 'queue' | 'skip';
+    maxQueued: number;
 }
 
 export interface FlowLastRun {
@@ -33,6 +42,7 @@ export interface FlowListRow {
     /** The canonical draft differs from the published definition (or nothing is published). */
     hasDraftChanges: boolean;
     trigger: FlowTrigger;
+    limits: FlowLimitColumns;
     origin: FlowOrigin;
     originSource: string | null;
     originDetail: string | null;
@@ -61,6 +71,7 @@ export interface FlowTriggerRow {
     name: string;
     publishedVersion: number;
     trigger: FlowTrigger;
+    limits: FlowLimitColumns;
 }
 
 export interface FlowVersionListRow {
@@ -185,6 +196,7 @@ export interface FlowStatePatch {
     publishedVersion?: number | null;
     draftChanged?: boolean;
     trigger?: FlowTrigger;
+    limits?: FlowLimitColumns;
     contentHash?: string | null;
     origin?: FlowOrigin;
     originSource?: string | null;

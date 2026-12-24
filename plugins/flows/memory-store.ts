@@ -68,7 +68,7 @@ export class MemoryFlowsStore implements FlowsStore {
     async listTriggerFlows(): Promise<FlowTriggerRow[]> {
         return [...this.flows.values()]
             .filter((f) => f.enabled && f.publishedVersion !== null)
-            .map((f) => ({ id: f.id, name: f.name, publishedVersion: f.publishedVersion as number, trigger: copy(f.trigger) }));
+            .map((f) => ({ id: f.id, name: f.name, publishedVersion: f.publishedVersion as number, trigger: copy(f.trigger), limits: { ...f.limits } }));
     }
 
     async getFlow(idOrName: string): Promise<FlowRecord | undefined> {
@@ -106,6 +106,7 @@ export class MemoryFlowsStore implements FlowsStore {
         if (patch.publishedVersion !== undefined) flow.publishedVersion = patch.publishedVersion;
         if (patch.draftChanged !== undefined) flow.hasDraftChanges = patch.draftChanged;
         if (patch.trigger !== undefined) flow.trigger = copy(patch.trigger);
+        if (patch.limits !== undefined) flow.limits = { ...patch.limits };
         if (patch.contentHash !== undefined) flow.contentHash = patch.contentHash;
         if (patch.origin !== undefined) flow.origin = patch.origin;
         if (patch.originSource !== undefined) flow.originSource = patch.originSource;
@@ -213,19 +214,21 @@ export class MemoryFlowsStore implements FlowsStore {
     }
 
     async claimRuns(now: string, limit: number, claim: { token: string; leaseUntil: string }, maxConcurrent: (flowId: string) => number): Promise<FlowRunRecord[]> {
+        // A run with a cancel requested is due at once, whatever its wake time, and needs no slot
         const due = (r: FlowRunRecord) =>
+            (r.cancelRequested && (r.status === 'queued' || r.status === 'waiting')) ||
             r.status === 'queued' || (r.status === 'waiting' && r.wakeAt !== null && r.wakeAt <= now) || (r.status === 'running' && (r.leaseUntil === null || r.leaseUntil < now));
         const cap = Math.max(limit * CLAIM_CANDIDATE_FACTOR, 100);
         const candidates = [...this.runs.values()]
             .filter(due)
             .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1))
             .slice(0, cap);
-        const active = await this.activeRunCounts([...new Set(candidates.filter((r) => r.status === 'queued').map((r) => r.flowId))]);
+        const active = await this.activeRunCounts([...new Set(candidates.filter((r) => r.status === 'queued' && !r.cancelRequested).map((r) => r.flowId))]);
         const picked: FlowRunRecord[] = [];
         for (const run of candidates) {
             if (picked.length >= limit) break;
-            if (run.status === 'queued') {
-                const used = (active.get(run.flowId) ?? 0) + picked.filter((p) => p.flowId === run.flowId && p.status === 'queued').length;
+            if (run.status === 'queued' && !run.cancelRequested) {
+                const used = (active.get(run.flowId) ?? 0) + picked.filter((p) => p.flowId === run.flowId && p.status === 'queued' && !p.cancelRequested).length;
                 if (used >= maxConcurrent(run.flowId)) continue;
             }
             picked.push(run);

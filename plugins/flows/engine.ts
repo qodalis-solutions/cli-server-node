@@ -474,9 +474,18 @@ export class FlowEngine {
         if (w.lost) return false;
         if (!w.trimmed && sizeOf(w.state) > MAX_STATE_BYTES) {
             w.trimmed = true;
-            w.state = { ...w.state, steps: {}, vars: {}, tokens: [] };
+            Object.assign(w.state, { steps: {}, vars: {}, tokens: [] });
             await this.finish(w, 'failed', { error: { code: 'state_too_large', message: 'the run state is larger than 4 MB' } });
             return false;
+        }
+        // Secret values read during the run leave the state and the output before they are saved. The working state is
+        // masked too, so a later step that reads an earlier step's output or a variable sees `***` where the secret was
+        // (the same as after a resume): a flow passes a secret on through `secrets.<NAME>` in the config that needs it.
+        if (w.masker.size) {
+            const masked = w.masker.value(w.state);
+            w.state.vars = masked.vars;
+            w.state.steps = masked.steps;
+            if (patch.output !== undefined) patch = { ...patch, output: w.masker.value(patch.output) };
         }
         const insert: FlowRunStepRecord[] = [];
         const update: FlowRunStepRecord[] = [];

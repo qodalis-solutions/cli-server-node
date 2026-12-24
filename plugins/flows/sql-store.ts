@@ -20,6 +20,7 @@ import {
     PRUNE_BATCH_SIZE,
     SLOT_RUN_STATUSES,
     type FlowListQuery,
+    type FlowLimitColumns,
     type FlowListRow,
     type FlowPage,
     type FlowRecord,
@@ -84,6 +85,7 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                     [
                         col('Id', t.key), col('Name', t.short), col('Title', t.title), col('Description', t.long), col('Enabled', t.int), col('DraftJson', t.long), col('DraftRevision', t.int),
                         col('PublishedVersion', t.int, true), col('DraftChanged', t.int), col('TriggerType', t.key), col('TriggerEvent', t.short, true), col('TriggerCron', t.short, true), col('TriggerTimeZone', t.short, true),
+                        col('TriggerFilter', t.long, true), col('MaxConcurrentRuns', t.int), col('Overlap', t.key), col('MaxQueued', t.int),
                         col('Origin', t.key), col('OriginSource', t.short, true), col('OriginDetail', t.title, true), col('ContentHash', t.key, true), col('Missing', t.int), col('EnabledBySource', t.int),
                         col('LastRunId', t.key, true), col('LastRunStatus', t.key, true), col('LastRunAt', t.time, true),
                         col('CreatedAt', t.time), col('CreatedBy', t.short, true), col('UpdatedAt', t.time), col('UpdatedBy', t.short, true),
@@ -154,7 +156,7 @@ const likeEscape = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /** The columns of a flow row that are not documents (a list reads these). */
 const FLOW_LIST_COLUMNS = [
-    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'Origin', 'OriginSource', 'OriginDetail',
+    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'Origin', 'OriginSource', 'OriginDetail',
     'ContentHash', 'Missing', 'EnabledBySource', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
@@ -247,9 +249,11 @@ export class SqlFlowsStore implements FlowsStore {
             trigger: {
                 type: String(r.TriggerType),
                 ...(str(r.TriggerEvent) ? { event: String(r.TriggerEvent) } : {}),
+                ...(str(r.TriggerFilter) ? { filter: String(r.TriggerFilter) } : {}),
                 ...(str(r.TriggerCron) ? { cron: String(r.TriggerCron) } : {}),
                 ...(str(r.TriggerTimeZone) ? { timeZone: String(r.TriggerTimeZone) } : {}),
             },
+            limits: SqlFlowsStore.limits(r),
             origin: String(r.Origin) === 'code' ? 'code' : 'ui',
             originSource: str(r.OriginSource),
             originDetail: str(r.OriginDetail),
@@ -264,6 +268,10 @@ export class SqlFlowsStore implements FlowsStore {
         };
     }
 
+    private static limits(r: Row): FlowLimitColumns {
+        return { maxConcurrentRuns: num(r.MaxConcurrentRuns) || 10, overlap: String(r.Overlap) === 'skip' ? 'skip' : 'queue', maxQueued: num(r.MaxQueued) || 1000 };
+    }
+
     private static flow(r: Row): FlowRecord {
         return { ...SqlFlowsStore.listRow(r), draft: json<FlowDefinition>(r.DraftJson, { schema: 1, nodes: [], edges: [] }), draftRevision: num(r.DraftRevision) };
     }
@@ -272,7 +280,7 @@ export class SqlFlowsStore implements FlowsStore {
     private static flowFields(f: FlowRecord): Array<[string, unknown]> {
         return [
             ['Name', f.name], ['Title', f.title], ['Description', f.description], ['Enabled', bit(f.enabled)], ['DraftJson', JSON.stringify(f.draft)], ['PublishedVersion', f.publishedVersion],
-            ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
+            ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerFilter', f.trigger.filter ?? null], ['MaxConcurrentRuns', f.limits.maxConcurrentRuns], ['Overlap', f.limits.overlap], ['MaxQueued', f.limits.maxQueued], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
             ['Origin', f.origin], ['OriginSource', f.originSource], ['OriginDetail', f.originDetail], ['ContentHash', f.contentHash], ['Missing', bit(f.missing)], ['EnabledBySource', bit(f.enabledBySource)],
             ['UpdatedAt', f.updatedAt], ['UpdatedBy', f.updatedBy],
         ];
@@ -307,7 +315,7 @@ export class SqlFlowsStore implements FlowsStore {
     async listTriggerFlows(): Promise<FlowTriggerRow[]> {
         return this.session(async (db, t, q) => {
             const rows = await db.query<Row>(
-                `SELECT ${SqlFlowsStore.cols(q, ['Id', 'Name', 'PublishedVersion', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone'])} FROM ${t('Flows')} WHERE ${q('Enabled')} = 1 AND ${q('PublishedVersion')} IS NOT NULL`,
+                `SELECT ${SqlFlowsStore.cols(q, ['Id', 'Name', 'PublishedVersion', 'TriggerType', 'TriggerEvent', 'TriggerFilter', 'TriggerCron', 'TriggerTimeZone', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued'])} FROM ${t('Flows')} WHERE ${q('Enabled')} = 1 AND ${q('PublishedVersion')} IS NOT NULL`,
             );
             return rows.map((r) => ({
                 id: String(r.Id),
@@ -316,9 +324,11 @@ export class SqlFlowsStore implements FlowsStore {
                 trigger: {
                     type: String(r.TriggerType),
                     ...(str(r.TriggerEvent) ? { event: String(r.TriggerEvent) } : {}),
+                    ...(str(r.TriggerFilter) ? { filter: String(r.TriggerFilter) } : {}),
                     ...(str(r.TriggerCron) ? { cron: String(r.TriggerCron) } : {}),
                     ...(str(r.TriggerTimeZone) ? { timeZone: String(r.TriggerTimeZone) } : {}),
                 },
+                limits: SqlFlowsStore.limits(r),
             }));
         });
     }
@@ -372,7 +382,8 @@ export class SqlFlowsStore implements FlowsStore {
         if (patch.enabledBySource !== undefined) sets.push(['EnabledBySource', bit(patch.enabledBySource)]);
         if (patch.publishedVersion !== undefined) sets.push(['PublishedVersion', patch.publishedVersion]);
         if (patch.draftChanged !== undefined) sets.push(['DraftChanged', bit(patch.draftChanged)]);
-        if (patch.trigger !== undefined) sets.push(['TriggerType', patch.trigger.type], ['TriggerEvent', patch.trigger.event ?? null], ['TriggerCron', patch.trigger.cron ?? null], ['TriggerTimeZone', patch.trigger.timeZone ?? null]);
+        if (patch.trigger !== undefined) sets.push(['TriggerType', patch.trigger.type], ['TriggerEvent', patch.trigger.event ?? null], ['TriggerFilter', patch.trigger.filter ?? null], ['TriggerCron', patch.trigger.cron ?? null], ['TriggerTimeZone', patch.trigger.timeZone ?? null]);
+        if (patch.limits !== undefined) sets.push(['MaxConcurrentRuns', patch.limits.maxConcurrentRuns], ['Overlap', patch.limits.overlap], ['MaxQueued', patch.limits.maxQueued]);
         if (patch.contentHash !== undefined) sets.push(['ContentHash', patch.contentHash]);
         if (patch.origin !== undefined) sets.push(['Origin', patch.origin]);
         if (patch.originSource !== undefined) sets.push(['OriginSource', patch.originSource]);
@@ -566,11 +577,11 @@ export class SqlFlowsStore implements FlowsStore {
             const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: cap, skip: 0 });
             // The one query of an idle tick: ids and flows of what is due, oldest first (no document column)
             const candidates = await db.query<Row>(
-                `SELECT ${q('Id')}, ${q('FlowId')}, ${q('Status')} FROM ${t('FlowRuns')} WHERE ${SqlFlowsStore.dueCondition(q)} ORDER BY ${q('CreatedAt')}, ${q('Id')}${p.sql}`,
+                `SELECT ${q('Id')}, ${q('FlowId')}, ${q('Status')}, ${q('CancelRequested')} FROM ${t('FlowRuns')} WHERE ${SqlFlowsStore.dueCondition(q)} ORDER BY ${q('CreatedAt')}, ${q('Id')}${p.sql}`,
                 [now, now, ...p.params],
             );
             if (candidates.length === 0) return [];
-            const queuedFlows = [...new Set(candidates.filter((r) => r.Status === 'queued').map((r) => String(r.FlowId)))];
+            const queuedFlows = [...new Set(candidates.filter((r) => r.Status === 'queued' && !flag(r.CancelRequested)).map((r) => String(r.FlowId)))];
             const active = new Map<string, number>();
             if (queuedFlows.length) {
                 const rows = await db.query<Row>(
@@ -583,7 +594,8 @@ export class SqlFlowsStore implements FlowsStore {
             const ids: string[] = [];
             for (const r of candidates) {
                 if (ids.length >= limit) break;
-                if (r.Status === 'queued') {
+                // A run with a cancel requested needs no slot: the engine only ends it
+                if (r.Status === 'queued' && !flag(r.CancelRequested)) {
                     const flowId = String(r.FlowId);
                     if ((active.get(flowId) ?? 0) + (taken.get(flowId) ?? 0) >= maxConcurrent(flowId)) continue;
                     taken.set(flowId, (taken.get(flowId) ?? 0) + 1);
@@ -606,7 +618,7 @@ export class SqlFlowsStore implements FlowsStore {
 
     /** `queued`, `waiting` and due, or `running` with an expired or released lease (parameters: now, now). */
     private static dueCondition(q: Quote): string {
-        return `(${q('Status')} = 'queued' OR (${q('Status')} = 'waiting' AND ${q('WakeAt')} <= ?) OR (${q('Status')} = 'running' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)))`;
+        return `(${q('Status')} = 'queued' OR (${q('Status')} = 'waiting' AND ${q('WakeAt')} <= ?) OR (${q('Status')} = 'running' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)) OR (${q('CancelRequested')} = 1 AND ${q('Status')} = 'waiting'))`;
     }
 
     async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {

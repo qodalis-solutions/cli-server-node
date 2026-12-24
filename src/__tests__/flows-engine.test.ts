@@ -899,6 +899,89 @@ describe('flows engine: configs, errors and sizes', () => {
     });
 });
 
+describe('flows engine: cancel, masked state, limits kept with the flow', () => {
+    it('a run waiting 30 days ends cancelled on the next tick after cancel', async () => {
+        const e = env({ maxRunSeconds: 100 * 86_400 });
+        const flow = await e.addFlow(chain([['w', 'control.wait', { duration: '30d' }], ['s', 'control.set', { values: { a: 1 } }]]));
+        const run = await e.addRun(flow);
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        expect((await e.raw.getRun(run.id))?.status).toBe('waiting');
+        await e.raw.requestCancel(run.id);
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        const done = (await e.raw.getRun(run.id))!;
+        expect(done.status).toBe('cancelled');
+        expect(e.time.ms).toBe(Date.parse('2026-12-24T10:00:00.000Z'));
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items.map((r) => [r.nodeId, r.status])).toEqual([['w', 'waiting']]);
+    });
+
+    it('a queued run behind a full flow ends cancelled without waiting for a slot', async () => {
+        const e = env();
+        e.executors.c = hang();
+        const flow = await e.addFlow(chain([['c', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'], limits: { maxConcurrentRuns: 1 } }));
+        const worker = new FlowWorker({ store: e.store, engine: e.engine, clock: e.time.now, settings: { workerIntervalMs: 2000, maxParallelRuns: 10 }, limits: () => 1, timer: e.time.timer });
+        const first = await e.addRun(flow);
+        const second = await e.addRun(flow);
+        expect(await worker.tick()).toBe(1);
+        await flush();
+        expect((await e.raw.getRun(second.id))?.status).toBe('queued');
+        await e.raw.requestCancel(second.id);
+        expect(await worker.tick()).toBe(1);
+        await flush();
+        await flush();
+        expect((await e.raw.getRun(second.id))?.status).toBe('cancelled');
+        expect((await e.raw.getRun(first.id))?.status).toBe('running');
+        await worker.drain();
+    });
+
+    it('secret values leave the saved state (vars, step outputs and errors) and the output, and later steps see ***', async () => {
+        const e = env({ secrets: { API_KEY: 'sekret-value-123' } });
+        e.executors.a = async (ctx) => ({ port: 'out', output: { echoed: String(ctx.config.command) } });
+        const def = chain([
+            ['s', 'control.set', { values: { key: '{{ secrets.API_KEY }}', note: 'x' } }],
+            ['a', 'action.command', { command: 'use {{ secrets.API_KEY }}' }],
+            ['done', 'control.end', { output: 'out {{ vars.key }} / {{ steps.a.output.echoed }}' }],
+        ], { permissions: ['commands:execute'] });
+        const flow = await e.addFlow(def);
+        const run = await e.addRun(flow);
+        const done = await e.runToEnd(run.id);
+        const text = JSON.stringify(done);
+        expect(text).not.toContain('sekret-value-123');
+        expect(done.state.vars).toEqual({ key: '***', note: 'x' });
+        expect(done.state.steps.a).toEqual({ output: { echoed: 'use ***' } });
+        expect(done.output).toBe('out *** / use ***');
+    });
+
+    it('a failed step error with a secret in it is masked in the saved state', async () => {
+        const e = env({ secrets: { API_KEY: 'sekret-value-123' } });
+        e.executors.a = async () => {
+            throw new FlowStepError('command_failed', 'bad sekret-value-123');
+        };
+        const def = chain([['a', 'action.command', { command: '{{ secrets.API_KEY }}' }], ['b', 'control.set', { values: { m: '{{ steps.a.error.message }}' } }]], { permissions: ['commands:execute'] });
+        def.nodes[1].policy = { onError: 'continue' };
+        const flow = await e.addFlow(def);
+        const done = await e.runToEnd((await e.addRun(flow)).id);
+        expect(JSON.stringify(done)).not.toContain('sekret');
+        expect(done.state.steps.a).toEqual({ error: { code: 'command_failed', message: 'bad ***' } });
+    });
+
+    it('cold start: five queued runs of a never-compiled flow limited to two start only two (the limits come from the trigger columns)', async () => {
+        const e = env();
+        e.executors.c = hang();
+        const flow = await e.addFlow(chain([['c', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'], limits: { maxConcurrentRuns: 2 } }));
+        await e.raw.setFlowState(flow.id, { limits: { maxConcurrentRuns: 2, overlap: 'queue', maxQueued: 1000 } }, { updatedAt: e.time.now().toISOString() });
+        const columns = new Map((await e.raw.listTriggerFlows()).map((r) => [r.id, r.limits.maxConcurrentRuns]));
+        const worker = new FlowWorker({ store: e.store, engine: e.engine, clock: e.time.now, settings: { workerIntervalMs: 2000, maxParallelRuns: 10 }, limits: (id) => columns.get(id) ?? e.compiled.maxConcurrentRuns(id), timer: e.time.timer });
+        expect(e.compiled.compiles).toBe(0);
+        for (let i = 0; i < 5; i++) await e.addRun(flow);
+        expect(await worker.tick()).toBe(2);
+        await flush();
+        expect(await worker.tick()).toBe(0);
+        await worker.drain();
+    });
+});
+
 describe('flows secrets', () => {
     it('resolves from the host (map or function), then the environment, then the service; a missing one is null', () => {
         const resolve = createSecretResolver({ host: { A: 'from-host' }, env: { QCLI_FLOW_SECRET_B: 'from-env', QCLI_FLOW_SECRET_A: 'env-a' }, service: { get: (n) => (n === 'C' ? 'from-service' : null) } });
