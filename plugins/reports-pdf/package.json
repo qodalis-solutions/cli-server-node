@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-reports-pdf",
-    "version": "1.0.0-beta.53",
+    "version": "1.0.0-beta.54",
     "description": "PDF and PNG export for the Qodalis CLI server reports plugin: the HTML export printed by headless Chromium (playwright-core), and a chart block as a PNG",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
