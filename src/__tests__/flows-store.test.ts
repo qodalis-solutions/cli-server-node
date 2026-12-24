@@ -209,6 +209,25 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('searching with q treats % _ ! and a backslash as plain characters, for flows and actions', async () => {
+            await fresh();
+            const specials = ['50%off', 'a_b', 'wow!', 'back\\slash'];
+            for (const [i, title] of specials.entries()) {
+                await store.insertFlow(flow({ name: `f${i}`, title }));
+                await store.insertAction({ id: `a${i}`, name: `act${i}`, title, group: 'Custom', definition: { name: `act${i}`, run: { type: 'command', commands: ['echo'] } }, revision: 1, createdAt: at(1), createdBy: null, updatedAt: at(1), updatedBy: null });
+            }
+            await store.insertFlow(flow({ name: 'plain', title: 'plain title' }));
+            await store.insertAction({ id: 'ap', name: 'plain', title: 'axb', group: 'Custom', definition: { name: 'plain', run: { type: 'command', commands: ['echo'] } }, revision: 1, createdAt: at(1), createdBy: null, updatedAt: at(1), updatedBy: null });
+            const flows = async (q: string) => (await store.listFlows({ q, paging: paging() })).items.map((f) => f.title);
+            const actions = async (q: string) => (await store.listActions({ q, paging: paging() })).items.map((a) => a.title);
+            for (const [q, title] of [['%', '50%off'], ['_', 'a_b'], ['!', 'wow!'], ['\\', 'back\\slash'], ['0%o', '50%off'], ['a_b', 'a_b']] as const) {
+                expect(await flows(q), `flows ${q}`).toEqual([title]);
+                expect(await actions(q), `actions ${q}`).toEqual([title]);
+            }
+            expect(await flows('a_c')).toEqual([]);
+            await done();
+        });
+
         it('versions: getVersion, and listVersions newest first without the definition, paged', async () => {
             await fresh();
             const f = flow();

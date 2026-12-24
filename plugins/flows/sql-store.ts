@@ -174,7 +174,8 @@ const json = <T>(v: unknown, fallback: T): T => {
 };
 const stringify = (v: unknown): string | null => (v === undefined || v === null ? null : JSON.stringify(v));
 const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
-const likeEscape = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+/** `!` is the escape character in every dialect (a backslash is one in some and a literal in others, and MySQL rejects it in ESCAPE). */
+const likeEscape = (text: string) => text.replace(/[!%_]/g, (c) => `!${c}`);
 
 /** The columns of a flow row that are not documents (a list reads these). */
 const FLOW_LIST_COLUMNS = [
@@ -314,7 +315,7 @@ export class SqlFlowsStore implements FlowsStore {
             const params: unknown[] = [];
             if (query.q?.trim()) {
                 const like = `%${likeEscape(query.q.trim().toLowerCase())}%`;
-                where.push(`(LOWER(${q('Name')}) LIKE ? ESCAPE '\\' OR LOWER(${q('Title')}) LIKE ? ESCAPE '\\')`);
+                where.push(`(LOWER(${q('Name')}) LIKE ? ESCAPE '!' OR LOWER(${q('Title')}) LIKE ? ESCAPE '!')`);
                 params.push(like, like);
             }
             if (query.enabled !== undefined) {
@@ -357,7 +358,7 @@ export class SqlFlowsStore implements FlowsStore {
             let clause = '';
             if (query.q?.trim()) {
                 const like = `%${likeEscape(query.q.trim().toLowerCase())}%`;
-                clause = ` WHERE (LOWER(${q('Name')}) LIKE ? ESCAPE '\\' OR LOWER(${q('Title')}) LIKE ? ESCAPE '\\')`;
+                clause = ` WHERE (LOWER(${q('Name')}) LIKE ? ESCAPE '!' OR LOWER(${q('Title')}) LIKE ? ESCAPE '!')`;
                 params.push(like, like);
             }
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowActions')}${clause}`, params))[0]?.N);
