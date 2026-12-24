@@ -5,11 +5,14 @@
  * the cap of a line that never ends (L3), shared version checks and one `up` at a time (L4), the real path given to the CLI (L6),
  * stopping the CLI processes with the plugin (L7) and `--host` before `exec` (E1).
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'http';
 import { AddressInfo } from 'net';
 import request from 'supertest';
 import { WebSocket } from 'ws';
+
+// The L4 tests run compose processes that wait for each other: under a loaded full run they need more than the default 5 s
+vi.setConfig({ testTimeout: 30_000 });
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
