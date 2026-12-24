@@ -179,6 +179,14 @@ it is kept with the layout and has no effect on a run.
 | `control.waitForEvent` (`wait_for_event`) | `event` (a type or `ns:*`), `filter` (an expression over `event` and `data`, written without braces), `timeout` (at most 30 days): parks the run; the first matching event resumes it by `out` with `{ event }`, else it leaves by `timeout`. Waiting runs are indexed by event type in memory (rebuilt at start from the waiting rows), so an event costs a lookup and, for a match, one signal. YAML: `timeout` is the setting, the port is `on_timeout:`. |
 | `trigger.webhook` (`webhook`) | `secret` (optional, may be `{{ secrets.NAME }}`): starts the flow when `POST /api/qcli/flows/hooks/<token>` is called (public: the 64-hex-character token is the only credential; it lives outside `/api/v1/qcli` because the server opens no public prefix there). The JSON body (at most 256 KB) is `trigger.data` (and `trigger.input`), the headers `trigger.headers` (lower case, without `authorization` and `cookie`). With a secret the call needs `X-Signature: sha256=<hmac-sha256 of the raw body>` (401 otherwise). Answers 202 `{ runId }`, 404 for an unknown token or a flow that is disabled or unpublished, 429 over 60 calls a minute per token or when the flow's limits refuse a run. `GET /flows/{id}/webhook` (`flows:edit`) returns `{ token, path, signed }`, `POST /flows/{id}/webhook/rotate` makes a new token. Tokens are stored in `QcliFlowHooks` (migration 5). |
 
+### Steps from plugins
+
+Listed when the plugin is mounted (the plugin shares them as the service `flows.steps:<plugin>`); each runs as the flow's identity and needs the permission in the last column in the flow's `permissions`.
+
+| Step | Settings → output | Needs |
+|---|---|---|
+| `reports.generate` | `report`, `parameters`, `format` (a file and a 24 h download link; formats this process can make: csv, xlsx) → `{ runId, status, fileId?, url? }` | `reports:run` |
+
 ## Add your own step
 
 Where a step comes from: built in (`trigger.*`, `control.*`, `action.*`); **a plugin's own** (`<pluginId>.<name>`), the way to

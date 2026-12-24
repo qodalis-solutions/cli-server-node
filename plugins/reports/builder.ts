@@ -1,6 +1,8 @@
 import { randomBytes } from 'crypto';
 import { join } from 'path';
 import type { Router } from 'express';
+import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import { createReportsFlowSteps } from './flow-steps';
 import type { AuditEntry, CliAttentionItemInput, CliConsoleModulePage, CliInstalledPlugin, ICliDataExplorerService, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { CliReportsCommandProcessor } from './commands';
@@ -38,6 +40,8 @@ export interface CliReportsPluginResult {
     /** The signed file links (`/api/qcli/reports/files/{token}`), served without sign-in. */
     assetRoutes: Array<{ prefix: string; handler: Router }>;
     publicRoutes: string[];
+    /** Shared with the flows plugin as the service `flows.steps:reports`. */
+    flowSteps: { plugin: 'reports'; steps: FlowStepType[] };
     /** The `reports` terminal command. */
     module: ICliModule;
     permissions: Array<{ name: string; description: string; group: string }>;
@@ -357,6 +361,7 @@ export class CliReportsBuilder {
             routePermissions: [{ path: REPORTS_PREFIX, read: 'reports:read', write: 'reports:read' }],
             assetRoutes: [{ prefix: REPORTS_FILES_PREFIX, handler: createReportsFilesRouter(service) }],
             publicRoutes: [`GET ${REPORTS_FILES_PREFIX}/*`],
+            flowSteps: { plugin: 'reports', steps: createReportsFlowSteps(() => service) },
             module: {
                 name: 'reports',
                 version: reportsInstalledPlugin.version ?? '1.0.0',
