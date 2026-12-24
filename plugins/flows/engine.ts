@@ -258,7 +258,8 @@ export class FlowEngine {
         const scripted = !!this.options.executors?.[node.id];
         const missing = step ? missingPermissions(step.requiredPermissions ?? [], w.graph.permissions) : [];
         if (!step || (!scripted && !this.options.registry.isAvailable(node.type)) || !execute) {
-            failure = { code: 'step_unavailable', message: `the step type ${node.type} is not available` };
+            const why = step?.unavailableReason?.();
+            failure = { code: 'step_unavailable', message: `the step type ${node.type} is not available${why ? `: ${why}` : ''}` };
         } else if (missing.length) {
             // The flow must grant what its steps need, checked again at run time (the definition may predate a type's new requirement)
             failure = { code: 'permission_denied', message: `the flow does not grant ${missing.join(', ')}, which ${node.type} needs` };

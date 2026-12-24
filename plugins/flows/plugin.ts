@@ -9,6 +9,7 @@
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { pluginStepsFromServices } from './plugin-steps';
 import { CliFlowsBuilder, type FlowsPluginScheduler } from './builder';
 
 export const plugin: CliPluginEntryInfo = {
@@ -70,13 +71,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setScheduler(context.services.get<FlowsPluginScheduler>('jobs.scheduler'))
         .setAudit((entry) => context.audit(entry))
         .setLogger(context.logger)
-        .setPluginSteps(() => {
-            const names = (context.services as { names?(prefix: string): string[] }).names?.('flows.steps:') ?? [];
-            return names.map((name) => {
-                const value = context.services.get<FlowStepType[] | (() => FlowStepType[])>(name);
-                return { plugin: name.slice('flows.steps:'.length), steps: typeof value === 'function' ? value() : (value ?? []) };
-            });
-        });
+        .setPluginSteps(pluginStepsFromServices(context.services));
     if (context.options.secrets) builder.setSecrets(context.options.secrets as never);
     for (const step of (context.options.steps as FlowStepType[] | undefined) ?? []) builder.addStep(step);
     if (context.options.background === false) builder.background(false);

@@ -18,6 +18,7 @@ import { flowsConsolePage } from './console-page';
 import { FLOWS_PERMISSION_ENTRIES, FLOWS_PREFIX, createFlowsController } from './controller';
 import { CliFlowsCommandProcessor } from './commands';
 import { FlowsMcpToolProvider } from './mcp';
+import { PluginSteps, stepNameProblem } from './plugin-steps';
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
 import { MemoryFlowsStore } from './memory-store';
@@ -44,9 +45,6 @@ export const DEFAULT_FLOWS_SETTINGS: FlowsRuntimeSettings = { maxRunSeconds: 86_
 
 export const PRUNE_JOB_ID = 'flows:prune-runs';
 const DAY_MS = 86_400_000;
-const RESERVED_PREFIXES = ['trigger', 'control', 'action'];
-const STEP_NAME = /^[a-z][a-zA-Z0-9_]{0,39}$/;
-const PLUGIN_STEPS_PREFIX = 'flows.steps:';
 
 /** The scheduler the daily prune job and the schedule triggers use (the jobs plugin's `CliJobScheduler`, structurally). */
 export type FlowsPluginScheduler = FlowsJobScheduler;
@@ -83,16 +81,9 @@ export interface CliFlowsPluginResult {
     dispose(): Promise<void>;
 }
 
-/** A host or plugin step type name: `<prefix>.<name>`, the prefix not one of the built-in groups. */
+/** A host step type name: `<prefix>.<name>`, the prefix not one of the built-in groups (undefined when it is fine). */
 export function checkStepName(type: string): string | undefined {
-    const dot = type.indexOf('.');
-    if (dot <= 0) return `the step type ${type} must be <prefix>.<name>`;
-    const prefix = type.slice(0, dot);
-    const name = type.slice(dot + 1);
-    if (RESERVED_PREFIXES.includes(prefix)) return `the step type ${type} uses the reserved prefix ${prefix}.`;
-    if (!/^[a-z][a-z0-9-]{0,39}$/.test(prefix)) return `the step type ${type} has an invalid prefix`;
-    if (!STEP_NAME.test(name)) return `the step type ${type} has an invalid name (letters, digits and _, starting with a letter, at most 40)`;
-    return undefined;
+    return stepNameProblem(type);
 }
 
 /**
@@ -259,16 +250,8 @@ export class CliFlowsBuilder {
         };
         registerBuiltInSteps(registry, { scheduleAvailable: () => !!scheduler, deps: stepDeps });
         for (const { step, plugin } of this.hostSteps) registry.register(step, plugin);
-        const registerPluginSteps = (): void => {
-            for (const { plugin, steps } of this.pluginStepsFn()) {
-                for (const step of steps) {
-                    const problem = checkStepName(step.type);
-                    if (problem || step.type.slice(0, step.type.indexOf('.')) !== plugin) this.loggerRef?.warn(`flows: the plugin ${plugin} shares a step type that is not ${plugin}.<name>: ${step.type}; it is left out`);
-                    else registry.register(step, plugin);
-                }
-            }
-        };
-        registerPluginSteps();
+        const pluginSteps = new PluginSteps(registry, this.pluginStepsFn, this.loggerRef);
+        pluginSteps.collect(true);
 
         const compiled = new CompiledCache(registry);
         const secrets: FlowSecretResolver = createSecretResolver({ ...this.secretSources, service: (name) => this.secretServiceFn()?.get(name) });
@@ -340,7 +323,7 @@ export class CliFlowsBuilder {
                         pruneTimer = setInterval(() => void prune(settings().runRetentionDays * DAY_MS).catch((err) => this.loggerRef?.warn(`flows: pruning runs: ${String(err)}`)), DAY_MS);
                         pruneTimer.unref?.();
                     }
-                    unsubscribePlugins = lazyBus.subscribe('server:plugins-changed', () => registerPluginSteps());
+                    unsubscribePlugins = lazyBus.subscribe('server:plugins-changed', () => pluginSteps.collect());
                 })
                 .catch((err) => this.loggerRef?.warn(`flows: startup failed: ${err instanceof Error ? err.message : String(err)}`));
         };

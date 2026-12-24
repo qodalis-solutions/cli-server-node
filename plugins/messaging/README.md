@@ -191,3 +191,7 @@ list|preview <key> --channel --language --data`, `messaging suppress list|add|rm
 `secret`), `QcliMessageCapture`, `QcliMessageAttachments` (the content of attachments, by message or capture id), created by the migration source `qcli-messaging` (PostgreSQL, MySQL, SQL Server, SQLite;
 device tokens, template keys and provider message ids compare case-sensitively in every dialect). Set `MESSAGING_TEST_PG` and
 `MESSAGING_TEST_MYSQL` to connection strings to run this repo's messaging tests on PostgreSQL and MySQL too.
+
+## Flow step
+
+With the flows plugin the messaging plugin adds the step `messaging.send` (config `channel`, `to`, `subject`, `body`, `template`, `data`; output `{ messageId }`; the flow must grant `messaging:send`). It sends with the step's idempotency key, so a retried step sends once. See the flows plugin's README, "Add your own step".

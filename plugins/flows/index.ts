@@ -68,3 +68,4 @@ export { FLOWS_EVENTS } from './events';
 export { FLOWS_CONSOLE_MODULE, flowsConsolePage } from './console-page';
 export { CliFlowsCommandProcessor, terminalCaller } from './commands';
 export { FlowsMcpToolProvider, MCP_MAX_WAIT_MS, type FlowsMcpTool } from './mcp';
+export { PluginSteps, pluginStepsFromServices, stepNameProblem, RESERVED_STEP_PREFIXES, type PluginStepSource } from './plugin-steps';

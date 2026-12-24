@@ -131,6 +131,51 @@ a flow made in the Console; a flow of a file or of code is never overwritten). B
 `flows import --definition <yaml|json> [--overwrite]`. **MCP**: `flows_schema`, `flows_check_yaml`, `flows_import`,
 `flows_export`, and `flows_save_draft` accepts `yaml` instead of `definition`.
 
+## Add your own step
+
+A step type is a record with a config schema and an `execute`. The contract is in `@qodalis/cli-server-abstractions`
+(`FlowStepType`, `FlowStepContext`, `FlowStepResult`, `FlowStepError`), so a plugin does not depend on this package.
+
+```ts
+import { FlowStepError, type FlowStepType } from '@qodalis/cli-server-abstractions';
+
+export const shout: FlowStepType = {
+    type: 'acme.shout',                        // <pluginId>.<name>, name: ^[a-z][a-zA-Z0-9_]{0,39}$
+    title: 'Shout',
+    group: 'acme',                             // the heading in the Console's step list
+    ports: ['out'],                            // the output ports (a function of the config for a branching step)
+    configSchema: {                            // JSON Schema subset: string, number, integer, boolean, array of strings, object
+        type: 'object',
+        properties: { text: { type: 'string', title: 'Text', description: 'What to shout' } },
+        required: ['text'],
+    },
+    outputSchema: { type: 'object', properties: { shouted: { type: 'string' } } },
+    requiredPermissions: ['acme:shout'],       // the flow must list them in its `permissions`
+    async execute(ctx) {                       // ctx.config is rendered and checked; ctx.caller is the flow (userId flow:<name>)
+        if (!ctx.config.text) throw new FlowStepError('config_error', 'text is empty');
+        return { port: 'out', output: { shouted: String(ctx.config.text).toUpperCase() } };
+    },
+};
+```
+
+- **A host** adds it in code: `new CliFlowsBuilder().addStep(shout)` (any prefix except `trigger.`, `control.` and `action.`).
+- **A plugin** shares them as the plugin service `flows.steps:<pluginId>` (a list, or a function returning one): in code
+  `mountPlugin({ ..., flowSteps: { plugin: 'acme', steps: [shout] } })` (the server shares it), or
+  `context.services.set('flows.steps:acme', [shout])` in a plugin entry. Flows collects them when it mounts and again on
+  `server:plugins-changed`. A type must start with the plugin's id and a wrong name is a mount error naming the plugin. A step whose
+  plugin is gone stays in the catalog with `available: false` ("the plugin acme is not installed"): flows that use it still read,
+  publishing one answers `unknown_type`, and a run in flight fails the step with `step_unavailable`.
+- **Steps are retried and resumed**: the `ctx.idempotencyKey` (`<runId>:<nodeId>:<visit>`) is the same for every try of one step; pass
+  it to the service you call so a retry does not do the work twice (`messaging.send` does).
+- **Errors**: throw `new FlowStepError(code, message, output?)`; the codes `config_error`, `permission_denied`,
+  `step_unavailable` are never retried, any other exception is `step_error`.
+- **`inline: true`** marks a pure step (no side effect, may run again): the engine runs it without a database round trip of its own.
+- `ctx.signal` aborts a cancelled or timed out step; `ctx.timeoutMs` is the node's timeout.
+
+Steps shipped with the plugins: `messaging.send` (config `channel`, `to`, `subject`, `body`, `template`, `data`; output
+`{ messageId }`; needs `messaging:send`) and `jobs.trigger` (config `job`, an id or a name; output `{ runId }`; needs `jobs:manage`).
+In YAML their settings go under `with`.
+
 ## Terminal
 
 ```

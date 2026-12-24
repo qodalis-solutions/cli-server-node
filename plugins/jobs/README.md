@@ -272,3 +272,7 @@ MIT
 saving changes: `0 9 * * *` with `America/New_York` runs at 09:00 New York time all year. Default: the server's time zone. It applies to
 the next run, the missed-run check at start, `updateOptionsAsync` and validation; job info (`GET /jobs`) shows `timeZone` for a cron job,
 and `PUT /jobs/:id { "timeZone": "Europe/Chisinau" }` sets it like `schedule` (an unknown zone answers 400 `INVALID_TIME_ZONE`; `null` goes back to the server's zone).
+
+## Flow step
+
+With the flows plugin the jobs plugin adds the step `jobs.trigger` (config `job`, an id or a name; output `{ runId }`, the execution id; the flow must grant `jobs:manage`). See the flows plugin's README, "Add your own step".

@@ -93,7 +93,7 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
-import type { CliAppOptions, ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
+import type { CliAppOptions, FlowStepType, ICliAttentionProvider } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
 import type { CliAttentionService } from './health/attention-service';
@@ -136,6 +136,11 @@ export interface MountablePlugin {
     setPublicRouteRegistrar?(add: (route: string) => void): void;
     /** MCP tool providers contributed by the plugin (used when the `mcp` option is on). */
     mcpProviders?: McpToolProvider[];
+    /**
+     * Flow step types the plugin adds to the flows plugin: shared as the plugin service `flows.steps:<plugin>` when
+     * mounted (a list, or a function returning one). The names are `<plugin>.<name>`.
+     */
+    flowSteps?: { plugin: string; steps: FlowStepType[] | (() => FlowStepType[]) };
     /** Extra fields of `GET /capabilities` (a plugin's own block, e.g. `{ reports: { formats: [...] } }`), read per request. */
     capabilities?: () => Record<string, unknown>;
     /** "Needs attention" contributors of the plugin (`GET /api/v1/qcli/attention`), registered when mounted. */
@@ -1139,6 +1144,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             if (!builder.pluginServices.has('jobs.scheduler')) builder.pluginServices.set('jobs.scheduler', plugin.scheduler);
             const scheduler = plugin.scheduler as unknown as { stop?: () => unknown };
             if (typeof scheduler.stop === 'function') restart.onShutdown('job scheduler', () => scheduler.stop!());
+        }
+        if (plugin.flowSteps && !builder.pluginServices.has(`flows.steps:${plugin.flowSteps.plugin}`)) {
+            builder.pluginServices.set(`flows.steps:${plugin.flowSteps.plugin}`, plugin.flowSteps.steps);
         }
         if (typeof plugin.dispose === 'function') {
             restart.onShutdown(`plugin ${plugin.prefix}`, () => plugin.dispose!());

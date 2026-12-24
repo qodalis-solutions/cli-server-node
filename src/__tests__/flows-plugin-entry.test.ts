@@ -112,4 +112,17 @@ describe('flows plugin entry', () => {
         await cli.restart.shutdown();
         expect(closed).toBe(1);
     });
+
+    it('with the messaging and jobs plugins loaded before it, their steps are in the catalog (their entries share flows.steps:<id>)', async () => {
+        const messagingEntry = await import('../../plugins/messaging/plugin');
+        const cli = await start((b) => {
+            b.addPlugin(jobsEntry);
+            b.addPlugin(messagingEntry);
+            b.addPlugin(flowsEntry);
+        });
+        expect(cli.serverPlugins.states().map((s) => [s.name, s.status])).toEqual([['jobs', 'loaded'], ['messaging', 'loaded'], ['flows', 'loaded']]);
+        const steps = (await request(cli.app).get(`${V1}/flows/steps`)).body as Array<{ type: string; plugin: string; requiredPermissions: string[] }>;
+        expect(steps.find((s) => s.type === 'messaging.send')).toMatchObject({ plugin: 'messaging', requiredPermissions: ['messaging:send'] });
+        expect(steps.find((s) => s.type === 'jobs.trigger')).toMatchObject({ plugin: 'jobs', requiredPermissions: ['jobs:manage'] });
+    });
 });

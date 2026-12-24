@@ -1,8 +1,9 @@
 import type { Router } from 'express';
-import type { AuditEntry, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliJob, ICliModule, CliJobOptions } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, FlowStepType, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliJob, ICliModule, CliJobOptions } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { CliMessagingCommandProcessor } from './commands';
 import { MESSAGING_PERMISSION_ENTRIES, MESSAGING_PREFIX, MESSAGING_PUBLIC_PREFIX, createMessagingController } from './controller';
+import { createMessagingFlowSteps } from './flow-steps';
 import { messagingConsolePage } from './console-page';
 import { MemoryMessagingStore } from './memory-store';
 import { MessagingMcpToolProvider } from './mcp';
@@ -40,6 +41,8 @@ export interface CliMessagingPluginResult {
     events: CliEventDeclaration[];
     consolePages: CliConsoleModulePage[];
     mcpProviders: MessagingMcpToolProvider[];
+    /** The step `messaging.send`, for the flows plugin (the server shares it as `flows.steps:messaging`). */
+    flowSteps: { plugin: 'messaging'; steps: FlowStepType[] };
     service: MessagingService;
     store: MessagingStore;
     /** Resolves once the store is ready and the providers are started; rejects when the schema fails. */
@@ -275,6 +278,7 @@ export class CliMessagingBuilder {
             events: MESSAGING_EVENTS,
             consolePages: page ? [page] : [],
             mcpProviders: [new MessagingMcpToolProvider(service)],
+            flowSteps: { plugin: 'messaging', steps: createMessagingFlowSteps(service) },
             service,
             store,
             ready,
