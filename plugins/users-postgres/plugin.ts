@@ -26,6 +26,8 @@ export const order = 5;
 
 /** The service the stores are shared as (the users entry reads it). */
 export const USERS_STORES_SERVICE = 'users.stores';
+/** The identity plugin's links (`ICliIdentityStore`), shared for it. */
+export const IDENTITY_STORE_SERVICE = 'identity.store';
 
 /** Its settings (code options of the same keys are their defaults; `pool`, a pg Pool, is read from code only). */
 export const settings: CliConfigSettingDefinition[] = [
@@ -55,5 +57,6 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     }
     (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('users-postgres pool', () => stores.close());
     context.services.set(USERS_STORES_SERVICE, stores);
+    context.services.set(IDENTITY_STORE_SERVICE, stores.identityStore);
     return undefined;
 }

@@ -44,6 +44,7 @@ Named `Qcli` + PascalCase with PascalCase columns, like every plugin's tables (`
 | `QcliSessions` | Sessions by token hash (SHA-256; raw tokens are never stored) |
 | `QcliApiTokens` | API tokens by hash, with audience and permissions |
 | `QcliAuditEntries` | The audit log, newest first by insertion order |
+| `QcliIdentities` | The [identity plugin](../identity/README.md)'s links (migration 2): `UserId` references `QcliUsers` with `ON DELETE CASCADE`; unique (`Provider`, `Subject`) and (`UserId`, `Provider`). Pass `stores.identityStore` to `CliIdentityBuilder.setStore` (the plugin entry shares it as `identity.store`) |
 
 Times are epoch milliseconds (`bigint`), as in the users plugin's models.
 

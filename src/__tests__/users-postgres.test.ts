@@ -6,11 +6,12 @@ import { CliUsersBuilder } from '../../plugins/users/index';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createPostgresUsersStores } from '../../plugins/users-postgres/index';
+import { identityStoreContract } from './identity-test-helpers';
 
 /** Runs when QCLI_TEST_POSTGRES holds a connection string to an empty database the tests may wipe. */
 const url = process.env.QCLI_TEST_POSTGRES;
 const PREFIX = 'QcliIt';
-const TABLES = ['Users', 'Groups', 'Credentials', 'Sessions', 'ApiTokens', 'AuditEntries', 'Migrations', 'MigrationRuns'].map((t) => `"${PREFIX}${t}"`);
+const TABLES = ['Identities', 'Users', 'Groups', 'Credentials', 'Sessions', 'ApiTokens', 'AuditEntries', 'Migrations', 'MigrationRuns'].map((t) => `"${PREFIX}${t}"`);
 /** The first version's tables (never on npm, live on plugins.qodalis.com). */
 const V1 = ['qcli_users', 'qcli_groups', 'qcli_credentials', 'qcli_sessions', 'qcli_api_tokens', 'qcli_audit', 'qcli_schema_migrations'];
 const BASE = '/api/v1/qcli';
@@ -117,12 +118,12 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
     it('applies the schema once, also when two servers start together, recorded as qcli-users', async () => {
         const stores = createPostgresUsersStores(pool, { tablePrefix: PREFIX });
         await Promise.all([stores.init(), stores.init()]);
-        const { rows } = await pool.query(`SELECT "Source", "Id" FROM "${PREFIX}Migrations"`);
-        expect(rows).toEqual([{ Source: 'qcli-users', Id: '1' }]);
+        const { rows } = await pool.query(`SELECT "Source", "Id" FROM "${PREFIX}Migrations" ORDER BY "Id"`);
+        expect(rows).toEqual([{ Source: 'qcli-users', Id: '1' }, { Source: 'qcli-users', Id: '2' }]);
         await stores.init();
         const tables = await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_name LIKE '${PREFIX}%' ORDER BY table_name`);
         expect(tables.rows.map((r) => r.table_name)).toEqual(
-            ['ApiTokens', 'AuditEntries', 'Credentials', 'Groups', 'MigrationRuns', 'Migrations', 'Sessions', 'Users'].map((t) => PREFIX + t),
+            ['ApiTokens', 'AuditEntries', 'Credentials', 'Groups', 'Identities', 'MigrationRuns', 'Migrations', 'Sessions', 'Users'].map((t) => PREFIX + t),
         );
     });
 
@@ -164,5 +165,29 @@ describe.skipIf(!url)('users plugin on PostgreSQL', () => {
         expect(await apiTokenStore.getTokenByHash('h1')).toBeUndefined();
         await apiTokenStore.deleteUserTokens('u1');
         expect((await apiTokenStore.getTokens()).map((t) => t.id)).toEqual(['t3']);
+    });
+
+    it('keeps the identity links (QcliIdentities): the store contract, unique per account and per provider, deleted with the user', async () => {
+        const stores = createPostgresUsersStores(pool, { tablePrefix: PREFIX });
+        await stores.init();
+        const a = await stores.userStore.createUser({ name: 'ann', email: 'ann@example.com' });
+        const b = await stores.userStore.createUser({ name: 'bob', email: 'bob@example.com' });
+        await identityStoreContract(stores.identityStore, [a.id, b.id]);
+        expect(await stores.identityStore.countForUser(a.id)).toBe(1);
+        await stores.userStore.deleteUser(a.id);
+        expect(await stores.identityStore.countForUser(a.id)).toBe(0);
+        const columns = await pool.query(`SELECT column_name, data_type, character_maximum_length FROM information_schema.columns WHERE table_name = '${PREFIX}Identities' ORDER BY ordinal_position`);
+        expect(columns.rows.map((r) => [r.column_name, r.data_type, r.character_maximum_length])).toEqual([
+            ['Id', 'uuid', null],
+            ['UserId', 'text', null],
+            ['Provider', 'character varying', 32],
+            ['Subject', 'character varying', 255],
+            ['Login', 'character varying', 255],
+            ['Email', 'character varying', 320],
+            ['CreatedAt', 'bigint', null],
+            ['LastUsedAt', 'bigint', null],
+        ]);
+        const indexes = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = '${PREFIX}Identities' ORDER BY indexname`);
+        expect(indexes.rows.map((r) => r.indexname)).toEqual([`IX_${PREFIX}Identities_Provider_Subject`, `IX_${PREFIX}Identities_UserId_Provider`, `PK_${PREFIX}Identities`]);
     });
 });
