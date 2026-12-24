@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-identity",
-    "version": "1.0.0-beta.53",
+    "version": "1.0.0-beta.54",
     "description": "Sign in to the Qodalis CLI server with external providers (GitHub, ...): sign-in, sign-up and linked accounts on top of the users plugin; every provider is its own plugin",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -33,7 +33,7 @@
         "@qodalis/cli-server-abstractions": "file:../../packages/abstractions"
     },
     "peerDependencies": {
-        "@qodalis/cli-server-plugin-users": "^1.0.0-beta.53",
+        "@qodalis/cli-server-plugin-users": "^1.0.0-beta.54",
         "express": "^4.18.0"
     },
     "devDependencies": {
