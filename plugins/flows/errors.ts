@@ -67,6 +67,19 @@ export class FlowsError extends Error {
         return new FlowsError(400, 'not_retryable', 'only a failed or timed out run can be retried');
     }
 
+    static codeAction(): FlowsError {
+        return new FlowsError(409, 'code_action', 'this action comes from code: it cannot be changed here');
+    }
+    static inUse(flows: string[]): FlowsError {
+        return new FlowsError(409, 'in_use', `the action is used by ${flows.length} flow(s): ${flows.slice(0, 10).join(', ')}${flows.length > 10 ? ', ...' : ''}; use force to delete it anyway`, undefined, { flows });
+    }
+    static actionNameTaken(name: string): FlowsError {
+        return new FlowsError(409, 'name_taken', `the action name ${name} is taken`, 'name');
+    }
+    static actionConflict(revision: number): FlowsError {
+        return new FlowsError(409, 'conflict', 'the action was changed by someone else', undefined, { revision });
+    }
+
     static invalidYaml(errors: unknown[]): FlowsError {
         return new FlowsError(400, 'invalid_yaml', `the YAML has ${errors.length} problem(s); nothing was imported`, undefined, { errors });
     }

@@ -54,6 +54,11 @@ export interface FlowStepContext {
     flow: { id: string; name: string; version: number };
     runId: string;
     nodeId: string;
+    /**
+     * `secrets.<NAME>` for a step that renders templates of its own (a custom action): reading a name resolves it and the
+     * engine masks its value in everything the run stores (rows, errors, logs). Undefined when the host has no secrets.
+     */
+    secrets?: Record<string, unknown>;
 }
 
 export type FlowStepResult =

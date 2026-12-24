@@ -7,6 +7,7 @@ import {
     MEMORY_FINISHED_RUN_CAP,
     PRUNE_BATCH_SIZE,
     SLOT_RUN_STATUSES,
+    type FlowActionRecord,
     type FlowListQuery,
     type FlowListRow,
     type FlowPage,
@@ -48,9 +49,49 @@ export class MemoryFlowsStore implements FlowsStore {
     private readonly runs = new Map<string, FlowRunRecord>();
     private readonly steps = new Map<string, Map<number, FlowRunStepRecord>>();
     private readonly dedup = new Map<string, string>();
+    private readonly actions = new Map<string, FlowActionRecord>();
 
     async ready(): Promise<void> {}
     async close(): Promise<void> {}
+
+    // ------------------------------------------------------------------ custom actions
+
+    async listActions(query: { q?: string; paging: PageRequest }): Promise<FlowPage<FlowActionRecord>> {
+        const needle = query.q?.trim().toLowerCase();
+        const rows = [...this.actions.values()].filter((a) => !needle || a.name.toLowerCase().includes(needle) || a.title.toLowerCase().includes(needle)).sort((a, b) => a.name.localeCompare(b.name));
+        return page(rows.map(copy), query.paging);
+    }
+
+    async allActions(): Promise<FlowActionRecord[]> {
+        return [...this.actions.values()].sort((a, b) => a.name.localeCompare(b.name)).map(copy);
+    }
+
+    async getAction(idOrName: string): Promise<FlowActionRecord | undefined> {
+        const found = this.actions.get(idOrName) ?? [...this.actions.values()].find((a) => a.name === idOrName);
+        return found ? copy(found) : undefined;
+    }
+
+    async insertAction(action: FlowActionRecord): Promise<void> {
+        if ([...this.actions.values()].some((a) => a.name === action.name)) throw new FlowNameTakenError(action.name);
+        this.actions.set(action.id, copy(action));
+    }
+
+    async updateAction(action: FlowActionRecord, expectedRevision: number): Promise<boolean> {
+        const current = this.actions.get(action.id);
+        if (!current || current.revision !== expectedRevision) return false;
+        this.actions.set(action.id, { ...copy(action), revision: expectedRevision + 1, createdAt: current.createdAt, createdBy: current.createdBy });
+        return true;
+    }
+
+    async deleteAction(id: string): Promise<void> {
+        this.actions.delete(id);
+    }
+
+    async actionStamp(): Promise<{ count: number; latest: string | null }> {
+        let latest: string | null = null;
+        for (const a of this.actions.values()) if (latest === null || a.updatedAt > latest) latest = a.updatedAt;
+        return { count: this.actions.size, latest };
+    }
 
     // ------------------------------------------------------------------ flows
 

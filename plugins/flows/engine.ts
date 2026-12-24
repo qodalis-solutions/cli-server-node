@@ -315,6 +315,7 @@ export class FlowEngine {
             flow: { id: w.run.flowId, name: w.run.flowName, version: w.run.flowVersion },
             runId: w.run.id,
             nodeId: node.id,
+            secrets: w.masker.reader(this.options.secrets),
         };
     }
 

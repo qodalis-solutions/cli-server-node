@@ -1,4 +1,5 @@
 import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import type { ActionDefinition } from './actions/model';
 import type { FlowDefinition } from './model';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -208,6 +209,20 @@ export interface FlowPage<T> {
     total: number;
 }
 
+/** A custom action (contract section 7a) as stored: the definition plus what the list and the revision guard need. */
+export interface FlowActionRecord {
+    id: string;
+    name: string;
+    title: string;
+    group: string;
+    definition: ActionDefinition;
+    revision: number;
+    createdAt: string;
+    createdBy: string | null;
+    updatedAt: string;
+    updatedBy: string | null;
+}
+
 /** A flow name is taken (the `Name` unique index). */
 export class FlowNameTakenError extends Error {
     readonly code = 'name_taken';
@@ -300,6 +315,20 @@ export interface FlowsStore {
      * is not in one of those statuses (or is gone).
      */
     retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined>;
+    // Custom actions
+    /** Ordered by name; `q` matches the name and the title. */
+    listActions(query: { q?: string; paging: PageRequest }): Promise<FlowPage<FlowActionRecord>>;
+    /** Every action (the registry loads them at start and when the stamp moved). */
+    allActions(): Promise<FlowActionRecord[]>;
+    getAction(idOrName: string): Promise<FlowActionRecord | undefined>;
+    /** Throws {@link FlowNameTakenError} when the name is taken. */
+    insertAction(action: FlowActionRecord): Promise<void>;
+    /** Writes the action when its revision is still `expectedRevision`, and sets it to `expectedRevision + 1`. False when it moved or is gone. */
+    updateAction(action: FlowActionRecord, expectedRevision: number): Promise<boolean>;
+    deleteAction(id: string): Promise<void>;
+    /** One query: how many actions there are and the latest `updatedAt` (another instance's change moves it). */
+    actionStamp(): Promise<{ count: number; latest: string | null }>;
+
     /** Ordered by `seq`. */
     listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>>;
     /** Deletes finished runs completed before `before`, and their steps, `batchSize` runs per transaction; how many runs. */

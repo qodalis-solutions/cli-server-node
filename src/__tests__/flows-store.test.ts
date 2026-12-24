@@ -10,7 +10,7 @@ import { join } from 'path';
 import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { SqlFlowsStore } from '../../plugins/flows/sql-store';
-import { FlowNameTakenError, type FlowRecord, type FlowRunRecord, type FlowRunState, type FlowRunStepRecord, type FlowsStore } from '../../plugins/flows/store';
+import { FlowNameTakenError, type FlowActionRecord, type FlowRecord, type FlowRunRecord, type FlowRunState, type FlowRunStepRecord, type FlowsStore } from '../../plugins/flows/store';
 import type { FlowDefinition } from '../../plugins/flows/model';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -166,6 +166,46 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect(read).toMatchObject({ title: 'Second', draftRevision: 2, updatedAt: at(10), createdAt: at(0), createdBy: 'root' });
             expect(read.draft).toEqual(definition('x:y'));
             expect((await store.getVersion(f.id, 1))?.note).toBe('first');
+            await done();
+        });
+
+        it('actions: insert, get by id and name, list by name with q and paging, stale update refused, delete, stamp moves', async () => {
+            await fresh();
+            const action = (name: string, extra: Partial<FlowActionRecord> = {}): FlowActionRecord => ({
+                id: `id-${name}`,
+                name,
+                title: `Title of ${name}`,
+                group: 'Custom',
+                definition: { name, run: { type: 'command', commands: ['echo hi'] }, inputs: [{ name: 'x', type: 'string' }] },
+                revision: 1,
+                createdAt: at(1),
+                createdBy: 'ann',
+                updatedAt: at(1),
+                updatedBy: 'ann',
+                ...extra,
+            });
+            expect(await store.actionStamp()).toEqual({ count: 0, latest: null });
+            await store.insertAction(action('b_two'));
+            await store.insertAction(action('a_one', { updatedAt: at(5) }));
+            await expect(store.insertAction(action('a_one', { id: 'other' }))).rejects.toBeInstanceOf(FlowNameTakenError);
+            expect(await store.actionStamp()).toEqual({ count: 2, latest: at(5) });
+            expect((await store.getAction('id-b_two'))?.name).toBe('b_two');
+            expect(await store.getAction('a_one')).toEqual(action('a_one', { updatedAt: at(5) }));
+            expect(await store.getAction('nope')).toBeUndefined();
+            expect((await store.listActions({ paging: paging(1, 10) })).items.map((a) => a.name)).toEqual(['a_one', 'b_two']);
+            expect((await store.listActions({ paging: paging(1, 1) })).total).toBe(2);
+            expect((await store.listActions({ q: 'TWO', paging: paging(1, 10) })).items.map((a) => a.name)).toEqual(['b_two']);
+            expect((await store.allActions()).map((a) => a.name)).toEqual(['a_one', 'b_two']);
+            const changed = action('a_one', { title: 'New', updatedAt: at(9), definition: { name: 'a_one', run: { type: 'command', commands: ['echo changed'] } }, createdBy: 'ignored' });
+            expect(await store.updateAction(changed, 7)).toBe(false);
+            expect(await store.updateAction(changed, 1)).toBe(true);
+            expect(await store.updateAction(changed, 1)).toBe(false);
+            expect(await store.getAction('a_one')).toMatchObject({ title: 'New', revision: 2, updatedAt: at(9), createdBy: 'ann', createdAt: at(1) });
+            expect((await store.getAction('a_one'))?.definition).toEqual(changed.definition);
+            expect(await store.actionStamp()).toEqual({ count: 2, latest: at(9) });
+            await store.deleteAction('id-b_two');
+            expect(await store.getAction('b_two')).toBeUndefined();
+            expect((await store.actionStamp()).count).toBe(1);
             await done();
         });
 
@@ -830,6 +870,14 @@ describe('flows store: statements of the SQL store (contract section 9a)', () =>
             expect(sql, sql).not.toMatch(/SELECT\s+\*/i);
             for (const document of ['DraftJson', 'DefinitionJson', 'TriggerJson', 'InputJson', 'StateJson', 'OutputJson', 'DraftDefinitionJson']) expect(sql, `${document} in ${sql}`).not.toContain(document);
         }
+        db.close();
+    });
+
+    it('the action stamp is one statement', async () => {
+        const { db, rec, store } = await setup();
+        rec.reset();
+        await store.actionStamp();
+        expect(rec.statements).toHaveLength(1);
         db.close();
     });
 

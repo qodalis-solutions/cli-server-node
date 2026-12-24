@@ -10,6 +10,7 @@ import {
     type CliSqlDialect,
     type CliSqlSession,
 } from '@qodalis/cli-server-plugin-databases';
+import type { ActionDefinition } from './actions/model';
 import type { FlowDefinition } from './model';
 import { isUniqueViolation } from './db-errors';
 import {
@@ -19,6 +20,7 @@ import {
     FlowNameTakenError,
     PRUNE_BATCH_SIZE,
     SLOT_RUN_STATUSES,
+    type FlowActionRecord,
     type FlowListQuery,
     type FlowLimitColumns,
     type FlowListRow,
@@ -41,7 +43,7 @@ import {
 export const FLOWS_MIGRATION_SOURCE = 'qcli-flows';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Flows`, `FlowVersions`, ... */
-export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps'] as const;
+export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions'] as const;
 type TableBase = (typeof FLOWS_TABLES)[number];
 
 export interface FlowsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -122,6 +124,26 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                 for (const base of [...FLOWS_TABLES].reverse()) {
                     if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
                 }
+            },
+        },
+        {
+            id: '2',
+            name: 'custom actions',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                const table = names.FlowActions;
+                if (await tableExists(db, table, schema)) return;
+                const qt = quoteTable(d, table, schema);
+                const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
+                await db.exec(
+                    `CREATE TABLE ${qt} (${[col('Id', t.key), col('Name', t.short), col('Title', t.title), col('GroupName', t.short), col('DefinitionJson', t.long), col('Revision', t.int), col('CreatedAt', t.time), col('CreatedBy', t.short, true), col('UpdatedAt', t.time), col('UpdatedBy', t.short, true), `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${q('Id')})`].join(', ')})`,
+                );
+                await db.exec(`CREATE UNIQUE INDEX ${q(`UX_${table}_Name`)} ON ${qt} (${q('Name')})`);
+            },
+            down: async (db) => {
+                if (await tableExists(db, names.FlowActions, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.FlowActions, schema)}`);
             },
         },
     ]);
@@ -309,6 +331,86 @@ export class SqlFlowsStore implements FlowsStore {
             const p = SqlFlowsStore.paging(db.dialect, query.paging);
             const rows = await db.query<Row>(`SELECT ${SqlFlowsStore.cols(q, FLOW_LIST_COLUMNS)} FROM ${t('Flows')}${clause} ORDER BY ${q('Name')}${p.sql}`, [...params, ...p.params]);
             return { items: rows.map(SqlFlowsStore.listRow), total };
+        });
+    }
+
+    // ------------------------------------------------------------------ custom actions
+
+    private static action(r: Row): FlowActionRecord {
+        return {
+            id: String(r.Id),
+            name: String(r.Name),
+            title: String(r.Title),
+            group: String(r.GroupName),
+            definition: json<ActionDefinition>(r.DefinitionJson, { name: String(r.Name), run: { type: 'command' } }),
+            revision: num(r.Revision),
+            createdAt: String(r.CreatedAt),
+            createdBy: str(r.CreatedBy),
+            updatedAt: String(r.UpdatedAt),
+            updatedBy: str(r.UpdatedBy),
+        };
+    }
+
+    async listActions(query: { q?: string; paging: PageRequest }): Promise<FlowPage<FlowActionRecord>> {
+        return this.session(async (db, t, q) => {
+            const params: unknown[] = [];
+            let clause = '';
+            if (query.q?.trim()) {
+                const like = `%${likeEscape(query.q.trim().toLowerCase())}%`;
+                clause = ` WHERE (LOWER(${q('Name')}) LIKE ? ESCAPE '\\' OR LOWER(${q('Title')}) LIKE ? ESCAPE '\\')`;
+                params.push(like, like);
+            }
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowActions')}${clause}`, params))[0]?.N);
+            const p = SqlFlowsStore.paging(db.dialect, query.paging);
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowActions')}${clause} ORDER BY ${q('Name')}${p.sql}`, [...params, ...p.params]);
+            return { items: rows.map(SqlFlowsStore.action), total };
+        });
+    }
+
+    async allActions(): Promise<FlowActionRecord[]> {
+        return this.session(async (db, t, q) => (await db.query<Row>(`SELECT * FROM ${t('FlowActions')} ORDER BY ${q('Name')}`)).map(SqlFlowsStore.action));
+    }
+
+    async getAction(idOrName: string): Promise<FlowActionRecord | undefined> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowActions')} WHERE ${q('Id')} = ? OR ${q('Name')} = ?`, [idOrName, idOrName]);
+            return rows.length ? SqlFlowsStore.action(rows.find((r) => r.Id === idOrName) ?? rows[0]) : undefined;
+        });
+    }
+
+    async insertAction(a: FlowActionRecord): Promise<void> {
+        try {
+            await this.session((db, t, q) =>
+                db.query(`INSERT INTO ${t('FlowActions')} (${SqlFlowsStore.cols(q, ['Id', 'Name', 'Title', 'GroupName', 'DefinitionJson', 'Revision', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy'])}) VALUES (${marks(10)})`, [
+                    a.id, a.name, a.title, a.group, JSON.stringify(a.definition), a.revision, a.createdAt, a.createdBy, a.updatedAt, a.updatedBy,
+                ]),
+            );
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new FlowNameTakenError(a.name);
+            throw err;
+        }
+    }
+
+    async updateAction(a: FlowActionRecord, expectedRevision: number): Promise<boolean> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const row = (await db.query<Row>(`SELECT ${q('Revision')} FROM ${t('FlowActions')}${hint} WHERE ${q('Id')} = ?${suffix}`, [a.id]))[0];
+            if (!row || num(row.Revision) !== expectedRevision) return false;
+            await db.query(`UPDATE ${t('FlowActions')} SET ${q('Title')} = ?, ${q('GroupName')} = ?, ${q('DefinitionJson')} = ?, ${q('Revision')} = ?, ${q('UpdatedAt')} = ?, ${q('UpdatedBy')} = ? WHERE ${q('Id')} = ? AND ${q('Revision')} = ?`, [
+                a.title, a.group, JSON.stringify(a.definition), expectedRevision + 1, a.updatedAt, a.updatedBy, a.id, expectedRevision,
+            ]);
+            return true;
+        });
+    }
+
+    async deleteAction(id: string): Promise<void> {
+        await this.session((db, t, q) => db.query(`DELETE FROM ${t('FlowActions')} WHERE ${q('Id')} = ?`, [id]));
+    }
+
+    async actionStamp(): Promise<{ count: number; latest: string | null }> {
+        return this.session(async (db, t, q) => {
+            const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, MAX(${q('UpdatedAt')}) AS ${q('Latest')} FROM ${t('FlowActions')}`))[0];
+            return { count: num(row?.N), latest: str(row?.Latest) };
         });
     }
 
