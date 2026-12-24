@@ -395,6 +395,9 @@ describe('validation of the step', () => {
         expect(await issues({ actors: { nobody: ['x'] } })).toEqual(expect.arrayContaining(['actors.nobody']));
         expect(await issues({ outcomes: [{ name: 'Bad' }] })).toEqual(['outcomes.0.name']);
         expect(await issues({ outcomes: [{ name: 'timeout' }] })).toEqual(['outcomes.0.name']);
+        expect(await issues({ outcomes: [{ name: 'error' }] })).toEqual(['outcomes.0.name']);
+        // names of keys of a step are fine now
+        expect(await issues({ outcomes: [{ name: 'retry' }, { name: 'next' }, { name: 'title' }] })).toEqual([]);
         expect(await issues({ outcomes: [{ name: 'a' }, { name: 'a' }] })).toEqual(['outcomes.1.name']);
         expect(await issues({ form: [{ name: 'Bad', type: 'string' }] })).toEqual(['form.0.name']);
         expect(await issues({ due: 'soon' })).toEqual(['due']);
@@ -484,8 +487,40 @@ steps:
         await t.flows.service.importYaml(SYSTEM_CALLER, { yaml });
         const out = (await t.flows.service.toYaml(SYSTEM_CALLER, { ids: ['refunds-yaml'] })).yaml;
         expect(out).toContain('    type: task\n');
-        expect(out).toMatch(/refund: pay\n\s+reject: end\n\s+timeout: escalate/);
+        // the wiring is written in each outcome (always `next`); the timeout stays a step key
+        expect(out).toMatch(/- name: refund\n\s+title: Refund\n\s+next: pay\n\s+- name: reject\n\s+title: Reject\n\s+style: danger\n\s+next: end/);
+        expect(out).toMatch(/timeout: escalate/);
+        expect(out).not.toMatch(/\n\s+refund: pay/);
         expect((await t.flows.service.yamlCheck(SYSTEM_CALLER, { yaml: out })).errors).toEqual([]);
+        // the outcome name as a step key is read too; written back as `next` in the outcome
+        const byKey = await t.flows.service.yamlCheck(SYSTEM_CALLER, { yaml });
+        expect(byKey.flows[0].definition.edges.filter((e: any) => e.from === 'approve').map((e: any) => [e.port, e.to]).sort()).toEqual([['refund', 'pay'], ['timeout', 'escalate']]);
+        // any outcome name but timeout and error: `title`, `due` or `retry` collide with keys of the step and are wired by next
+        const odd = `name: odd
+trigger:
+  type: manual
+steps:
+  - id: ask
+    type: task
+    title: T
+    actors: { users: [ann] }
+    outcomes:
+      - name: retry
+        next: again
+      - name: title
+        next: end
+      - name: due
+        next: ask
+    retry: { times: 2 }
+  - id: again
+    type: set
+    with: { values: { a: 1 } }
+`;
+        const oddRead = await t.flows.service.yamlCheck(SYSTEM_CALLER, { yaml: odd });
+        expect(oddRead.errors).toEqual([]);
+        const oddDef = oddRead.flows[0].definition;
+        expect(oddDef.edges.filter((e: any) => e.from === 'ask').map((e: any) => [e.port, e.to]).sort()).toEqual([['due', 'ask'], ['retry', 'again']]);
+        expect(oddDef.nodes.find((n: any) => n.id === 'ask').policy).toEqual({ retries: 2 });
         // an unknown key is an error at its position
         const wrong = await t.flows.service.yamlCheck(SYSTEM_CALLER, { yaml: yaml.replace('refund: pay', 'refnd: pay') });
         expect(wrong.errors.map((e) => e.code)).toEqual(['unknown_key']);

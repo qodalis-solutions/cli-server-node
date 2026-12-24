@@ -147,6 +147,12 @@ The step `human.task` (YAML `type: task`) asks people and waits. Settings: `titl
 `due` (the run leaves by port `timeout`; at most 30 days) and `remind`. A task does not use up
 `maxRunSeconds`; only `maxRunDays` (30) bounds how long a run may wait.
 
+Outcomes carry their wiring in YAML: `outcomes: [{ name, title, style, next }]`, `next` a step id or `end`. The writer always writes
+`next` there (the `timeout` branch stays the step key `timeout:`); the reader also takes the outcome name as a step key (`approve:
+pay`) when it does not collide with a key of the step or the task (`title`, `due`, `retry`, ...). Any outcome name is allowed
+except `timeout` and `error`; the JSON model is unchanged (edges by port). Without an `outcomes` list the default `approve` and
+`reject` are step keys.
+
 The task's notification (key `flows:task:<id>`, link `/flows/tasks/<id>`) is seen only by the users named in `actors` and the
 members of its groups, resolved when it is made; a permission actor gets a second one for everyone who holds the permission.
 

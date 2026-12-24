@@ -29,6 +29,16 @@ function target(edges: FlowEdge[], from: string, port: string): string | undefin
     return edges.find((e) => e.from === from && e.port === port)?.to;
 }
 
+/** An outcome as written: name, title, style, the others by code units, then `next`. */
+function outcomeMap(outcome: Record<string, unknown>, next: string): Ordered {
+    const m: Ordered = new Map();
+    const first = ['name', 'title', 'style'];
+    for (const k of first) if (outcome[k] !== undefined) m.set(k, outcome[k]);
+    for (const k of Object.keys(outcome).filter((k) => !first.includes(k) && k !== 'next' && outcome[k] !== undefined).sort(byCodeUnits)) m.set(k, outcome[k]);
+    m.set('next', next);
+    return m;
+}
+
 function stepMap(node: FlowNode, index: number, steps: FlowNode[], edges: FlowEdge[], registry?: FlowStepRegistry): Ordered {
     const m: Ordered = new Map();
     m.set('id', node.id);
@@ -59,7 +69,12 @@ function stepMap(node: FlowNode, index: number, steps: FlowNode[], edges: FlowEd
             if (next !== following) m.set(keys.primary.key, next);
         } else if (following !== undefined) m.set(keys.primary.key, 'end');
     } else if (node.type === 'human.task') {
-        for (const port of taskPorts(config)) m.set(port, target(edges, node.id, port) ?? 'end');
+        const written = Array.isArray(config.outcomes) && config.outcomes.length > 0;
+        if (written) {
+            // The wiring is part of each outcome; the timeout port stays a step key
+            m.set('outcomes', (config.outcomes as Array<Record<string, unknown>>).map((o) => outcomeMap(o, target(edges, node.id, String(o?.name)) ?? 'end')));
+            if (taskPorts(config).includes('timeout')) m.set('timeout', target(edges, node.id, 'timeout') ?? 'end');
+        } else for (const port of taskPorts(config)) m.set(port, target(edges, node.id, port) ?? 'end');
     } else if (node.type !== 'control.end' && node.type !== 'control.fail') {
         const next = target(edges, node.id, 'out');
         if (next !== undefined) {

@@ -297,8 +297,8 @@ describe('the demo examples', () => {
         await new Promise((r) => setTimeout(r, 100));
         await nudge(d, 11 * 60_000);
         const task = await until(async () => (await d.flows.tasks.list(person('ana'), {})).items[0]);
-        expect(task).toMatchObject({ title: 'Job nightly-export is still failing', outcomes: [{ name: 'rerun' }, { name: 'ignore' }, { name: 'escalate', style: 'danger' }] });
-        await d.flows.tasks.complete(person('ana'), task.id, { outcome: 'rerun' });
+        expect(task).toMatchObject({ title: 'Job nightly-export is still failing', outcomes: [{ name: 'retry' }, { name: 'ignore' }, { name: 'escalate', style: 'danger' }] });
+        await d.flows.tasks.complete(person('ana'), task.id, { outcome: 'retry' });
         const run = await runOf(d, 'incident-response');
         expect((await d.flows.service.waitForRun(SYSTEM_CALLER, run.id, { pollMs: 20, timeoutMs: 15_000 })).output).toEqual({ result: 'retried' });
     });
@@ -333,7 +333,7 @@ describe('the demo examples', () => {
         // a retry that fails twice more ends in the error branch: the same escalation
         registerJob(d, { value: true });
         const c = await askFor(3);
-        await d.flows.tasks.complete(person('ana'), c.task.id, { outcome: 'rerun' });
+        await d.flows.tasks.complete(person('ana'), c.task.id, { outcome: 'retry' });
         for (let i = 0; i < 60; i++) {
             if (['completed', 'failed'].includes((await d.flows.service.run(SYSTEM_CALLER, c.run.id)).status)) break;
             await nudge(d, 60_000);

@@ -13,8 +13,8 @@ export interface FlowTaskOutcome {
 
 export const DEFAULT_OUTCOMES: FlowTaskOutcome[] = [{ name: 'approve', title: 'Approve', style: 'primary' }, { name: 'reject', title: 'Reject', style: 'danger' }];
 export const OUTCOME_NAME_PATTERN = /^[a-z][a-zA-Z0-9_]{0,39}$/;
-/** Names a outcome may not take: they are ports or YAML keys of a step. */
-export const RESERVED_OUTCOMES = new Set(['out', 'error', 'timeout', 'next', 'then', 'else', 'cases', 'default', 'retry', 'on_error', 'with', 'id', 'type', 'name', 'lane', 'title', 'description', 'actors', 'form', 'outcomes', 'due', 'remind']);
+/** Names an outcome may not take: they are ports of the step besides the outcomes. */
+export const RESERVED_OUTCOMES = new Set(['timeout', 'error']);
 export const MAX_OUTCOMES = 10;
 export const MAX_TASK_DURATION_MS = 30 * 86_400_000;
 

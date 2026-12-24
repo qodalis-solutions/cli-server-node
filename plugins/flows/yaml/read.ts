@@ -434,7 +434,31 @@ class Reader extends YamlTreeReader {
                 if (to !== null) stepEdges.push({ port: other.port, to });
                 continue;
             }
-            if (isTask && taskKeys.has(key)) {
+            if (isTask && key === 'outcomes' && isSeq(e.value)) {
+                // Each outcome carries its wiring: `next` is a step id or end; the JSON model keeps it as an edge by port
+                const list: unknown[] = [];
+                for (const item of e.value.items) {
+                    if (!isMap(item)) {
+                        list.push(this.toJs(item));
+                        continue;
+                    }
+                    const fields = this.entries(item);
+                    const outcome: Record<string, unknown> = {};
+                    let next: { node: YNode } | undefined;
+                    for (const f of fields) {
+                        if (f.key === 'next') next = { node: f.value };
+                        else outcome[f.key] = this.toJs(f.value);
+                    }
+                    list.push(outcome);
+                    if (next && typeof outcome.name === 'string') {
+                        const to = this.target(next.node, known, `${outcome.name} next`);
+                        if (to !== null) stepEdges.push({ port: outcome.name, to });
+                    }
+                }
+                config.outcomes = list;
+                continue;
+            }
+            if (isTask && taskKeys.has(key) && !(TASK_COLLISIONS.has(key) && key !== 'timeout')) {
                 const to = this.target(e.value, known, key);
                 if (to !== null) stepEdges.push({ port: key, to });
                 continue;
@@ -547,6 +571,9 @@ class Reader extends YamlTreeReader {
         return source.keys.get(camelToSnake(top)) ?? source.withKeys.get(top) ?? source.idKey;
     }
 }
+
+/** Words an outcome may be named but not wired by as a step key: they are keys of a step or of a task. Such an outcome is wired by `next` in its `outcomes` entry. */
+const TASK_COLLISIONS = new Set([...STEP_RESERVED_KEYS, 'title', 'description', 'actors', 'form', 'outcomes', 'due', 'remind']);
 
 const RESERVED = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources']);
 

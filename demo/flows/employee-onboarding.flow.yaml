@@ -44,10 +44,10 @@ steps:
     outcomes:
       - name: ready
         title: It is ready
+        next: account
       - name: skip
         title: No equipment needed
-    ready: account
-    skip: account
+        next: account
   - id: account
     name: Create the account
     lane: HR
@@ -74,15 +74,15 @@ steps:
     outcomes:
       - name: done
         title: Done
+        next: each_item
       - name: blocked
         title: I cannot
         style: danger
+        next: stuck
     form:
       - name: note
         title: Note
         type: text
-    done: each_item
-    blocked: stuck
   - id: stuck
     lane: IT
     type: notify

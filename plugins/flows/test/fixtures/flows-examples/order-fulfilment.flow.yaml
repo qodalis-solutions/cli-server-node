@@ -53,9 +53,12 @@ steps:
       - name: note
         title: Note
         type: text
+    outcomes:
+      - name: approve
+        next: pack
+      - name: reject
+        next: rejected
     due: 2d
-    approve: pack
-    reject: rejected
     timeout: escalate
   - id: escalate
     name: Finance did not answer
