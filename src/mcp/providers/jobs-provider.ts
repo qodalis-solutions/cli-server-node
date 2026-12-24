@@ -127,14 +127,14 @@ export class JobsMcpToolProvider implements McpToolProvider {
             },
             {
                 name: 'jobs_trigger',
-                description: 'Run a job now (queued when every run slot is taken and its overlap policy is queue or cancel)',
-                inputSchema: mcpObjectSchema(idProp, ['id']),
+                description: 'Run a job now (queued when every run slot is taken and its overlap policy is queue or cancel); params gives the values of its parameters',
+                inputSchema: mcpObjectSchema({ ...idProp, params: { type: 'object', description: "The values of the job's parameters (defaults fill the rest)" } }, ['id']),
                 requiredPermissions: [P.JobsManage],
                 call: async (args, context) => {
                     const job = resolve(args.id);
                     if ('error' in job) return mcpError(job.error);
                     try {
-                        const result = await s.triggerAsync(job.id);
+                        const result = await s.triggerAsync(job.id, args.params === undefined ? {} : { params: args.params as Record<string, unknown> });
                         await this.publish('job:triggered', { jobId: job.id }, context);
                         const queued = !!result?.queued;
                         return mcpJson({ ok: true, id: job.id, queued }, queued ? 'Job queued' : 'Job triggered');

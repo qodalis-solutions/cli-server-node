@@ -89,7 +89,7 @@ export function createJobDefinitionsController(service: JobDefinitionsService): 
             res.status(204).end();
         }),
     );
-    router.post('/:id/test', wrap(async (req, res) => void res.json(await service.test(jobsCallerOf(req), req.params.id))));
+    router.post('/:id/test', wrap(async (req, res) => void res.json(await service.test(jobsCallerOf(req), req.params.id, { params: (req.body as { params?: unknown } | undefined)?.params }))));
     router.get('/:id/versions', wrap(async (req, res) => void res.json(await service.versions(jobsCallerOf(req), req.params.id, req.query as Record<string, unknown>))));
     router.get(
         '/:id/versions/:n',

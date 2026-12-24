@@ -1,5 +1,5 @@
 import { FlowStepError, type FlowStepType } from '@qodalis/cli-server-abstractions';
-import type { CliJobScheduler } from './cli-job-scheduler';
+import { JobError, type CliJobScheduler } from './cli-job-scheduler';
 
 /** The part of the scheduler the step uses. */
 export type JobsFlowScheduler = Pick<CliJobScheduler, 'get' | 'getAll' | 'getRegistration' | 'triggerAsync' | 'queryExecutions'>;
@@ -24,6 +24,7 @@ export function createJobsFlowSteps(scheduler: JobsFlowScheduler): FlowStepType[
                 properties: {
                     // `format: job`: the Console offers the server's jobs (GET /api/v1/qcli/jobs, ids and names), so jobs added at runtime are listed too
                     job: { type: 'string', title: 'Job', description: 'The job to start (its id or name)', format: 'job' },
+                    params: { type: 'object', title: 'Parameters', description: "The values of the job's parameters (templates are rendered); the defaults fill the rest" },
                     wait: { type: 'boolean', title: 'Wait for the run', description: 'End when the job run has finished; fail when it fails', default: false },
                 },
                 required: ['job'],
@@ -38,8 +39,10 @@ export function createJobsFlowSteps(scheduler: JobsFlowScheduler): FlowStepType[
                 const known = new Set((await scheduler.queryExecutions({ jobIds: [job.id], limit: 5 })).items.map((e) => e.id));
                 let queued: boolean;
                 try {
-                    queued = (await scheduler.triggerAsync(job.id)).queued;
+                    const params = ctx.config.params && typeof ctx.config.params === 'object' ? (ctx.config.params as Record<string, unknown>) : undefined;
+                    queued = (await scheduler.triggerAsync(job.id, params ? { params } : {})).queued;
                 } catch (err) {
+                    if (err instanceof JobError && err.code === 'invalid_input') throw new FlowStepError('config_error', err.message);
                     throw new FlowStepError('step_error', err instanceof Error ? err.message : String(err));
                 }
                 if (queued && !wait) return { port: 'out', output: { runId: null, queued: true } };

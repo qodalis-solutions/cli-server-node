@@ -1,4 +1,4 @@
-import { canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { expressionRoots, canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
 import { checkTemplate, checkExpression, parseExpression, parseTemplate, type FlowExpressionNode } from '../expression';
 import type { FlowIssue } from '../model';
 
@@ -57,47 +57,6 @@ export function canonicalizeAction(def: ActionDefinition): ActionDefinition {
     return out;
 }
 
-/** Every root name an expression reads (`input`, `result`, ...). */
-function rootsOf(node: FlowExpressionNode, into: Set<string>): void {
-    switch (node.k) {
-        case 'name':
-            into.add(node.name);
-            return;
-        case 'member':
-            rootsOf(node.object, into);
-            return;
-        case 'index':
-            rootsOf(node.object, into);
-            rootsOf(node.key, into);
-            return;
-        case 'call':
-            node.args.forEach((a) => rootsOf(a, into));
-            return;
-        case 'array':
-            node.items.forEach((a) => rootsOf(a, into));
-            return;
-        case 'not':
-        case 'neg':
-            rootsOf(node.operand, into);
-            return;
-        case 'or':
-        case 'and':
-            node.operands.forEach((a) => rootsOf(a, into));
-            return;
-        case 'chain':
-            rootsOf(node.first, into);
-            node.rest.forEach((r) => rootsOf(r.node, into));
-            return;
-        case 'cond':
-            rootsOf(node.test, into);
-            rootsOf(node.then, into);
-            rootsOf(node.else, into);
-            return;
-        default:
-            return;
-    }
-}
-
 const RUN_ROOTS = ['input', 'secrets', 'run', 'flow'];
 const OUTPUT_ROOTS = ['input', 'result'];
 
@@ -111,7 +70,7 @@ function checkTemplates(value: unknown, field: string, allowed: string[], issues
         }
         if (!value.includes('{{')) return;
         const roots = new Set<string>();
-        for (const part of parseTemplate(value).parts) if ('node' in part) rootsOf(part.node, roots);
+        for (const part of parseTemplate(value).parts) if ('node' in part) expressionRoots(part.node, roots);
         for (const root of roots) if (!allowed.includes(root)) issues.push(issue('invalid_expression', field, `${field}: ${root} is not available here (use ${allowed.join(', ')})`));
     } else if (Array.isArray(value)) value.forEach((item, i) => checkTemplates(item, `${field}.${i}`, allowed, issues));
     else if (isObject(value)) for (const [key, item] of Object.entries(value)) checkTemplates(item, `${field}.${key}`, allowed, issues);
@@ -166,7 +125,7 @@ export function validateAction(definition: unknown): FlowIssue[] {
                 if (error) issues.push(issue('invalid_expression', 'output', `output: ${error.message} (position ${error.position})`));
                 else {
                     const roots = new Set<string>();
-                    rootsOf(parseExpression(d.output), roots);
+                    expressionRoots(parseExpression(d.output), roots);
                     for (const root of roots) if (!OUTPUT_ROOTS.includes(root)) issues.push(issue('invalid_expression', 'output', `output: ${root} is not available here (use ${OUTPUT_ROOTS.join(', ')})`));
                 }
             }

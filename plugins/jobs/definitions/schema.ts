@@ -1,4 +1,5 @@
 import { camelToSnake } from '@qodalis/cli-server-abstractions';
+import { isActionKind } from './model';
 
 export interface JobKindInfo {
     type: string;
@@ -65,14 +66,14 @@ const FLOW_KIND: JobKindInfo = {
 
 /**
  * The kinds a job may run on this server: command, http, flow (`available` only with the flows plugin) and, with it, every
- * available step type of its registry that has the port `out` only (outside the trigger, control and action groups).
+ * available step type of its registry that is an action: the port `out` (and `error`), never a trigger or control step, and not
+ * `action.command` or `action.http` (they are the kinds `command` and `http`).
  */
 export function jobKinds(flowsInstalled: boolean, steps: FlowStepKindSource[] = []): JobKindInfo[] {
     const kinds: JobKindInfo[] = [COMMAND_KIND, HTTP_KIND, { ...FLOW_KIND, available: flowsInstalled }];
     if (flowsInstalled) {
         for (const step of steps) {
-            if (/^(trigger|control|action)\./.test(step.type) || !step.available) continue;
-            if (step.ports.length !== 1 || step.ports[0] !== 'out') continue;
+            if (!step.available || !isActionKind(step.type, step.ports)) continue;
             kinds.push({ type: step.type, title: step.title, configSchema: step.configSchema, available: true });
         }
     }
@@ -117,6 +118,25 @@ export function jobYamlSchema(kinds: JobKindInfo[]): Record<string, unknown> {
             on_event: { type: 'string', description: 'An event type, or a namespace such as user:*' },
             filter: { type: 'string', format: 'expression', description: 'An expression over the event; needs the flows plugin' },
             permissions: { type: 'array', items: { type: 'string' }, description: 'What the job may do: it runs as job:<name>' },
+            params: {
+                type: 'array',
+                maxItems: 30,
+                description: 'What a trigger or test may give the job; every text of run is a template that reads them as params.<name>',
+                items: {
+                    type: 'object',
+                    required: ['name', 'type'],
+                    additionalProperties: false,
+                    properties: {
+                        name: { type: 'string', pattern: '^[a-z][a-zA-Z0-9_]{0,39}$' },
+                        title: { type: 'string' },
+                        description: { type: 'string' },
+                        type: { type: 'string', enum: ['string', 'text', 'number', 'boolean', 'select', 'json'] },
+                        required: { type: 'boolean' },
+                        default: {},
+                        options: { type: 'array', items: { type: 'string' } },
+                    },
+                },
+            },
             run: { oneOf: runs },
             retry: {
                 type: 'object',

@@ -2,6 +2,8 @@ import {
     CliActionError,
     FlowStepError,
     hasCliPermission,
+    renderConfig,
+    type ParameterDefinition,
     runCommandAction,
     runHttpAction,
     type CliCaller,
@@ -18,13 +20,15 @@ export interface JobsFlowsService {
     startRun(idOrName: string, body: { input?: unknown }, caller: FlowsCallerLike): Promise<{ runId: string }>;
     waitForRun(caller: FlowsCallerLike, id: string, options?: { timeoutMs?: number; signal?: AbortSignal; pollMs?: number }): Promise<{ id: string; status: string; error?: { code: string; message: string; nodeId?: string } | null }>;
     cancel(caller: FlowsCallerLike, id: string): Promise<unknown>;
-    runStep(type: string, config: Record<string, unknown>, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { signal?: AbortSignal; idempotencyKey?: string; label?: string }): Promise<{ output: unknown }>;
+    runStep(type: string, config: Record<string, unknown>, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { signal?: AbortSignal; idempotencyKey?: string; label?: string; runId?: string }): Promise<{ output: unknown }>;
     matches(expression: string, context: unknown): boolean;
     checkExpression(expression: string): string | undefined;
     stepKind(type: string): { title: string; available: boolean; ports: string[]; requiredPermissions: string[]; configSchema: Record<string, unknown> } | undefined;
     checkStepConfig(type: string, config: Record<string, unknown>): Array<{ field: string; message: string }>;
     stepCatalog(caller: FlowsCallerLike): Array<{ type: string; title: string; group: string; ports: string[]; available: boolean; requiredPermissions: string[]; configSchema: Record<string, unknown> }>;
     list(caller: FlowsCallerLike, query?: Record<string, unknown>): Promise<{ items: Array<{ name: string; title?: string; enabled?: boolean }>; total: number }>;
+    /** The secrets a template may read (`{{ secrets.x }}`) and the function that masks them in text. */
+    secretScope?(): { secrets: Record<string, unknown>; mask(text: string): string };
 }
 
 export interface FlowsCallerLike {
@@ -61,7 +65,7 @@ const brief = (value: unknown, max = 500): string => {
 /** A job built from a definition (contract section 17), run by the scheduler as `def:<name>`. */
 export class RuntimeJob implements ICliJob {
     /** The event that started the current run (an `on_event` job). */
-    lastEvent?: { type: string; id?: string };
+    lastEvent?: { type: string; id?: string; data?: Record<string, unknown>; timestamp?: string | number; source?: string };
 
     constructor(
         readonly definition: JobDefinition,
@@ -70,17 +74,24 @@ export class RuntimeJob implements ICliJob {
         private readonly jobId: string,
     ) {}
 
+    /** The parameters of the definition: a trigger or a test may give values for them. */
+    get params(): ParameterDefinition[] | undefined {
+        return this.definition.params?.length ? this.definition.params : undefined;
+    }
+
     async executeAsync(context: ICliJobExecutionContext, signal: AbortSignal): Promise<void> {
         const def = this.definition;
         context.properties.kind = def.run.type;
         if (this.definitionVersion !== undefined) context.properties.definitionVersion = this.definitionVersion;
+        let event: RuntimeJob['lastEvent'];
         if (this.lastEvent) {
-            context.logger.info(`Started by the event ${this.lastEvent.type}`);
-            context.properties.event = this.lastEvent;
+            event = this.lastEvent;
+            context.logger.info(`Started by the event ${event.type}`);
+            context.properties.event = { type: event.type, ...(event.id ? { id: event.id } : {}) };
             this.lastEvent = undefined;
         }
         try {
-            await this.run(context, signal);
+            await this.run(context, signal, event);
         } catch (err) {
             if (!signal.aborted) await this.failed(err);
             throw err;
@@ -97,10 +108,48 @@ export class RuntimeJob implements ICliJob {
         notifyFailure(this.deps.notifications(), def, text(err));
     }
 
-    private async run(context: ICliJobExecutionContext, signal: AbortSignal): Promise<void> {
+    private async run(context: ICliJobExecutionContext, signal: AbortSignal, event?: RuntimeJob['lastEvent']): Promise<void> {
         const def = this.definition;
-        const run = def.run;
-        const log = context.logger;
+        const flows0 = this.deps.flows();
+        const scope = flows0?.secretScope?.();
+        const mask = scope?.mask ?? ((t: string) => t);
+        const raw = context.logger;
+        const log = {
+            info: (m: string) => raw.info(mask(m)),
+            error: (m: string) => raw.error(mask(m)),
+            warning: (m: string) => raw.warning(mask(m)),
+        };
+        // Every text of `run` is a template over the job's own values (contract section 7b); without the flows plugin there are no secrets
+        const templates = { params: context.params ?? {}, job: { id: this.jobId, name: def.name }, run: { id: context.executionId ?? this.jobId }, ...(event ? { event: { type: event.type, id: event.id, data: event.data ?? {}, timestamp: event.timestamp, source: event.source } } : {}), ...(scope ? { secrets: scope.secrets } : {}) };
+        const render = <T>(value: T, schema?: Record<string, unknown>): T => {
+            try {
+                return renderConfig(value, schema, templates) as T;
+            } catch (err) {
+                throw new Error(`run: ${text(err)}`);
+            }
+        };
+        const { with: withSettings, ...rest } = def.run;
+        // The settings of a step type are rendered with its schema, so a `format: expression` field is evaluated, not interpolated
+        const run = { ...render(rest), ...(withSettings ? { with: render(withSettings, flows0?.stepKind(def.run.type)?.configSchema) } : {}) } as JobDefinition['run'];
+        try {
+            await this.runKind(run, context, signal, log, mask, flows0, render);
+        } catch (err) {
+            // The failure is stored and shown: what a secret rendered into never leaves
+            if (err instanceof Error && mask(err.message) !== err.message) err.message = mask(err.message);
+            throw err;
+        }
+    }
+
+    private async runKind(
+        run: JobDefinition['run'],
+        context: ICliJobExecutionContext,
+        signal: AbortSignal,
+        log: { info(m: string): void; error(m: string): void; warning(m: string): void },
+        mask: (t: string) => string,
+        flows: JobsFlowsService | undefined,
+        render: <T>(value: T, schema?: Record<string, unknown>) => T,
+    ): Promise<void> {
+        const def = this.definition;
         const caller = jobCaller(def.name, def.permissions ?? []);
         if (run.type === 'command') {
             const executor = this.deps.executor();
@@ -136,7 +185,6 @@ export class RuntimeJob implements ICliJob {
             }
             return;
         }
-        const flows = this.deps.flows();
         if (!flows) throw new Error(`the flows plugin is not installed, so this ${run.type === 'flow' ? 'flow' : run.type} job cannot run`);
         if (run.type === 'flow') {
             // The job may follow the run it started: reading it is part of that
@@ -157,7 +205,7 @@ export class RuntimeJob implements ICliJob {
         }
         try {
             log.info(`${run.type} ${brief(run.with ?? {})}`);
-            const result = await flows.runStep(run.type, run.with ?? {}, caller, { signal, label: `job:${def.name}` });
+            const result = await flows.runStep(run.type, run.with ?? {}, caller, { signal, label: `job:${def.name}`, runId: context.executionId });
             log.info(`${run.type}: ok${result.output === undefined ? '' : ` ${brief(result.output)}`}`);
         } catch (err) {
             if (err instanceof FlowStepError) throw new Error(`${run.type} failed (${err.code}): ${err.message}`);

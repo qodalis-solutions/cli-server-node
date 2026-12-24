@@ -26,6 +26,9 @@ export class JobDefinitionError extends Error {
     static invalidField(field: string, message: string): JobDefinitionError {
         return new JobDefinitionError(400, 'invalid_field', message, field);
     }
+    static invalidInput(field: string, message: string): JobDefinitionError {
+        return new JobDefinitionError(400, 'invalid_input', message, field || undefined);
+    }
     static invalidDefinition(issues: JobIssue[]): JobDefinitionError {
         return new JobDefinitionError(400, 'invalid_definition', issues[0] ? `the definition has errors: ${issues[0].message}` : 'the definition has errors', undefined, { issues });
     }

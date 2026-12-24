@@ -9,7 +9,11 @@ export class CliJobExecutionContext implements ICliJobExecutionContext {
     private readonly _jobLogger: CliJobLogger;
     private _discarded = false;
 
-    constructor() {
+    readonly params: Record<string, unknown>;
+    executionId?: string;
+
+    constructor(params: Record<string, unknown> = {}) {
+        this.params = params;
         this._jobLogger = new CliJobLogger();
         this.logger = this._jobLogger;
     }

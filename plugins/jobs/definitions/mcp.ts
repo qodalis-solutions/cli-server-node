@@ -111,9 +111,9 @@ export class JobDefinitionsMcpToolProvider {
             {
                 name: 'jobs_definitions_test',
                 description: 'Runs a job now, outside its schedule and its history, as itself, and answers the finished run with its log (at most the job\'s timeout)',
-                inputSchema: schema({ name }, ['name']),
+                inputSchema: schema({ name, params: { type: 'object', description: "The values of the job's parameters (defaults fill the rest)" } }, ['name']),
                 requiredPermissions: [JobsPermissions.manage],
-                call: guarded(async (args, caller) => json(await s.test(caller, String(args.name ?? '')))),
+                call: guarded(async (args, caller) => json(await s.test(caller, String(args.name ?? ''), { params: args.params }))),
             },
         ];
     }

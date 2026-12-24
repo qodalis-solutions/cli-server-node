@@ -379,6 +379,7 @@ export class CliFlowsBuilder {
         const service = new FlowsService({
             store,
             registry,
+            secrets,
             eventBus: lazyBus,
             audit: this.auditFn,
             clock: this.clock,

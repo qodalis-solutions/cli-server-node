@@ -20,7 +20,7 @@ export interface JobYamlDocument {
 }
 
 /** The keys of a document, in the order they are written. */
-export const DOCUMENT_ORDER = ['name', 'title', 'description', 'enabled', 'schedule', 'timeZone', 'interval', 'onEvent', 'filter', 'permissions', 'run', 'retry', 'timeout', 'overlap', 'notifyOnFailure', 'group', 'tags'] as const;
+export const DOCUMENT_ORDER = ['name', 'title', 'description', 'enabled', 'schedule', 'timeZone', 'interval', 'onEvent', 'filter', 'permissions', 'params', 'run', 'retry', 'timeout', 'overlap', 'notifyOnFailure', 'group', 'tags'] as const;
 const RUN_ORDER: Record<string, readonly string[]> = {
     command: ['type', 'commands', 'continueOnError'],
     http: ['type', 'method', 'url', 'headers', 'body', 'expectStatus'],

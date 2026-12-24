@@ -10,7 +10,7 @@ import {
     type ICliCommandProcessor,
     type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
-import type { CliJobScheduler } from '../cli-job-scheduler';
+import { JobError, type CliJobScheduler } from '../cli-job-scheduler';
 import { jobsCallerFromAuth } from './controller';
 import { JobDefinitionError } from './errors';
 import { JobsPermissions, type JobDefinitionsService, type JobsCaller } from './service';
@@ -34,6 +34,20 @@ const arg = (command: CliProcessCommand, name: string): string | undefined => {
     const v = command.args?.[name];
     return v === undefined || v === true || v === false || v === '' ? undefined : String(v);
 };
+const paramsParam = new CliCommandParameterDescriptor('params', "The job's parameters as JSON: --params '{\"name\":\"Ana\"}'", false, 'string');
+/** `--params <json>`: an object, or undefined when not given. */
+function paramsOf(command: CliProcessCommand): Record<string, unknown> | undefined {
+    const text = arg(command, 'params');
+    if (text === undefined) return undefined;
+    let value: unknown;
+    try {
+        value = JSON.parse(text);
+    } catch {
+        throw new JobDefinitionError(400, 'invalid_input', '--params must be JSON', 'params');
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new JobDefinitionError(400, 'invalid_input', '--params must be a JSON object', 'params');
+    return value as Record<string, unknown>;
+}
 const flag = (command: CliProcessCommand, name: string): boolean => command.args?.[name] === true || command.args?.[name] === 'true';
 const positional = (command: CliProcessCommand) => getPositionals(command);
 const json = (out: ICliOutput, value: unknown) => out.text(JSON.stringify(value, null, 2));
@@ -185,14 +199,14 @@ class DeleteProcessor extends DefinitionsProcessor {
 
 class TestProcessor extends DefinitionsProcessor {
     command = 'test';
-    description = 'Runs a job now, outside its schedule, and prints its log (exit 1 unless it completed)';
+    description = 'Runs a job now, outside its schedule, and prints its log (exit 1 unless it completed); --params <json> gives its parameters';
     acceptsValue = true;
     requiredPermissions = [JobsPermissions.manage];
-    parameters = [jsonParam];
+    parameters = [paramsParam, jsonParam];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
-            const result = await this.service.test(terminalJobsCaller(), nameOf(command, 'jobs definitions test <name>'));
+            const result = await this.service.test(terminalJobsCaller(), nameOf(command, 'jobs definitions test <name> [--params <json>]'), { params: paramsOf(command) });
             if (command.args?.json) json(out, result);
             else {
                 for (const l of result.logs) out.text(`${l.timestamp} ${l.level.padEnd(7)} ${l.message}`);
@@ -332,6 +346,38 @@ class DefinitionsRootProcessor extends CliCommandProcessor {
     }
 }
 
+class JobsTriggerProcessor extends CliCommandProcessor {
+    command = 'trigger';
+    description = 'Runs a job now (its id or name); --params <json> gives the values of its parameters (defaults fill the rest)';
+    acceptsValue = true;
+    requiredPermissions = [JobsPermissions.manage];
+    parameters = [paramsParam, jsonParam];
+
+    constructor(private readonly scheduler: CliJobScheduler) {
+        super();
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const wanted = nameOf(command, 'jobs trigger <id|name> [--params <json>]');
+            const job = this.scheduler.get(wanted) ?? this.scheduler.getAll().find((j) => j.name === wanted);
+            if (!job) throw new JobDefinitionError(404, 'not_found', `job ${wanted} not found`);
+            const params = paramsOf(command);
+            const result = await this.scheduler.triggerAsync(job.id, params === undefined ? {} : { params });
+            await this.scheduler.publishEvent('job:triggered', { jobId: job.id, actor: terminalJobsCaller().userName });
+            if (command.args?.json) json(out, { ok: true, id: job.id, queued: result.queued });
+            else out.success(result.queued ? `${job.id} queued.` : `${job.id} triggered.`);
+            return 0;
+        } catch (err) {
+            if (err instanceof JobError) {
+                out.error(`Error: ${err.message}`);
+                return 1;
+            }
+            return fail(out, err);
+        }
+    }
+}
+
 class JobsListProcessor extends CliCommandProcessor {
     command = 'list';
     description = 'Lists every job of the scheduler: id, state, schedule and last run';
@@ -372,7 +418,7 @@ export class CliJobsCommandProcessor extends CliCommandProcessor {
     constructor(scheduler: CliJobScheduler, service: JobDefinitionsService) {
         super();
         this.list = new JobsListProcessor(scheduler);
-        this.processors = [this.list, new DefinitionsRootProcessor(service)];
+        this.processors = [this.list, new JobsTriggerProcessor(scheduler), new DefinitionsRootProcessor(service)];
     }
 
     handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

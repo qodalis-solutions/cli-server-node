@@ -746,3 +746,46 @@ export function renderConfig(config: unknown, schema: Schema, context: unknown, 
     }
     return config;
 }
+
+/** Every root name an expression reads (`input`, `result`, ...). */
+export function expressionRoots(node: FlowExpressionNode, into: Set<string> = new Set()): Set<string> {
+    switch (node.k) {
+        case 'name':
+            into.add(node.name);
+            return into;
+        case 'member':
+            expressionRoots(node.object, into);
+            return into;
+        case 'index':
+            expressionRoots(node.object, into);
+            expressionRoots(node.key, into);
+            return into;
+        case 'call':
+            node.args.forEach((a) => expressionRoots(a, into));
+            return into;
+        case 'array':
+            node.items.forEach((a) => expressionRoots(a, into));
+            return into;
+        case 'not':
+        case 'neg':
+            expressionRoots(node.operand, into);
+            return into;
+        case 'or':
+        case 'and':
+            node.operands.forEach((a) => expressionRoots(a, into));
+            return into;
+        case 'chain':
+            expressionRoots(node.first, into);
+            node.rest.forEach((r) => expressionRoots(r.node, into));
+            return into;
+        case 'cond':
+            expressionRoots(node.test, into);
+            expressionRoots(node.then, into);
+            expressionRoots(node.else, into);
+            return into;
+        default:
+            return into;
+    }
+    return into;
+}
+

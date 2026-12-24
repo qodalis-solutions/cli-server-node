@@ -4,6 +4,8 @@
  */
 import {
     PagingError,
+    ParameterValuesError,
+    checkParameterValues,
     hasCliPermission,
     cliEventPatternMatches,
     pagingOf,
@@ -275,7 +277,7 @@ export class JobDefinitionsService {
                     continue;
                 }
             }
-            registered.job.lastEvent = { type: event.type, ...(event.id ? { id: event.id } : {}) };
+            registered.job.lastEvent = { type: event.type, ...(event.id ? { id: event.id } : {}), data: event.data, timestamp: event.timestamp, source: event.source };
             this.options.scheduler.triggerAsync(id).catch((err) => this.options.logger?.debug?.(`jobs: ${name} was not started by ${event.type}: ${err instanceof Error ? err.message : String(err)}`));
         }
     }
@@ -434,16 +436,29 @@ export class JobDefinitionsService {
         return this.viewOf(saved);
     }
 
+    /** The values of a trigger or test checked against the job's `params` (defaults applied): 400 `invalid_input` with the field. */
+    private checkParams(definition: JobDefinition, given: unknown): Record<string, unknown> {
+        if (given !== undefined && (given === null || typeof given !== 'object' || Array.isArray(given))) throw JobDefinitionError.invalidInput('params', 'params must be an object');
+        try {
+            return checkParameterValues(definition.params, given);
+        } catch (err) {
+            if (err instanceof ParameterValuesError) throw JobDefinitionError.invalidInput(err.field, err.message);
+            throw err;
+        }
+    }
+
     /**
      * Runs the job now, outside its schedule and its history, as itself (`job:<name>`, its permissions), and answers the
      * finished run with its log. Ends at the job's timeout (`timed_out`). Retries and the overlap policy do not apply.
      */
-    async test(caller: JobsCaller, idOrName: string): Promise<{ status: string; duration: number; error?: string; logs: Array<{ timestamp: string; level: string; message: string }> }> {
+    async test(caller: JobsCaller, idOrName: string, body: { params?: unknown } = {}): Promise<{ status: string; duration: number; error?: string; logs: Array<{ timestamp: string; level: string; message: string }> }> {
         this.require(caller, JobsPermissions.manage);
         const { view } = await this.find(idOrName);
         const definition = view.definition;
         const job = new RuntimeJob(clone(definition), view.definitionVersion, { ...this.options.deps, notifications: () => undefined }, view.id);
-        const context = new CliJobExecutionContext();
+        const params = this.checkParams(definition, body.params);
+        const context = new CliJobExecutionContext(params);
+        if (Object.keys(params).length) context.properties.params = params;
         const controller = new AbortController();
         const limit = parseInterval(definition.timeout ?? DEFAULT_TIMEOUT) ?? 300_000;
         let timedOut = false;

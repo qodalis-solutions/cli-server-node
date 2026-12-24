@@ -3,6 +3,7 @@
  * the canonical form and the validation. JSON is camelCase; YAML writes the same keys in snake_case (yaml.ts).
  */
 import { CronExpressionParser } from 'cron-parser';
+import { canonicalizeParameters, checkTemplate, expressionRoots, parseTemplate, validateParameters, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
 import { normalizeJobTags, isValidTimeZone } from '../cli-job-scheduler';
 import { parseInterval } from '../interval-parser';
 
@@ -38,6 +39,8 @@ export interface JobDefinition {
     onEvent?: string;
     filter?: string;
     permissions?: string[];
+    /** What a run may be given (contract section 7b); the texts of `run` are templates over `{ params, job, run, event?, secrets? }`. */
+    params?: ParameterDefinition[];
     run: JobRunDefinition;
     retry?: { times?: number; delay?: string; strategy?: JobRetryStrategy };
     timeout?: string;
@@ -77,8 +80,16 @@ export const RESERVED_JOB_NAMES = new Set(['schema', 'yaml', 'import']);
 export const MIN_INTERVAL_MS = 10_000;
 export const DEFAULT_TIMEOUT = '5m';
 export const MAX_TIMEOUT_MS = 86_400_000;
+/**
+ * Whether a step type of the flows registry can be a job's kind: an action (not a trigger or a control step), not
+ * `action.command` or `action.http` (those are the kinds `command` and `http`), with the port `out` and at most `error` besides.
+ */
+export function isActionKind(type: string, ports: string[]): boolean {
+    if (/^(trigger|control)\./.test(type) || type === 'action.command' || type === 'action.http') return false;
+    return ports.includes('out') && ports.every((p) => p === 'out' || p === 'error');
+}
 export const BUILT_IN_KINDS = ['command', 'http', 'flow'] as const;
-export const JOB_DEFINITION_KEYS = ['name', 'title', 'description', 'enabled', 'schedule', 'timeZone', 'interval', 'onEvent', 'filter', 'permissions', 'run', 'retry', 'timeout', 'overlap', 'notifyOnFailure', 'group', 'tags'] as const;
+export const JOB_DEFINITION_KEYS = ['name', 'title', 'description', 'enabled', 'schedule', 'timeZone', 'interval', 'onEvent', 'filter', 'permissions', 'params', 'run', 'retry', 'timeout', 'overlap', 'notifyOnFailure', 'group', 'tags'] as const;
 export const RUN_KEYS: Record<string, readonly string[]> = {
     command: ['type', 'commands', 'continueOnError'],
     http: ['type', 'method', 'url', 'headers', 'body', 'expectStatus'],
@@ -148,6 +159,8 @@ export function canonicalizeJob(raw: unknown): JobDefinition {
         } else if (key === 'retry' && isObject(value)) {
             const retry = Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined && v !== null && v !== ''));
             if (Object.keys(retry).length > 0) out.retry = retry;
+        } else if (key === 'params' && Array.isArray(value)) {
+            out.params = value.every((p) => isObject(p) && typeof p.name === 'string' && typeof p.type === 'string') ? canonicalizeParameters(value as ParameterDefinition[]) : value;
         } else out[key] = value;
     }
     return out as unknown as JobDefinition;
@@ -210,11 +223,24 @@ export function validateJob(definition: JobDefinition, context: JobValidationCon
         if (!permissions.includes(permission)) issues.push(issue('missing_field', 'permissions', `${why} needs ${permission} in permissions`));
     };
 
+    // params
+    for (const p of validateParameters(d.params, 'params')) issues.push(issue(p.code, p.field, p.message));
+    if (Array.isArray(d.params) && (d.schedule !== undefined || d.interval !== undefined || d.onEvent !== undefined)) {
+        for (const [i, p] of (d.params as Array<Record<string, unknown>>).entries()) {
+            if (isObject(p) && p.required === true && (p.default === undefined || p.default === null)) {
+                issues.push(issue('invalid_field', `params.${i}.required`, `${String(p.name)} is required and has no default, but a scheduled, interval or event run has no one to ask: give it a default`));
+            }
+        }
+    }
+
     // run
     const run = d.run;
     if (run === undefined) issues.push(issue('missing_field', 'run', 'run is required'));
     else if (!isObject(run)) issues.push(issue('invalid_field', 'run', 'run must be an object with a type'));
-    else validateRun(run, issues, context, needs);
+    else {
+        validateRun(run, issues, context, needs);
+        checkTemplates(run, 'run', templateRoots(d, context), issues, context);
+    }
 
     // retry, timeout, overlap, tags
     if (d.retry !== undefined) {
@@ -282,15 +308,38 @@ function validateRun(run: Record<string, unknown>, issues: JobIssue[], context: 
             return;
         }
         const kind = context.flows.stepKind(type);
-        if (!kind || /^(trigger|control|action)\./.test(type)) issues.push(issue('invalid_field', 'run.type', `${type} is not a step type a job may run`));
+        if (!kind || /^(trigger|control)\./.test(type) || type === 'action.command' || type === 'action.http') issues.push(issue('invalid_field', 'run.type', `${type} is not a step type a job may run`));
         else if (!kind.available) issues.push(issue('invalid_field', 'run.type', `the step type ${type} is not available`));
-        else if (kind.ports.length !== 1 || kind.ports[0] !== 'out') issues.push(issue('invalid_field', 'run.type', `${type} has several ports: a job runs only steps with the port out`));
+        else if (!isActionKind(type, kind.ports)) issues.push(issue('invalid_field', 'run.type', `${type} branches on its ports: a job runs only actions (the port out, and error)`));
         else {
             for (const permission of kind.requiredPermissions) needs(permission, type);
             if (run.with !== undefined && !isObject(run.with)) issues.push(issue('invalid_field', 'run.with', 'run.with must be an object'));
             else for (const p of context.flows.checkStepConfig(type, (run.with as Record<string, unknown>) ?? {})) issues.push(issue('invalid_field', `run.with${p.field ? `.${p.field}` : ''}`, p.message));
         }
     } else issues.push(issue('invalid_field', 'run.type', `${type} is not a kind of job (command, http, flow or a step type such as messaging.send)`));
+}
+
+/** The names a template of this job may read: `secrets` only when the flows plugin is there, `event` only for an `on_event` job. */
+function templateRoots(d: Record<string, unknown>, context: JobValidationContext): string[] {
+    return ['params', 'job', 'run', ...(d.onEvent !== undefined ? ['event'] : []), ...(context.flows ? ['secrets'] : [])];
+}
+
+/** Checks every text below `run` as a template (it parses, reads only the allowed names); keys are not templates. */
+function checkTemplates(value: unknown, field: string, allowed: string[], issues: JobIssue[], context: JobValidationContext): void {
+    if (typeof value === 'string') {
+        if (!value.includes('{{')) return;
+        const error = checkTemplate(value);
+        if (error) return void issues.push(issue('invalid_expression', field, `${field}: ${error.message} (position ${error.position})`));
+        const roots = new Set<string>();
+        for (const part of parseTemplate(value).parts) if ('node' in part) expressionRoots(part.node, roots);
+        for (const root of roots) {
+            if (allowed.includes(root)) continue;
+            if (root === 'secrets' && !context.flows) {
+                if (!context.deferFlows) issues.push(issue('flows_required', field, `${field}: secrets need the flows plugin`));
+            } else issues.push(issue('invalid_expression', field, `${field}: ${root} is not available here (use ${allowed.join(', ')})`));
+        }
+    } else if (Array.isArray(value)) value.forEach((item, i) => checkTemplates(item, `${field}.${i}`, allowed, issues, context));
+    else if (isObject(value)) for (const [key, item] of Object.entries(value)) checkTemplates(item, `${field}.${key}`, allowed, issues, context);
 }
 
 export const hasErrors = (issues: JobIssue[]): boolean => issues.some((i) => i.severity === 'error');

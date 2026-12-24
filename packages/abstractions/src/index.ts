@@ -350,6 +350,7 @@ export {
     checkTemplate,
     renderTemplate,
     renderConfig,
+    expressionRoots,
 } from './expressions/expression';
 export type { FlowExpressionErrorCode, FlowExpressionNode, FlowEvalOptions, FlowTemplatePart, FlowTemplate } from './expressions/expression';
 

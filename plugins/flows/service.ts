@@ -26,7 +26,8 @@ import {
 } from './model';
 import { readFlowYaml, type FlowYamlError } from './yaml/read';
 import { writeFlowYaml } from './yaml/write';
-import { checkInput, checkRenderedConfig } from './steps/check-config';
+import { checkConfig, checkInput, checkRenderedConfig } from './steps/check-config';
+import { SecretMasker, type FlowSecretResolver } from './secrets';
 import { checkExpression as checkExpressionText, evaluate as evaluateExpression, isTruthy } from './expression';
 import type { FlowStepCatalogEntry, FlowStepRegistry } from './steps/registry';
 import {
@@ -69,6 +70,8 @@ export interface FlowsServiceSettings {
 }
 
 export interface FlowsServiceOptions {
+    /** Where `{{ secrets.x }}` reads (also for the jobs that render their templates through the service). */
+    secrets?: FlowSecretResolver;
     store: FlowsStore;
     registry: FlowStepRegistry;
     eventBus: ICliEventBus;
@@ -799,11 +802,17 @@ export class FlowsService {
         return entry ? { title: entry.title, available: entry.available, ports: [...entry.ports], requiredPermissions: [...entry.requiredPermissions], configSchema: entry.configSchema as Record<string, unknown> } : undefined;
     }
 
-    /** The problems of a step type's settings, as data (no templates: a job has none). */
+    /** The secrets a template may read and the function that masks them in text (a job run keeps its own scope). */
+    secretScope(): { secrets: Record<string, unknown>; mask(text: string): string } {
+        const masker = new SecretMasker();
+        return { secrets: masker.reader(this.options.secrets), mask: (text) => masker.text(text) };
+    }
+
+    /** The problems of a step type's settings as written (a text with `{{ }}` is a template and is not checked until it is rendered). */
     checkStepConfig(type: string, config: Record<string, unknown>): Array<{ field: string; message: string }> {
         const step = this.registry.get(type);
         if (!step) return [];
-        return checkRenderedConfig(step.configSchema, config).filter((i) => i.severity === 'error').map((i) => ({ field: i.field ?? '', message: i.message }));
+        return checkConfig(step.configSchema, config).filter((i) => i.severity === 'error').map((i) => ({ field: i.field ?? '', message: i.message }));
     }
 
     /**
@@ -811,31 +820,41 @@ export class FlowsService {
      * port `out` only, the caller must hold its permissions, the settings are checked. Answers the step's output; a
      * failing step throws its {@link FlowStepError}.
      */
-    async runStep(type: string, config: Record<string, unknown>, caller: { userId?: string; userName?: string; permissions?: string[] }, options: { signal?: AbortSignal; idempotencyKey?: string; label?: string } = {}): Promise<{ output: unknown }> {
+    async runStep(type: string, config: Record<string, unknown>, caller: { userId?: string; userName?: string; permissions?: string[] }, options: { signal?: AbortSignal; idempotencyKey?: string; label?: string; runId?: string } = {}): Promise<{ output: unknown }> {
         const step = this.registry.get(type);
         if (!step || !this.registry.isAvailable(type)) throw new FlowStepError('step_unavailable', `the step type ${type} is not available`);
         const ports = typeof step.ports === 'function' ? step.ports(config) : step.ports;
-        if (!step.execute || ports.length !== 1 || ports[0] !== 'out') throw new FlowStepError('config_error', `${type} cannot run as a job (it needs the single port out)`);
+        if (!step.execute || /^(trigger|control)\./.test(type) || !ports.includes('out') || ports.some((p) => p !== 'out' && p !== 'error')) throw new FlowStepError('config_error', `${type} cannot run as a job (a job runs actions: the port out, and error)`);
         const held = caller.permissions ?? [];
         const missing = (step.requiredPermissions ?? []).filter((p) => !hasCliPermission(held, p));
         if (missing.length) throw new FlowStepError('permission_denied', `missing permission: ${missing.join(', ')}`);
-        const problems = this.checkStepConfig(type, config);
+        // The settings are rendered by now: what a template produced is data
+        const problems = checkRenderedConfig(step.configSchema, config).filter((i) => i.severity === 'error');
         if (problems.length) throw new FlowStepError('config_error', problems[0].message);
         const name = caller.userName ?? caller.userId ?? 'job';
+        const masker = new SecretMasker();
         const ctx: FlowStepContext = {
+            secrets: masker.reader(this.options.secrets),
             config,
-            context: { trigger: { kind: 'job' }, steps: {}, vars: {}, run: { id: options.label ?? name, correlationId: options.label ?? name }, flow: { id: name, name, version: 0 } },
+            context: { trigger: { kind: 'job', id: name }, steps: {}, vars: {}, run: { id: options.runId ?? options.label ?? name, correlationId: options.runId ?? options.label ?? name }, flow: { id: name, name, version: 0 } },
             idempotencyKey: options.idempotencyKey ?? `${name}:${randomUUID()}`,
             signal: options.signal ?? new AbortController().signal,
             caller: { userId: caller.userId ?? name, userName: name, permissions: held },
             logger: this.options.logger ?? { debug() {}, info() {}, warn() {}, error() {} },
             now: () => new Date(this.now()),
             flow: { id: name, name, version: 0 },
-            runId: options.label ?? name,
+            runId: options.runId ?? options.label ?? name,
             nodeId: type,
         };
-        const result = await step.execute(ctx);
-        if ('port' in result) return { output: result.output };
+        let result: Awaited<ReturnType<NonNullable<typeof step.execute>>>;
+        try {
+            result = await step.execute(ctx);
+        } catch (err) {
+            // What a secret rendered into is masked before the failure reaches a log
+            if (err instanceof FlowStepError) throw new FlowStepError(err.code, masker.text(err.message), err.output === undefined ? undefined : masker.value(err.output));
+            throw err;
+        }
+        if ('port' in result) return { output: masker.value(result.output) };
         throw new FlowStepError('config_error', `${type} did not finish in one go`);
     }
 

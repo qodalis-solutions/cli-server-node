@@ -147,19 +147,20 @@ describe('definitions API', () => {
         expect(Object.keys(res.body.kinds[1].configSchema.properties)).toEqual(['method', 'url', 'headers', 'body', 'expectStatus']);
         expect(res.body.$schema).toContain('2020-12');
         expect(res.body.required).toEqual(['name', 'run']);
-        expect(Object.keys(res.body.properties)).toEqual(['name', 'title', 'description', 'enabled', 'schedule', 'time_zone', 'interval', 'on_event', 'filter', 'permissions', 'run', 'retry', 'timeout', 'overlap', 'notify_on_failure', 'group', 'tags']);
+        expect(Object.keys(res.body.properties)).toEqual(['name', 'title', 'description', 'enabled', 'schedule', 'time_zone', 'interval', 'on_event', 'filter', 'permissions', 'params', 'run', 'retry', 'timeout', 'overlap', 'notify_on_failure', 'group', 'tags']);
         expect(res.body.properties.run.oneOf.map((r: any) => r.properties.type.const)).toEqual(['command', 'http']);
         expect(res.body.properties.run.oneOf[0].properties.continue_on_error).toEqual({ type: 'boolean', title: 'Continue when a command fails' });
         const again = await api('get', '/schema', 'reader', undefined, { 'If-None-Match': res.headers.etag });
         expect(again.status).toBe(304);
     });
 
-    it('with flows installed the schema lists flow and the step types that have the port out only (messaging.send, jobs.trigger), not control or action steps', async () => {
+    it('with flows installed the schema lists flow and every action step type (messaging.send, jobs.trigger, action.publishEvent), not control, trigger, action.command or action.http', async () => {
         const { api, h } = await start({ flows: true });
         const kinds = (await api('get', '/schema', 'reader')).body.kinds as Array<{ type: string; available: boolean; title: string; configSchema: any }>;
         expect(kinds.map((k) => k.type)).toEqual(expect.arrayContaining(['command', 'http', 'flow', 'jobs.trigger']));
         expect(kinds.find((k) => k.type === 'flow')!.available).toBe(true);
-        expect(kinds.some((k) => /^(trigger|control|action)\./.test(k.type))).toBe(false);
+        expect(kinds.some((k) => /^(trigger|control)\./.test(k.type) || k.type === 'action.command' || k.type === 'action.http')).toBe(false);
+        expect(kinds.find((k) => k.type === 'action.publishEvent')).toMatchObject({ available: true, title: 'Publish an event' });
         expect(kinds.find((k) => k.type === 'jobs.trigger')!.configSchema.properties.job).toBeDefined();
         void h;
     });

@@ -97,9 +97,10 @@ export function validateParameters(list: unknown, field = 'params', onDefault?: 
 /** A parameter list in the canonical form: empty members dropped, `required` only when true. */
 export function canonicalizeParameters(list: ParameterDefinition[]): ParameterDefinition[] {
     return list.map((p) => {
-        const out: ParameterDefinition = { name: p.name, type: p.type };
+        const out: ParameterDefinition = { name: p.name } as ParameterDefinition;
         if (p.title) out.title = p.title;
         if (p.description) out.description = p.description;
+        out.type = p.type;
         if (p.required) out.required = true;
         if (p.default !== undefined && p.default !== null) out.default = p.default;
         if (p.type === 'select' && Array.isArray(p.options)) out.options = p.options;

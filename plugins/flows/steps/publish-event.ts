@@ -23,7 +23,8 @@ export function createPublishEventStep(deps: PublishEventStepDeps): (ctx: FlowSt
         const id = randomUUID();
         await deps.eventBus.publish(type, data, permission ? { permission } : undefined, {
             id,
-            source: 'flows',
+            // A job that runs the action is the source `jobs`, a flow `flows`; the run's id is the correlation id either way
+            source: trigger?.kind === 'job' ? 'jobs' : 'flows',
             correlationId: ctx.context.run.correlationId,
             ...(trigger?.kind === 'event' && typeof trigger.id === 'string' ? { causationId: trigger.id } : {}),
             hops: (ctx.context.run.hops ?? 0) + 1,

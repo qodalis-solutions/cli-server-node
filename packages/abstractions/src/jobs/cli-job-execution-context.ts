@@ -10,6 +10,10 @@ export interface ICliJobExecutionContext {
      * and returned by the jobs API. Values must serialize to JSON.
      */
     properties: Record<string, unknown>;
+    /** The id of the execution this context belongs to (absent in a test run outside the history). */
+    executionId?: string;
+    /** The values of the job's declared `params`, checked, with the defaults applied (empty when it declares none). */
+    params: Record<string, unknown>;
     /**
      * Leaves this run out of the history when it completes: for a frequent job whose
      * run found nothing to do (e.g. no digest was due). The job's last run is still

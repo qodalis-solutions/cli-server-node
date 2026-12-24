@@ -204,7 +204,9 @@ export function createCliJobsController(
 
     router.post('/:id/trigger', async (req, res) => {
         try {
-            const result = await scheduler.triggerAsync(req.params.id);
+            const params = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as { params?: unknown }).params : undefined;
+            if (params !== undefined && (params === null || typeof params !== 'object' || Array.isArray(params))) throw new JobError('params must be an object', 'invalid_input', 400, 'params');
+            const result = await scheduler.triggerAsync(req.params.id, params === undefined ? {} : { params: params as Record<string, unknown> });
             await scheduler.publishEvent('job:triggered', { jobId: req.params.id, ...actorOf(req) });
             // Queued: accepted, the run starts when a slot frees
             res.json(result.queued ? { ok: true, message: 'Job queued', queued: true } : { ok: true, message: 'Job triggered', queued: false });
@@ -400,7 +402,7 @@ function queryList(value: unknown): string[] {
 /** Map a caught error to an appropriate HTTP response. */
 function handleError(res: import('express').Response, err: unknown): void {
     if (err instanceof JobError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.field !== undefined ? { field: err.field } : {}) });
     } else {
         res.status(500).json({
             error: err instanceof Error ? err.message : 'Internal server error',

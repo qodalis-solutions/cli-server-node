@@ -18,6 +18,9 @@ import {
     JobHistoryLimits,
     JobHistoryRetention,
     JobHistoryRule,
+    ParameterValuesError,
+    checkParameterValues,
+    type ParameterDefinition,
 } from '@qodalis/cli-server-abstractions';
 import { CliJobExecutionContext } from './cli-job-execution-context';
 import { formatDuration, parseDuration, parseInterval } from './interval-parser';
@@ -29,6 +32,8 @@ const UNSAFE_ID_CHARS = /[/\\?#]/;
 /** A run of a job: it holds one of the job's `maxConcurrentRuns` slots, across its retries. */
 export interface JobRun {
     id: string;
+    /** The checked values of the job's `params` this run was started with. */
+    params?: Record<string, unknown>;
     /** The execution of the run's current (or latest) attempt. */
     executionId: string;
     /** Aborting it cancels the run (its current attempt and any further retry). */
@@ -49,6 +54,8 @@ export interface JobRegistration {
     runs: Map<string, JobRun>;
     /** A run is queued (overlap policy `queue`; at most one per job). */
     queued: boolean;
+    /** The values the queued run will start with. */
+    queuedParams?: Record<string, unknown>;
     nextRunAt?: string;
     lastRunAt?: string;
     lastRunStatus?: string;
@@ -66,6 +73,8 @@ export interface JobDto {
     /** The job's tags (empty when it has none). */
     tags: string[];
     status: JobStatus;
+    /** The parameters a trigger may take (`POST /jobs/{id}/trigger` with `{ params }`); absent when the job declares none. */
+    params?: ParameterDefinition[];
     schedule?: string;
     /** The IANA time zone the cron `schedule` is evaluated in; undefined: the server's. */
     timeZone?: string;
@@ -271,7 +280,7 @@ export interface ICliJobScheduler {
      * policy is `queue` or `cancel`), not when it ends. Throws a {@link JobError}
      * (409 `JOB_ALREADY_RUNNING`) when every slot is taken and the policy is `skip`.
      */
-    triggerAsync(id: string): Promise<{ queued: boolean } | void>;
+    triggerAsync(id: string, options?: { params?: Record<string, unknown> }): Promise<{ queued: boolean } | void>;
     /** Pauses the job's schedule. */
     pauseAsync(id: string): Promise<void>;
     /** Resumes a paused job's schedule. */
@@ -731,11 +740,20 @@ export class CliJobScheduler implements ICliJobScheduler {
      *
      * @throws {JobError} If the job is not found or is already running with a 'skip' policy.
      */
-    async triggerAsync(id: string): Promise<{ queued: boolean }> {
+    async triggerAsync(id: string, options: { params?: Record<string, unknown> } = {}): Promise<{ queued: boolean }> {
         const reg = this._registrations.get(id);
         if (!reg) throw new JobError('Job not found', 'JOB_NOT_FOUND', 404);
 
-        const attempt = this._tryStart(reg);
+        let params: Record<string, unknown> | undefined;
+        if (options.params !== undefined) {
+            try {
+                params = checkParameterValues(reg.job.params, options.params);
+            } catch (err) {
+                if (err instanceof ParameterValuesError) throw new JobError(err.message, 'invalid_input', 400, err.field);
+                throw err;
+            }
+        }
+        const attempt = this._tryStart(reg, params);
         if (attempt.state === 'skipped') {
             throw new JobError('Job is already running', 'JOB_ALREADY_RUNNING', 409);
         }
@@ -970,6 +988,7 @@ export class CliJobScheduler implements ICliJobScheduler {
             lastRunStatus: reg.lastRunStatus,
             lastRunDuration: reg.lastRunDuration,
             historyRetention: this._historyRetentionInfo(reg.options),
+            ...(reg.job.params?.length ? { params: reg.job.params } : {}),
             origin: 'code',
         };
     }
@@ -1045,7 +1064,7 @@ export class CliJobScheduler implements ICliJobScheduler {
      * cancelled and the new run waits, queued, until that run has ended, so the limit is never
      * exceeded). Due runs while one is queued merge into it.
      */
-    private _tryStart(reg: JobRegistration): { state: 'started'; done: Promise<void> } | { state: 'queued' | 'skipped' } {
+    private _tryStart(reg: JobRegistration, params?: Record<string, unknown>): { state: 'started'; done: Promise<void> } | { state: 'queued' | 'skipped' } {
         if (reg.runs.size >= maxConcurrentRunsOf(reg.options)) {
             const policy = reg.options.overlapPolicy ?? 'skip';
             if (policy === 'skip') return { state: 'skipped' };
@@ -1054,14 +1073,27 @@ export class CliJobScheduler implements ICliJobScheduler {
                 oldest?.controller.abort();
             }
             reg.queued = true;
+            reg.queuedParams = params;
             return { state: 'queued' };
         }
-        return { state: 'started', done: this._startRun(reg) };
+        return { state: 'started', done: this._startRun(reg, params) };
+    }
+
+    /** The values a run starts with: the given ones (checked) or the defaults (a scheduled or event run); undefined for a job without `params`. */
+    private _paramsOf(reg: JobRegistration, given?: Record<string, unknown>): Record<string, unknown> | undefined {
+        const list = reg.job.params;
+        if (!list) return undefined;
+        try {
+            return checkParameterValues(list, given);
+        } catch {
+            // A scheduled run with a required parameter that has no default (the save rule normally prevents it): the job sees what exists
+            return Object.fromEntries(list.filter((p) => p.default !== undefined && p.default !== null).map((p) => [p.name, p.default]));
+        }
     }
 
     /** Starts a run in a new slot; the slot is held until the run (with its retries) ends. */
-    private _startRun(reg: JobRegistration): Promise<void> {
-        const run: JobRun = { id: randomUUID(), executionId: '', controller: new AbortController() };
+    private _startRun(reg: JobRegistration, params?: Record<string, unknown>): Promise<void> {
+        const run: JobRun = { id: randomUUID(), executionId: '', controller: new AbortController(), params: this._paramsOf(reg, params) };
         reg.runs.set(run.id, run);
         this._syncCurrent(reg);
         // Runs synchronously up to its first await, so the run's execution id is set on return
@@ -1080,7 +1112,9 @@ export class CliJobScheduler implements ICliJobScheduler {
         if (!reg.queued) return;
         if (reg.runs.size >= maxConcurrentRunsOf(reg.options)) return;
         reg.queued = false;
-        this._startRun(reg).catch(() => undefined);
+        const params = reg.queuedParams;
+        reg.queuedParams = undefined;
+        this._startRun(reg, params).catch(() => undefined);
     }
 
     /** `currentExecutionId` / `currentAbortController`: the newest executing run. */
@@ -1094,6 +1128,7 @@ export class CliJobScheduler implements ICliJobScheduler {
     /** Cancels every run of the job and drops a queued one. */
     private _cancelAll(reg: JobRegistration): void {
         reg.queued = false;
+        reg.queuedParams = undefined;
         for (const run of reg.runs.values()) run.controller.abort();
     }
 
@@ -1148,7 +1183,9 @@ export class CliJobScheduler implements ICliJobScheduler {
             properties: {},
         };
 
-        const context = new CliJobExecutionContext();
+        const context = new CliJobExecutionContext(run.params);
+        context.executionId = executionId;
+        if (run.params && Object.keys(run.params).length) context.properties.params = run.params;
         let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false;
         let finalStatus: JobExecutionStatus = 'completed';
@@ -1283,7 +1320,7 @@ export class JobError extends Error {
     readonly code: string;
     readonly statusCode: number;
 
-    constructor(message: string, code: string, statusCode: number) {
+    constructor(message: string, code: string, statusCode: number, readonly field?: string) {
         super(message);
         this.code = code;
         this.statusCode = statusCode;
