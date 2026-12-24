@@ -316,7 +316,7 @@ export class MemoryFlowsStore implements FlowsStore {
     async retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined> {
         const run = this.runs.get(runId);
         if (!run || (run.status !== 'failed' && run.status !== 'timed_out')) return undefined;
-        Object.assign(run, { status: 'queued', state: copy(state), output: null, error: null, completedAt: null, wakeAt: null, claimToken: null, leaseUntil: null, cancelRequested: false });
+        Object.assign(run, { status: 'queued', state: copy(state), output: null, error: null, startedAt: null, completedAt: null, wakeAt: null, claimToken: null, leaseUntil: null, cancelRequested: false });
         this.touchLastRun(run);
         return copy(run);
     }

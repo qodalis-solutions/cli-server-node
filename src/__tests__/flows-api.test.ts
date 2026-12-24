@@ -1,6 +1,9 @@
 /** The flows API (`/api/v1/qcli/flows`) through `createCliServer`: every route once for success and once for its permission, errors, ETag, events, shutdown. */
 import { describe, it, expect, afterEach } from 'vitest';
 import request from 'supertest';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { CliFlowsBuilder, type CliFlowsPluginResult } from '../../plugins/flows/index';
 import { protect } from './command-test-helpers';
@@ -197,6 +200,52 @@ describe('flows API', () => {
         expect(types.find((e) => e.type === 'flow:created')!.permission).toBe('flows:read');
         const perms = cli.builder.permissions.all().filter((p) => p.name.startsWith('flows:'));
         expect(perms.map((p) => p.name).sort()).toEqual([...ALL].sort());
+    });
+
+    it('the Console page is registered with its Overview card and palette widgets and search (what GET /console/extensions lists)', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qcli-flows-console-'));
+        try {
+            writeFileSync(join(dir, 'extension.js'), 'export default {};');
+            const { cli } = await start(undefined, (b) => b.setConsoleDir(dir));
+            const extension = cli.builder.consoleExtensions.find((e) => e.id === 'flows');
+            expect(extension).toMatchObject({ group: 'operations', permission: 'flows:read', widgets: ['overview', 'palette'], search: '/?q=' });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('a retried run clears startedAt and completedAt (createdAt stays) and the new execution sets them', async () => {
+        const { api } = await start();
+        const id = (await api('post', '', undefined, { name: 'flaky', definition: { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'bad', type: 'control.fail', config: { message: 'no' } }], edges: [{ id: 'e1', from: 'trigger', to: 'bad', port: 'out' }] } })).body.id as string;
+        await api('post', `/${id}/publish`);
+        const runId = (await api('post', `/${id}/run`, undefined, {})).body.runId as string;
+        const first = await finished(api, runId);
+        expect(first.status).toBe('failed');
+        await new Promise((r) => setTimeout(r, 60));
+        const retried = await api('post', `/runs/${runId}/retry`);
+        expect(retried.status).toBe(200);
+        const second = await finished(api, runId);
+        expect(second.status).toBe('failed');
+        expect(second.createdAt).toBe(first.createdAt);
+        expect(Date.parse(second.startedAt)).toBeGreaterThan(Date.parse(first.startedAt));
+        expect(Date.parse(second.completedAt)).toBeGreaterThanOrEqual(Date.parse(second.startedAt));
+        expect(Date.parse(second.completedAt) - Date.parse(second.startedAt)).toBeLessThan(50);
+    });
+
+    it('hasDraftChanges is on GET /{id}, the list items and the PUT answer; a title-only edit does not set it', async () => {
+        const { api } = await start();
+        const created = await api('post', '', undefined, { name: 'drafty', definition: hello });
+        const id = created.body.id as string;
+        expect(created.body.hasDraftChanges).toBe(true);
+        await api('post', `/${id}/publish`);
+        expect((await api('get', `/${id}`)).body.hasDraftChanges).toBe(false);
+        expect((await api('get', '')).body.items[0].hasDraftChanges).toBe(false);
+        const titled = await api('put', `/${id}`, undefined, { title: 'New title', expectedRevision: 1 });
+        expect(titled.body.hasDraftChanges).toBe(false);
+        const edited = await api('put', `/${id}`, undefined, { definition: { ...hello, nodes: hello.nodes.map((n) => (n.id === 'set' ? { ...n, config: { values: { text: 'changed' } } } : n)) }, expectedRevision: titled.body.draftRevision });
+        expect(edited.body.hasDraftChanges).toBe(true);
+        expect((await api('get', `/${id}`)).body.hasDraftChanges).toBe(true);
+        expect((await api('get', '')).body.items[0].hasDraftChanges).toBe(true);
     });
 
     it('a failed run publishes flow:run-failed and a step that fails keeps its error branch readable', async () => {

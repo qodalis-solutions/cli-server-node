@@ -740,7 +740,7 @@ export class SqlFlowsStore implements FlowsStore {
             const retryable = ['failed', 'timed_out'];
             if ((await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('Status')} IN (?, ?)${suffix}`, [runId, ...retryable])).length === 0) return undefined;
             await db.query(
-                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'queued', ${q('StateJson')} = ?, ${q('OutputJson')} = NULL, ${q('ErrorJson')} = NULL, ${q('CompletedAt')} = NULL, ${q('WakeAt')} = NULL, ${q('ClaimToken')} = NULL, ${q('LeaseUntil')} = NULL, ${q('CancelRequested')} = 0 WHERE ${q('Id')} = ? AND ${q('Status')} IN (?, ?)`,
+                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'queued', ${q('StateJson')} = ?, ${q('OutputJson')} = NULL, ${q('ErrorJson')} = NULL, ${q('StartedAt')} = NULL, ${q('CompletedAt')} = NULL, ${q('WakeAt')} = NULL, ${q('ClaimToken')} = NULL, ${q('LeaseUntil')} = NULL, ${q('CancelRequested')} = 0 WHERE ${q('Id')} = ? AND ${q('Status')} IN (?, ?)`,
                 [JSON.stringify(state), runId, ...retryable],
             );
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('Id')} = ?`, [runId]);

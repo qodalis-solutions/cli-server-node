@@ -20,6 +20,8 @@ export const FLOWS_CONSOLE_MODULE: CliConsoleModuleInfo = {
     group: 'operations',
     order: 20,
     permission: 'flows:read',
+    widgets: ['overview', 'palette'],
+    search: '/?q=',
 };
 
 /**
