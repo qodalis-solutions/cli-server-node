@@ -150,3 +150,44 @@ export function checkConfig(schema: FlowJsonSchema, config: Record<string, unkno
     return out;
 }
 
+
+/**
+ * Checks a run's input against a manual trigger's `inputSchema` (the same subset): types, `required`, `enum`, ranges and
+ * nested objects and arrays. Unlike a config, an input is data: a `{{` in it is plain text, and keys the schema does not
+ * list are allowed unless it says `additionalProperties: false`. The first problem, with its dotted field.
+ */
+export function checkInput(schema: FlowJsonSchema, input: unknown): { field?: string; message: string } | undefined {
+    const problems: Array<{ field?: string; message: string }> = [];
+    const visit = (s: Schema, value: unknown, path: string): void => {
+        const bad = (what: string): void => void problems.push({ ...(path ? { field: path } : {}), message: `${path || 'the input'} must be ${what}` });
+        const type = s.type;
+        if (Array.isArray(s.enum) && !s.enum.some((e) => JSON.stringify(e) === JSON.stringify(value))) return bad(`one of ${s.enum.join(', ')}`);
+        if (type === 'string' && typeof value !== 'string') return bad('a string');
+        if ((type === 'number' || type === 'integer') && (typeof value !== 'number' || !Number.isFinite(value) || (type === 'integer' && !Number.isInteger(value)))) return bad(type === 'integer' ? 'an integer' : 'a number');
+        if ((type === 'number' || type === 'integer') && typeof value === 'number') {
+            if (typeof s.minimum === 'number' && value < s.minimum) return bad(`at least ${s.minimum}`);
+            if (typeof s.maximum === 'number' && value > s.maximum) return bad(`at most ${s.maximum}`);
+        }
+        if (type === 'boolean' && typeof value !== 'boolean') return bad('true or false');
+        if (type === 'array') {
+            if (!Array.isArray(value)) return bad('a list');
+            if (isObject(s.items)) value.forEach((item, i) => visit(s.items as Schema, item, `${path ? `${path}.` : ''}${i}`));
+            return;
+        }
+        if (type === 'object') {
+            if (!isObject(value)) return bad('an object');
+            const properties = isObject(s.properties) ? (s.properties as Record<string, Schema>) : {};
+            for (const key of Array.isArray(s.required) ? (s.required as string[]) : []) {
+                const v = value[key];
+                if (v === undefined || v === null || v === '') problems.push({ field: path ? `${path}.${key}` : key, message: `${path ? `${path}.` : ''}${key} is required` });
+            }
+            for (const key of Object.keys(value)) {
+                if (properties[key]) {
+                    if (value[key] !== undefined && value[key] !== null) visit(properties[key], value[key], path ? `${path}.${key}` : key);
+                } else if (s.additionalProperties === false) problems.push({ field: path ? `${path}.${key}` : key, message: `${path ? `${path}.` : ''}${key} is not an input of this flow` });
+            }
+        }
+    };
+    visit(schema as Schema, input, '');
+    return problems[0];
+}

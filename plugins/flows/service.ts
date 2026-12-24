@@ -1,0 +1,596 @@
+import { randomUUID } from 'crypto';
+import {
+    PagingError,
+    cliEventBusWithSource,
+    pagingOf,
+    type AuditEntry,
+    type CliPluginLogger,
+    type FlowStepType,
+    type ICliEventBus,
+    type PageRequest,
+} from '@qodalis/cli-server-abstractions';
+import { FlowsError } from './errors';
+import {
+    DEFAULT_LIMITS,
+    FLOW_NAME_PATTERN,
+    MAX_DEFINITION_BYTES,
+    MAX_EDGES,
+    MAX_NODES,
+    TRIGGER_NODE_ID,
+    canonicalize,
+    type FlowDefinition,
+    type FlowIssue,
+} from './model';
+import { checkInput } from './steps/check-config';
+import type { FlowStepCatalogEntry, FlowStepRegistry } from './steps/registry';
+import {
+    ACTIVE_RUN_STATUSES,
+    FINISHED_RUN_STATUSES,
+    FlowNameTakenError,
+    type FlowListRow,
+    type FlowRecord,
+    type FlowRunRecord,
+    type FlowRunState,
+    type FlowRunStatus,
+    type FlowsStore,
+    type FlowTrigger,
+} from './store';
+import { isValid, validateDefinition } from './validate';
+
+/** Who is calling: a signed-in user with their permissions, or the system (sources, jobs, code), which may do everything. */
+export interface FlowsCaller {
+    userId?: string;
+    userName?: string;
+    can(permission: string): boolean;
+    /** The caller's permission names, when known (a run's identity carries them). */
+    permissions?: string[];
+}
+
+export const SYSTEM_CALLER: FlowsCaller = { userId: 'system', userName: 'system', can: () => true };
+
+export const FlowsPermissions = {
+    read: 'flows:read',
+    edit: 'flows:edit',
+    publish: 'flows:publish',
+    run: 'flows:run',
+    admin: 'flows:admin',
+} as const;
+
+export interface FlowsServiceSettings {
+    maxRunSeconds?: number;
+    runRetentionDays?: number;
+}
+
+export interface FlowsServiceOptions {
+    store: FlowsStore;
+    registry: FlowStepRegistry;
+    eventBus: ICliEventBus;
+    audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
+    clock?: () => Date;
+    logger?: CliPluginLogger;
+    permissions: { has(name: string): boolean };
+    commandPermissions?(command: string): string[];
+    settings?: FlowsServiceSettings;
+    /** Called after a run is queued, so the worker looks for it now instead of at its next tick. */
+    onRunQueued?(): void;
+}
+
+export interface FlowView extends FlowListRow {
+    definition: FlowDefinition;
+    draftRevision: number;
+    issues: FlowIssue[];
+}
+
+export interface FlowRunView extends Omit<FlowRunRecord, 'claimToken' | 'leaseUntil' | 'draftDefinition'> {
+    /** The definition the run executes: its version's, or its copy of the draft. */
+    definition: FlowDefinition | null;
+}
+
+const MANUAL_DEFINITION = (): FlowDefinition => ({ schema: 1, nodes: [{ id: TRIGGER_NODE_ID, type: 'trigger.manual', config: {} }], edges: [] });
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** JSON with sorted keys: structural comparison, the key order is not part of a definition. */
+function stable(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+    if (isObject(value)) {
+        return `{${Object.keys(value)
+            .filter((k) => value[k] !== undefined)
+            .sort()
+            .map((k) => `${JSON.stringify(k)}:${stable(value[k])}`)
+            .join(',')}}`;
+    }
+    return JSON.stringify(value) ?? 'null';
+}
+
+const clone = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
+
+/** The columns a flow keeps of its trigger. */
+export function triggerOf(definition: FlowDefinition): FlowTrigger {
+    const node = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID) ?? definition.nodes[0];
+    const config = node?.config ?? {};
+    const trigger: FlowTrigger = { type: node?.type ?? 'trigger.manual' };
+    if (typeof config.event === 'string' && config.event) trigger.event = config.event;
+    if (typeof config.cron === 'string' && config.cron) trigger.cron = config.cron;
+    if (typeof config.timeZone === 'string' && config.timeZone) trigger.timeZone = config.timeZone;
+    return trigger;
+}
+
+export class FlowsService {
+    private readonly store: FlowsStore;
+    private readonly registry: FlowStepRegistry;
+    private readonly bus: ICliEventBus;
+
+    constructor(private readonly options: FlowsServiceOptions) {
+        this.store = options.store;
+        this.registry = options.registry;
+        this.bus = cliEventBusWithSource(options.eventBus, 'flows');
+    }
+
+    registerStep(step: FlowStepType, pluginId: string): void {
+        this.registry.register(step, pluginId);
+    }
+
+    stepCatalog(caller: FlowsCaller): FlowStepCatalogEntry[] {
+        this.require(caller, FlowsPermissions.read);
+        return this.registry.catalog();
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private now(): string {
+        return (this.options.clock ?? (() => new Date()))().toISOString();
+    }
+
+    private require(caller: FlowsCaller, permission: string): void {
+        if (!caller.can(permission)) throw FlowsError.forbidden(permission);
+    }
+
+    private actor(caller: FlowsCaller): string {
+        return caller.userName ?? caller.userId ?? 'system';
+    }
+
+    private async audit(event: string, caller: FlowsCaller, target: string, details: string, properties?: Record<string, unknown>): Promise<void> {
+        if (!this.options.audit) return;
+        try {
+            const username = this.actor(caller);
+            await this.options.audit({ event, username, actor: username, target, details, ...(properties ? { properties } : {}) });
+        } catch (err) {
+            this.options.logger?.warn(`flows: audit failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    private async emit(type: string, flow: { id: string; name: string }, extra: Record<string, unknown> = {}): Promise<void> {
+        await this.bus.publish(type, { flowId: flow.id, name: flow.name, ...extra }, { permission: FlowsPermissions.read });
+    }
+
+    private paging(query: Record<string, unknown>): PageRequest {
+        try {
+            return pagingOf(query);
+        } catch (err) {
+            if (err instanceof PagingError) throw FlowsError.invalidField(err.field, err.message);
+            throw err;
+        }
+    }
+
+    private async load(idOrName: string): Promise<FlowRecord> {
+        const flow = await this.store.getFlow(idOrName);
+        if (!flow) throw FlowsError.notFound('flow');
+        return flow;
+    }
+
+    private static isCode(flow: FlowRecord): boolean {
+        return flow.origin === 'code';
+    }
+
+    private issuesOf(definition: FlowDefinition): FlowIssue[] {
+        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions });
+    }
+
+    private view(flow: FlowRecord): FlowView {
+        const { draft, draftRevision, ...row } = flow;
+        return { ...row, definition: draft, draftRevision, issues: this.issuesOf(draft) };
+    }
+
+    private static row(flow: FlowRecord): FlowListRow {
+        const { draft: _draft, draftRevision: _revision, ...row } = flow;
+        return row;
+    }
+
+    /** A definition from a request: an object that fits the size limits (its problems are reported by validation), canonicalized. */
+    private definitionOf(raw: unknown): FlowDefinition {
+        if (!isObject(raw) || raw.schema !== 1 || !Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) {
+            throw FlowsError.invalidField('definition', 'definition must be an object { schema: 1, nodes, edges }');
+        }
+        if (raw.nodes.length > MAX_NODES || raw.edges.length > MAX_EDGES || Buffer.byteLength(JSON.stringify(raw)) > MAX_DEFINITION_BYTES) {
+            throw FlowsError.invalidField('definition', `a flow has at most ${MAX_NODES} nodes, ${MAX_EDGES} edges and ${MAX_DEFINITION_BYTES / 1024} KB`);
+        }
+        return canonicalize(raw as unknown as FlowDefinition, this.registry);
+    }
+
+    private static checkName(name: unknown): string {
+        if (typeof name !== 'string' || !FLOW_NAME_PATTERN.test(name)) throw FlowsError.invalidField('name', 'name must start with a letter and have 1 to 60 lowercase letters, digits or hyphens');
+        return name;
+    }
+
+    private static checkText(value: unknown, field: string, max: number): string | undefined {
+        if (value === undefined) return undefined;
+        if (typeof value !== 'string' || value.length > max) throw FlowsError.invalidField(field, `${field} must be text of at most ${max} characters`);
+        return value;
+    }
+
+    /** True when the draft is not the published definition (or nothing is published). */
+    private async changedFromPublished(flow: { id: string; publishedVersion: number | null }, draft: FlowDefinition): Promise<boolean> {
+        if (flow.publishedVersion === null) return true;
+        const published = await this.store.getVersion(flow.id, flow.publishedVersion);
+        return !published || stable(published.definition) !== stable(draft);
+    }
+
+    // ------------------------------------------------------------------ flows
+
+    async list(caller: FlowsCaller, query: Record<string, unknown> = {}) {
+        this.require(caller, FlowsPermissions.read);
+        const paging = this.paging(query);
+        let enabled: boolean | undefined;
+        if (query.enabled !== undefined && query.enabled !== '') {
+            if (query.enabled !== 'true' && query.enabled !== 'false' && typeof query.enabled !== 'boolean') throw FlowsError.invalidField('enabled', 'enabled must be true or false');
+            enabled = query.enabled === true || query.enabled === 'true';
+        }
+        const q = typeof query.q === 'string' && query.q ? query.q : undefined;
+        const origin = typeof query.origin === 'string' && query.origin ? query.origin : undefined;
+        return this.store.listFlows({ q, enabled, origin, paging });
+    }
+
+    async get(caller: FlowsCaller, idOrName: string): Promise<FlowView> {
+        this.require(caller, FlowsPermissions.read);
+        return this.view(await this.load(idOrName));
+    }
+
+    async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown }): Promise<FlowView> {
+        this.require(caller, FlowsPermissions.edit);
+        const name = FlowsService.checkName(body.name);
+        const title = FlowsService.checkText(body.title, 'title', 200) ?? name;
+        const description = FlowsService.checkText(body.description, 'description', 2000) ?? '';
+        const draft = body.definition === undefined ? MANUAL_DEFINITION() : this.definitionOf(body.definition);
+        const now = this.now();
+        const flow: FlowRecord = {
+            id: randomUUID(),
+            name,
+            title,
+            description,
+            enabled: false,
+            publishedVersion: null,
+            hasDraftChanges: true,
+            trigger: triggerOf(draft),
+            origin: 'ui',
+            originSource: null,
+            originDetail: null,
+            contentHash: null,
+            missing: false,
+            enabledBySource: false,
+            lastRun: null,
+            createdAt: now,
+            createdBy: this.actor(caller),
+            updatedAt: now,
+            updatedBy: this.actor(caller),
+            draft,
+            draftRevision: 1,
+        };
+        await this.insert(flow);
+        await this.audit('flows.create', caller, `flow:${flow.name}`, `Created flow ${flow.name}`, { flowId: flow.id });
+        await this.emit('flow:created', flow);
+        return this.view(flow);
+    }
+
+    private async insert(flow: FlowRecord): Promise<void> {
+        try {
+            await this.store.insertFlow(flow);
+        } catch (err) {
+            if (err instanceof FlowNameTakenError) throw FlowsError.nameTaken(flow.name);
+            throw err;
+        }
+    }
+
+    async saveDraft(caller: FlowsCaller, idOrName: string, body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown }): Promise<FlowView> {
+        this.require(caller, FlowsPermissions.edit);
+        if (typeof body.expectedRevision !== 'number' || !Number.isInteger(body.expectedRevision) || body.expectedRevision < 1) {
+            throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the draftRevision you loaded');
+        }
+        const title = FlowsService.checkText(body.title, 'title', 200);
+        const description = FlowsService.checkText(body.description, 'description', 2000);
+        const definition = body.definition === undefined ? undefined : this.definitionOf(body.definition);
+        const flow = await this.load(idOrName);
+        if (FlowsService.isCode(flow)) throw FlowsError.codeFlow();
+        const draft = definition ?? flow.draft;
+        const next: FlowRecord = {
+            ...flow,
+            title: title ?? flow.title,
+            description: description ?? flow.description,
+            draft,
+            hasDraftChanges: await this.changedFromPublished(flow, draft),
+            // The trigger columns are those of the published version while there is one
+            trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
+            updatedAt: this.now(),
+            updatedBy: this.actor(caller),
+        };
+        if (!(await this.store.updateFlow(next, body.expectedRevision))) {
+            const current = await this.store.getFlow(flow.id);
+            if (!current) throw FlowsError.notFound('flow');
+            throw FlowsError.conflict(current.draftRevision);
+        }
+        await this.audit('flows.update', caller, `flow:${flow.name}`, `Updated the draft of flow ${flow.name}`, { flowId: flow.id });
+        await this.emit('flow:updated', flow);
+        return this.view({ ...next, draftRevision: body.expectedRevision + 1 });
+    }
+
+    async remove(caller: FlowsCaller, idOrName: string, options: { force?: boolean } = {}): Promise<void> {
+        this.require(caller, FlowsPermissions.edit);
+        const flow = await this.load(idOrName);
+        if (FlowsService.isCode(flow)) throw FlowsError.codeFlow();
+        const unfinished = await this.store.unfinishedRunCount(flow.id);
+        if (unfinished > 0) {
+            if (!options.force) throw FlowsError.hasActiveRuns(unfinished);
+            const active = await this.store.listRuns({ flowId: flow.id, status: [...ACTIVE_RUN_STATUSES], paging: { page: 1, size: 100, skip: 0 } });
+            for (const run of active.items) await this.store.requestCancel(run.id);
+        }
+        await this.store.deleteFlow(flow.id);
+        await this.audit('flows.delete', caller, `flow:${flow.name}`, `Deleted flow ${flow.name}`, { flowId: flow.id, force: options.force === true });
+        await this.emit('flow:deleted', flow);
+    }
+
+    async duplicate(caller: FlowsCaller, idOrName: string, body: { name?: unknown; title?: unknown }): Promise<FlowView> {
+        this.require(caller, FlowsPermissions.edit);
+        const name = FlowsService.checkName(body.name);
+        const source = await this.load(idOrName);
+        const title = FlowsService.checkText(body.title, 'title', 200) ?? source.title;
+        const now = this.now();
+        const flow: FlowRecord = {
+            ...source,
+            id: randomUUID(),
+            name,
+            title,
+            enabled: false,
+            publishedVersion: null,
+            hasDraftChanges: true,
+            trigger: triggerOf(source.draft),
+            origin: 'ui',
+            originSource: null,
+            originDetail: null,
+            contentHash: null,
+            missing: false,
+            enabledBySource: false,
+            lastRun: null,
+            createdAt: now,
+            createdBy: this.actor(caller),
+            updatedAt: now,
+            updatedBy: this.actor(caller),
+            draft: clone(source.draft),
+            draftRevision: 1,
+        };
+        await this.insert(flow);
+        await this.audit('flows.create', caller, `flow:${flow.name}`, `Duplicated flow ${source.name} as ${flow.name}`, { flowId: flow.id, from: source.id });
+        await this.emit('flow:created', flow);
+        return this.view(flow);
+    }
+
+    async validate(caller: FlowsCaller, idOrName: string, body: { definition?: unknown } = {}): Promise<{ valid: boolean; issues: FlowIssue[] }> {
+        this.require(caller, FlowsPermissions.read);
+        const flow = await this.load(idOrName);
+        const definition = body.definition === undefined ? flow.draft : this.definitionOf(body.definition);
+        const issues = this.issuesOf(definition);
+        return { valid: isValid(issues), issues };
+    }
+
+    // ------------------------------------------------------------------ versions and publishing
+
+    async publish(caller: FlowsCaller, idOrName: string, body: { note?: unknown } = {}): Promise<{ version: number }> {
+        this.require(caller, FlowsPermissions.publish);
+        const note = FlowsService.checkText(body.note, 'note', 500);
+        const flow = await this.load(idOrName);
+        if (FlowsService.isCode(flow)) throw FlowsError.codeFlow();
+        const issues = this.issuesOf(flow.draft);
+        if (!isValid(issues)) throw FlowsError.invalidDefinition(issues);
+        if (!(await this.changedFromPublished(flow, flow.draft))) throw FlowsError.nothingToPublish();
+        const lacking = (flow.draft.permissions ?? []).filter((p) => !caller.can(p));
+        if (lacking.length) throw FlowsError.permissionEscalation(lacking);
+        const newest = (await this.store.listVersions(flow.id, { page: 1, size: 1, skip: 0 })).items[0];
+        const version = Math.max(newest?.version ?? 0, flow.publishedVersion ?? 0) + 1;
+        const now = this.now();
+        await this.store.insertVersion({ flowId: flow.id, version, definition: clone(flow.draft), note: note ?? null, publishedAt: now, publishedBy: this.actor(caller) });
+        await this.store.setFlowState(flow.id, { publishedVersion: version, draftChanged: false, trigger: triggerOf(flow.draft) }, { updatedAt: now, updatedBy: this.actor(caller) });
+        await this.audit('flows.publish', caller, `flow:${flow.name}`, `Published version ${version} of flow ${flow.name}`, { flowId: flow.id, version });
+        await this.emit('flow:published', flow, { version });
+        return { version };
+    }
+
+    async setEnabled(caller: FlowsCaller, idOrName: string, enabled: boolean): Promise<FlowListRow> {
+        this.require(caller, FlowsPermissions.publish);
+        const flow = await this.load(idOrName);
+        if (FlowsService.isCode(flow) && flow.enabledBySource) throw FlowsError.codeFlow();
+        if (enabled && flow.publishedVersion === null) throw FlowsError.notPublished();
+        const now = this.now();
+        await this.store.setFlowState(flow.id, { enabled }, { updatedAt: now, updatedBy: this.actor(caller) });
+        await this.audit(enabled ? 'flows.enable' : 'flows.disable', caller, `flow:${flow.name}`, `${enabled ? 'Enabled' : 'Disabled'} flow ${flow.name}`, { flowId: flow.id });
+        await this.emit(enabled ? 'flow:enabled' : 'flow:disabled', flow);
+        return { ...FlowsService.row(flow), enabled, updatedAt: now, updatedBy: this.actor(caller) };
+    }
+
+    async versions(caller: FlowsCaller, idOrName: string, query: Record<string, unknown> = {}) {
+        this.require(caller, FlowsPermissions.read);
+        const flow = await this.load(idOrName);
+        return this.store.listVersions(flow.id, this.paging(query));
+    }
+
+    async version(caller: FlowsCaller, idOrName: string, version: number) {
+        this.require(caller, FlowsPermissions.read);
+        const flow = await this.load(idOrName);
+        const found = Number.isInteger(version) ? await this.store.getVersion(flow.id, version) : undefined;
+        if (!found) throw FlowsError.notFound('version');
+        return found;
+    }
+
+    async restore(caller: FlowsCaller, idOrName: string, version: number): Promise<FlowView> {
+        this.require(caller, FlowsPermissions.edit);
+        const flow = await this.load(idOrName);
+        if (FlowsService.isCode(flow)) throw FlowsError.codeFlow();
+        const found = Number.isInteger(version) ? await this.store.getVersion(flow.id, version) : undefined;
+        if (!found) throw FlowsError.notFound('version');
+        const draft = clone(found.definition);
+        const next: FlowRecord = {
+            ...flow,
+            draft,
+            hasDraftChanges: await this.changedFromPublished(flow, draft),
+            trigger: flow.publishedVersion === null ? triggerOf(draft) : flow.trigger,
+            updatedAt: this.now(),
+            updatedBy: this.actor(caller),
+        };
+        if (!(await this.store.updateFlow(next, flow.draftRevision))) throw FlowsError.conflict((await this.store.getFlow(flow.id))?.draftRevision ?? flow.draftRevision);
+        await this.audit('flows.restore', caller, `flow:${flow.name}`, `Restored version ${version} of flow ${flow.name} into the draft`, { flowId: flow.id, version });
+        await this.emit('flow:updated', flow);
+        return this.view({ ...next, draftRevision: flow.draftRevision + 1 });
+    }
+
+    // ------------------------------------------------------------------ runs
+
+    async startRun(
+        idOrName: string,
+        body: { input?: unknown; version?: number | 'draft' } = {},
+        caller: FlowsCaller = SYSTEM_CALLER,
+        origin: { kind: 'manual' } = { kind: 'manual' },
+    ): Promise<{ runId: string }> {
+        this.require(caller, FlowsPermissions.run);
+        const flow = await this.load(idOrName);
+        let definition: FlowDefinition;
+        let flowVersion: number;
+        let draftCopy: FlowDefinition | null = null;
+        if (body.version === 'draft') {
+            this.require(caller, FlowsPermissions.edit);
+            definition = flow.draft;
+            flowVersion = 0;
+            draftCopy = clone(flow.draft);
+        } else if (body.version !== undefined) {
+            const found = Number.isInteger(body.version) ? await this.store.getVersion(flow.id, body.version) : undefined;
+            if (!found) throw FlowsError.notFound('version');
+            definition = found.definition;
+            flowVersion = found.version;
+        } else {
+            if (flow.publishedVersion === null) throw FlowsError.notPublished();
+            const found = await this.store.getVersion(flow.id, flow.publishedVersion);
+            if (!found) throw FlowsError.notPublished();
+            definition = found.definition;
+            flowVersion = found.version;
+        }
+
+        const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
+        const schema = triggerNode?.type === 'trigger.manual' && isObject(triggerNode.config.inputSchema) ? triggerNode.config.inputSchema : undefined;
+        const input = body.input === undefined ? {} : body.input;
+        if (schema) {
+            const problem = checkInput(schema, input);
+            if (problem) throw FlowsError.invalidInput(problem.field, problem.message);
+        }
+
+        const limits = { ...DEFAULT_LIMITS, ...(definition.limits ?? {}) };
+        const unfinished = await this.store.unfinishedRunCount(flow.id);
+        if (limits.overlap === 'skip' && unfinished >= limits.maxConcurrentRuns) throw FlowsError.flowBusy(`the flow already has ${unfinished} unfinished run(s) (overlap: skip)`);
+        if ((await this.store.queuedRunCount(flow.id)) >= limits.maxQueued) throw FlowsError.flowBusy(`the flow has ${limits.maxQueued} queued runs (maxQueued)`);
+
+        const by = { userId: caller.userId ?? 'system', userName: caller.userName ?? caller.userId ?? 'system' };
+        const run: FlowRunRecord = {
+            id: randomUUID(),
+            flowId: flow.id,
+            flowName: flow.name,
+            flowVersion,
+            status: 'queued',
+            error: null,
+            correlationId: randomUUID(),
+            hops: 0,
+            cancelRequested: false,
+            startedBy: by,
+            createdAt: this.now(),
+            startedAt: null,
+            completedAt: null,
+            trigger: { kind: origin.kind, input, data: input, by },
+            input,
+            state: { tokens: [{ id: randomUUID(), nodeId: TRIGGER_NODE_ID, visit: 1, attempt: 1 }], vars: clone(definition.variables ?? {}), steps: {}, visits: {}, stepCount: 0 },
+            output: null,
+            draftDefinition: draftCopy,
+            dedupKey: null,
+            wakeAt: null,
+            claimToken: null,
+            leaseUntil: null,
+        };
+        await this.store.insertRun(run);
+        await this.audit('flows.run', caller, `flow:${flow.name}`, `Started a run of flow ${flow.name}${flowVersion === 0 ? ' (draft)' : ` (version ${flowVersion})`}`, { flowId: flow.id, runId: run.id, version: flowVersion });
+        this.options.onRunQueued?.();
+        return { runId: run.id };
+    }
+
+    async runs(caller: FlowsCaller, query: Record<string, unknown> = {}) {
+        this.require(caller, FlowsPermissions.read);
+        const paging = this.paging(query);
+        let flowId: string | undefined;
+        if (typeof query.flow === 'string' && query.flow) flowId = (await this.load(query.flow)).id;
+        let status: FlowRunStatus | FlowRunStatus[] | undefined;
+        if (typeof query.status === 'string' && query.status) {
+            const statuses = query.status.split(',') as FlowRunStatus[];
+            const known: readonly string[] = [...ACTIVE_RUN_STATUSES, ...FINISHED_RUN_STATUSES];
+            if (statuses.some((s) => !known.includes(s))) throw FlowsError.invalidField('status', `status must be one of ${known.join(', ')}`);
+            status = statuses.length === 1 ? statuses[0] : statuses;
+        }
+        const time = (field: 'from' | 'to'): string | undefined => {
+            const raw = query[field];
+            if (raw === undefined || raw === '') return undefined;
+            const date = typeof raw === 'string' ? new Date(raw) : new Date(NaN);
+            if (Number.isNaN(date.getTime())) throw FlowsError.invalidField(field, `${field} must be an ISO date and time`);
+            return date.toISOString();
+        };
+        return this.store.listRuns({ flowId, status, from: time('from'), to: time('to'), paging });
+    }
+
+    private async loadRun(id: string): Promise<FlowRunRecord> {
+        const run = await this.store.getRun(id);
+        if (!run) throw FlowsError.notFound('run');
+        return run;
+    }
+
+    async run(caller: FlowsCaller, id: string): Promise<FlowRunView> {
+        this.require(caller, FlowsPermissions.read);
+        const { claimToken: _token, leaseUntil: _lease, draftDefinition, ...run } = await this.loadRun(id);
+        const definition = draftDefinition ?? (await this.store.getVersion(run.flowId, run.flowVersion))?.definition ?? null;
+        return { ...run, definition };
+    }
+
+    async steps(caller: FlowsCaller, id: string, query: Record<string, unknown> = {}) {
+        this.require(caller, FlowsPermissions.read);
+        await this.loadRun(id);
+        return this.store.listSteps(id, this.paging(query));
+    }
+
+    async cancel(caller: FlowsCaller, id: string): Promise<{ runId: string; cancelRequested: true }> {
+        this.require(caller, FlowsPermissions.run);
+        const run = await this.loadRun(id);
+        if (!(await this.store.requestCancel(id))) throw FlowsError.notCancellable();
+        await this.audit('flows.run.cancel', caller, `flow:${run.flowName}`, `Cancelled run ${id} of flow ${run.flowName}`, { flowId: run.flowId, runId: id });
+        this.options.onRunQueued?.();
+        return { runId: id, cancelRequested: true };
+    }
+
+    async retry(caller: FlowsCaller, id: string): Promise<{ runId: string }> {
+        this.require(caller, FlowsPermissions.run);
+        const run = await this.loadRun(id);
+        if (run.status !== 'failed' && run.status !== 'timed_out') throw FlowsError.notRetryable();
+        const failedStep = [...(await this.store.listSteps(id, { page: 1, size: 100, skip: 0 })).items].reverse().find((s) => s.status === 'failed');
+        const nodeId = run.error?.nodeId ?? run.state.tokens[0]?.nodeId ?? failedStep?.nodeId;
+        if (!nodeId) throw FlowsError.notRetryable();
+        const steps = { ...run.state.steps };
+        delete steps[nodeId];
+        const state: FlowRunState = {
+            ...clone(run.state),
+            tokens: [{ id: randomUUID(), nodeId, visit: (run.state.visits[nodeId] ?? 0) + 1, attempt: 1 }],
+            steps,
+        };
+        if (!(await this.store.retryRun(id, state))) throw FlowsError.notRetryable();
+        await this.audit('flows.run.retry', caller, `flow:${run.flowName}`, `Retried run ${id} of flow ${run.flowName} from ${nodeId}`, { flowId: run.flowId, runId: id, nodeId });
+        this.options.onRunQueued?.();
+        return { runId: id };
+    }
+}
