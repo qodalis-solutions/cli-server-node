@@ -1,4 +1,5 @@
 /** The flows YAML format: reader, writer and schema against the shared vectors (contract section 8), the examples and properties. */
+import { createTaskStep } from '../../plugins/flows/tasks/step';
 import { describe, it, expect } from 'vitest';
 import { canonicalize, type FlowDefinition } from '../../plugins/flows/model';
 import { validateDefinition } from '../../plugins/flows/validate';
@@ -112,7 +113,11 @@ describe('example flows', () => {
     const registry = new FlowStepRegistry();
     registerBuiltInSteps(registry, { scheduleAvailable: () => true });
     registry.register({ type: 'demo.roll_dice', title: 'Roll dice', group: 'demo', ports: ['out'], configSchema: { type: 'object', properties: { sides: { type: 'integer', default: 6 } } }, outputSchema: { type: 'object', properties: { value: { type: 'integer' } } } }, 'demo');
-    for (const file of ['hello', 'weather-check', 'welcome-user', 'failed-job-alert', 'roll-dice']) {
+    registry.register(createTaskStep({} as never), 'flows');
+    registry.register({ type: 'jobs.trigger', title: 'Trigger a job', group: 'Jobs', ports: ['out'], requiredPermissions: ['jobs:manage'], configSchema: { type: 'object', properties: { job: { type: 'string' }, params: { type: 'object' }, wait: { type: 'boolean' } }, required: ['job'] } }, 'jobs');
+    registry.register({ type: 'messaging.send', title: 'Send a message', group: 'Messaging', ports: ['out'], requiredPermissions: ['messaging:send'], configSchema: { type: 'object', properties: { channel: { type: 'string' }, to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' } }, required: ['channel', 'to'] } }, 'messaging');
+    registry.register({ type: 'custom.create_account', title: 'Create an account', group: 'Demo', ports: ['out'], configSchema: { type: 'object', properties: { name: { type: 'string' }, email: { type: 'string' }, team: { type: 'string' } }, required: ['name', 'email'] } }, 'flows');
+    for (const file of ['hello', 'weather-check', 'welcome-user', 'failed-job-alert', 'roll-dice', 'refund-approval', 'nightly-report', 'order-fulfilment', 'incident-response', 'notify-on-call', 'employee-onboarding']) {
         it(`${file}.flow.yaml reads without errors and writes back to what it reads`, () => {
             const text = readFileSync(join(FIXTURES, 'flows-examples', `${file}.flow.yaml`), 'utf8');
             const result = readFlowYaml(text, registry);

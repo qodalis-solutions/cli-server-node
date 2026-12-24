@@ -41,3 +41,22 @@ export const greetAction = {
     run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] },
     output: { greeting: '{{ result.text }}' },
 };
+
+/**
+ * `custom.create_account` (`addAction`): the step the employee-onboarding flow uses. It only echoes what a real one would do (a command
+ * here; an HTTP call to the company's directory would be the same shape) and answers the account's name.
+ */
+export const createAccountAction = {
+    name: 'create_account',
+    title: 'Create an account',
+    description: 'Creates the account of a new employee (the demo only echoes it).',
+    icon: '🪪',
+    group: 'Demo',
+    inputs: [
+        { name: 'name', title: 'Name', type: 'string', required: true },
+        { name: 'email', title: 'Email', type: 'string', required: true },
+        { name: 'team', title: 'Team', type: 'string', default: 'general' },
+    ],
+    run: { type: 'command', commands: ['echo create-account {{ input.email }} team={{ input.team }}'] },
+    output: { account: '{{ input.email }}', team: '{{ input.team }}' },
+};

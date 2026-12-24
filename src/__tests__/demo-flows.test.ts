@@ -5,14 +5,18 @@ import { join, resolve } from 'path';
 import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor, type GuardedFetchFn, type GuardedResponse } from '@qodalis/cli-server-abstractions';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { CliJobsBuilder, SYSTEM_JOBS_CALLER, type CliJobsPluginResult } from '../../plugins/jobs/index';
+import { CliMessagingBuilder, type CliMessagingPluginResult } from '../../plugins/messaging/index';
 import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
-import { helloFromCodeFlow, rollDiceStep } from '../../demo/src/demo-flows';
+import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
+import { createAccountAction, helloFromCodeFlow, rollDiceStep } from '../../demo/src/demo-flows';
 import { waitUntil } from './jobs-test-helpers';
+import request from 'supertest';
 
 const ROOT = resolve(__dirname, '..', '..');
 const DEMO = join(ROOT, 'demo');
 
 interface Demo {
+    messaging: CliMessagingPluginResult;
     cli: CliServerResult;
     jobs: CliJobsPluginResult;
     flows: CliFlowsPluginResult;
@@ -29,7 +33,8 @@ afterEach(async () => {
 let skew = 0;
 async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }): Promise<Demo> {
     skew = 0;
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    // The demo's own echo command, which the custom actions of the demo (greet, create_account) run
+    const cli = createCliServer({ allowAnonymousAdmin: true, configure: (b) => b.addProcessor(new CliEchoCommandProcessor()) });
     const notes: Demo['notes'] = [];
     const requests: string[] = [];
     const notifications = { notify: (n: Demo['notes'][number]) => (notes.push(n), n as never), resolve: () => undefined, resolveMissing: () => 0, get: () => undefined } as never;
@@ -46,17 +51,22 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         .setNotifications(() => notifications)
         .build(cli.eventBus);
     cli.mountPlugin(jobs);
+    // The capture provider keeps the messages in a fake inbox, as in the demo
+    const messaging = new CliMessagingBuilder().secret('demo-secret').setConsoleDir(false).build();
+    messaging.service.addBuiltinProvider('capture');
+    cli.mountPlugin(messaging);
     const flows = new CliFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
         .addStep(rollDiceStep)
+        .addAction(createAccountAction as never)
         .addFlow(helloFromCodeFlow)
         .addFlowDirectory(join(DEMO, 'flows'), { baseDir: DEMO, id: 'demo-flows', title: 'demo/flows' })
         .setHttpClient(fetch)
         .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'], maxRunSeconds: 7 * 86_400 }))
         .setScheduler(jobs.scheduler)
         .setClock(() => new Date(Date.now() + skew))
-        .setTaskDirectory(() => ({ groupsOf: async (id) => (id === 'ana' ? ['admin'] : []) }))
+        .setTaskDirectory(() => ({ groupsOf: async (id) => (id === 'ana' ? ['admin', 'it'] : id === 'fin' ? ['finance'] : []) }))
         .setExecutor(executor)
         .setNotifications(() => notifications)
         .build();
@@ -65,6 +75,7 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
     await jobs.ready;
     await jobs.scheduler.start();
     const demo: Demo = {
+        messaging,
         cli,
         jobs,
         flows,
@@ -74,6 +85,7 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
             await jobs.scheduler.stop();
             await jobs.dispose();
             await flows.dispose();
+            await messaging.dispose?.();
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
         },
@@ -93,16 +105,18 @@ const run = async (d: Demo, flow: string, input?: object) => {
 };
 
 describe('the demo examples', () => {
-    it('every demo flow and job file is valid: every flow file, the code flow and the four jobs load without errors', async () => {
+    it('every demo flow and job file is valid: every flow file, the code flow and the jobs load without errors', async () => {
         const d = await startDemo();
         const flows = (await d.flows.service.list(SYSTEM_CALLER, { size: 100 })).items;
         expect(flows.map((f) => [f.name, f.origin]).sort()).toEqual([
+            ['employee-onboarding', 'code'],
             ['failed-job-alert', 'code'],
             ['hello', 'code'],
             ['hello-from-code', 'code'],
             ['incident-response', 'code'],
             ['nightly-report', 'code'],
             ['notify-on-call', 'code'],
+            ['order-fulfilment', 'code'],
             ['refund-approval', 'code'],
             ['roll-dice', 'code'],
             ['weather-check', 'code'],
@@ -113,7 +127,7 @@ describe('the demo examples', () => {
         for (const s of d.flows.sources.list()) expect(s.error, s.id).toBeUndefined();
         for (const s of d.jobs.sources.list()) expect(s.error, s.id).toBeUndefined();
         const list = await d.jobs.definitions.list(SYSTEM_JOBS_CALLER, {});
-        expect(list.items.map((j: { name: string; origin: string }) => [j.name, j.origin]).sort()).toEqual([['daily-hello', 'file'], ['greet', 'file'], ['ping-site', 'file'], ['prune-flow-runs', 'file']]);
+        expect(list.items.map((j: { name: string; origin: string }) => [j.name, j.origin]).sort()).toEqual([['daily-hello', 'file'], ['greet', 'file'], ['pack-order', 'file'], ['ping-site', 'file'], ['prune-flow-runs', 'file']]);
     });
 
     it('each job file is registered with its schedule', async () => {
@@ -327,6 +341,118 @@ describe('the demo examples', () => {
         }
         expect((await d.flows.service.run(SYSTEM_CALLER, c.run.id)).output).toEqual({ result: 'escalated' });
         expect(escalated.length).toBe(2);
+    });
+
+    const onboarding = { name: 'Dana', email: 'dana@example.com', team: 'support', startDate: '2020-01-01T09:00:00Z', manager: 'bob' };
+
+    it('employee-onboarding: the manager confirms, the custom action makes the account, one task per checklist item goes to it in turn, the welcome follows', async () => {
+        const d = await startDemo();
+        const started = await d.flows.service.startRun('employee-onboarding', { input: onboarding }, SYSTEM_CALLER);
+        const mine = (who: string) => until(async () => (await d.flows.tasks.list(person(who), {})).items.find((t) => t.runId === started.runId));
+        // only the manager named in the input sees the first task
+        const confirm = await mine('bob');
+        expect(confirm).toMatchObject({ title: 'Is the equipment ready for Dana?', actors: { users: ['bob'] }, outcomes: [{ name: 'ready' }, { name: 'skip' }] });
+        expect((await d.flows.tasks.list(person('ana'), {})).total).toBe(0);
+        await d.flows.tasks.complete(person('bob'), confirm.id, { outcome: 'ready' });
+        // the account is made by custom.create_account, then the checklist: laptop, email, badge, each for the group it
+        const titles: string[] = [];
+        for (const item of ['laptop', 'email', 'badge']) {
+            const task = await until(async () => (await d.flows.tasks.list(person('ana'), {})).items.find((t) => t.runId === started.runId && t.title.includes(item)));
+            titles.push(task.title);
+            expect(task.actors).toEqual({ groups: ['it'] });
+            await d.flows.tasks.complete(person('ana'), task.id, { outcome: 'done', values: { note: `${item} ok` } });
+        }
+        expect(titles).toEqual(['Prepare the laptop for Dana', 'Prepare the email for Dana', 'Prepare the badge for Dana']);
+        const done = await d.flows.service.waitForRun(SYSTEM_CALLER, started.runId, { pollMs: 20, timeoutMs: 10_000 });
+        expect(done.output).toEqual({ result: 'onboarded', account: 'dana@example.com' });
+        expect(d.notes.find((n) => n.title === 'Welcome, Dana!')).toMatchObject({ message: 'Dana starts in support today. The account dana@example.com is ready.' });
+    });
+
+    it('employee-onboarding: an item that cannot be prepared stops the flow with a warning that carries the note', async () => {
+        const d = await startDemo();
+        const started = await d.flows.service.startRun('employee-onboarding', { input: onboarding }, SYSTEM_CALLER);
+        const confirm = await until(async () => (await d.flows.tasks.list(person('bob'), {})).items.find((t) => t.runId === started.runId));
+        await d.flows.tasks.complete(person('bob'), confirm.id, { outcome: 'skip' });
+        const first = await until(async () => (await d.flows.tasks.list(person('ana'), {})).items.find((t) => t.runId === started.runId));
+        await d.flows.tasks.complete(person('ana'), first.id, { outcome: 'blocked', values: { note: 'out of stock' } });
+        expect((await d.flows.service.waitForRun(SYSTEM_CALLER, started.runId, { pollMs: 20, timeoutMs: 10_000 })).output).toEqual({ result: 'stuck' });
+        expect(d.notes.find((n) => n.title === 'Onboarding of Dana is stuck')).toMatchObject({ severity: 'warning', message: 'The laptop could not be prepared: out of stock' });
+        expect((await d.flows.service.startRun('employee-onboarding', { input: { name: 'x' } }, SYSTEM_CALLER).catch((e: { code?: string }) => e.code))).toBe('invalid_input');
+    });
+
+    const order = (over: object = {}) => ({ id: 'A-17', customer: 'Dana', email: 'dana@example.com', lines: [{ sku: 'mug', qty: 2, price: 8 }, { sku: 'pen', qty: 4, price: 1.5 }], ...over });
+    const hook = async (d: Demo, body: object) => {
+        const flow = await d.flows.service.get(SYSTEM_CALLER, 'order-fulfilment');
+        const { path } = (await request(d.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const res = await request(d.cli.app).post(path).send(body);
+        expect(res.status).toBe(202);
+        return res.body.runId as string;
+    };
+    const fulfilled = (d: Demo, runId: string) => d.flows.service.waitForRun(SYSTEM_CALLER, runId, { pollMs: 20, timeoutMs: 15_000 });
+    const inbox = async (d: Demo) => (await d.messaging.service.listCapture({ signedIn: false, can: () => true } as never, {})).items;
+
+    it('order-fulfilment: a small order is totalled by the loop, packed by the job and the customer is told', async () => {
+        const d = await startDemo();
+        const run = await fulfilled(d, await hook(d, order()));
+        expect(run.status).toBe('completed');
+        expect(run.output).toEqual({ result: 'shipped', order: 'A-17', total: 22 });
+        const steps = (await d.flows.service.steps(SYSTEM_CALLER, run.id, { size: 100 })).items.map((s) => s.nodeId);
+        expect(steps.filter((s) => s === 'add_line').length).toBe(2);
+        expect(steps).toEqual(expect.arrayContaining(['has_lines', 'over_limit', 'pack', 'tell_customer']));
+        expect(steps).not.toContain('review');
+        const packed = await d.jobs.scheduler.queryExecutions({ jobIds: ['def:pack-order'], limit: 5 });
+        expect(packed.items.length).toBe(1);
+        await waitUntil(async () => ((await inbox(d)).length ? true : undefined));
+        expect((await inbox(d))[0]).toMatchObject({ channel: 'email', to: ['dana@example.com'], subject: 'Order A-17 is on its way', text: 'Hello Dana, your order of 22 is packed.' });
+    });
+
+    it('order-fulfilment: an order over 1000 waits for finance; approving ships it, rejecting refuses it', async () => {
+        const d = await startDemo();
+        const big = order({ lines: [{ sku: 'server', qty: 1, price: 1500 }] });
+        const run = await hook(d, big);
+        const task = await until(async () => (await d.flows.tasks.list(person('fin'), {})).items.find((t) => t.runId === run));
+        expect(task).toMatchObject({ title: 'Order A-17 is 1500: approve it?', actors: { groups: ['finance'] }, nodeId: 'review' });
+        expect((await d.flows.tasks.list(person('bob'), {})).total).toBe(0);
+        await d.flows.tasks.complete(person('fin'), task.id, { outcome: 'approve', values: { note: 'big but fine' } });
+        expect((await fulfilled(d, run)).output).toEqual({ result: 'shipped', order: 'A-17', total: 1500 });
+
+        const second = await hook(d, order({ id: 'B-9', lines: [{ sku: 'server', qty: 2, price: 900 }] }));
+        const t2 = await until(async () => (await d.flows.tasks.list(person('fin'), {})).items.find((t) => t.runId === second));
+        await d.flows.tasks.complete(person('fin'), t2.id, { outcome: 'reject', values: { note: 'credit limit' } });
+        expect((await fulfilled(d, second)).output).toEqual({ result: 'rejected', order: 'B-9' });
+        expect(d.notes.find((n) => n.title === 'Order B-9 was rejected')).toMatchObject({ message: 'credit limit', severity: 'warning' });
+    });
+
+    it('order-fulfilment: finance does not answer in two days, the admins get a day, then the flow gives up', async () => {
+        const d = await startDemo();
+        const run = await hook(d, order({ lines: [{ sku: 'server', qty: 1, price: 5000 }] }));
+        await until(async () => (await d.flows.tasks.list(person('fin'), {})).items.find((t) => t.runId === run));
+        await new Promise((r) => setTimeout(r, 150));
+        await nudge(d, 2.5 * 86_400_000);
+        const second = await until(async () => (await d.flows.tasks.list(person('ana'), {})).items.find((t) => t.runId === run && t.nodeId === 'escalate'));
+        expect(second).toMatchObject({ title: 'Finance did not answer for order A-17 (5000)', actors: { groups: ['admin'] } });
+        await new Promise((r) => setTimeout(r, 150));
+        await nudge(d, 2 * 86_400_000);
+        const done = await fulfilled(d, run);
+        expect(done.status).toBe('failed');
+        expect(done.error).toMatchObject({ code: 'failed', message: 'Nobody decided on the order', nodeId: 'abandoned' });
+    });
+
+    it('order-fulfilment: an empty order, a failing job and a failing message all end on the one alert step', async () => {
+        const d = await startDemo();
+        const empty = await fulfilled(d, await hook(d, order({ lines: [] })));
+        expect(empty.status).toBe('failed');
+        expect(empty.error).toMatchObject({ message: 'The order failed', nodeId: 'failed' });
+        const alerts = () => d.notes.filter((n) => n.title.startsWith('Order ') && n.title.endsWith('could not be fulfilled'));
+        expect(alerts().length).toBe(1);
+        expect((await d.flows.service.steps(SYSTEM_CALLER, empty.id, { size: 100 })).items.map((s) => s.nodeId)).toEqual(['has_lines', 'alert', 'failed']);
+
+        // the job is gone: the pack step fails and lands on the same alert
+        d.jobs.scheduler.unregister('def:pack-order');
+        const noJob = await fulfilled(d, await hook(d, order({ id: 'C-1' })));
+        expect(noJob.status).toBe('failed');
+        expect((await d.flows.service.steps(SYSTEM_CALLER, noJob.id, { size: 100 })).items.map((s) => s.nodeId).slice(-3)).toEqual(['pack', 'alert', 'failed']);
+        expect(alerts().length).toBe(2);
     });
 
     it('the demo copies equal the canonical fixtures byte for byte', () => {

@@ -1614,8 +1614,16 @@ The demo loads read-only example files that follow their files (edit one and it 
 | `weather-check` | a schedule trigger, `http` with retries and an error branch, `switch` (needs the network) | `flows run weather-check --wait` |
 | `welcome-user` | the event `user:created`, `wait`, `command`, `publish_event` | create a user in the Console |
 | `failed-job-alert` | the event `job:failed` with a filter and a notification with a link | make a job fail |
+| `refund-approval` | manual `params`, a task for the group `admin` with a form, a 2-day due time and a branch per outcome and for the timeout | `flows run refund-approval --input '{"amount":120,"order":"A-17"}'`, then `flows tasks` |
+| `nightly-report` | a schedule trigger, `loop` over a list, `log`, `run_flow` (starts `hello` for each name), a final `check` | `flows run nightly-report --wait` |
+| `order-fulfilment` | a webhook, `check`, `loop`, `switch`, tasks with an escalation, `jobs.trigger` (job `pack-order`), `messaging.send`, one alert step for every failure; lanes System, Finance, Warehouse | `GET /api/v1/qcli/flows/order-fulfilment/webhook` for the URL, then `curl -X POST` an order |
+| `incident-response` | the event `job:failed`, `wait_for_event` with a timeout branch, a task with three outcomes, `jobs.trigger` with retries and an error branch, `run_flow` (`notify-on-call`), `publish_event` | make a job fail |
+| `notify-on-call` | the subflow `incident-response` calls: manual `params`, `notify` | `flows run notify-on-call --input '{"message":"test"}' --wait` |
+| `employee-onboarding` | `params`, a task for a user taken from the input, the custom action `create_account` (`addAction`, `demo/src/demo-flows.ts`), a `loop` that creates one task per checklist item for the group `it`, a `wait` until a date, lanes HR, Manager, IT | `flows run employee-onboarding --input '{"name":"Dana","email":"dana@example.com","startDate":"2020-01-01T09:00:00Z","manager":"root"}'` |
 | `hello-from-code` | a flow added in code (`addFlow`), origin `code` | `flows run hello-from-code --wait` |
-| `prune-flow-runs`, `ping-site`, `daily-hello` (jobs) | a command job, an HTTP job, a job that starts the `hello` flow | `jobs definitions test ping-site` |
+| `prune-flow-runs`, `ping-site`, `daily-hello`, `greet`, `pack-order` (jobs) | a command job, an HTTP job, a job that starts the `hello` flow, jobs with a parameter (`greet`, `pack-order`) | `jobs definitions test ping-site` |
+
+The tasks of these flows are for the groups `admin`, `finance` and `it`, and for the user named in the input; create the groups and users in the Console, then use Tasks (or `flows tasks`). The demo raises `maxRunSeconds` to 7 days because a run counts from its start and a task waits up to two days (a flow that waits for a date weeks away needs more).
 
 In the Console open Flows (the list shows each flow's origin, Run starts it) and Jobs (the three jobs are listed with origin `file`; New creates a job of your own). In the terminal: `flows list`, `flows sources`, `flows runs list`, `jobs definitions list`.
 
