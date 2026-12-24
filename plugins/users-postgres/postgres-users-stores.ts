@@ -32,7 +32,8 @@ import type {
 } from '@qodalis/cli-server-plugin-users';
 
 /**
- * Table names: `QcliUsers`, `QcliGroups`, `QcliCredentials`, `QcliSessions`, `QcliApiTokens`, `QcliAuditEntries`
+ * Table names: `QcliUsers`, `QcliGroups`, `QcliCredentials`, `QcliSessions`, `QcliApiTokens`, `QcliAuditEntries`,
+ * `QcliIdentities` (the identity plugin's links)
  * (plugin tables are `Qcli` + PascalCase), changed with `tablePrefix`, per table with `tables` (`{ Users: 'MyUsers' }`),
  * and placed in `schema`.
  */
@@ -46,6 +47,8 @@ export interface PostgresUsersStores {
     sessionStore: PostgresSessionStore;
     apiTokenStore: PostgresApiTokenStore;
     auditStore: PostgresAuditStore;
+    /** The identity plugin's links (`new CliIdentityBuilder().setStore(stores.identityStore)`). */
+    identityStore: PostgresIdentityStore;
     /**
      * Applies the schema migrations the database does not have yet (source `qcli-users`, history in
      * `QcliMigrations`); safe to run on every start, also from several processes at once.
@@ -111,8 +114,12 @@ class Tables {
     readonly sessions: string;
     readonly tokens: string;
     readonly audit: string;
+    /** The identity plugin's links (`QcliIdentities`). */
+    readonly identities: string;
     /** Unquoted names by base name. */
     readonly names: Record<(typeof TABLES)[number], string>;
+    /** Unquoted name of the identity links table. */
+    readonly identitiesName: string;
 
     constructor(readonly options: PostgresUsersStoresOptions) {
         this.names = Object.fromEntries(TABLES.map((t) => [t, qcliTableName(t, options)])) as Tables['names'];
@@ -123,6 +130,8 @@ class Tables {
         this.sessions = q('Sessions');
         this.tokens = q('ApiTokens');
         this.audit = q('AuditEntries');
+        this.identitiesName = qcliTableName('Identities', options);
+        this.identities = quoteTable('postgres', this.identitiesName, options.schema);
     }
 
     /** The schema's history (source `qcli-users`): append new migrations, never edit released ones. */
@@ -211,7 +220,133 @@ CREATE INDEX IF NOT EXISTS ${ix(n.AuditEntries, 'Timestamp')} ON ${this.audit} (
 `);
                 },
             },
+            {
+                id: '2',
+                name: 'identity links',
+                up: async (db) => {
+                    const t = this.identitiesName;
+                    await db.exec(`
+CREATE TABLE IF NOT EXISTS ${this.identities} (
+    "Id" uuid CONSTRAINT ${quoteIdent('postgres', `PK_${t}`)} PRIMARY KEY,
+    "UserId" text NOT NULL CONSTRAINT ${quoteIdent('postgres', `FK_${t}_${n.Users}_UserId`)} REFERENCES ${this.users} ("Id") ON DELETE CASCADE,
+    "Provider" varchar(32) NOT NULL,
+    "Subject" varchar(255) NOT NULL,
+    "Login" varchar(255),
+    "Email" varchar(320),
+    "CreatedAt" bigint NOT NULL,
+    "LastUsedAt" bigint NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ${ix(t, 'Provider', 'Subject')} ON ${this.identities} ("Provider", "Subject");
+CREATE UNIQUE INDEX IF NOT EXISTS ${ix(t, 'UserId', 'Provider')} ON ${this.identities} ("UserId", "Provider");
+`);
+                },
+            },
         ]);
+    }
+}
+
+/** A link between a user and an account at a sign-in provider (the identity plugin's `IdentityLink`). */
+export interface PostgresIdentityLink {
+    id: string;
+    userId: string;
+    provider: string;
+    subject: string;
+    login?: string;
+    email?: string;
+    createdAt: number;
+    lastUsedAt: number;
+}
+
+/** What `add` throws for a taken (provider, subject) or a second link of a provider (the identity plugin recognises it by its name). */
+class IdentityLinkConflictError extends Error {
+    constructor() {
+        super('identity link already exists');
+        this.name = 'IdentityLinkConflictError';
+    }
+}
+
+const toLink = (row: Record<string, unknown>): PostgresIdentityLink => ({
+    id: String(row.id),
+    userId: String(row.user_id),
+    provider: String(row.provider),
+    subject: String(row.subject),
+    ...(row.login !== null && row.login !== undefined ? { login: String(row.login) } : {}),
+    ...(row.email !== null && row.email !== undefined ? { email: String(row.email) } : {}),
+    createdAt: ms(row.created_at),
+    lastUsedAt: ms(row.last_used_at),
+});
+
+const LINK_COLUMNS = `"Id" AS id, "UserId" AS user_id, "Provider" AS provider, "Subject" AS subject, "Login" AS login, "Email" AS email, "CreatedAt" AS created_at, "LastUsedAt" AS last_used_at`;
+
+/**
+ * The identity plugin's links (`ICliIdentityStore`) in PostgreSQL: table `QcliIdentities`, deleted with their user
+ * (foreign key with `ON DELETE CASCADE`). Pass it to the identity builder (`setStore`).
+ */
+export class PostgresIdentityStore {
+    constructor(
+        private readonly pool: Pool,
+        private readonly t: Tables,
+    ) {}
+
+    async find(provider: string, subject: string): Promise<PostgresIdentityLink | undefined> {
+        const { rows } = await this.pool.query(`SELECT ${LINK_COLUMNS} FROM ${this.t.identities} WHERE "Provider" = $1 AND "Subject" = $2`, [provider, subject]);
+        return rows[0] ? toLink(rows[0]) : undefined;
+    }
+
+    async listForUser(userId: string): Promise<PostgresIdentityLink[]> {
+        const { rows } = await this.pool.query(`SELECT ${LINK_COLUMNS} FROM ${this.t.identities} WHERE "UserId" = $1 ORDER BY "CreatedAt", "Provider"`, [userId]);
+        return rows.map(toLink);
+    }
+
+    async add(link: PostgresIdentityLink): Promise<PostgresIdentityLink> {
+        try {
+            await this.pool.query(
+                `INSERT INTO ${this.t.identities} ("Id", "UserId", "Provider", "Subject", "Login", "Email", "CreatedAt", "LastUsedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                [link.id, link.userId, link.provider, link.subject, link.login ?? null, link.email ?? null, link.createdAt, link.lastUsedAt],
+            );
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new IdentityLinkConflictError();
+            throw err;
+        }
+        return { ...link };
+    }
+
+    async touch(id: string, login: string | undefined, email: string | undefined, now: number): Promise<void> {
+        await this.pool.query(`UPDATE ${this.t.identities} SET "Login" = coalesce($2, "Login"), "Email" = coalesce($3, "Email"), "LastUsedAt" = $4 WHERE "Id" = $1`, [id, login ?? null, email ?? null, now]);
+    }
+
+    async remove(userId: string, provider: string): Promise<boolean> {
+        const { rowCount } = await this.pool.query(`DELETE FROM ${this.t.identities} WHERE "UserId" = $1 AND "Provider" = $2`, [userId, provider]);
+        return (rowCount ?? 0) > 0;
+    }
+
+    async unlink(userId: string, provider: string, keepOne: boolean): Promise<'removed' | 'not_linked' | 'last'> {
+        // The user's rows are locked first: a concurrent unlink waits, then counts what is left
+        const client = await this.pool.connect();
+        try {
+            await client.query('BEGIN');
+            const { rows } = await client.query<{ provider: string }>(`SELECT "Provider" AS provider FROM ${this.t.identities} WHERE "UserId" = $1 FOR UPDATE`, [userId]);
+            let result: 'removed' | 'not_linked' | 'last' = 'removed';
+            if (!rows.some((r) => r.provider === provider)) result = 'not_linked';
+            else if (keepOne && rows.length <= 1) result = 'last';
+            else await client.query(`DELETE FROM ${this.t.identities} WHERE "UserId" = $1 AND "Provider" = $2`, [userId, provider]);
+            await client.query('COMMIT');
+            return result;
+        } catch (err) {
+            await client.query('ROLLBACK').catch(() => undefined);
+            throw err;
+        } finally {
+            client.release();
+        }
+    }
+
+    async countForUser(userId: string): Promise<number> {
+        const { rows } = await this.pool.query<{ n: string }>(`SELECT count(*) AS n FROM ${this.t.identities} WHERE "UserId" = $1`, [userId]);
+        return Number(rows[0]?.n ?? 0);
+    }
+
+    async removeAllForUser(userId: string): Promise<void> {
+        await this.pool.query(`DELETE FROM ${this.t.identities} WHERE "UserId" = $1`, [userId]);
     }
 }
 
@@ -248,6 +383,7 @@ export function createPostgresUsersStores(config: string | PoolConfig | Pool, op
         sessionStore: new PostgresSessionStore(pool, tables),
         apiTokenStore: new PostgresApiTokenStore(pool, tables),
         auditStore: new PostgresAuditStore(pool, tables),
+        identityStore: new PostgresIdentityStore(pool, tables),
         connection,
         migrationSource,
         init: async () => {

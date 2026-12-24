@@ -430,14 +430,14 @@ describe.skipIf(!postgresUrl)('PostgreSQL users stores', () => {
     let ready: Promise<void> | undefined;
     const fresh = async () => {
         await (ready ??= (async () => {
-            await pool.query('DROP TABLE IF EXISTS "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestMigrations", "QcliTestMigrationRuns"');
+            await pool.query('DROP TABLE IF EXISTS "QcliTestIdentities", "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestMigrations", "QcliTestMigrationRuns"');
             await stores.init();
         })());
-        await pool.query('TRUNCATE "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries"');
+        await pool.query('TRUNCATE "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestIdentities"');
         return stores;
     };
     afterAll(async () => {
-        await pool.query('DROP TABLE IF EXISTS "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestMigrations", "QcliTestMigrationRuns"');
+        await pool.query('DROP TABLE IF EXISTS "QcliTestIdentities", "QcliTestUsers", "QcliTestGroups", "QcliTestCredentials", "QcliTestSessions", "QcliTestApiTokens", "QcliTestAuditEntries", "QcliTestMigrations", "QcliTestMigrationRuns"');
         await pool.end();
     });
 
