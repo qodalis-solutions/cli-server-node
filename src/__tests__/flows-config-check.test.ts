@@ -36,7 +36,8 @@ describe('checkConfig', () => {
         expect(codes({ name: 5 })).toEqual(['invalid_field:name']);
         expect(codes({ name: 'x', n: 6, x: 'a', on: 'true', mode: 'c' }).sort()).toEqual(['invalid_field:mode', 'invalid_field:n', 'invalid_field:on', 'invalid_field:x']);
         expect(codes({ name: 'x', n: 1.5 })).toEqual(['invalid_field:n']);
-        expect(codes({ name: 'x', list: ['a', 2] })).toEqual(['invalid_field:list.1']);
+        expect(codes({ name: 'x', list: ['a', 2] })).toEqual([]); // a number in a list of strings is accepted (section 7)
+        expect(codes({ name: 'x', list: ['a', true] })).toEqual(['invalid_field:list.1']);
         expect(codes({ name: 'x', free: 'no' })).toEqual(['invalid_field:free']);
         expect(codes({ name: 'x', extra: 1 })).toEqual(['invalid_field:extra']);
         expect(codes({ name: 'x', nested: { inner: 'i', more: 1 } })).toEqual(['invalid_field:nested.more']);

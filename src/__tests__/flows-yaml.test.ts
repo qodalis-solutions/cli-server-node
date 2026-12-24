@@ -47,22 +47,9 @@ const stripFlow = (f: any) => {
 
 const key = (e: { line?: number; column?: number; code: string }) => (e.line === undefined ? e.code : `${e.line}:${e.column} ${e.code}`);
 
-/**
- * Vectors that contradict the spec (reported to the lead, not bent in code): the case name and why.
- * json-stored-form-is-canonicalized: its definition has the edges a -> b (out) and b -> a (false), a cycle through no
- * control.wait, which section 4 makes `cycle_without_wait` (an error) for every definition, "checked and canonicalized like any other".
- */
-const CONTRADICTING = new Set(['json-stored-form-is-canonicalized']);
-/**
- * Write cases that cannot read back: w-plugin-step-with-schema-order-then-alphabetical writes the keys alpha and zeta under
- * `with` of messaging.send, whose schema has no such keys and no additionalProperties: true; section 4 makes them
- * `invalid_field`, as the read vector err-invalid-field-unknown-key-inside-with (the same type, `bogus`) expects.
- */
-const WRITE_CONTRADICTING = new Set(['w-plugin-step-with-schema-order-then-alphabetical']);
-
 describe('YAML reader vectors', () => {
     const registry = registryWithVectorSteps();
-    it.each(vectors.read.filter((c) => !CONTRADICTING.has(c.name)).map((c) => [c.name, c]))('%s', (_name, c) => {
+    it.each(vectors.read.map((c) => [c.name, c]))('%s', (_name, c) => {
         const result = read(textOf(c), registry);
         if (c.errors) {
             const actual = result.errors.map((e) => ({ line: e.line, column: e.column, code: e.code }));
@@ -81,27 +68,11 @@ describe('YAML reader vectors', () => {
     });
 });
 
-describe('YAML reader vectors that contradict the spec', () => {
-    it.fails('json-stored-form-is-canonicalized: the stored definition has a cycle without a wait, which section 4 refuses', () => {
-        const c = vectors.read.find((x) => x.name === 'json-stored-form-is-canonicalized')!;
-        const result = read(textOf(c));
-        expect(result.errors).toEqual([]);
-        expect(result.flows.map(stripFlow)).toEqual(c.flows);
-    });
-});
-
-describe('YAML write cases that cannot read back', () => {
-    it.fails('w-plugin-step-with-schema-order-then-alphabetical: keys the schema lacks under with are invalid_field', () => {
-        const c = vectors.write.find((x) => x.name === 'w-plugin-step-with-schema-order-then-alphabetical')!;
-        expect(read(c.yaml).errors).toEqual([]);
-    });
-});
-
 describe('YAML round trips', () => {
     const registry = registryWithVectorSteps();
     const context = { hasPermission: (p: string) => vectors.permissions.includes(p) };
 
-    it.each(vectors.write.filter((c) => !c.noReadBack && !WRITE_CONTRADICTING.has(c.name)).map((c) => [c.name, c]))('write case %s reads back to the same flow', (_name, c) => {
+    it.each(vectors.write.filter((c) => !c.noReadBack).map((c) => [c.name, c]))('write case %s reads back to the same flow', (_name, c) => {
         const flows = c.flows ?? [c.flow];
         const back = read(c.yaml, registry);
         expect(back.errors).toEqual([]);

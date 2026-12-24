@@ -65,7 +65,7 @@ function checkTemplates(value: unknown, path: string, out: FlowIssue[]): void {
     else if (isObject(value)) for (const key of Object.keys(value)) checkTemplates(value[key], `${path}.${key}`, out);
 }
 
-function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue[]): void {
+function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue[], inList = false): void {
     const type = schema.type;
     const bad = (what: string): void => {
         out.push(issue('invalid_field', path, `${path} must be ${what}`));
@@ -73,8 +73,8 @@ function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue
     // An expression field of a rendered config holds the expression's value, of any type
     if (RENDERED && schema.format === 'expression') return;
     if (type === 'string') {
-        // `acceptsNumbers`: a number is taken as its text (`expectStatus: [200]`, contract 3.4)
-        if (typeof value === 'number' && Number.isFinite(value) && (schema as { acceptsNumbers?: boolean }).acceptsNumbers === true) return;
+        // In a list of strings a number is accepted and stays as written (contract section 7: `expectStatus: [200]`)
+        if (typeof value === 'number' && Number.isFinite(value) && inList) return;
         if (typeof value !== 'string') return bad('a string');
         if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return bad(`one of ${schema.enum.join(', ')}`);
         const format = schema.format;
@@ -113,7 +113,7 @@ function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue
     if (type === 'array') {
         if (!Array.isArray(value)) return bad('a list');
         const items = isObject(schema.items) ? schema.items : undefined;
-        value.forEach((item, i) => (items ? checkValue(items, item, `${path}.${i}`, out) : checkTemplates(item, `${path}.${i}`, out)));
+        value.forEach((item, i) => (items ? checkValue(items, item, `${path}.${i}`, out, true) : checkTemplates(item, `${path}.${i}`, out)));
         return;
     }
     if (type === 'object') {
