@@ -690,6 +690,56 @@ if (PG) {
     });
 }
 
+if (PG) {
+    describe('flows store: two instances on one PostgreSQL database (real concurrent connections)', () => {
+        const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { Pool } = require('pg') as typeof import('pg');
+        const pools = [new Pool({ connectionString: PG, max: 6 }), new Pool({ connectionString: PG, max: 6 })];
+        let stores: SqlFlowsStore[];
+        beforeAll(async () => {
+            const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
+            stores = pools.map((pool) => new SqlFlowsStore({ connection: postgresConnection(pool as never), tablePrefix: prefix }));
+            await stores[0].ready();
+            await stores[1].ready();
+        });
+        afterAll(async () => {
+            for (const table of ['FlowRunSteps', 'FlowRuns', 'FlowVersions', 'Flows']) await pools[0].query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
+            await Promise.all(pools.map((p) => p.end()));
+        });
+
+        it('20 rounds of 20 queued runs, two workers claiming at once: every run is claimed exactly once', async () => {
+            for (let round = 0; round < 20; round++) {
+                const f = flow();
+                await stores[0].insertFlow(f);
+                const runs = Array.from({ length: 20 }, (_, i) => run(f.id, { createdAt: at(i) }));
+                await stores[0].insertRuns(runs);
+                const taken: string[][] = [[], []];
+                const worker = async (n: number) => {
+                    for (;;) {
+                        const got = await stores[n].claimRuns(at(1000), 3, claim(`W${n}-${round}`, at(5000)), unlimited);
+                        if (!got.length) return;
+                        taken[n].push(...got.map((r) => r.id));
+                    }
+                };
+                await Promise.all([worker(0), worker(1)]);
+                const all = [...taken[0], ...taken[1]];
+                expect(all.length).toBe(20);
+                expect(new Set(all).size).toBe(20);
+                expect(new Set(all)).toEqual(new Set(runs.map((r) => r.id)));
+            }
+        }, 60_000);
+
+        it('a dedup key inserted from both instances at once makes one run', async () => {
+            const f = flow();
+            await stores[0].insertFlow(f);
+            const results = await Promise.all([0, 1, 0, 1].map((n) => stores[n].insertRun(run(f.id, { dedupKey: 'sched:1' }))));
+            expect((await stores[0].listRuns({ paging: paging(1, 50), flowId: f.id } as never)).total).toBe(1);
+            expect(results.filter(Boolean)).toHaveLength(1);
+        });
+    });
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Memory only
 

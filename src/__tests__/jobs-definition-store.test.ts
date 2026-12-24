@@ -128,6 +128,19 @@ suite('sqlite', async () => {
     return { store: new SqlJobDefinitionStore({ connection: sqliteConnection(db) }) };
 });
 
+const PG = process.env.JOBS_TEST_PG;
+if (PG) {
+    suite('postgresql', async () => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { Pool } = require('pg') as typeof import('pg');
+        const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const pool = new Pool({ connectionString: PG, max: 6 });
+        const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
+        closers.push(() => void pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitionVersions"`).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitions"`)).finally(() => pool.end()));
+        return { store: new SqlJobDefinitionStore({ connection: postgresConnection(pool as never), tablePrefix: prefix }) };
+    });
+}
+
 describe('the JSON store file', () => {
     it('is written atomically (no temp file left), survives a restart, and a missing file is an empty store', async () => {
         const dir = tmp();
