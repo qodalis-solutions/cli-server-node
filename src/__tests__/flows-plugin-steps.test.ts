@@ -157,6 +157,30 @@ describe('databases.query', () => {
         expect((db.prepare('SELECT COUNT(*) AS n FROM t').get() as any).n).toBe(3);
     });
 
+    it.skipIf(!process.env.FLOWS_TEST_PG)('on a real PostgreSQL a write inside the read-only transaction is refused by the server itself, and the connection is clean afterwards', async () => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { Pool } = require('pg') as typeof import('pg');
+        const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const { runReadOnly } = await import('../../plugins/databases/flow-steps');
+        const pool = new Pool({ connectionString: process.env.FLOWS_TEST_PG, max: 1 });
+        const table = `ro_${Math.random().toString(36).slice(2, 8)}`;
+        try {
+            await pool.query(`CREATE TABLE ${table} (id int)`);
+            await pool.query(`INSERT INTO ${table} VALUES (1), (2)`);
+            const connection = postgresConnection(pool as never);
+            const attempts = [`DELETE FROM ${table}`, `WITH x AS (DELETE FROM ${table} RETURNING id) SELECT * FROM x`, `/* SELECT */ INSERT INTO ${table} VALUES (3)`, `UPDATE ${table} SET id = id + 1`, `DROP TABLE ${table}`, `SELECT 1; DELETE FROM ${table}`];
+            for (const sql of attempts) await expect(connection.session((s) => runReadOnly(s, sql, [])), sql).rejects.toThrow(/read-only|multiple commands/i);
+            expect((await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n).toBe(2);
+            expect(await connection.session((s) => runReadOnly(s, `SELECT id FROM ${table} ORDER BY id`, []))).toEqual([{ id: 1 }, { id: 2 }]);
+            // the single connection (max: 1) is out of the transaction: an ordinary write works again
+            await connection.session((s) => s.exec(`INSERT INTO ${table} VALUES (9)`));
+            expect((await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n).toBe(3);
+        } finally {
+            await pool.query(`DROP TABLE IF EXISTS ${table}`);
+            await pool.end();
+        }
+    });
+
     it('PostgreSQL and MySQL reads are wrapped in a read-only transaction that is rolled back; SQL Server has no such mode', async () => {
         const { runReadOnly } = await import('../../plugins/databases/flow-steps');
         const fake = (dialect: 'postgres' | 'mysql' | 'mssql') => {

@@ -136,7 +136,7 @@ if (PG) {
         const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
         const pool = new Pool({ connectionString: PG, max: 6 });
         const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
-        closers.push(() => void pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitionVersions"`).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitions"`)).finally(() => pool.end()));
+        closers.push(() => void pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitionVersions"`).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}JobDefinitions"`)).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}MigrationRuns"`)).then(() => pool.query(`DROP TABLE IF EXISTS "${prefix}Migrations"`)).finally(() => pool.end()));
         return { store: new SqlJobDefinitionStore({ connection: postgresConnection(pool as never), tablePrefix: prefix }) };
     });
 }

@@ -9,7 +9,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
-import { SqlFlowsStore } from '../../plugins/flows/sql-store';
+import { FLOWS_TABLES, SqlFlowsStore } from '../../plugins/flows/sql-store';
 import type { FlowTaskRecord } from '../../plugins/flows/tasks/model';
 import { FlowNameTakenError, type FlowActionRecord, type FlowRecord, type FlowRunRecord, type FlowRunState, type FlowRunStepRecord, type FlowsStore } from '../../plugins/flows/store';
 import type { FlowDefinition } from '../../plugins/flows/model';
@@ -825,7 +825,7 @@ if (PG) {
             store,
             cleanup: async () => {
                 await store.ready();
-                for (const table of ['FlowRunSteps', 'FlowRuns', 'FlowVersions', 'Flows']) await pool.query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
+                for (const table of [...FLOWS_TABLES].reverse().concat(['MigrationRuns', 'Migrations'] as never)) await pool.query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
                 await pool.end();
             },
         };
@@ -846,7 +846,7 @@ if (PG) {
             await stores[1].ready();
         });
         afterAll(async () => {
-            for (const table of ['FlowRunSteps', 'FlowRuns', 'FlowVersions', 'Flows']) await pools[0].query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
+            for (const table of [...FLOWS_TABLES].reverse().concat(['MigrationRuns', 'Migrations'] as never)) await pools[0].query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
             await Promise.all(pools.map((p) => p.end()));
         });
 
