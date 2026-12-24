@@ -1,0 +1,288 @@
+import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import type { FlowDefinition } from './model';
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Records
+
+export type FlowOrigin = 'ui' | 'code';
+
+/** The trigger of a flow as kept in columns (of the published version, else of the draft), so lists and the trigger index read no document. */
+export interface FlowTrigger {
+    type: string;
+    event?: string;
+    cron?: string;
+    timeZone?: string;
+}
+
+export interface FlowLastRun {
+    id: string;
+    status: string;
+    /** When the run started (its creation time while it has not). */
+    startedAt: string;
+}
+
+/** A flow without its draft document: what `GET /flows` lists. */
+export interface FlowListRow {
+    id: string;
+    name: string;
+    title: string;
+    description: string;
+    enabled: boolean;
+    /** The published version, null while nothing is published. */
+    publishedVersion: number | null;
+    /** The canonical draft differs from the published definition (or nothing is published). */
+    hasDraftChanges: boolean;
+    trigger: FlowTrigger;
+    origin: FlowOrigin;
+    originSource: string | null;
+    originDetail: string | null;
+    /** SHA-256 of the canonical definition with title, description and enabled (definition sources). */
+    contentHash: string | null;
+    /** A flow of a source that no longer has it. */
+    missing: boolean;
+    /** A file sets `enabled`, which then decides (409 `code_flow` on enable/disable). */
+    enabledBySource: boolean;
+    lastRun: FlowLastRun | null;
+    createdAt: string;
+    createdBy: string | null;
+    updatedAt: string;
+    updatedBy: string | null;
+}
+
+export interface FlowRecord extends FlowListRow {
+    draft: FlowDefinition;
+    /** Starts at 1; every save of the draft adds one. */
+    draftRevision: number;
+}
+
+/** What the trigger index needs of a published, enabled flow. */
+export interface FlowTriggerRow {
+    id: string;
+    name: string;
+    publishedVersion: number;
+    trigger: FlowTrigger;
+}
+
+export interface FlowVersionListRow {
+    flowId: string;
+    version: number;
+    note: string | null;
+    publishedAt: string;
+    publishedBy: string | null;
+}
+
+export interface FlowVersionRecord extends FlowVersionListRow {
+    definition: FlowDefinition;
+}
+
+export type FlowRunStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'timed_out';
+export const ACTIVE_RUN_STATUSES: readonly FlowRunStatus[] = ['queued', 'running', 'waiting'];
+export const FINISHED_RUN_STATUSES: readonly FlowRunStatus[] = ['completed', 'failed', 'cancelled', 'timed_out'];
+/** The statuses a run counts against `maxConcurrentRuns` while it holds a slot. */
+export const SLOT_RUN_STATUSES: readonly FlowRunStatus[] = ['running', 'waiting'];
+
+export interface FlowRunToken {
+    id: string;
+    nodeId: string;
+    visit: number;
+    attempt: number;
+}
+
+export interface FlowRunState {
+    tokens: FlowRunToken[];
+    vars: Record<string, unknown>;
+    steps: Record<string, { output?: unknown; error?: { code: string; message: string } }>;
+    visits: Record<string, number>;
+    stepCount: number;
+}
+
+export interface FlowRunError {
+    code: string;
+    message: string;
+    nodeId?: string;
+}
+
+/** A run without its documents: what `GET /flows/runs` lists (no state, trigger, input or output). */
+export interface FlowRunListRow {
+    id: string;
+    flowId: string;
+    flowName: string;
+    /** 0 for a run of the draft. */
+    flowVersion: number;
+    status: FlowRunStatus;
+    error: FlowRunError | null;
+    correlationId: string;
+    hops: number;
+    cancelRequested: boolean;
+    startedBy: { userId: string; userName: string } | null;
+    createdAt: string;
+    startedAt: string | null;
+    completedAt: string | null;
+}
+
+export interface FlowRunRecord extends FlowRunListRow {
+    trigger: unknown;
+    input: unknown;
+    state: FlowRunState;
+    output: unknown;
+    /** A run of the draft keeps a copy of it. */
+    draftDefinition: FlowDefinition | null;
+    /** Unique among runs; null when the run has none. */
+    dedupKey: string | null;
+    wakeAt: string | null;
+    claimToken: string | null;
+    leaseUntil: string | null;
+}
+
+export type FlowRunStepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'skipped';
+
+export interface FlowRunStepRecord {
+    runId: string;
+    seq: number;
+    nodeId: string;
+    type: string;
+    status: FlowRunStepStatus;
+    visit: number;
+    attempt: number;
+    port: string | null;
+    input: unknown;
+    output: unknown;
+    error: { code: string; message: string } | null;
+    startedAt: string;
+    completedAt: string | null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Queries
+
+export interface FlowListQuery {
+    /** Text in the name or the title (case-insensitive). */
+    q?: string;
+    enabled?: boolean;
+    /** `ui`, `code` or a source id. */
+    origin?: string;
+    paging: PageRequest;
+}
+
+export interface FlowRunQuery {
+    /** A flow id. */
+    flowId?: string;
+    status?: FlowRunStatus | FlowRunStatus[];
+    /** ISO times on `createdAt` (`from` inclusive, `to` exclusive). */
+    from?: string;
+    to?: string;
+    paging: PageRequest;
+}
+
+/** What `setFlowState` may change: everything but the draft and its revision. */
+export interface FlowStatePatch {
+    enabled?: boolean;
+    missing?: boolean;
+    enabledBySource?: boolean;
+    publishedVersion?: number | null;
+    draftChanged?: boolean;
+    trigger?: FlowTrigger;
+    contentHash?: string | null;
+    origin?: FlowOrigin;
+    originSource?: string | null;
+    originDetail?: string | null;
+}
+
+export interface FlowPage<T> {
+    items: T[];
+    total: number;
+}
+
+/** A flow name is taken (the `Name` unique index). */
+export class FlowNameTakenError extends Error {
+    readonly code = 'name_taken';
+    constructor(readonly flowName: string) {
+        super(`the flow name ${flowName} is taken`);
+        this.name = 'FlowNameTakenError';
+    }
+}
+
+/** The most unfinished runs of a flow a candidate scan of one claim tick looks past (see `claimRuns`). */
+export const CLAIM_CANDIDATE_FACTOR = 10;
+export const MEMORY_FINISHED_RUN_CAP = 1000;
+export const PRUNE_BATCH_SIZE = 500;
+
+/**
+ * Where flows, versions, runs and step rows live. The memory store and the SQL store pass one test suite.
+ * Reads of lists never load documents: `FlowListRow` has no draft, `FlowRunListRow` no state, trigger, input or output.
+ */
+export interface FlowsStore {
+    readonly kind: 'memory' | 'sql';
+    ready(): Promise<void>;
+    close(): Promise<void>;
+
+    // Flows
+    listFlows(query: FlowListQuery): Promise<FlowPage<FlowListRow>>;
+    /** Enabled flows with a published version, trigger columns only (the trigger index). */
+    listTriggerFlows(): Promise<FlowTriggerRow[]>;
+    getFlow(idOrName: string): Promise<FlowRecord | undefined>;
+    /** Throws {@link FlowNameTakenError} when the name is taken. */
+    insertFlow(flow: FlowRecord): Promise<void>;
+    /**
+     * Writes the flow's fields (everything but its id, creation and last run) when its draft revision is still
+     * `expectedRevision`, and sets the revision to `expectedRevision + 1`. False (nothing written) when it moved.
+     */
+    updateFlow(flow: FlowRecord, expectedRevision: number): Promise<boolean>;
+    /** Changes state columns without touching the draft or its revision; `updatedAt` moves the change stamp. False when there is no such flow. */
+    setFlowState(id: string, patch: FlowStatePatch, stamp: { updatedAt: string; updatedBy?: string | null }): Promise<boolean>;
+    /** Deletes the flow, its versions, runs and step rows. */
+    deleteFlow(id: string): Promise<void>;
+    /** One query: how many flows there are and the latest `updatedAt`; another instance's change moves it. */
+    changeStamp(): Promise<{ count: number; latest: string | null }>;
+
+    // Versions
+    insertVersion(version: FlowVersionRecord): Promise<void>;
+    getVersion(flowId: string, version: number): Promise<FlowVersionRecord | undefined>;
+    /** Newest first. */
+    listVersions(flowId: string, paging: PageRequest): Promise<FlowPage<FlowVersionListRow>>;
+
+    // Runs
+    /** False when the run's `dedupKey` exists. */
+    insertRun(run: FlowRunRecord): Promise<boolean>;
+    /** One transaction; skips runs whose `dedupKey` exists (or repeats within the batch); answers how many were new. */
+    insertRuns(runs: FlowRunRecord[]): Promise<number>;
+    /**
+     * Claims up to `limit` runs, oldest first: `queued` ones that have a slot, `waiting` ones with `wakeAt <= now` and
+     * `running` ones whose lease expired (or was released). Claimed runs become `running` with `claim.token` and
+     * `claim.leaseUntil`; the full records are answered. `maxConcurrent(flowId)` is the flow's `maxConcurrentRuns`;
+     * a queued run is claimed only while the flow's `running` + `waiting` runs (counted by one grouped query for all
+     * the flows that have a queued candidate, plus those this call claims) stay below it. With nothing due this is
+     * one statement. Scans at most `limit * 10` (at least 100) candidates, so a flow at its limit cannot starve the others.
+     */
+    claimRuns(now: string, limit: number, claim: { token: string; leaseUntil: string }, maxConcurrent: (flowId: string) => number): Promise<FlowRunRecord[]>;
+    /** Runs holding a slot (`running` + `waiting`) per flow, one grouped query; all flows when `flowIds` is omitted. */
+    activeRunCounts(flowIds?: string[]): Promise<Map<string, number>>;
+    /** `queued` runs of a flow (`limits.maxQueued`). */
+    queuedRunCount(flowId: string): Promise<number>;
+    /** `queued`, `running` and `waiting` runs of a flow (deleting it). */
+    unfinishedRunCount(flowId: string): Promise<number>;
+    /**
+     * A checkpoint, as ONE transaction: writes the run (when `claimToken` is still its claim), inserts `steps.insert`
+     * (a row that exists is replaced) and updates `steps.update`, and moves the flow's last-run columns. False, with
+     * nothing written, when the claim was lost.
+     */
+    saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean>;
+    renewLease(runId: string, claimToken: string, leaseUntil: string): Promise<boolean>;
+    /** Gives the claim up (a drain): the run is claimable at once. */
+    releaseClaim(runId: string, claimToken: string): Promise<boolean>;
+    getRun(id: string): Promise<FlowRunRecord | undefined>;
+    /** Newest first. */
+    listRuns(query: FlowRunQuery): Promise<FlowPage<FlowRunListRow>>;
+    /** Sets `cancelRequested` on a `queued`, `running` or `waiting` run; false for a finished or unknown run. */
+    requestCancel(runId: string): Promise<boolean>;
+    /**
+     * Puts a `failed` or `timed_out` run back to `queued` in one conditional update: `state` replaces its state, and its
+     * output, error, completion, wake time, claim and cancel request are cleared. Answers the run, or undefined when it
+     * is not in one of those statuses (or is gone).
+     */
+    retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined>;
+    /** Ordered by `seq`. */
+    listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>>;
+    /** Deletes finished runs completed before `before`, and their steps, `batchSize` runs per transaction; how many runs. */
+    pruneRuns(before: string, batchSize?: number): Promise<number>;
+}

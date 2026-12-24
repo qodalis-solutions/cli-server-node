@@ -44,6 +44,9 @@ export {
 } from './expression';
 export { FlowStepRegistry, registerBuiltInSteps, type FlowStepCatalogEntry } from './steps/registry';
 export { checkConfig, cronProblem, isTimeZone } from './steps/check-config';
+export * from './store';
+export { MemoryFlowsStore } from './memory-store';
+export { SqlFlowsStore, flowsMigrations, FLOWS_MIGRATION_SOURCE, FLOWS_TABLES, type FlowsTableOptions, type SqlFlowsStoreOptions } from './sql-store';
 export { isValid, validateDefinition, type FlowValidationContext } from './validate';
 export { flowsInstalledPlugin, FLOWS_PLUGIN_ID } from './package-info';
 /** The plugin's entry point (`builder.addPlugin(flowsPluginEntry, options)`). */

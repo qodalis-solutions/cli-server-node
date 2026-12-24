@@ -1,0 +1,319 @@
+import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import {
+    ACTIVE_RUN_STATUSES,
+    CLAIM_CANDIDATE_FACTOR,
+    FINISHED_RUN_STATUSES,
+    FlowNameTakenError,
+    MEMORY_FINISHED_RUN_CAP,
+    PRUNE_BATCH_SIZE,
+    SLOT_RUN_STATUSES,
+    type FlowListQuery,
+    type FlowListRow,
+    type FlowPage,
+    type FlowRecord,
+    type FlowRunListRow,
+    type FlowRunQuery,
+    type FlowRunRecord,
+    type FlowRunState,
+    type FlowRunStepRecord,
+    type FlowStatePatch,
+    type FlowsStore,
+    type FlowTriggerRow,
+    type FlowVersionListRow,
+    type FlowVersionRecord,
+} from './store';
+
+/** What persistence would do: callers never share objects with the store. */
+const copy = <T>(value: T): T => (value === undefined ? value : (structuredClone(value) as T));
+const page = <T>(all: T[], paging: PageRequest): FlowPage<T> => ({ items: all.slice(paging.skip, paging.skip + paging.size), total: all.length });
+
+function listRow(flow: FlowRecord): FlowListRow {
+    const { draft: _draft, draftRevision: _revision, ...row } = copy(flow);
+    return row;
+}
+
+function runListRow(run: FlowRunRecord): FlowRunListRow {
+    const { trigger: _t, input: _i, state: _s, output: _o, draftDefinition: _d, dedupKey: _k, wakeAt: _w, claimToken: _c, leaseUntil: _l, ...row } = copy(run);
+    return row;
+}
+
+/**
+ * Flows in memory (lost on a restart; the default without a `database` setting). Keeps the 1,000 newest finished
+ * runs and their steps. Methods are `async` and each runs to completion without awaiting inside, so they are atomic.
+ */
+export class MemoryFlowsStore implements FlowsStore {
+    readonly kind = 'memory' as const;
+    private readonly flows = new Map<string, FlowRecord>();
+    private readonly versions = new Map<string, Map<number, FlowVersionRecord>>();
+    private readonly runs = new Map<string, FlowRunRecord>();
+    private readonly steps = new Map<string, Map<number, FlowRunStepRecord>>();
+    private readonly dedup = new Map<string, string>();
+
+    async ready(): Promise<void> {}
+    async close(): Promise<void> {}
+
+    // ------------------------------------------------------------------ flows
+
+    async listFlows(query: FlowListQuery): Promise<FlowPage<FlowListRow>> {
+        const needle = query.q?.trim().toLowerCase();
+        const rows = [...this.flows.values()]
+            .filter((f) => !needle || f.name.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle))
+            .filter((f) => query.enabled === undefined || f.enabled === query.enabled)
+            .filter((f) => !query.origin || (query.origin === 'ui' || query.origin === 'code' ? f.origin === query.origin : f.originSource === query.origin))
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+            .map(listRow);
+        return page(rows, query.paging);
+    }
+
+    async listTriggerFlows(): Promise<FlowTriggerRow[]> {
+        return [...this.flows.values()]
+            .filter((f) => f.enabled && f.publishedVersion !== null)
+            .map((f) => ({ id: f.id, name: f.name, publishedVersion: f.publishedVersion as number, trigger: copy(f.trigger) }));
+    }
+
+    async getFlow(idOrName: string): Promise<FlowRecord | undefined> {
+        const byId = this.flows.get(idOrName);
+        if (byId) return copy(byId);
+        for (const flow of this.flows.values()) if (flow.name === idOrName) return copy(flow);
+        return undefined;
+    }
+
+    private nameTaken(name: string, exceptId: string): boolean {
+        for (const flow of this.flows.values()) if (flow.name === name && flow.id !== exceptId) return true;
+        return false;
+    }
+
+    async insertFlow(flow: FlowRecord): Promise<void> {
+        if (this.flows.has(flow.id)) throw new Error(`flow ${flow.id} exists`);
+        if (this.nameTaken(flow.name, flow.id)) throw new FlowNameTakenError(flow.name);
+        this.flows.set(flow.id, copy(flow));
+    }
+
+    async updateFlow(flow: FlowRecord, expectedRevision: number): Promise<boolean> {
+        const current = this.flows.get(flow.id);
+        if (!current || current.draftRevision !== expectedRevision) return false;
+        if (this.nameTaken(flow.name, flow.id)) throw new FlowNameTakenError(flow.name);
+        this.flows.set(flow.id, { ...copy(flow), draftRevision: expectedRevision + 1, createdAt: current.createdAt, createdBy: current.createdBy, lastRun: current.lastRun });
+        return true;
+    }
+
+    async setFlowState(id: string, patch: FlowStatePatch, stamp: { updatedAt: string; updatedBy?: string | null }): Promise<boolean> {
+        const flow = this.flows.get(id);
+        if (!flow) return false;
+        if (patch.enabled !== undefined) flow.enabled = patch.enabled;
+        if (patch.missing !== undefined) flow.missing = patch.missing;
+        if (patch.enabledBySource !== undefined) flow.enabledBySource = patch.enabledBySource;
+        if (patch.publishedVersion !== undefined) flow.publishedVersion = patch.publishedVersion;
+        if (patch.draftChanged !== undefined) flow.hasDraftChanges = patch.draftChanged;
+        if (patch.trigger !== undefined) flow.trigger = copy(patch.trigger);
+        if (patch.contentHash !== undefined) flow.contentHash = patch.contentHash;
+        if (patch.origin !== undefined) flow.origin = patch.origin;
+        if (patch.originSource !== undefined) flow.originSource = patch.originSource;
+        if (patch.originDetail !== undefined) flow.originDetail = patch.originDetail;
+        flow.updatedAt = stamp.updatedAt;
+        if (stamp.updatedBy !== undefined) flow.updatedBy = stamp.updatedBy;
+        return true;
+    }
+
+    async deleteFlow(id: string): Promise<void> {
+        this.flows.delete(id);
+        this.versions.delete(id);
+        for (const run of [...this.runs.values()]) if (run.flowId === id) this.removeRun(run.id);
+    }
+
+    async changeStamp(): Promise<{ count: number; latest: string | null }> {
+        let latest: string | null = null;
+        for (const flow of this.flows.values()) if (latest === null || flow.updatedAt > latest) latest = flow.updatedAt;
+        return { count: this.flows.size, latest };
+    }
+
+    // ------------------------------------------------------------------ versions
+
+    async insertVersion(version: FlowVersionRecord): Promise<void> {
+        const byNumber = this.versions.get(version.flowId) ?? new Map<number, FlowVersionRecord>();
+        if (byNumber.has(version.version)) throw new Error(`version ${version.version} of ${version.flowId} exists`);
+        byNumber.set(version.version, copy(version));
+        this.versions.set(version.flowId, byNumber);
+    }
+
+    async getVersion(flowId: string, version: number): Promise<FlowVersionRecord | undefined> {
+        const found = this.versions.get(flowId)?.get(version);
+        return found ? copy(found) : undefined;
+    }
+
+    async listVersions(flowId: string, paging: PageRequest): Promise<FlowPage<FlowVersionListRow>> {
+        const rows = [...(this.versions.get(flowId)?.values() ?? [])]
+            .sort((a, b) => b.version - a.version)
+            .map(({ definition: _definition, ...row }) => copy(row));
+        return page(rows, paging);
+    }
+
+    // ------------------------------------------------------------------ runs
+
+    private touchLastRun(run: FlowRunRecord): void {
+        const flow = this.flows.get(run.flowId);
+        if (!flow) return;
+        const at = run.startedAt ?? run.createdAt;
+        if (flow.lastRun === null || flow.lastRun.id === run.id || flow.lastRun.startedAt <= at) flow.lastRun = { id: run.id, status: run.status, startedAt: at };
+    }
+
+    private removeRun(id: string): void {
+        const run = this.runs.get(id);
+        if (run?.dedupKey) this.dedup.delete(run.dedupKey);
+        this.runs.delete(id);
+        this.steps.delete(id);
+    }
+
+    /** Keeps the newest 1,000 finished runs (by completion). */
+    private trim(): void {
+        const finished = [...this.runs.values()].filter((r) => FINISHED_RUN_STATUSES.includes(r.status));
+        if (finished.length <= MEMORY_FINISHED_RUN_CAP) return;
+        finished.sort((a, b) => (a.completedAt ?? a.createdAt).localeCompare(b.completedAt ?? b.createdAt));
+        for (const run of finished.slice(0, finished.length - MEMORY_FINISHED_RUN_CAP)) this.removeRun(run.id);
+    }
+
+    private add(run: FlowRunRecord): boolean {
+        if (this.runs.has(run.id)) throw new Error(`run ${run.id} exists`);
+        if (run.dedupKey && this.dedup.has(run.dedupKey)) return false;
+        this.runs.set(run.id, copy(run));
+        if (run.dedupKey) this.dedup.set(run.dedupKey, run.id);
+        this.touchLastRun(run);
+        return true;
+    }
+
+    async insertRun(run: FlowRunRecord): Promise<boolean> {
+        const added = this.add(run);
+        if (added) this.trim();
+        return added;
+    }
+
+    async insertRuns(runs: FlowRunRecord[]): Promise<number> {
+        let added = 0;
+        for (const run of runs) if (this.add(run)) added++;
+        if (added) this.trim();
+        return added;
+    }
+
+    async activeRunCounts(flowIds?: string[]): Promise<Map<string, number>> {
+        const only = flowIds ? new Set(flowIds) : undefined;
+        const counts = new Map<string, number>();
+        for (const run of this.runs.values()) {
+            if (!SLOT_RUN_STATUSES.includes(run.status) || (only && !only.has(run.flowId))) continue;
+            counts.set(run.flowId, (counts.get(run.flowId) ?? 0) + 1);
+        }
+        return counts;
+    }
+
+    async queuedRunCount(flowId: string): Promise<number> {
+        return [...this.runs.values()].filter((r) => r.flowId === flowId && r.status === 'queued').length;
+    }
+
+    async unfinishedRunCount(flowId: string): Promise<number> {
+        return [...this.runs.values()].filter((r) => r.flowId === flowId && ACTIVE_RUN_STATUSES.includes(r.status)).length;
+    }
+
+    async claimRuns(now: string, limit: number, claim: { token: string; leaseUntil: string }, maxConcurrent: (flowId: string) => number): Promise<FlowRunRecord[]> {
+        const due = (r: FlowRunRecord) =>
+            r.status === 'queued' || (r.status === 'waiting' && r.wakeAt !== null && r.wakeAt <= now) || (r.status === 'running' && (r.leaseUntil === null || r.leaseUntil < now));
+        const cap = Math.max(limit * CLAIM_CANDIDATE_FACTOR, 100);
+        const candidates = [...this.runs.values()]
+            .filter(due)
+            .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1))
+            .slice(0, cap);
+        const active = await this.activeRunCounts([...new Set(candidates.filter((r) => r.status === 'queued').map((r) => r.flowId))]);
+        const picked: FlowRunRecord[] = [];
+        for (const run of candidates) {
+            if (picked.length >= limit) break;
+            if (run.status === 'queued') {
+                const used = (active.get(run.flowId) ?? 0) + picked.filter((p) => p.flowId === run.flowId && p.status === 'queued').length;
+                if (used >= maxConcurrent(run.flowId)) continue;
+            }
+            picked.push(run);
+        }
+        return picked.map((run) => {
+            run.status = 'running';
+            run.claimToken = claim.token;
+            run.leaseUntil = claim.leaseUntil;
+            return copy(run);
+        });
+    }
+
+    async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {
+        const current = this.runs.get(run.id);
+        if (!current || current.claimToken !== claimToken) return false;
+        this.runs.set(run.id, copy(run));
+        if (current.dedupKey !== run.dedupKey) {
+            if (current.dedupKey) this.dedup.delete(current.dedupKey);
+            if (run.dedupKey) this.dedup.set(run.dedupKey, run.id);
+        }
+        const rows = this.steps.get(run.id) ?? new Map<number, FlowRunStepRecord>();
+        for (const step of [...(steps?.insert ?? []), ...(steps?.update ?? [])]) rows.set(step.seq, copy(step));
+        if (rows.size) this.steps.set(run.id, rows);
+        this.touchLastRun(run);
+        this.trim();
+        return true;
+    }
+
+    async renewLease(runId: string, claimToken: string, leaseUntil: string): Promise<boolean> {
+        const run = this.runs.get(runId);
+        if (!run || run.claimToken !== claimToken || run.status !== 'running') return false;
+        run.leaseUntil = leaseUntil;
+        return true;
+    }
+
+    async releaseClaim(runId: string, claimToken: string): Promise<boolean> {
+        const run = this.runs.get(runId);
+        if (!run || run.claimToken !== claimToken) return false;
+        run.claimToken = null;
+        run.leaseUntil = null;
+        return true;
+    }
+
+    async getRun(id: string): Promise<FlowRunRecord | undefined> {
+        const run = this.runs.get(id);
+        return run ? copy(run) : undefined;
+    }
+
+    async listRuns(query: FlowRunQuery): Promise<FlowPage<FlowRunListRow>> {
+        const statuses = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
+        const rows = [...this.runs.values()]
+            .filter((r) => !query.flowId || r.flowId === query.flowId)
+            .filter((r) => !statuses || statuses.includes(r.status))
+            .filter((r) => !query.from || r.createdAt >= query.from)
+            .filter((r) => !query.to || r.createdAt < query.to)
+            .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1))
+            .map(runListRow);
+        return page(rows, query.paging);
+    }
+
+    async requestCancel(runId: string): Promise<boolean> {
+        const run = this.runs.get(runId);
+        if (!run || !ACTIVE_RUN_STATUSES.includes(run.status)) return false;
+        run.cancelRequested = true;
+        return true;
+    }
+
+    async retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined> {
+        const run = this.runs.get(runId);
+        if (!run || (run.status !== 'failed' && run.status !== 'timed_out')) return undefined;
+        Object.assign(run, { status: 'queued', state: copy(state), output: null, error: null, completedAt: null, wakeAt: null, claimToken: null, leaseUntil: null, cancelRequested: false });
+        this.touchLastRun(run);
+        return copy(run);
+    }
+
+    async listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>> {
+        const rows = [...(this.steps.get(runId)?.values() ?? [])].sort((a, b) => a.seq - b.seq).map(copy);
+        return page(rows, paging);
+    }
+
+    async pruneRuns(before: string, _batchSize = PRUNE_BATCH_SIZE): Promise<number> {
+        const old = [...this.runs.values()].filter((r) => FINISHED_RUN_STATUSES.includes(r.status) && r.completedAt !== null && r.completedAt < before);
+        old.sort((a, b) => (a.completedAt as string).localeCompare(b.completedAt as string));
+        let removed = 0;
+        for (const run of old) {
+            this.removeRun(run.id);
+            removed++;
+        }
+        return removed;
+    }
+}

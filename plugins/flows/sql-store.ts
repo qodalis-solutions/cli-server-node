@@ -1,0 +1,765 @@
+import { qcliTableName, type CliTableNameOptions, type PageRequest } from '@qodalis/cli-server-abstractions';
+import {
+    CliMigrationRunner,
+    codeSource,
+    quoteIdent,
+    quoteTable,
+    tableExists,
+    type CliMigrationSource,
+    type CliSqlConnection,
+    type CliSqlDialect,
+    type CliSqlSession,
+} from '@qodalis/cli-server-plugin-databases';
+import type { FlowDefinition } from './model';
+import { isUniqueViolation } from './db-errors';
+import {
+    ACTIVE_RUN_STATUSES,
+    CLAIM_CANDIDATE_FACTOR,
+    FINISHED_RUN_STATUSES,
+    FlowNameTakenError,
+    PRUNE_BATCH_SIZE,
+    SLOT_RUN_STATUSES,
+    type FlowListQuery,
+    type FlowListRow,
+    type FlowPage,
+    type FlowRecord,
+    type FlowRunListRow,
+    type FlowRunQuery,
+    type FlowRunRecord,
+    type FlowRunState,
+    type FlowRunStatus,
+    type FlowRunStepRecord,
+    type FlowStatePatch,
+    type FlowsStore,
+    type FlowTriggerRow,
+    type FlowVersionListRow,
+    type FlowVersionRecord,
+} from './store';
+
+/** The migration source of the flows tables (`qcli-flows`). */
+export const FLOWS_MIGRATION_SOURCE = 'qcli-flows';
+
+/** Base names of the tables; the full name is the prefix (default `Qcli`) + `Flows`, `FlowVersions`, ... */
+export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps'] as const;
+type TableBase = (typeof FLOWS_TABLES)[number];
+
+export interface FlowsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
+
+const TYPES: Record<CliSqlDialect, { key: string; short: string; title: string; long: string; time: string; int: string }> = {
+    postgres: { key: 'varchar(64)', short: 'varchar(200)', title: 'varchar(500)', long: 'text', time: 'varchar(30)', int: 'integer' },
+    mysql: { key: 'varchar(64)', short: 'varchar(200)', title: 'varchar(500)', long: 'longtext', time: 'varchar(30)', int: 'int' },
+    mssql: { key: 'nvarchar(64)', short: 'nvarchar(200)', title: 'nvarchar(500)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int' },
+    sqlite: { key: 'TEXT', short: 'TEXT', title: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER' },
+};
+
+function tableNames(options: FlowsTableOptions): Record<TableBase, string> {
+    return Object.fromEntries(FLOWS_TABLES.map((base) => [base, qcliTableName(base, options)])) as Record<TableBase, string>;
+}
+
+/** The flows tables as migrations (source `qcli-flows`, migration `1`). */
+export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSource {
+    const names = tableNames(options);
+    const schema = options.schema;
+    return codeSource(FLOWS_MIGRATION_SOURCE, [
+        {
+            id: '1',
+            name: 'flows tables',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                const qt = (base: TableBase) => quoteTable(d, names[base], schema);
+                const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
+                const index = (base: TableBase, name: string, columns: string[]) => `CREATE INDEX ${q(`IX_${names[base]}_${name}`)} ON ${qt(base)} (${columns.map(q).join(', ')})`;
+                const unique = (base: TableBase, name: string, column: string, notNull = false) =>
+                    `CREATE UNIQUE INDEX ${q(`UX_${names[base]}_${name}`)} ON ${qt(base)} (${q(column)})${notNull && d !== 'mysql' ? ` WHERE ${q(column)} IS NOT NULL` : ''}`;
+                const create = async (base: TableBase, columns: string[], primaryKey: string[], indexes: string[] = []) => {
+                    const table = names[base];
+                    if (await tableExists(db, table, schema)) return;
+                    await db.exec(`CREATE TABLE ${qt(base)} (${[...columns, `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${primaryKey.map(q).join(', ')})`].join(', ')})`);
+                    for (const statement of indexes) await db.exec(statement);
+                };
+                await create(
+                    'Flows',
+                    [
+                        col('Id', t.key), col('Name', t.short), col('Title', t.title), col('Description', t.long), col('Enabled', t.int), col('DraftJson', t.long), col('DraftRevision', t.int),
+                        col('PublishedVersion', t.int, true), col('DraftChanged', t.int), col('TriggerType', t.key), col('TriggerEvent', t.short, true), col('TriggerCron', t.short, true), col('TriggerTimeZone', t.short, true),
+                        col('Origin', t.key), col('OriginSource', t.short, true), col('OriginDetail', t.title, true), col('ContentHash', t.key, true), col('Missing', t.int), col('EnabledBySource', t.int),
+                        col('LastRunId', t.key, true), col('LastRunStatus', t.key, true), col('LastRunAt', t.time, true),
+                        col('CreatedAt', t.time), col('CreatedBy', t.short, true), col('UpdatedAt', t.time), col('UpdatedBy', t.short, true),
+                    ],
+                    ['Id'],
+                    [unique('Flows', 'Name', 'Name')],
+                );
+                await create(
+                    'FlowVersions',
+                    [col('FlowId', t.key), col('Version', t.int), col('DefinitionJson', t.long), col('Note', t.title, true), col('PublishedAt', t.time), col('PublishedBy', t.short, true)],
+                    ['FlowId', 'Version'],
+                );
+                await create(
+                    'FlowRuns',
+                    [
+                        col('Id', t.key), col('FlowId', t.key), col('FlowName', t.short), col('FlowVersion', t.int), col('Status', t.key), col('TriggerJson', t.long), col('InputJson', t.long), col('StateJson', t.long),
+                        col('OutputJson', t.long, true), col('ErrorJson', t.long, true), col('DraftDefinitionJson', t.long, true), col('CorrelationId', t.short), col('Hops', t.int), col('DedupKey', t.short, true),
+                        col('CancelRequested', t.int), col('StartedBy', t.title, true), col('CreatedAt', t.time), col('StartedAt', t.time, true), col('CompletedAt', t.time, true), col('WakeAt', t.time, true),
+                        col('ClaimToken', t.key, true), col('LeaseUntil', t.time, true),
+                    ],
+                    ['Id'],
+                    [unique('FlowRuns', 'DedupKey', 'DedupKey', true), index('FlowRuns', 'Status_WakeAt', ['Status', 'WakeAt']), index('FlowRuns', 'FlowId_CreatedAt', ['FlowId', 'CreatedAt']), index('FlowRuns', 'CompletedAt', ['CompletedAt'])],
+                );
+                await create(
+                    'FlowRunSteps',
+                    [
+                        col('RunId', t.key), col('Seq', t.int), col('NodeId', t.key), col('Type', t.short), col('Status', t.key), col('Visit', t.int), col('Attempt', t.int), col('Port', t.short, true),
+                        col('InputJson', t.long, true), col('OutputJson', t.long, true), col('ErrorJson', t.long, true), col('StartedAt', t.time), col('CompletedAt', t.time, true),
+                    ],
+                    ['RunId', 'Seq'],
+                );
+            },
+            down: async (db) => {
+                for (const base of [...FLOWS_TABLES].reverse()) {
+                    if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
+                }
+            },
+        },
+    ]);
+}
+
+const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
+    postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
+    mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
+    mssql: { begin: 'BEGIN TRANSACTION', commit: 'COMMIT TRANSACTION', rollback: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' },
+    sqlite: { begin: 'BEGIN IMMEDIATE', commit: 'COMMIT', rollback: 'ROLLBACK' },
+};
+
+type Row = Record<string, unknown>;
+type Table = (base: TableBase) => string;
+type Quote = (name: string) => string;
+
+const str = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+const num = (v: unknown): number => Number(v) || 0;
+const flag = (v: unknown): boolean => Number(v) === 1 || v === true;
+const bit = (v: boolean): number => (v ? 1 : 0);
+const iso = (v: unknown): string | null => (v === null || v === undefined ? null : v instanceof Date ? v.toISOString() : String(v));
+const json = <T>(v: unknown, fallback: T): T => {
+    try {
+        return v === null || v === undefined ? fallback : (JSON.parse(String(v)) as T);
+    } catch {
+        return fallback;
+    }
+};
+const stringify = (v: unknown): string | null => (v === undefined || v === null ? null : JSON.stringify(v));
+const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
+const likeEscape = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** The columns of a flow row that are not documents (a list reads these). */
+const FLOW_LIST_COLUMNS = [
+    'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'Origin', 'OriginSource', 'OriginDetail',
+    'ContentHash', 'Missing', 'EnabledBySource', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
+] as const;
+/** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
+const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt'] as const;
+const VERSION_LIST_COLUMNS = ['FlowId', 'Version', 'Note', 'PublishedAt', 'PublishedBy'] as const;
+
+export interface SqlFlowsStoreOptions extends FlowsTableOptions {
+    connection: CliSqlConnection;
+    /** The migration history tables when they are not named like the flows tables: the databases plugin's. */
+    history?: FlowsTableOptions;
+}
+
+/**
+ * Flows in a database (PostgreSQL, MySQL, SQL Server, SQLite): `QcliFlows` and its siblings, created by the migration
+ * source `qcli-flows` when the store is created. Dates are ISO 8601 UTC text, documents JSON text.
+ */
+export class SqlFlowsStore implements FlowsStore {
+    readonly kind = 'sql' as const;
+    readonly migrationSource: CliMigrationSource;
+    readonly connection: CliSqlConnection;
+    private readonly names: Record<TableBase, string>;
+    private readonly schema?: string;
+    private readonly _ready: Promise<void>;
+
+    constructor(options: SqlFlowsStoreOptions) {
+        this.connection = options.connection;
+        this.schema = options.schema;
+        this.names = tableNames(options);
+        this.migrationSource = flowsMigrations(options);
+        const history = options.history ?? options;
+        const runner = new CliMigrationRunner('flows', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
+        this._ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
+            if ('status' in run && run.status === 'failed') throw new Error(`flows schema: ${run.error}`);
+        });
+        this._ready.catch(() => undefined);
+    }
+
+    ready(): Promise<void> {
+        return this._ready;
+    }
+
+    async close(): Promise<void> {}
+
+    private async session<T>(fn: (db: CliSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
+        await this._ready;
+        return this.connection.session((db) => fn(db, (base) => quoteTable(db.dialect, this.names[base], this.schema), (name) => quoteIdent(db.dialect, name)));
+    }
+
+    private async tx<T>(fn: (db: CliSqlSession, t: Table, q: Quote) => Promise<T>): Promise<T> {
+        return this.session(async (db, t, q) => {
+            const tx = TX[db.dialect];
+            await db.exec(tx.begin);
+            try {
+                const result = await fn(db, t, q);
+                await db.exec(tx.commit);
+                return result;
+            } catch (err) {
+                await db.exec(tx.rollback).catch(() => undefined);
+                throw err;
+            }
+        });
+    }
+
+    private static paging(dialect: CliSqlDialect, paging: PageRequest): { sql: string; params: number[] } {
+        if (dialect === 'mssql') return { sql: ' OFFSET ? ROWS FETCH NEXT ? ROWS ONLY', params: [paging.skip, paging.size] };
+        return { sql: ' LIMIT ? OFFSET ?', params: [paging.size, paging.skip] };
+    }
+
+    /** A row lock for a statement that reads before it writes (the other dialects serialize or lock on write). */
+    private static lock(dialect: CliSqlDialect): { hint: string; suffix: string } {
+        return { hint: dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '', suffix: dialect === 'postgres' || dialect === 'mysql' ? ' FOR UPDATE' : '' };
+    }
+
+    private static cols(q: Quote, names: readonly string[]): string {
+        return names.map((n) => q(n)).join(', ');
+    }
+
+    // ------------------------------------------------------------------ flows
+
+    private static listRow(r: Row): FlowListRow {
+        const lastRunId = str(r.LastRunId);
+        return {
+            id: String(r.Id),
+            name: String(r.Name),
+            title: String(r.Title ?? ''),
+            description: String(r.Description ?? ''),
+            enabled: flag(r.Enabled),
+            publishedVersion: r.PublishedVersion === null || r.PublishedVersion === undefined ? null : num(r.PublishedVersion),
+            hasDraftChanges: flag(r.DraftChanged),
+            trigger: {
+                type: String(r.TriggerType),
+                ...(str(r.TriggerEvent) ? { event: String(r.TriggerEvent) } : {}),
+                ...(str(r.TriggerCron) ? { cron: String(r.TriggerCron) } : {}),
+                ...(str(r.TriggerTimeZone) ? { timeZone: String(r.TriggerTimeZone) } : {}),
+            },
+            origin: String(r.Origin) === 'code' ? 'code' : 'ui',
+            originSource: str(r.OriginSource),
+            originDetail: str(r.OriginDetail),
+            contentHash: str(r.ContentHash),
+            missing: flag(r.Missing),
+            enabledBySource: flag(r.EnabledBySource),
+            lastRun: lastRunId ? { id: lastRunId, status: String(r.LastRunStatus), startedAt: iso(r.LastRunAt) ?? '' } : null,
+            createdAt: iso(r.CreatedAt) ?? '',
+            createdBy: str(r.CreatedBy),
+            updatedAt: iso(r.UpdatedAt) ?? '',
+            updatedBy: str(r.UpdatedBy),
+        };
+    }
+
+    private static flow(r: Row): FlowRecord {
+        return { ...SqlFlowsStore.listRow(r), draft: json<FlowDefinition>(r.DraftJson, { schema: 1, nodes: [], edges: [] }), draftRevision: num(r.DraftRevision) };
+    }
+
+    /** The columns `updateFlow` and `insertFlow` write (the last run is moved by the runs). */
+    private static flowFields(f: FlowRecord): Array<[string, unknown]> {
+        return [
+            ['Name', f.name], ['Title', f.title], ['Description', f.description], ['Enabled', bit(f.enabled)], ['DraftJson', JSON.stringify(f.draft)], ['PublishedVersion', f.publishedVersion],
+            ['DraftChanged', bit(f.hasDraftChanges)], ['TriggerType', f.trigger.type], ['TriggerEvent', f.trigger.event ?? null], ['TriggerCron', f.trigger.cron ?? null], ['TriggerTimeZone', f.trigger.timeZone ?? null],
+            ['Origin', f.origin], ['OriginSource', f.originSource], ['OriginDetail', f.originDetail], ['ContentHash', f.contentHash], ['Missing', bit(f.missing)], ['EnabledBySource', bit(f.enabledBySource)],
+            ['UpdatedAt', f.updatedAt], ['UpdatedBy', f.updatedBy],
+        ];
+    }
+
+    async listFlows(query: FlowListQuery): Promise<FlowPage<FlowListRow>> {
+        return this.session(async (db, t, q) => {
+            const where: string[] = [];
+            const params: unknown[] = [];
+            if (query.q?.trim()) {
+                const like = `%${likeEscape(query.q.trim().toLowerCase())}%`;
+                where.push(`(LOWER(${q('Name')}) LIKE ? ESCAPE '\\' OR LOWER(${q('Title')}) LIKE ? ESCAPE '\\')`);
+                params.push(like, like);
+            }
+            if (query.enabled !== undefined) {
+                where.push(`${q('Enabled')} = ?`);
+                params.push(bit(query.enabled));
+            }
+            if (query.origin) {
+                if (query.origin === 'ui' || query.origin === 'code') where.push(`${q('Origin')} = ?`);
+                else where.push(`${q('OriginSource')} = ?`);
+                params.push(query.origin);
+            }
+            const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Flows')}${clause}`, params))[0]?.N);
+            const p = SqlFlowsStore.paging(db.dialect, query.paging);
+            const rows = await db.query<Row>(`SELECT ${SqlFlowsStore.cols(q, FLOW_LIST_COLUMNS)} FROM ${t('Flows')}${clause} ORDER BY ${q('Name')}${p.sql}`, [...params, ...p.params]);
+            return { items: rows.map(SqlFlowsStore.listRow), total };
+        });
+    }
+
+    async listTriggerFlows(): Promise<FlowTriggerRow[]> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(
+                `SELECT ${SqlFlowsStore.cols(q, ['Id', 'Name', 'PublishedVersion', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone'])} FROM ${t('Flows')} WHERE ${q('Enabled')} = 1 AND ${q('PublishedVersion')} IS NOT NULL`,
+            );
+            return rows.map((r) => ({
+                id: String(r.Id),
+                name: String(r.Name),
+                publishedVersion: num(r.PublishedVersion),
+                trigger: {
+                    type: String(r.TriggerType),
+                    ...(str(r.TriggerEvent) ? { event: String(r.TriggerEvent) } : {}),
+                    ...(str(r.TriggerCron) ? { cron: String(r.TriggerCron) } : {}),
+                    ...(str(r.TriggerTimeZone) ? { timeZone: String(r.TriggerTimeZone) } : {}),
+                },
+            }));
+        });
+    }
+
+    async getFlow(idOrName: string): Promise<FlowRecord | undefined> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('Flows')} WHERE ${q('Id')} = ? OR ${q('Name')} = ?`, [idOrName, idOrName]);
+            return rows.length ? SqlFlowsStore.flow(rows.find((r) => r.Id === idOrName) ?? rows[0]) : undefined;
+        });
+    }
+
+    async insertFlow(flow: FlowRecord): Promise<void> {
+        const fields = SqlFlowsStore.flowFields(flow);
+        try {
+            await this.session((db, t, q) =>
+                db.query(
+                    `INSERT INTO ${t('Flows')} (${q('Id')}, ${SqlFlowsStore.cols(q, fields.map(([n]) => n))}, ${q('DraftRevision')}, ${q('CreatedAt')}, ${q('CreatedBy')}) VALUES (?, ${marks(fields.length)}, ?, ?, ?)`,
+                    [flow.id, ...fields.map(([, v]) => v), flow.draftRevision, flow.createdAt, flow.createdBy],
+                ),
+            );
+        } catch (err) {
+            if (isUniqueViolation(err) && (await this.nameExists(flow.name))) throw new FlowNameTakenError(flow.name);
+            throw err;
+        }
+    }
+
+    private async nameExists(name: string): Promise<boolean> {
+        return this.session(async (db, t, q) => (await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Flows')} WHERE ${q('Name')} = ?`, [name])).length > 0);
+    }
+
+    async updateFlow(flow: FlowRecord, expectedRevision: number): Promise<boolean> {
+        try {
+            return await this.tx(async (db, t, q) => {
+                const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+                const rows = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Flows')}${hint} WHERE ${q('Id')} = ? AND ${q('DraftRevision')} = ?${suffix}`, [flow.id, expectedRevision]);
+                if (rows.length === 0) return false;
+                const fields = SqlFlowsStore.flowFields(flow);
+                await db.query(`UPDATE ${t('Flows')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')}, ${q('DraftRevision')} = ? WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), expectedRevision + 1, flow.id]);
+                return true;
+            });
+        } catch (err) {
+            if (isUniqueViolation(err)) throw new FlowNameTakenError(flow.name);
+            throw err;
+        }
+    }
+
+    async setFlowState(id: string, patch: FlowStatePatch, stamp: { updatedAt: string; updatedBy?: string | null }): Promise<boolean> {
+        const sets: Array<[string, unknown]> = [];
+        if (patch.enabled !== undefined) sets.push(['Enabled', bit(patch.enabled)]);
+        if (patch.missing !== undefined) sets.push(['Missing', bit(patch.missing)]);
+        if (patch.enabledBySource !== undefined) sets.push(['EnabledBySource', bit(patch.enabledBySource)]);
+        if (patch.publishedVersion !== undefined) sets.push(['PublishedVersion', patch.publishedVersion]);
+        if (patch.draftChanged !== undefined) sets.push(['DraftChanged', bit(patch.draftChanged)]);
+        if (patch.trigger !== undefined) sets.push(['TriggerType', patch.trigger.type], ['TriggerEvent', patch.trigger.event ?? null], ['TriggerCron', patch.trigger.cron ?? null], ['TriggerTimeZone', patch.trigger.timeZone ?? null]);
+        if (patch.contentHash !== undefined) sets.push(['ContentHash', patch.contentHash]);
+        if (patch.origin !== undefined) sets.push(['Origin', patch.origin]);
+        if (patch.originSource !== undefined) sets.push(['OriginSource', patch.originSource]);
+        if (patch.originDetail !== undefined) sets.push(['OriginDetail', patch.originDetail]);
+        sets.push(['UpdatedAt', stamp.updatedAt]);
+        if (stamp.updatedBy !== undefined) sets.push(['UpdatedBy', stamp.updatedBy]);
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            if ((await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Flows')}${hint} WHERE ${q('Id')} = ?${suffix}`, [id])).length === 0) return false;
+            await db.query(`UPDATE ${t('Flows')} SET ${sets.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...sets.map(([, v]) => v), id]);
+            return true;
+        });
+    }
+
+    async deleteFlow(id: string): Promise<void> {
+        await this.tx(async (db, t, q) => {
+            await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} IN (SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?)`, [id]);
+            await db.query(`DELETE FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?`, [id]);
+            await db.query(`DELETE FROM ${t('FlowVersions')} WHERE ${q('FlowId')} = ?`, [id]);
+            await db.query(`DELETE FROM ${t('Flows')} WHERE ${q('Id')} = ?`, [id]);
+        });
+    }
+
+    async changeStamp(): Promise<{ count: number; latest: string | null }> {
+        return this.session(async (db, t, q) => {
+            const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, MAX(${q('UpdatedAt')}) AS ${q('Latest')} FROM ${t('Flows')}`))[0];
+            return { count: num(row?.N), latest: str(row?.Latest) };
+        });
+    }
+
+    // ------------------------------------------------------------------ versions
+
+    async insertVersion(v: FlowVersionRecord): Promise<void> {
+        await this.session((db, t, q) =>
+            db.query(`INSERT INTO ${t('FlowVersions')} (${SqlFlowsStore.cols(q, ['FlowId', 'Version', 'DefinitionJson', 'Note', 'PublishedAt', 'PublishedBy'])}) VALUES (?, ?, ?, ?, ?, ?)`, [
+                v.flowId,
+                v.version,
+                JSON.stringify(v.definition),
+                v.note,
+                v.publishedAt,
+                v.publishedBy,
+            ]),
+        );
+    }
+
+    private static versionList(r: Row): FlowVersionListRow {
+        return { flowId: String(r.FlowId), version: num(r.Version), note: str(r.Note), publishedAt: iso(r.PublishedAt) ?? '', publishedBy: str(r.PublishedBy) };
+    }
+
+    async getVersion(flowId: string, version: number): Promise<FlowVersionRecord | undefined> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowVersions')} WHERE ${q('FlowId')} = ? AND ${q('Version')} = ?`, [flowId, version]);
+            return rows.length ? { ...SqlFlowsStore.versionList(rows[0]), definition: json<FlowDefinition>(rows[0].DefinitionJson, { schema: 1, nodes: [], edges: [] }) } : undefined;
+        });
+    }
+
+    async listVersions(flowId: string, paging: PageRequest): Promise<FlowPage<FlowVersionListRow>> {
+        return this.session(async (db, t, q) => {
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowVersions')} WHERE ${q('FlowId')} = ?`, [flowId]))[0]?.N);
+            const p = SqlFlowsStore.paging(db.dialect, paging);
+            const rows = await db.query<Row>(`SELECT ${SqlFlowsStore.cols(q, VERSION_LIST_COLUMNS)} FROM ${t('FlowVersions')} WHERE ${q('FlowId')} = ? ORDER BY ${q('Version')} DESC${p.sql}`, [flowId, ...p.params]);
+            return { items: rows.map(SqlFlowsStore.versionList), total };
+        });
+    }
+
+    // ------------------------------------------------------------------ runs
+
+    private static runFields(r: FlowRunRecord): Array<[string, unknown]> {
+        return [
+            ['FlowId', r.flowId], ['FlowName', r.flowName], ['FlowVersion', r.flowVersion], ['Status', r.status], ['TriggerJson', JSON.stringify(r.trigger ?? null)], ['InputJson', JSON.stringify(r.input ?? null)],
+            ['StateJson', JSON.stringify(r.state)], ['OutputJson', stringify(r.output)], ['ErrorJson', stringify(r.error)], ['DraftDefinitionJson', stringify(r.draftDefinition)], ['CorrelationId', r.correlationId],
+            ['Hops', r.hops], ['DedupKey', r.dedupKey], ['CancelRequested', bit(r.cancelRequested)], ['StartedBy', stringify(r.startedBy)], ['CreatedAt', r.createdAt], ['StartedAt', r.startedAt],
+            ['CompletedAt', r.completedAt], ['WakeAt', r.wakeAt], ['ClaimToken', r.claimToken], ['LeaseUntil', r.leaseUntil],
+        ];
+    }
+
+    private static runList(r: Row): FlowRunListRow {
+        return {
+            id: String(r.Id),
+            flowId: String(r.FlowId),
+            flowName: String(r.FlowName),
+            flowVersion: num(r.FlowVersion),
+            status: String(r.Status) as FlowRunStatus,
+            error: json<FlowRunListRow['error']>(r.ErrorJson, null),
+            correlationId: String(r.CorrelationId),
+            hops: num(r.Hops),
+            cancelRequested: flag(r.CancelRequested),
+            startedBy: json<FlowRunListRow['startedBy']>(r.StartedBy, null),
+            createdAt: iso(r.CreatedAt) ?? '',
+            startedAt: iso(r.StartedAt),
+            completedAt: iso(r.CompletedAt),
+        };
+    }
+
+    private static run(r: Row): FlowRunRecord {
+        return {
+            ...SqlFlowsStore.runList(r),
+            trigger: json<unknown>(r.TriggerJson, null),
+            input: json<unknown>(r.InputJson, null),
+            state: json<FlowRunState>(r.StateJson, { tokens: [], vars: {}, steps: {}, visits: {}, stepCount: 0 }),
+            output: json<unknown>(r.OutputJson, null),
+            draftDefinition: json<FlowDefinition | null>(r.DraftDefinitionJson, null),
+            dedupKey: str(r.DedupKey),
+            wakeAt: iso(r.WakeAt),
+            claimToken: str(r.ClaimToken),
+            leaseUntil: iso(r.LeaseUntil),
+        };
+    }
+
+    /** The flow's last-run columns follow the newest run (moved inside the write's own transaction). */
+    private static async touchLastRun(db: CliSqlSession, t: Table, q: Quote, run: FlowRunRecord): Promise<void> {
+        const at = run.startedAt ?? run.createdAt;
+        await db.query(
+            `UPDATE ${t('Flows')} SET ${q('LastRunId')} = ?, ${q('LastRunStatus')} = ?, ${q('LastRunAt')} = ? WHERE ${q('Id')} = ? AND (${q('LastRunId')} IS NULL OR ${q('LastRunId')} = ? OR ${q('LastRunAt')} IS NULL OR ${q('LastRunAt')} <= ?)`,
+            [run.id, run.status, at, run.flowId, run.id, at],
+        );
+    }
+
+    private static async insertRunRow(db: CliSqlSession, t: Table, q: Quote, run: FlowRunRecord): Promise<void> {
+        const fields = SqlFlowsStore.runFields(run);
+        await db.query(`INSERT INTO ${t('FlowRuns')} (${q('Id')}, ${SqlFlowsStore.cols(q, fields.map(([n]) => n))}) VALUES (?, ${marks(fields.length)})`, [run.id, ...fields.map(([, v]) => v)]);
+        await SqlFlowsStore.touchLastRun(db, t, q, run);
+    }
+
+    private async dedupExists(db: CliSqlSession, t: Table, q: Quote, keys: string[]): Promise<Set<string>> {
+        if (keys.length === 0) return new Set();
+        const rows = await db.query<Row>(`SELECT ${q('DedupKey')} FROM ${t('FlowRuns')} WHERE ${q('DedupKey')} IN (${marks(keys.length)})`, keys);
+        return new Set(rows.map((r) => String(r.DedupKey)));
+    }
+
+    async insertRun(run: FlowRunRecord): Promise<boolean> {
+        try {
+            return await this.tx(async (db, t, q) => {
+                if (run.dedupKey && (await this.dedupExists(db, t, q, [run.dedupKey])).size) return false;
+                await SqlFlowsStore.insertRunRow(db, t, q, run);
+                return true;
+            });
+        } catch (err) {
+            // Another instance inserted the same key between the check and the insert
+            if (run.dedupKey && isUniqueViolation(err)) return false;
+            throw err;
+        }
+    }
+
+    async insertRuns(runs: FlowRunRecord[]): Promise<number> {
+        if (runs.length === 0) return 0;
+        try {
+            return await this.tx(async (db, t, q) => {
+                const existing = await this.dedupExists(db, t, q, runs.map((r) => r.dedupKey).filter((k): k is string => !!k));
+                let added = 0;
+                for (const run of runs) {
+                    if (run.dedupKey) {
+                        if (existing.has(run.dedupKey)) continue;
+                        existing.add(run.dedupKey);
+                    }
+                    await SqlFlowsStore.insertRunRow(db, t, q, run);
+                    added++;
+                }
+                return added;
+            });
+        } catch (err) {
+            if (!isUniqueViolation(err)) throw err;
+            // A race with another instance on a key: one by one, each its own transaction
+            let added = 0;
+            for (const run of runs) if (await this.insertRun(run)) added++;
+            return added;
+        }
+    }
+
+    async activeRunCounts(flowIds?: string[]): Promise<Map<string, number>> {
+        if (flowIds && flowIds.length === 0) return new Map();
+        return this.session(async (db, t, q) => {
+            const statuses = marks(SLOT_RUN_STATUSES.length);
+            const only = flowIds ? ` AND ${q('FlowId')} IN (${marks(flowIds.length)})` : '';
+            const rows = await db.query<Row>(`SELECT ${q('FlowId')}, COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${statuses})${only} GROUP BY ${q('FlowId')}`, [...SLOT_RUN_STATUSES, ...(flowIds ?? [])]);
+            return new Map(rows.map((r) => [String(r.FlowId), num(r.N)]));
+        });
+    }
+
+    async queuedRunCount(flowId: string): Promise<number> {
+        return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ? AND ${q('Status')} = 'queued'`, [flowId]))[0]?.N));
+    }
+
+    async unfinishedRunCount(flowId: string): Promise<number> {
+        return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ? AND ${q('Status')} IN (${marks(ACTIVE_RUN_STATUSES.length)})`, [flowId, ...ACTIVE_RUN_STATUSES]))[0]?.N));
+    }
+
+    async claimRuns(now: string, limit: number, claim: { token: string; leaseUntil: string }, maxConcurrent: (flowId: string) => number): Promise<FlowRunRecord[]> {
+        const picked = await this.session(async (db, t, q) => {
+            const cap = Math.max(limit * CLAIM_CANDIDATE_FACTOR, 100);
+            const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: cap, skip: 0 });
+            // The one query of an idle tick: ids and flows of what is due, oldest first (no document column)
+            const candidates = await db.query<Row>(
+                `SELECT ${q('Id')}, ${q('FlowId')}, ${q('Status')} FROM ${t('FlowRuns')} WHERE ${SqlFlowsStore.dueCondition(q)} ORDER BY ${q('CreatedAt')}, ${q('Id')}${p.sql}`,
+                [now, now, ...p.params],
+            );
+            if (candidates.length === 0) return [];
+            const queuedFlows = [...new Set(candidates.filter((r) => r.Status === 'queued').map((r) => String(r.FlowId)))];
+            const active = new Map<string, number>();
+            if (queuedFlows.length) {
+                const rows = await db.query<Row>(
+                    `SELECT ${q('FlowId')}, COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${marks(SLOT_RUN_STATUSES.length)}) AND ${q('FlowId')} IN (${marks(queuedFlows.length)}) GROUP BY ${q('FlowId')}`,
+                    [...SLOT_RUN_STATUSES, ...queuedFlows],
+                );
+                for (const r of rows) active.set(String(r.FlowId), num(r.N));
+            }
+            const taken = new Map<string, number>();
+            const ids: string[] = [];
+            for (const r of candidates) {
+                if (ids.length >= limit) break;
+                if (r.Status === 'queued') {
+                    const flowId = String(r.FlowId);
+                    if ((active.get(flowId) ?? 0) + (taken.get(flowId) ?? 0) >= maxConcurrent(flowId)) continue;
+                    taken.set(flowId, (taken.get(flowId) ?? 0) + 1);
+                }
+                ids.push(String(r.Id));
+            }
+            return ids;
+        });
+        if (picked.length === 0) return [];
+        return this.tx(async (db, t, q) => {
+            // One conditional update for all of them: a run another instance took meanwhile no longer matches
+            await db.query(
+                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ? WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
+                [claim.token, claim.leaseUntil, ...picked, now, now],
+            );
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('ClaimToken')} = ? AND ${q('Id')} IN (${marks(picked.length)}) ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [claim.token, ...picked]);
+            return rows.map(SqlFlowsStore.run);
+        });
+    }
+
+    /** `queued`, `waiting` and due, or `running` with an expired or released lease (parameters: now, now). */
+    private static dueCondition(q: Quote): string {
+        return `(${q('Status')} = 'queued' OR (${q('Status')} = 'waiting' AND ${q('WakeAt')} <= ?) OR (${q('Status')} = 'running' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)))`;
+    }
+
+    async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const held = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
+            if (held.length === 0) return false;
+            const fields = SqlFlowsStore.runFields(run);
+            await db.query(`UPDATE ${t('FlowRuns')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), run.id]);
+            const inserts = steps?.insert ?? [];
+            if (inserts.length) {
+                await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ? AND ${q('Seq')} IN (${marks(inserts.length)})`, [run.id, ...inserts.map((s) => s.seq)]);
+                for (const step of inserts) await SqlFlowsStore.insertStep(db, t, q, step);
+            }
+            for (const step of steps?.update ?? []) await SqlFlowsStore.updateStep(db, t, q, step);
+            await SqlFlowsStore.touchLastRun(db, t, q, run);
+            return true;
+        });
+    }
+
+    private static stepFields(s: FlowRunStepRecord): Array<[string, unknown]> {
+        return [
+            ['NodeId', s.nodeId], ['Type', s.type], ['Status', s.status], ['Visit', s.visit], ['Attempt', s.attempt], ['Port', s.port], ['InputJson', stringify(s.input)], ['OutputJson', stringify(s.output)],
+            ['ErrorJson', stringify(s.error)], ['StartedAt', s.startedAt], ['CompletedAt', s.completedAt],
+        ];
+    }
+
+    private static async insertStep(db: CliSqlSession, t: Table, q: Quote, step: FlowRunStepRecord): Promise<void> {
+        const fields = SqlFlowsStore.stepFields(step);
+        await db.query(`INSERT INTO ${t('FlowRunSteps')} (${q('RunId')}, ${q('Seq')}, ${SqlFlowsStore.cols(q, fields.map(([n]) => n))}) VALUES (?, ?, ${marks(fields.length)})`, [step.runId, step.seq, ...fields.map(([, v]) => v)]);
+    }
+
+    private static async updateStep(db: CliSqlSession, t: Table, q: Quote, step: FlowRunStepRecord): Promise<void> {
+        const fields = SqlFlowsStore.stepFields(step);
+        await db.query(`UPDATE ${t('FlowRunSteps')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('RunId')} = ? AND ${q('Seq')} = ?`, [...fields.map(([, v]) => v), step.runId, step.seq]);
+    }
+
+    async renewLease(runId: string, claimToken: string, leaseUntil: string): Promise<boolean> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            if ((await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ? AND ${q('Status')} = 'running'${suffix}`, [runId, claimToken])).length === 0) return false;
+            await db.query(`UPDATE ${t('FlowRuns')} SET ${q('LeaseUntil')} = ? WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [leaseUntil, runId, claimToken]);
+            return true;
+        });
+    }
+
+    async releaseClaim(runId: string, claimToken: string): Promise<boolean> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            if ((await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [runId, claimToken])).length === 0) return false;
+            await db.query(`UPDATE ${t('FlowRuns')} SET ${q('ClaimToken')} = NULL, ${q('LeaseUntil')} = NULL WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [runId, claimToken]);
+            return true;
+        });
+    }
+
+    async getRun(id: string): Promise<FlowRunRecord | undefined> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('Id')} = ?`, [id]);
+            return rows.length ? SqlFlowsStore.run(rows[0]) : undefined;
+        });
+    }
+
+    async listRuns(query: FlowRunQuery): Promise<FlowPage<FlowRunListRow>> {
+        return this.session(async (db, t, q) => {
+            const where: string[] = [];
+            const params: unknown[] = [];
+            if (query.flowId) (where.push(`${q('FlowId')} = ?`), params.push(query.flowId));
+            if (query.status !== undefined) {
+                const statuses = Array.isArray(query.status) ? query.status : [query.status];
+                where.push(`${q('Status')} IN (${marks(statuses.length)})`);
+                params.push(...statuses);
+            }
+            if (query.from) (where.push(`${q('CreatedAt')} >= ?`), params.push(query.from));
+            if (query.to) (where.push(`${q('CreatedAt')} < ?`), params.push(query.to));
+            const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')}${clause}`, params))[0]?.N);
+            const p = SqlFlowsStore.paging(db.dialect, query.paging);
+            const rows = await db.query<Row>(`SELECT ${SqlFlowsStore.cols(q, RUN_LIST_COLUMNS)} FROM ${t('FlowRuns')}${clause} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${p.sql}`, [...params, ...p.params]);
+            return { items: rows.map(SqlFlowsStore.runList), total };
+        });
+    }
+
+    async requestCancel(runId: string): Promise<boolean> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const active = marks(ACTIVE_RUN_STATUSES.length);
+            if ((await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('Status')} IN (${active})${suffix}`, [runId, ...ACTIVE_RUN_STATUSES])).length === 0) return false;
+            await db.query(`UPDATE ${t('FlowRuns')} SET ${q('CancelRequested')} = 1 WHERE ${q('Id')} = ? AND ${q('Status')} IN (${active})`, [runId, ...ACTIVE_RUN_STATUSES]);
+            return true;
+        });
+    }
+
+    async retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const retryable = ['failed', 'timed_out'];
+            if ((await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('Status')} IN (?, ?)${suffix}`, [runId, ...retryable])).length === 0) return undefined;
+            await db.query(
+                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'queued', ${q('StateJson')} = ?, ${q('OutputJson')} = NULL, ${q('ErrorJson')} = NULL, ${q('CompletedAt')} = NULL, ${q('WakeAt')} = NULL, ${q('ClaimToken')} = NULL, ${q('LeaseUntil')} = NULL, ${q('CancelRequested')} = 0 WHERE ${q('Id')} = ? AND ${q('Status')} IN (?, ?)`,
+                [JSON.stringify(state), runId, ...retryable],
+            );
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('Id')} = ?`, [runId]);
+            const run = SqlFlowsStore.run(rows[0]);
+            await SqlFlowsStore.touchLastRun(db, t, q, run);
+            return run;
+        });
+    }
+
+    async listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>> {
+        return this.session(async (db, t, q) => {
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ?`, [runId]))[0]?.N);
+            const p = SqlFlowsStore.paging(db.dialect, paging);
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ? ORDER BY ${q('Seq')}${p.sql}`, [runId, ...p.params]);
+            return {
+                items: rows.map(
+                    (r): FlowRunStepRecord => ({
+                        runId: String(r.RunId),
+                        seq: num(r.Seq),
+                        nodeId: String(r.NodeId),
+                        type: String(r.Type),
+                        status: String(r.Status) as FlowRunStepRecord['status'],
+                        visit: num(r.Visit),
+                        attempt: num(r.Attempt),
+                        port: str(r.Port),
+                        input: json<unknown>(r.InputJson, null),
+                        output: json<unknown>(r.OutputJson, null),
+                        error: json<FlowRunStepRecord['error']>(r.ErrorJson, null),
+                        startedAt: iso(r.StartedAt) ?? '',
+                        completedAt: iso(r.CompletedAt),
+                    }),
+                ),
+                total,
+            };
+        });
+    }
+
+    async pruneRuns(before: string, batchSize = PRUNE_BATCH_SIZE): Promise<number> {
+        let removed = 0;
+        for (;;) {
+            const batch = await this.tx(async (db, t, q) => {
+                const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: batchSize, skip: 0 });
+                const rows = await db.query<Row>(
+                    `SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${marks(FINISHED_RUN_STATUSES.length)}) AND ${q('CompletedAt')} < ? ORDER BY ${q('CompletedAt')}${p.sql}`,
+                    [...FINISHED_RUN_STATUSES, before, ...p.params],
+                );
+                if (rows.length === 0) return 0;
+                const ids = rows.map((r) => String(r.Id));
+                await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} IN (${marks(ids.length)})`, ids);
+                await db.query(`DELETE FROM ${t('FlowRuns')} WHERE ${q('Id')} IN (${marks(ids.length)})`, ids);
+                return ids.length;
+            });
+            removed += batch;
+            if (batch < batchSize) return removed;
+        }
+    }
+}

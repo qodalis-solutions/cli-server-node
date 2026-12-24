@@ -1,0 +1,875 @@
+/**
+ * The flows stores: one suite run against the memory store, SQLite (and PostgreSQL when FLOWS_TEST_PG is set), then the
+ * counted tests of contract section 9a on a connection that records its statements, and two stores on one database.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
+import { SqlFlowsStore } from '../../plugins/flows/sql-store';
+import { FlowNameTakenError, type FlowRecord, type FlowRunRecord, type FlowRunState, type FlowRunStepRecord, type FlowsStore } from '../../plugins/flows/store';
+import type { FlowDefinition } from '../../plugins/flows/model';
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Fixtures
+
+const T0 = Date.UTC(2026, 11, 24, 10, 0, 0);
+const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();
+const paging = (page = 1, size = 20) => ({ page, size, skip: (page - 1) * size });
+const definition = (event = 'a:b'): FlowDefinition => ({ schema: 1, nodes: [{ id: 'trigger', type: 'trigger.event', config: { event } }], edges: [] });
+const emptyState = (): FlowRunState => ({ tokens: [], vars: {}, steps: {}, visits: {}, stepCount: 0 });
+
+let counter = 0;
+const uid = (prefix: string) => `${prefix}${String(++counter).padStart(6, '0')}`;
+
+function flow(over: Partial<FlowRecord> = {}): FlowRecord {
+    const id = over.id ?? uid('f');
+    return {
+        id,
+        name: `flow-${id}`,
+        title: `Flow ${id}`,
+        description: '',
+        enabled: false,
+        publishedVersion: null,
+        hasDraftChanges: true,
+        trigger: { type: 'trigger.manual' },
+        origin: 'ui',
+        originSource: null,
+        originDetail: null,
+        contentHash: null,
+        missing: false,
+        enabledBySource: false,
+        lastRun: null,
+        createdAt: at(0),
+        createdBy: 'root',
+        updatedAt: at(0),
+        updatedBy: 'root',
+        draft: definition(),
+        draftRevision: 1,
+        ...over,
+    };
+}
+
+function run(flowId: string, over: Partial<FlowRunRecord> = {}): FlowRunRecord {
+    const id = over.id ?? uid('r');
+    return {
+        id,
+        flowId,
+        flowName: `flow-${flowId}`,
+        flowVersion: 1,
+        status: 'queued',
+        error: null,
+        correlationId: `c-${id}`,
+        hops: 0,
+        cancelRequested: false,
+        startedBy: null,
+        createdAt: at(1),
+        startedAt: null,
+        completedAt: null,
+        trigger: { kind: 'manual', input: { a: 1 } },
+        input: { a: 1 },
+        state: emptyState(),
+        output: null,
+        draftDefinition: null,
+        dedupKey: null,
+        wakeAt: null,
+        claimToken: null,
+        leaseUntil: null,
+        ...over,
+    };
+}
+
+const step = (runId: string, seq: number, over: Partial<FlowRunStepRecord> = {}): FlowRunStepRecord => ({
+    runId,
+    seq,
+    nodeId: `n${seq}`,
+    type: 'control.set',
+    status: 'running',
+    visit: 1,
+    attempt: 1,
+    port: null,
+    input: { seq },
+    output: null,
+    error: null,
+    startedAt: at(2),
+    completedAt: null,
+    ...over,
+});
+
+const claim = (token = 'tok1', leaseUntil = at(1000)) => ({ token, leaseUntil });
+const unlimited = () => 100;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The shared suite
+
+interface Harness {
+    store: FlowsStore;
+    cleanup(): Promise<void>;
+}
+
+function sharedSuite(label: string, make: () => Promise<Harness>) {
+    describe(`flows store: ${label}`, () => {
+        let h: Harness;
+        let store: FlowsStore;
+        // A fresh store per test keeps the cases independent
+        const fresh = async () => {
+            h = await make();
+            store = h.store;
+            await store.ready();
+        };
+        const done = async () => h?.cleanup();
+
+        it('getFlow finds a flow by id and by name, and answers undefined for neither', async () => {
+            await fresh();
+            const f = flow({ name: 'big-orders' });
+            await store.insertFlow(f);
+            expect((await store.getFlow(f.id))?.name).toBe('big-orders');
+            expect((await store.getFlow('big-orders'))?.id).toBe(f.id);
+            expect(await store.getFlow('nope')).toBeUndefined();
+            expect(await store.getFlow(f.id)).toEqual(f);
+            await done();
+        });
+
+        it('insertFlow with a taken name throws name_taken, also when updateFlow renames into it', async () => {
+            await fresh();
+            await store.insertFlow(flow({ name: 'taken' }));
+            await expect(store.insertFlow(flow({ name: 'taken' }))).rejects.toBeInstanceOf(FlowNameTakenError);
+            const other = flow({ name: 'other' });
+            await store.insertFlow(other);
+            await expect(store.updateFlow({ ...other, name: 'taken' }, 1)).rejects.toBeInstanceOf(FlowNameTakenError);
+            expect((await store.getFlow(other.id))?.name).toBe('other');
+            await done();
+        });
+
+        it('updateFlow with a stale revision returns false and changes nothing', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            expect(await store.updateFlow({ ...f, title: 'Changed' }, 5)).toBe(false);
+            expect((await store.getFlow(f.id))?.title).toBe(f.title);
+            expect((await store.getFlow(f.id))?.draftRevision).toBe(1);
+            await done();
+        });
+
+        it('updateFlow bumps the revision and keeps the versions', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            await store.insertVersion({ flowId: f.id, version: 1, definition: definition(), note: 'first', publishedAt: at(5), publishedBy: 'root' });
+            expect(await store.updateFlow({ ...f, title: 'Second', draft: definition('x:y'), updatedAt: at(10) }, 1)).toBe(true);
+            expect(await store.updateFlow({ ...f, title: 'Third', updatedAt: at(11) }, 1)).toBe(false);
+            const read = (await store.getFlow(f.id))!;
+            expect(read).toMatchObject({ title: 'Second', draftRevision: 2, updatedAt: at(10), createdAt: at(0), createdBy: 'root' });
+            expect(read.draft).toEqual(definition('x:y'));
+            expect((await store.getVersion(f.id, 1))?.note).toBe('first');
+            await done();
+        });
+
+        it('versions: getVersion, and listVersions newest first without the definition, paged', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            for (let v = 1; v <= 5; v++) await store.insertVersion({ flowId: f.id, version: v, definition: definition(`e:${v}`), note: v === 2 ? null : `v${v}`, publishedAt: at(v), publishedBy: 'root' });
+            expect((await store.getVersion(f.id, 3))?.definition).toEqual(definition('e:3'));
+            expect(await store.getVersion(f.id, 9)).toBeUndefined();
+            const page = await store.listVersions(f.id, paging(2, 2));
+            expect(page.total).toBe(5);
+            expect(page.items.map((v) => v.version)).toEqual([3, 2]);
+            expect(page.items[1]).toEqual({ flowId: f.id, version: 2, note: null, publishedAt: at(2), publishedBy: 'root' });
+            expect(Object.keys(page.items[0])).not.toContain('definition');
+            await expect(store.insertVersion({ flowId: f.id, version: 5, definition: definition(), note: null, publishedAt: at(9), publishedBy: null })).rejects.toThrow();
+            await done();
+        });
+
+        it('listFlows filters by q on name and title, enabled and origin, pages with totals, and carries no draft', async () => {
+            await fresh();
+            await store.insertFlow(flow({ name: 'alpha-sync', title: 'Sync the stock', enabled: true }));
+            await store.insertFlow(flow({ name: 'beta', title: 'Nightly ALPHA report', enabled: false }));
+            await store.insertFlow(flow({ name: 'gamma', title: 'Other', enabled: true, origin: 'code', originSource: 'files', originDetail: 'flows/gamma.flow.yaml' }));
+            await store.insertFlow(flow({ name: 'delta_x%', title: '100% sure', origin: 'code', originSource: 'embedded' }));
+            const names = async (q: Partial<Parameters<FlowsStore['listFlows']>[0]>) => (await store.listFlows({ paging: paging(), ...q })).items.map((f) => f.name);
+            expect(await names({})).toEqual(['alpha-sync', 'beta', 'delta_x%', 'gamma']);
+            expect(await names({ q: 'alpha' })).toEqual(['alpha-sync', 'beta']);
+            expect(await names({ q: 'ALPHA' })).toEqual(['alpha-sync', 'beta']);
+            expect(await names({ q: 'stock' })).toEqual(['alpha-sync']);
+            expect(await names({ q: '%' })).toEqual(['delta_x%']);
+            expect(await names({ q: '_x' })).toEqual(['delta_x%']);
+            expect(await names({ enabled: true })).toEqual(['alpha-sync', 'gamma']);
+            expect(await names({ enabled: false })).toEqual(['beta', 'delta_x%']);
+            expect(await names({ origin: 'ui' })).toEqual(['alpha-sync', 'beta']);
+            expect(await names({ origin: 'code' })).toEqual(['delta_x%', 'gamma']);
+            expect(await names({ origin: 'files' })).toEqual(['gamma']);
+            expect(await names({ q: 'alpha', enabled: true })).toEqual(['alpha-sync']);
+            const second = await store.listFlows({ paging: paging(2, 3) });
+            expect(second.total).toBe(4);
+            expect(second.items.map((f) => f.name)).toEqual(['gamma']);
+            const row = (await store.listFlows({ paging: paging() })).items[0] as unknown as Record<string, unknown>;
+            expect(row.draft).toBeUndefined();
+            expect(row.draftRevision).toBeUndefined();
+            await done();
+        });
+
+        it('setFlowState changes state columns, not the draft or its revision, and moves updatedAt', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            expect(await store.setFlowState(f.id, { enabled: true, publishedVersion: 3, draftChanged: false, trigger: { type: 'trigger.event', event: 'a:*' }, missing: true, contentHash: 'abc', originSource: 'files' }, { updatedAt: at(20), updatedBy: 'bob' })).toBe(true);
+            const read = (await store.getFlow(f.id))!;
+            expect(read).toMatchObject({ enabled: true, publishedVersion: 3, hasDraftChanges: false, trigger: { type: 'trigger.event', event: 'a:*' }, missing: true, contentHash: 'abc', originSource: 'files', updatedAt: at(20), updatedBy: 'bob', draftRevision: 1 });
+            expect(read.draft).toEqual(f.draft);
+            expect(await store.setFlowState('nope', { enabled: true }, { updatedAt: at(21) })).toBe(false);
+            await done();
+        });
+
+        it('listTriggerFlows answers enabled flows with a published version, trigger columns only', async () => {
+            await fresh();
+            const a = flow({ name: 'a', enabled: true, publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y' } });
+            await store.insertFlow(a);
+            await store.insertFlow(flow({ name: 'b', enabled: false, publishedVersion: 1 }));
+            await store.insertFlow(flow({ name: 'c', enabled: true, publishedVersion: null }));
+            await store.insertFlow(flow({ name: 'd', enabled: true, publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' } }));
+            const rows = await store.listTriggerFlows();
+            expect(rows.sort((x, y) => x.name.localeCompare(y.name))).toEqual([
+                { id: a.id, name: 'a', publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y' } },
+                { id: rows[1].id, name: 'd', publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' } },
+            ]);
+            await done();
+        });
+
+        it('the change stamp moves on every write that matters to triggers, and not on run activity', async () => {
+            await fresh();
+            const empty = await store.changeStamp();
+            expect(empty).toEqual({ count: 0, latest: null });
+            const f = flow({ updatedAt: at(1) });
+            await store.insertFlow(f);
+            const s1 = await store.changeStamp();
+            expect(s1).toEqual({ count: 1, latest: at(1) });
+            await store.updateFlow({ ...f, updatedAt: at(2) }, 1);
+            const s2 = await store.changeStamp();
+            expect(s2.latest).toBe(at(2));
+            await store.setFlowState(f.id, { enabled: true }, { updatedAt: at(3) });
+            const s3 = await store.changeStamp();
+            expect(s3.latest).toBe(at(3));
+            const r = run(f.id);
+            await store.insertRun(r);
+            await store.claimRuns(at(5), 5, claim(), unlimited);
+            expect(await store.changeStamp()).toEqual(s3);
+            await store.insertFlow(flow({ updatedAt: at(1) }));
+            expect((await store.changeStamp()).count).toBe(2);
+            await store.deleteFlow(f.id);
+            expect(await store.changeStamp()).toEqual({ count: 1, latest: at(1) });
+            await done();
+        });
+
+        it('insertRun with an existing dedupKey returns false', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            expect(await store.insertRun(run(f.id, { dedupKey: 'event:f:1' }))).toBe(true);
+            expect(await store.insertRun(run(f.id, { dedupKey: 'event:f:1' }))).toBe(false);
+            expect(await store.insertRun(run(f.id, { dedupKey: null }))).toBe(true);
+            expect(await store.insertRun(run(f.id, { dedupKey: null }))).toBe(true);
+            expect((await store.listRuns({ paging: paging() })).total).toBe(3);
+            await done();
+        });
+
+        it('insertRuns skips existing dedup keys and repeats in the batch, and counts the new ones', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            await store.insertRun(run(f.id, { dedupKey: 'k1' }));
+            const added = await store.insertRuns([run(f.id, { dedupKey: 'k1' }), run(f.id, { dedupKey: 'k2' }), run(f.id, { dedupKey: 'k2' }), run(f.id), run(f.id, { dedupKey: 'k3' })]);
+            expect(added).toBe(3);
+            expect((await store.listRuns({ paging: paging() })).total).toBe(4);
+            expect(await store.insertRuns([])).toBe(0);
+            await done();
+        });
+
+        it('claimRuns takes queued, due waiting and lease-expired running runs, not future waits', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const queued = run(f.id, { createdAt: at(1) });
+            const dueWait = run(f.id, { createdAt: at(2), status: 'waiting', wakeAt: at(40) });
+            const futureWait = run(f.id, { createdAt: at(3), status: 'waiting', wakeAt: at(500) });
+            const stale = run(f.id, { createdAt: at(4), status: 'running', claimToken: 'old', leaseUntil: at(30) });
+            const live = run(f.id, { createdAt: at(5), status: 'running', claimToken: 'live', leaseUntil: at(900) });
+            const released = run(f.id, { createdAt: at(6), status: 'running', claimToken: null, leaseUntil: null });
+            const done1 = run(f.id, { createdAt: at(7), status: 'completed', completedAt: at(8) });
+            await store.insertRuns([queued, dueWait, futureWait, stale, live, released, done1]);
+            const claimed = await store.claimRuns(at(100), 10, claim('tok', at(160)), unlimited);
+            expect(claimed.map((r) => r.id)).toEqual([queued.id, dueWait.id, stale.id, released.id]);
+            for (const r of claimed) expect(r).toMatchObject({ status: 'running', claimToken: 'tok', leaseUntil: at(160) });
+            expect(claimed[0].state).toEqual(emptyState());
+            expect(claimed[0].trigger).toEqual({ kind: 'manual', input: { a: 1 } });
+            expect(await store.claimRuns(at(100), 10, claim('tok2'), unlimited)).toEqual([]);
+            expect((await store.getRun(futureWait.id))?.status).toBe('waiting');
+            await done();
+        });
+
+        it('claimRuns takes the oldest first and no more than the limit', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const runs = [3, 1, 4, 2, 5].map((s) => run(f.id, { createdAt: at(s) }));
+            await store.insertRuns(runs);
+            const first = await store.claimRuns(at(100), 2, claim('a'), unlimited);
+            expect(first.map((r) => r.createdAt)).toEqual([at(1), at(2)]);
+            const second = await store.claimRuns(at(100), 10, claim('b'), unlimited);
+            expect(second.map((r) => r.createdAt)).toEqual([at(3), at(4), at(5)]);
+            await done();
+        });
+
+        it('claimRuns respects the free slots of each flow (running and waiting count, a queued run needs a slot)', async () => {
+            await fresh();
+            const a = flow({ name: 'a' });
+            const b = flow({ name: 'b' });
+            await store.insertFlow(a);
+            await store.insertFlow(b);
+            await store.insertRuns([
+                run(a.id, { createdAt: at(1), status: 'running', claimToken: 'x', leaseUntil: at(900) }),
+                run(a.id, { createdAt: at(2), status: 'waiting', wakeAt: at(900) }),
+                run(a.id, { createdAt: at(3) }),
+                run(a.id, { createdAt: at(4) }),
+                run(b.id, { createdAt: at(5) }),
+                run(b.id, { createdAt: at(6) }),
+                run(b.id, { createdAt: at(7) }),
+            ]);
+            // a allows 3 (2 held, 1 free); b allows 2
+            const claimed = await store.claimRuns(at(100), 10, claim(), (id) => (id === a.id ? 3 : 2));
+            expect(claimed.map((r) => r.createdAt)).toEqual([at(3), at(5), at(6)]);
+            expect(await store.activeRunCounts()).toEqual(
+                new Map([
+                    [a.id, 3],
+                    [b.id, 2],
+                ]),
+            );
+            expect((await store.activeRunCounts([b.id])).get(b.id)).toBe(2);
+            expect((await store.activeRunCounts([])).size).toBe(0);
+            // Nothing frees up until a slot does: the capped flows' queued runs stay queued
+            expect(await store.claimRuns(at(100), 10, claim('t2'), (id) => (id === a.id ? 3 : 2))).toEqual([]);
+            expect(await store.queuedRunCount(a.id)).toBe(1);
+            expect(await store.queuedRunCount(b.id)).toBe(1);
+            expect(await store.unfinishedRunCount(a.id)).toBe(4);
+            await done();
+        });
+
+        it('a flow at its limit does not starve the others (older queued runs behind it are looked past)', async () => {
+            await fresh();
+            const a = flow({ name: 'a' });
+            const b = flow({ name: 'b' });
+            await store.insertFlow(a);
+            await store.insertFlow(b);
+            await store.insertRuns([run(a.id, { createdAt: at(1), status: 'running', claimToken: 'x', leaseUntil: at(900) }), ...[2, 3, 4].map((s) => run(a.id, { createdAt: at(s) })), run(b.id, { createdAt: at(5) })]);
+            const claimed = await store.claimRuns(at(100), 1, claim(), (id) => (id === a.id ? 1 : 5));
+            expect(claimed.map((r) => r.flowId)).toEqual([b.id]);
+            await done();
+        });
+
+        it('a claimed run is reclaimed once its lease expires, and at once after releaseClaim', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            expect(await store.claimRuns(at(10), 5, claim('t1', at(70)), unlimited)).toHaveLength(1);
+            expect(await store.claimRuns(at(69), 5, claim('t2', at(130)), unlimited)).toEqual([]);
+            const again = await store.claimRuns(at(71), 5, claim('t2', at(130)), unlimited);
+            expect(again.map((x) => [x.id, x.claimToken])).toEqual([[r.id, 't2']]);
+            expect(await store.releaseClaim(r.id, 't1')).toBe(false);
+            expect(await store.releaseClaim(r.id, 't2')).toBe(true);
+            expect((await store.getRun(r.id))).toMatchObject({ claimToken: null, leaseUntil: null, status: 'running' });
+            expect((await store.claimRuns(at(72), 5, claim('t3', at(140)), unlimited)).map((x) => x.claimToken)).toEqual(['t3']);
+            await done();
+        });
+
+        it('renewLease needs the claim and a running run', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            await store.claimRuns(at(10), 5, claim('t1', at(70)), unlimited);
+            expect(await store.renewLease(r.id, 'other', at(200))).toBe(false);
+            expect(await store.renewLease(r.id, 't1', at(200))).toBe(true);
+            expect((await store.getRun(r.id))?.leaseUntil).toBe(at(200));
+            expect(await store.claimRuns(at(100), 5, claim('t2'), unlimited)).toEqual([]);
+            expect(await store.renewLease('nope', 't1', at(200))).toBe(false);
+            await done();
+        });
+
+        it('saveRun with a lost claim returns false and writes neither the run nor any step', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+            const changed: FlowRunRecord = { ...mine, status: 'completed', output: { done: true }, completedAt: at(20), claimToken: null, leaseUntil: null };
+            expect(await store.saveRun(changed, 'someone-else', { insert: [step(r.id, 1)] })).toBe(false);
+            expect(await store.getRun(r.id)).toMatchObject({ status: 'running', output: null });
+            expect((await store.listSteps(r.id, paging())).total).toBe(0);
+            expect((await store.getFlow(f.id))?.lastRun?.status).toBe('queued');
+            await done();
+        });
+
+        it('saveRun is one checkpoint: the run, step inserts and updates (an inserted seq that exists is replaced), and the last run', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+            const state: FlowRunState = { tokens: [{ id: 't', nodeId: 'a', visit: 1, attempt: 1 }], vars: { n: 1 }, steps: { a: { output: { ok: true } } }, visits: { a: 1 }, stepCount: 1 };
+            expect(await store.saveRun({ ...mine, state, startedAt: at(10) }, 'mine', { insert: [step(r.id, 1), step(r.id, 2)] })).toBe(true);
+            expect(await store.saveRun({ ...mine, state, startedAt: at(10) }, 'mine', { insert: [step(r.id, 2, { status: 'running', input: { replaced: true } }), step(r.id, 3)], update: [step(r.id, 1, { status: 'completed', port: 'out', output: { ok: true }, completedAt: at(11) })] })).toBe(true);
+            const steps = await store.listSteps(r.id, paging());
+            expect(steps.items.map((s) => [s.seq, s.status])).toEqual([[1, 'completed'], [2, 'running'], [3, 'running']]);
+            expect(steps.items[0]).toMatchObject({ port: 'out', output: { ok: true }, completedAt: at(11) });
+            expect(steps.items[1].input).toEqual({ replaced: true });
+            expect((await store.getRun(r.id))?.state).toEqual(state);
+            expect((await store.getFlow(f.id))?.lastRun).toEqual({ id: r.id, status: 'running', startedAt: at(10) });
+            await done();
+        });
+
+        it('listSteps pages by seq', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+            await store.saveRun(mine, 'mine', { insert: [5, 1, 3, 2, 4].map((s) => step(r.id, s)) });
+            const page = await store.listSteps(r.id, paging(2, 2));
+            expect(page.total).toBe(5);
+            expect(page.items.map((s) => s.seq)).toEqual([3, 4]);
+            await done();
+        });
+
+        it('the last-run columns follow the newest run of a flow', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            expect((await store.getFlow(f.id))?.lastRun).toBeNull();
+            const old = run(f.id, { createdAt: at(1) });
+            const newer = run(f.id, { createdAt: at(5) });
+            await store.insertRun(newer);
+            await store.insertRun(old);
+            expect((await store.listFlows({ paging: paging() })).items[0].lastRun).toEqual({ id: newer.id, status: 'queued', startedAt: at(5) });
+            await done();
+        });
+
+        it('listRuns filters by flow, status and dates, pages, newest first, and carries no state, trigger, input or output', async () => {
+            await fresh();
+            const a = flow({ name: 'a' });
+            const b = flow({ name: 'b' });
+            await store.insertFlow(a);
+            await store.insertFlow(b);
+            const runs = [
+                run(a.id, { createdAt: at(1), status: 'completed', completedAt: at(2), output: { big: true } }),
+                run(a.id, { createdAt: at(10), status: 'failed', completedAt: at(11), error: { code: 'step_error', message: 'boom', nodeId: 'x' } }),
+                run(a.id, { createdAt: at(20) }),
+                run(b.id, { createdAt: at(30), status: 'completed', completedAt: at(31) }),
+            ];
+            await store.insertRuns(runs);
+            const ids = async (q: Parameters<FlowsStore['listRuns']>[0]) => (await store.listRuns(q)).items.map((r) => r.id);
+            expect(await ids({ paging: paging() })).toEqual([runs[3].id, runs[2].id, runs[1].id, runs[0].id]);
+            expect(await ids({ flowId: a.id, paging: paging() })).toEqual([runs[2].id, runs[1].id, runs[0].id]);
+            expect(await ids({ status: 'completed', paging: paging() })).toEqual([runs[3].id, runs[0].id]);
+            expect(await ids({ status: ['failed', 'queued'], paging: paging() })).toEqual([runs[2].id, runs[1].id]);
+            expect(await ids({ from: at(10), to: at(30), paging: paging() })).toEqual([runs[2].id, runs[1].id]);
+            const page = await store.listRuns({ paging: paging(2, 3) });
+            expect(page.total).toBe(4);
+            expect(page.items.map((r) => r.id)).toEqual([runs[0].id]);
+            const row = (await store.listRuns({ flowId: a.id, status: 'failed', paging: paging() })).items[0] as unknown as Record<string, unknown>;
+            expect(row.error).toEqual({ code: 'step_error', message: 'boom', nodeId: 'x' });
+            for (const key of ['state', 'trigger', 'input', 'output', 'draftDefinition']) expect(row[key], key).toBeUndefined();
+            await done();
+        });
+
+        it('requestCancel sets the flag on an unfinished run and is false for a finished or unknown one', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const queued = run(f.id);
+            const finished = run(f.id, { status: 'completed', completedAt: at(3) });
+            await store.insertRuns([queued, finished]);
+            expect(await store.requestCancel(queued.id)).toBe(true);
+            expect((await store.getRun(queued.id))?.cancelRequested).toBe(true);
+            expect(await store.requestCancel(finished.id)).toBe(false);
+            expect((await store.getRun(finished.id))?.cancelRequested).toBe(false);
+            expect(await store.requestCancel('nope')).toBe(false);
+            await done();
+        });
+
+        it('retryRun puts a failed or timed_out run back to queued with a new state, and nothing else', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const failed = run(f.id, { status: 'failed', completedAt: at(5), error: { code: 'x', message: 'y' }, output: { a: 1 }, cancelRequested: true, wakeAt: at(9), claimToken: 'old', leaseUntil: at(1) });
+            const timedOut = run(f.id, { status: 'timed_out', completedAt: at(5), error: { code: 'run_timeout', message: 't' } });
+            const others = (['completed', 'cancelled', 'queued', 'running', 'waiting'] as const).map((status) => run(f.id, { status, completedAt: status === 'completed' || status === 'cancelled' ? at(5) : null }));
+            await store.insertRuns([failed, timedOut, ...others]);
+            const state: FlowRunState = { tokens: [{ id: 't1', nodeId: 'bad', visit: 2, attempt: 1 }], vars: { v: 1 }, steps: {}, visits: { bad: 2 }, stepCount: 4 };
+            const back = (await store.retryRun(failed.id, state))!;
+            expect(back).toMatchObject({ id: failed.id, status: 'queued', state, error: null, output: null, completedAt: null, wakeAt: null, claimToken: null, leaseUntil: null, cancelRequested: false });
+            expect((await store.retryRun(timedOut.id, state))?.status).toBe('queued');
+            for (const other of others) expect(await store.retryRun(other.id, state), other.status).toBeUndefined();
+            expect(await store.retryRun('nope', state)).toBeUndefined();
+            expect((await store.getRun(others[0].id))?.status).toBe('completed');
+            await done();
+        });
+
+        it('pruneRuns removes finished runs and their steps older than the cutoff, in batches, and leaves active runs', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const oldRuns = [1, 2, 3, 4, 5].map((s) => run(f.id, { createdAt: at(s), status: s === 5 ? 'failed' : s === 4 ? 'cancelled' : 'completed', completedAt: at(s + 1) }));
+            const recent = run(f.id, { createdAt: at(100), status: 'completed', completedAt: at(101) });
+            const active = [run(f.id, { createdAt: at(1) }), run(f.id, { createdAt: at(1), status: 'waiting', wakeAt: at(999) })];
+            await store.insertRuns([...oldRuns, recent, ...active]);
+            // Steps of the old runs go with them: write one through a claim of a throwaway run first
+            const holder = run(f.id, { createdAt: at(1) });
+            await store.insertRun(holder);
+            const [mine] = await store.claimRuns(at(1000), 50, claim('mine'), unlimited).then((claimed) => claimed.filter((r) => r.id === holder.id));
+            await store.saveRun({ ...mine, status: 'completed', completedAt: at(2), claimToken: null, leaseUntil: null }, 'mine', { insert: [step(holder.id, 1), step(holder.id, 2)] });
+            const removed = await store.pruneRuns(at(50), 2);
+            expect(removed).toBe(6);
+            expect((await store.listSteps(holder.id, paging())).total).toBe(0);
+            expect(await store.getRun(oldRuns[0].id)).toBeUndefined();
+            expect(await store.getRun(recent.id)).toBeDefined();
+            expect(await store.getRun(active[0].id)).toBeDefined();
+            expect(await store.getRun(active[1].id)).toBeDefined();
+            expect(await store.pruneRuns(at(50))).toBe(0);
+            await done();
+        });
+
+        it('deleteFlow removes its versions, runs and steps, and no other flow\'s', async () => {
+            await fresh();
+            const a = flow({ name: 'a' });
+            const b = flow({ name: 'b' });
+            await store.insertFlow(a);
+            await store.insertFlow(b);
+            await store.insertVersion({ flowId: a.id, version: 1, definition: definition(), note: null, publishedAt: at(1), publishedBy: null });
+            await store.insertVersion({ flowId: b.id, version: 1, definition: definition(), note: null, publishedAt: at(1), publishedBy: null });
+            const ra = run(a.id, { dedupKey: 'ka' });
+            const rb = run(b.id, { dedupKey: 'kb' });
+            await store.insertRuns([ra, rb]);
+            const claimed = await store.claimRuns(at(10), 5, claim('t'), unlimited);
+            for (const r of claimed) await store.saveRun(r, 't', { insert: [step(r.id, 1)] });
+            await store.deleteFlow(a.id);
+            expect(await store.getFlow(a.id)).toBeUndefined();
+            expect(await store.getVersion(a.id, 1)).toBeUndefined();
+            expect(await store.getRun(ra.id)).toBeUndefined();
+            expect((await store.listSteps(ra.id, paging())).total).toBe(0);
+            expect(await store.getFlow(b.id)).toBeDefined();
+            expect(await store.getVersion(b.id, 1)).toBeDefined();
+            expect((await store.listSteps(rb.id, paging())).total).toBe(1);
+            // The dedup key is free again
+            expect(await store.insertRun(run(b.id, { dedupKey: 'ka' }))).toBe(true);
+            await done();
+        });
+
+        it('survives documents of every shape (unicode, nested, large)', async () => {
+            await fresh();
+            const f = flow({ title: 'Ünïcode ✓ 日本語', draft: { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: { text: 'a "quoted" \\ back\nslash', list: [1, { z: null }] } }], edges: [] } });
+            await store.insertFlow(f);
+            expect(await store.getFlow(f.id)).toEqual(f);
+            const big = { text: 'x'.repeat(300_000) };
+            const r = run(f.id, { input: big, trigger: { kind: 'event', data: big } });
+            await store.insertRun(r);
+            expect((await store.getRun(r.id))?.input).toEqual(big);
+            await done();
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Harnesses
+
+const sqliteHarness = async (): Promise<Harness> => {
+    const db = new Database(':memory:');
+    return { store: new SqlFlowsStore({ connection: sqliteConnection(db) }), cleanup: async () => void db.close() };
+};
+
+sharedSuite('memory', async () => ({ store: new MemoryFlowsStore(), cleanup: async () => undefined }));
+sharedSuite('sqlite', sqliteHarness);
+
+const PG = process.env.FLOWS_TEST_PG;
+if (PG) {
+    sharedSuite('postgresql', async () => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { Pool } = require('pg') as typeof import('pg');
+        const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
+        const pool = new Pool({ connectionString: PG, max: 10 });
+        const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
+        const store = new SqlFlowsStore({ connection: postgresConnection(pool as never), tablePrefix: prefix });
+        return {
+            store,
+            cleanup: async () => {
+                await store.ready();
+                for (const table of ['FlowRunSteps', 'FlowRuns', 'FlowVersions', 'Flows']) await pool.query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
+                await pool.end();
+            },
+        };
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Memory only
+
+describe('flows store: memory', () => {
+    it('keeps the 1,000 newest finished runs and their steps', async () => {
+        const store = new MemoryFlowsStore();
+        const f = flow();
+        await store.insertFlow(f);
+        const runs = Array.from({ length: 1010 }, (_, i) => run(f.id, { createdAt: at(i), status: 'completed', completedAt: at(i + 1) }));
+        for (let i = 0; i < runs.length; i += 100) await store.insertRuns(runs.slice(i, i + 100));
+        expect((await store.listRuns({ paging: paging(1, 1) })).total).toBe(1000);
+        expect(await store.getRun(runs[0].id)).toBeUndefined();
+        expect(await store.getRun(runs[9].id)).toBeUndefined();
+        expect(await store.getRun(runs[10].id)).toBeDefined();
+        // Unfinished runs are never trimmed
+        const queued = run(f.id, { createdAt: at(0) });
+        await store.insertRun(queued);
+        expect(await store.getRun(queued.id)).toBeDefined();
+    });
+
+    it('does not share objects with its callers', async () => {
+        const store = new MemoryFlowsStore();
+        const f = flow();
+        await store.insertFlow(f);
+        f.title = 'mutated';
+        const read = (await store.getFlow(f.id))!;
+        read.draft.nodes.length = 0;
+        expect((await store.getFlow(f.id))?.title).not.toBe('mutated');
+        expect((await store.getFlow(f.id))?.draft.nodes).toHaveLength(1);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The SQL store: counted statements (section 9a) and two instances on one database
+
+/** A connection that records every statement a store sends. */
+function recording(
+    inner: CliSqlConnection,
+    /** Runs after a statement answered; may replace its rows (to let another store act, or to hide a row). */
+    after?: (sql: string, rows: unknown[]) => Promise<unknown[] | void>,
+): { connection: CliSqlConnection; statements: string[]; reset(): void } {
+    const statements: string[] = [];
+    const wrap = (session: CliSqlSession): CliSqlSession => ({
+        dialect: session.dialect,
+        query: async (sql, params) => {
+            statements.push(sql);
+            const rows = await session.query(sql, params);
+            return ((await after?.(sql, rows)) ?? rows) as never;
+        },
+        exec: async (script) => {
+            statements.push(script);
+            return session.exec(script);
+        },
+    });
+    return {
+        connection: { dialect: inner.dialect, database: inner.database, session: (fn) => inner.session((s) => fn(wrap(s))) },
+        statements,
+        reset: () => void statements.splice(0, statements.length),
+    };
+}
+
+describe('flows store: statements of the SQL store (contract section 9a)', () => {
+    const setup = async () => {
+        const db = new Database(':memory:');
+        const rec = recording(sqliteConnection(db));
+        const store = new SqlFlowsStore({ connection: rec.connection });
+        await store.ready();
+        const f = flow();
+        await store.insertFlow(f);
+        rec.reset();
+        return { db, rec, store, f };
+    };
+
+    it('listing flows and runs reads no document column', async () => {
+        const { db, rec, store, f } = await setup();
+        await store.insertRun(run(f.id));
+        rec.reset();
+        await store.listFlows({ paging: paging() });
+        await store.listFlows({ q: 'x', enabled: true, origin: 'files', paging: paging() });
+        await store.listRuns({ paging: paging() });
+        await store.listRuns({ flowId: f.id, status: 'queued', paging: paging() });
+        await store.listVersions(f.id, paging());
+        await store.listTriggerFlows();
+        await store.changeStamp();
+        const reads = rec.statements.filter((s) => /^\s*SELECT/i.test(s));
+        expect(reads.length).toBeGreaterThanOrEqual(10);
+        for (const sql of reads) {
+            expect(sql, sql).not.toMatch(/SELECT\s+\*/i);
+            for (const document of ['DraftJson', 'DefinitionJson', 'TriggerJson', 'InputJson', 'StateJson', 'OutputJson', 'DraftDefinitionJson']) expect(sql, `${document} in ${sql}`).not.toContain(document);
+        }
+        db.close();
+    });
+
+    it('a claim tick with nothing due makes one query', async () => {
+        const { db, rec, store, f } = await setup();
+        await store.insertRun(run(f.id, { status: 'waiting', wakeAt: at(999) }));
+        await store.insertRun(run(f.id, { status: 'running', claimToken: 'x', leaseUntil: at(999) }));
+        rec.reset();
+        expect(await store.claimRuns(at(10), 10, claim(), unlimited)).toEqual([]);
+        expect(rec.statements).toHaveLength(1);
+        rec.reset();
+        expect(await new SqlFlowsStore({ connection: rec.connection }).changeStamp()).toBeDefined();
+        db.close();
+    });
+
+    it('a claim tick with work takes one candidate query, one grouped count and one transaction', async () => {
+        const { db, rec, store, f } = await setup();
+        await store.insertRuns([1, 2, 3].map((s) => run(f.id, { createdAt: at(s) })));
+        rec.reset();
+        const claimed = await store.claimRuns(at(10), 10, claim(), unlimited);
+        expect(claimed).toHaveLength(3);
+        const kinds = rec.statements.map((s) => s.trim().split(/\s+/)[0].toUpperCase());
+        expect(kinds).toEqual(['SELECT', 'SELECT', 'BEGIN', 'UPDATE', 'SELECT', 'COMMIT']);
+        expect(rec.statements[1]).toMatch(/GROUP BY/i);
+        db.close();
+    });
+
+    it('a checkpoint is one transaction', async () => {
+        const { db, rec, store, f } = await setup();
+        const r = run(f.id);
+        await store.insertRun(r);
+        const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+        rec.reset();
+        expect(await store.saveRun({ ...mine, startedAt: at(10) }, 'mine', { insert: [step(r.id, 1), step(r.id, 2)], update: [step(r.id, 1, { status: 'completed', completedAt: at(11) })] })).toBe(true);
+        const begins = rec.statements.filter((s) => /^BEGIN/i.test(s.trim()));
+        const commits = rec.statements.filter((s) => /^COMMIT/i.test(s.trim()));
+        expect(begins).toHaveLength(1);
+        expect(commits).toHaveLength(1);
+        expect(rec.statements[0]).toMatch(/^BEGIN/i);
+        expect(rec.statements[rec.statements.length - 1]).toMatch(/^COMMIT/i);
+        expect(rec.statements.some((s) => /ROLLBACK/i.test(s))).toBe(false);
+        // A lost claim is also one transaction, rolled back or committed empty, and writes nothing
+        rec.reset();
+        expect(await store.saveRun({ ...mine, status: 'completed' }, 'lost', { insert: [step(r.id, 3)] })).toBe(false);
+        expect(rec.statements.filter((s) => /^(INSERT|UPDATE|DELETE)/i.test(s.trim()))).toEqual([]);
+        db.close();
+    });
+
+    it('the active-run count is one grouped query', async () => {
+        const { db, rec, store, f } = await setup();
+        const g = flow({ name: 'g' });
+        await store.insertFlow(g);
+        await store.insertRuns([run(f.id, { status: 'running', claimToken: 'x', leaseUntil: at(900) }), run(g.id, { status: 'waiting', wakeAt: at(900) }), run(g.id, { status: 'waiting', wakeAt: at(900) })]);
+        rec.reset();
+        const counts = await store.activeRunCounts([f.id, g.id]);
+        expect(rec.statements).toHaveLength(1);
+        expect(rec.statements[0]).toMatch(/GROUP BY/i);
+        expect(counts).toEqual(
+            new Map([
+                [f.id, 1],
+                [g.id, 2],
+            ]),
+        );
+        db.close();
+    });
+
+    it('a batch of runs is one transaction and a new flow is a single statement', async () => {
+        const { db, rec, store, f } = await setup();
+        rec.reset();
+        await store.insertRuns([1, 2, 3, 4].map((s) => run(f.id, { createdAt: at(s), dedupKey: `k${s}` })));
+        expect(rec.statements.filter((s) => /^BEGIN/i.test(s.trim()))).toHaveLength(1);
+        rec.reset();
+        await store.insertFlow(flow());
+        expect(rec.statements).toHaveLength(1);
+        db.close();
+    });
+});
+
+describe('flows store: two stores on one SQLite file', () => {
+    let dir: string;
+    beforeAll(() => {
+        dir = mkdtempSync(join(tmpdir(), 'flows-store-'));
+    });
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+    // One thread drives both handles, so a statement of one cannot wait for the other: the races below are
+    // interleaved at the statement where another instance would act, which is what the conditional updates guard.
+    const open = async (name: string, after?: Parameters<typeof recording>[1]) => {
+        const db = new Database(join(dir, name));
+        const rec = recording(sqliteConnection(db), after);
+        const store = new SqlFlowsStore({ connection: rec.connection });
+        await store.ready();
+        return { db, store };
+    };
+
+    it('a run is claimed by exactly one', async () => {
+        const a = await open('one.db');
+        const b = await open('one.db');
+        const f = flow();
+        await a.store.insertFlow(f);
+        await a.store.insertRuns(Array.from({ length: 30 }, (_, i) => run(f.id, { createdAt: at(i) })));
+        const fromA = await a.store.claimRuns(at(100), 20, claim('A', at(200)), unlimited);
+        const fromB = await b.store.claimRuns(at(100), 20, claim('B', at(200)), unlimited);
+        expect(fromA).toHaveLength(20);
+        expect(fromB).toHaveLength(10);
+        const all = [...fromA, ...fromB].map((r) => r.id);
+        expect(new Set(all).size).toBe(30);
+        // What A holds, B cannot save, and the reverse
+        expect(await b.store.saveRun({ ...fromA[0], status: 'completed' }, 'B')).toBe(false);
+        expect(await b.store.saveRun({ ...fromA[0], status: 'completed' }, 'A')).toBe(true);
+        a.db.close();
+        b.db.close();
+    });
+
+    it('a run another instance claims between the candidate query and the update is not claimed twice', async () => {
+        let other: SqlFlowsStore | undefined;
+        let acted = false;
+        const a = await open('race.db', async (sql) => {
+            // After A has read its candidates, B claims them all
+            if (!acted && /FROM "QcliFlowRuns" WHERE \(/.test(sql) && /ORDER BY/.test(sql)) {
+                acted = true;
+                await other!.claimRuns(at(100), 50, claim('B', at(200)), unlimited);
+            }
+        });
+        const b = await open('race.db');
+        other = b.store;
+        const f = flow();
+        await a.store.insertFlow(f);
+        await a.store.insertRuns(Array.from({ length: 5 }, (_, i) => run(f.id, { createdAt: at(i) })));
+        const fromA = await a.store.claimRuns(at(100), 50, claim('A', at(200)), unlimited);
+        expect(acted).toBe(true);
+        expect(fromA).toEqual([]);
+        expect((await b.store.getRun((await a.store.listRuns({ paging: paging() })).items[0].id))?.claimToken).toBe('B');
+        a.db.close();
+        b.db.close();
+    });
+
+    it('a schedule that fires on both instances creates one run (the dedup key)', async () => {
+        const a = await open('two.db');
+        const b = await open('two.db');
+        const f = flow();
+        await a.store.insertFlow(f);
+        const key = `schedule:${f.id}:2026-12-24T10:00`;
+        expect(await a.store.insertRun(run(f.id, { dedupKey: key }))).toBe(true);
+        expect(await b.store.insertRun(run(f.id, { dedupKey: key }))).toBe(false);
+        expect(await b.store.insertRuns([run(f.id, { dedupKey: key })])).toBe(0);
+        expect((await a.store.listRuns({ paging: paging() })).total).toBe(1);
+        a.db.close();
+        b.db.close();
+    });
+
+    it('a unique violation on a dedup key (a race the check missed) is the same as an existing key', async () => {
+        // The check of A is blind: it sees no key, so the insert meets the unique index
+        const blind = async (sql: string) => (/SELECT "DedupKey"/.test(sql) ? [] : undefined);
+        const a = await open('blind.db', blind);
+        const f = flow();
+        await a.store.insertFlow(f);
+        const key = 'event:f:1';
+        expect(await a.store.insertRun(run(f.id, { dedupKey: key }))).toBe(true);
+        expect(await a.store.insertRun(run(f.id, { dedupKey: key }))).toBe(false);
+        expect(await a.store.insertRuns([run(f.id, { dedupKey: key }), run(f.id, { dedupKey: 'event:f:2' }), run(f.id)])).toBe(2);
+        expect((await a.store.listRuns({ paging: paging() })).total).toBe(3);
+        a.db.close();
+    });
+});
