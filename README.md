@@ -1603,6 +1603,22 @@ npm run dev          # standalone server with watch (tsx)
 cd demo && npm install && npm start   # full demo: all plugins, users (root / admin), MCP, shell
 ```
 
+### Flows and runtime jobs in the demo
+
+The demo loads read-only example files that follow their files (edit one and it reloads): `demo/flows/*.flow.yaml` (source `demo-flows`) and `demo/jobs/*.job.yaml` (source `demo-jobs`). They are byte-equal copies of the canonical examples in the web-cli spec; a test keeps the copies in step. Flows and runtime jobs are kept in the demo SQLite database, so runs and jobs created in the Console survive a restart. The HTTP step and HTTP jobs may call `api.open-meteo.com` and `cli.qodalis.com` only.
+
+| Example | Shows | Try it |
+|---|---|---|
+| `hello` | manual trigger with an input schema, a template, `notify`, an output | `flows run hello --input '{"name":"Ana"}' --wait` |
+| `roll-dice` | the host's own step `demo.roll_dice` (`demo/src/demo-flows.ts`, added with `addStep`) and a branch on it | `flows run roll-dice --wait` |
+| `weather-check` | a schedule trigger, `http` with retries and an error branch, `switch` (needs the network) | `flows run weather-check --wait` |
+| `welcome-user` | the event `user:created`, `wait`, `command`, `publish_event` | create a user in the Console |
+| `failed-job-alert` | the event `job:failed` with a filter and a notification with a link | make a job fail |
+| `hello-from-code` | a flow added in code (`addFlow`), origin `code` | `flows run hello-from-code --wait` |
+| `prune-flow-runs`, `ping-site`, `daily-hello` (jobs) | a command job, an HTTP job, a job that starts the `hello` flow | `jobs definitions test ping-site` |
+
+In the Console open Flows (the list shows each flow's origin, Run starts it) and Jobs (the three jobs are listed with origin `file`; New creates a job of your own). In the terminal: `flows list`, `flows sources`, `flows runs list`, `jobs definitions list`.
+
 | Path | Contents |
 |---|---|
 | `src/` | Server factory, controllers, services, MCP, the built-in `http` command, standalone entry (`server.ts`) |

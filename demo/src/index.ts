@@ -25,6 +25,7 @@ import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
 import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
 import { COMMANDS_EXECUTOR_SERVICE, DATA_EXPLORER_SERVICE, type CliPluginCommandExecutor, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
 import { demoReports, seedDemoSalesData } from './demo-reports';
+import { helloFromCodeFlow, rollDiceStep } from './demo-flows';
 import { RestJsonProvider } from './demo-rest-provider';
 import { smtpProviderType } from '@qodalis/cli-server-plugin-messaging-smtp';
 import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend';
@@ -397,6 +398,11 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
     },
 });
 
+// The demo folder (next to `src` when run with tsx, two levels up from the compiled `dist`): reports, flows and jobs files
+const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '..')].find((d) => fs.existsSync(path.join(d, 'reports'))) ?? path.resolve(__dirname, '..');
+// Hosts the HTTP step of flows and HTTP jobs may call: the weather-check flow and the ping-site job
+const demoHttpHosts = ['api.open-meteo.com', 'cli.qodalis.com'];
+
 // -----------------------------------------------------------
 // Background Jobs (via plugin)
 // -----------------------------------------------------------
@@ -408,6 +414,13 @@ const jobsPlugin = new CliJobsBuilder()
         tags: ['health', 'demo'],
         interval: '30s',
     })
+    // Jobs defined at runtime (Console, API, terminal, MCP): kept in the demo SQLite database (tables QcliJobDefinitions*).
+    // demo/jobs/*.job.yaml are read-only file jobs that follow their files (prune-flow-runs, ping-site, daily-hello).
+    .useConnection(demoDb)
+    .addJobDirectory(path.resolve(demoDir, 'jobs'), { baseDir: demoDir, id: 'demo-jobs', title: 'demo/jobs' })
+    .setHttpAllowedHosts(() => demoHttpHosts)
+    .setCommandExecutor(() => builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
+    .setNotifications(() => builder.notifications)
     .build(eventBus);
 
 mountPlugin(jobsPlugin);
@@ -593,15 +606,20 @@ let reportsBuilder = new CliReportsBuilder()
     .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }));
 for (const report of demoReports) reportsBuilder = reportsBuilder.addReport(report as never);
 // Definition source `files`: every *.json of demo/reports is a read-only report (edit a file, and the report reloads)
-const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '..')].find((d) => fs.existsSync(path.join(d, 'reports'))) ?? path.resolve(__dirname, '..');
 reportsBuilder = reportsBuilder.addDefinitionFiles('reports/*.json', { baseDir: demoDir });
 const reportsPlugin = reportsBuilder.build();
 mountPlugin(reportsPlugin);
 
 // Flows: automations (triggers, commands, HTTP calls, events, notifications) built in the Console or through the API
-// (/api/v1/qcli/flows), run durably. Kept in memory here (lost on a restart); schedule triggers use the jobs plugin.
+// (/api/v1/qcli/flows), run durably in the demo SQLite database (tables QcliFlow*, so runs survive a restart); schedule
+// triggers use the jobs plugin. demo/flows/*.flow.yaml are read-only flows that follow their files (hello, roll-dice,
+// weather-check, welcome-user, failed-job-alert); `hello-from-code` is added in code and `demo.roll_dice` is the host's own step.
 const flowsPlugin = new CliFlowsBuilder()
-    .useMemory()
+    .useDatabase(databasesPlugin, 'demo')
+    .addStep(rollDiceStep)
+    .addFlow(helloFromCodeFlow)
+    .addFlowDirectory(path.resolve(demoDir, 'flows'), { baseDir: demoDir, id: 'demo-flows', title: 'demo/flows' })
+    .setSettings(() => ({ httpAllowedHosts: demoHttpHosts }))
     .setScheduler(jobsPlugin.scheduler)
     .setExecutor(() => builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
     .setNotifications(() => builder.notifications)
