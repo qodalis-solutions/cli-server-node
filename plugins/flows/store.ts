@@ -84,8 +84,11 @@ export const SLOT_RUN_STATUSES: readonly FlowRunStatus[] = ['running', 'waiting'
 export interface FlowRunToken {
     id: string;
     nodeId: string;
+    /** The visit of the node the token is on (the node's `visits` count once entered). */
     visit: number;
     attempt: number;
+    /** The step answered a wait: when the run resumes the step completes instead of running again. */
+    wait?: true;
 }
 
 export interface FlowRunState {
@@ -275,6 +278,8 @@ export interface FlowsStore {
     listRuns(query: FlowRunQuery): Promise<FlowPage<FlowRunListRow>>;
     /** Sets `cancelRequested` on a `queued`, `running` or `waiting` run; false for a finished or unknown run. */
     requestCancel(runId: string): Promise<boolean>;
+    /** The flag `requestCancel` set (one narrow read: `saveRun` never writes it, so a cancel made during a checkpoint is not lost). */
+    isCancelRequested(runId: string): Promise<boolean>;
     /**
      * Puts a `failed` or `timed_out` run back to `queued` in one conditional update: `state` replaces its state, and its
      * output, error, completion, wake time, claim and cancel request are cleared. Answers the run, or undefined when it

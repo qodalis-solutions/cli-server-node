@@ -1,0 +1,524 @@
+import { FlowStepError, type CliPluginLogger, type FlowContext, type FlowStepContext, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { cliEventBusWithSource } from '@qodalis/cli-server-abstractions';
+import { CompiledCache, compileDefinition, type CompiledGraph, type CompiledNode } from './compile';
+import { TRIGGER_NODE_ID } from './model';
+import { SecretMasker, type FlowSecretResolver } from './secrets';
+import { checkRenderedConfig } from './steps/check-config';
+import type { FlowStepRegistry } from './steps/registry';
+import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore } from './store';
+
+/** Timers the engine uses (tests drive them with a fake clock). */
+export interface FlowTimer {
+    set(callback: () => void, ms: number): unknown;
+    clear(handle: unknown): void;
+}
+
+export const REAL_TIMER: FlowTimer = {
+    set: (callback, ms) => {
+        const handle = setTimeout(callback, ms);
+        handle.unref?.();
+        return handle;
+    },
+    clear: (handle) => clearTimeout(handle as NodeJS.Timeout),
+};
+
+export type FlowStepExecutor = (ctx: FlowStepContext) => Promise<FlowStepResult>;
+
+export const LEASE_MS = 60_000;
+export const LEASE_RENEW_MS = 20_000;
+export const MAX_STEPS = 1000;
+export const MAX_ROW_BYTES = 256 * 1024;
+export const ROW_PREVIEW_CHARS = 4096;
+export const MAX_OUTPUT_BYTES = 1024 * 1024;
+export const MAX_STATE_BYTES = 4 * 1024 * 1024;
+export const MAX_RETRY_DELAY_MS = 3_600_000;
+/** Failures a retry cannot change. */
+const NEVER_RETRIED = new Set(['config_error', 'permission_denied', 'step_unavailable']);
+
+export interface FlowEngineOptions {
+    store: FlowsStore;
+    registry: FlowStepRegistry;
+    compiled: CompiledCache;
+    clock: () => Date;
+    eventBus: ICliEventBus;
+    logger?: CliPluginLogger;
+    settings: { maxRunSeconds: number; workerIntervalMs?: number };
+    /** Resolves `secrets.<NAME>` while a step's config is rendered. */
+    secrets?: FlowSecretResolver;
+    /** Test hook: a scripted executor for a node id, used instead of its step type's `execute`. */
+    executors?: Record<string, FlowStepExecutor>;
+    timer?: FlowTimer;
+    /** Called with the delay in ms when a run waits for a time due within the worker interval. */
+    wake?: (afterMs: number) => void;
+}
+
+const ABORTED = Symbol('aborted');
+
+interface StepFailure {
+    code: string;
+    message: string;
+}
+
+/** What one `advance` of a run holds. */
+interface Work {
+    run: FlowRunRecord;
+    token: string;
+    graph: CompiledGraph;
+    state: FlowRunState;
+    signal: AbortSignal;
+    masker: SecretMasker;
+    rows: Map<number, FlowRunStepRecord>;
+    dirty: Set<number>;
+    persisted: Set<number>;
+    cancel: boolean;
+    lost: boolean;
+    announceStart: boolean;
+    trimmed: boolean;
+}
+
+const sizeOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? 'null');
+
+/** A row's input or output over 256 KB as JSON is replaced by a preview. */
+function limitRow(value: unknown): unknown {
+    if (value === undefined || value === null) return null;
+    const text = JSON.stringify(value);
+    if (text === undefined || Buffer.byteLength(text) <= MAX_ROW_BYTES) return value;
+    return { truncated: true, preview: text.slice(0, ROW_PREVIEW_CHARS) };
+}
+
+/** The delay before retry number `attempt` (1 for the first retry) of a policy, at most one hour. */
+export function retryDelayMs(strategy: string, delayMs: number, attempt: number): number {
+    const ms = strategy === 'linear' ? delayMs * attempt : strategy === 'exponential' ? delayMs * 2 ** (attempt - 1) : delayMs;
+    return Math.min(ms, MAX_RETRY_DELAY_MS);
+}
+
+/**
+ * Advances a claimed run (contract section 9): moves its token until the run waits or ends, writes checkpoints as in
+ * section 9a (pure steps in memory, rows buffered; one transaction before a step with side effects, one after it, one
+ * at a wait and one at the end), and never writes after its claim is lost.
+ */
+export class FlowEngine {
+    private readonly store: FlowsStore;
+    private readonly bus: ICliEventBus;
+    private readonly timer: FlowTimer;
+    private readonly compiling = new Map<string, Promise<CompiledGraph | undefined>>();
+
+    constructor(private readonly options: FlowEngineOptions) {
+        this.store = options.store;
+        this.bus = cliEventBusWithSource(options.eventBus, 'flows');
+        this.timer = options.timer ?? REAL_TIMER;
+    }
+
+    private now(): Date {
+        return this.options.clock();
+    }
+
+    private iso(date: Date = this.now()): string {
+        return date.toISOString();
+    }
+
+    async advance(run: FlowRunRecord, claimToken: string, signal: AbortSignal): Promise<void> {
+        const key = CompiledCache.key(run.flowId, run.flowVersion, run.id);
+        const graph = await this.graphFor(key, run);
+        const missing = !graph;
+        const w: Work = {
+            run: { ...run, startedAt: run.startedAt ?? this.iso() },
+            token: claimToken,
+            graph: graph ?? compileDefinition({ schema: 1, nodes: [], edges: [] }, this.options.registry),
+            state: structuredClone(run.state),
+            signal,
+            masker: new SecretMasker(),
+            rows: new Map(),
+            dirty: new Set(),
+            persisted: new Set(),
+            cancel: run.cancelRequested,
+            lost: false,
+            announceStart: run.startedAt === null,
+            trimmed: false,
+        };
+        try {
+            if (missing) await this.finish(w, 'failed', { error: { code: 'definition_missing', message: `the definition of version ${run.flowVersion} of flow ${run.flowName} is gone` } });
+            else await this.loop(w);
+        } finally {
+            if (run.flowVersion === 0 && ['completed', 'failed', 'cancelled', 'timed_out'].includes(w.run.status)) this.options.compiled.drop(key);
+        }
+    }
+
+    /** The compiled graph of the run's version: from the cache, else compiled once however many runs ask at the same time. */
+    private graphFor(key: string, run: FlowRunRecord): Promise<CompiledGraph | undefined> {
+        const hit = this.options.compiled.peek(key);
+        if (hit) return Promise.resolve(hit);
+        let pending = this.compiling.get(key);
+        if (!pending) {
+            pending = (async () => {
+                const definition = run.flowVersion === 0 ? run.draftDefinition : (await this.store.getVersion(run.flowId, run.flowVersion))?.definition;
+                return definition ? this.options.compiled.compile(key, run.flowId, definition) : undefined;
+            })().finally(() => this.compiling.delete(key));
+            this.compiling.set(key, pending);
+        }
+        return pending;
+    }
+
+    // ------------------------------------------------------------------ the loop
+
+    private async loop(w: Work): Promise<void> {
+        const { graph, state } = w;
+        for (;;) {
+            if (w.signal.aborted || w.lost) return;
+            const tok = state.tokens[0];
+            if (!tok) return this.finish(w, 'completed', { output: null });
+            if (w.cancel) return this.finish(w, 'cancelled', {});
+            if (this.timedOut(w)) return this.finish(w, 'timed_out', { error: { code: 'run_timeout', message: `the run is older than ${this.options.settings.maxRunSeconds} seconds` } });
+            if (tok.nodeId === TRIGGER_NODE_ID) {
+                this.move(w, tok, TRIGGER_NODE_ID, 'out');
+                continue;
+            }
+            const node = graph.nodes.get(tok.nodeId);
+            if (!node) return this.finish(w, 'failed', { error: { code: 'step_error', message: `the node ${tok.nodeId} is not in the definition`, nodeId: tok.nodeId } });
+            const entered = (state.visits[node.id] ?? 0) >= tok.visit;
+            if (entered && tok.wait) {
+                await this.resumeWait(w, node, tok);
+                continue;
+            }
+            if (!node.inline && !w.cancel && (await this.store.isCancelRequested(w.run.id))) {
+                w.cancel = true;
+                continue;
+            }
+            if (!entered && state.stepCount >= MAX_STEPS) {
+                return this.finish(w, 'failed', { error: { code: 'step_limit', message: `a run may enter at most ${MAX_STEPS} steps`, nodeId: node.id } });
+            }
+            if (!(await this.runNode(w, node, tok, entered))) return;
+        }
+    }
+
+    private timedOut(w: Work): boolean {
+        const started = Date.parse(w.run.startedAt ?? this.iso());
+        return this.now().getTime() - started > this.options.settings.maxRunSeconds * 1000;
+    }
+
+    private move(w: Work, tok: FlowRunToken, nodeId: string, port: string): void {
+        const next = w.graph.next(nodeId, port);
+        w.state.tokens = next ? [{ id: tok.id, nodeId: next, visit: (w.state.visits[next] ?? 0) + 1, attempt: 1 }] : [];
+    }
+
+    // ------------------------------------------------------------------ rows
+
+    private newRow(w: Work, seq: number, node: CompiledNode, attempt: number): FlowRunStepRecord {
+        return { runId: w.run.id, seq, nodeId: node.id, type: node.type, status: 'running', visit: w.state.visits[node.id] ?? 1, attempt, port: null, input: null, output: null, error: null, startedAt: this.iso(), completedAt: null };
+    }
+
+    private async loadRow(w: Work, seq: number, node: CompiledNode, attempt: number): Promise<FlowRunStepRecord> {
+        const cached = w.rows.get(seq);
+        if (cached) return cached;
+        const page = await this.store.listSteps(w.run.id, { page: seq, size: 1, skip: seq - 1 });
+        const found = page.items[0];
+        return found && found.seq === seq && found.nodeId === node.id ? found : this.newRow(w, seq, node, attempt);
+    }
+
+    private setRow(w: Work, row: FlowRunStepRecord): void {
+        w.rows.set(row.seq, row);
+        w.dirty.add(row.seq);
+    }
+
+    // ------------------------------------------------------------------ one node
+
+    private context(w: Work): FlowContext {
+        return {
+            trigger: w.run.trigger,
+            steps: w.state.steps,
+            vars: w.state.vars,
+            run: { id: w.run.id, correlationId: w.run.correlationId, ...(w.run.startedAt ? { startedAt: w.run.startedAt } : {}) },
+            flow: { id: w.run.flowId, name: w.run.flowName, version: w.run.flowVersion },
+        };
+    }
+
+    /** Returns false when the run stopped here (finished, waiting, aborted or claim lost). */
+    private async runNode(w: Work, node: CompiledNode, tok: FlowRunToken, entered: boolean): Promise<boolean> {
+        const { state } = w;
+        let seq: number;
+        let row: FlowRunStepRecord;
+        if (!entered) {
+            state.visits[node.id] = tok.visit;
+            seq = ++state.stepCount;
+            row = this.newRow(w, seq, node, tok.attempt);
+        } else {
+            seq = state.stepCount;
+            row = { ...(await this.loadRow(w, seq, node, tok.attempt)), status: 'running', attempt: tok.attempt, port: null, error: null, completedAt: null };
+        }
+
+        const step = this.options.registry.get(node.type);
+        const execute = this.options.executors?.[node.id] ?? step?.execute?.bind(step);
+        let rendered: Record<string, unknown> | undefined;
+        let failure: StepFailure | undefined;
+        if (!step || !this.options.registry.isAvailable(node.type) || !execute) {
+            failure = { code: 'step_unavailable', message: `the step type ${node.type} is not available` };
+        } else {
+            try {
+                rendered = node.render({ ...this.context(w), secrets: w.masker.reader(this.options.secrets) }, { now: () => this.now() }) as Record<string, unknown>;
+                const problems = node.schema ? checkRenderedConfig(node.schema, rendered).filter((i) => i.severity === 'error') : [];
+                if (problems.length) failure = { code: 'config_error', message: problems.map((p) => p.message).join('; ') };
+            } catch (err) {
+                failure = { code: 'config_error', message: err instanceof Error ? err.message : String(err) };
+            }
+        }
+        row.input = limitRow(w.masker.value(rendered ?? null));
+        this.setRow(w, row);
+
+        if (failure) return this.failStep(w, node, tok, row, failure);
+
+        if (!node.inline && !(await this.checkpoint(w, {}))) return false;
+
+        let result: FlowStepResult;
+        try {
+            result = node.inline ? await execute!(this.stepContext(w, node, rendered!, new AbortController().signal)) : await this.runStep(w, node, execute!, rendered!);
+        } catch (err) {
+            if (err === ABORTED || w.lost || w.signal.aborted) return false;
+            return this.failStep(w, node, tok, row, this.toFailure(err));
+        }
+        return this.applyResult(w, node, tok, row, result);
+    }
+
+    private toFailure(err: unknown): StepFailure {
+        if (err instanceof FlowStepError) return { code: err.code, message: err.message };
+        return { code: 'step_error', message: err instanceof Error ? err.message : String(err) };
+    }
+
+    private stepContext(w: Work, node: CompiledNode, config: Record<string, unknown>, signal: AbortSignal): FlowStepContext {
+        const name = `flow:${w.run.flowName}`;
+        const mask = (text: unknown) => (typeof text === 'string' ? w.masker.text(text) : text);
+        const logger = this.options.logger;
+        return {
+            config,
+            context: this.context(w),
+            idempotencyKey: `${w.run.id}:${node.id}:${w.state.visits[node.id]}`,
+            signal,
+            caller: { userId: name, userName: name, permissions: [...w.graph.permissions] },
+            logger: {
+                debug: (message, ...args) => logger?.debug(w.masker.text(String(message)), ...args.map(mask)),
+                info: (message, ...args) => logger?.info(w.masker.text(String(message)), ...args.map(mask)),
+                warn: (message, ...args) => logger?.warn(w.masker.text(String(message)), ...args.map(mask)),
+                error: (message, ...args) => logger?.error(w.masker.text(String(message)), ...args.map(mask)),
+            },
+            now: () => this.now(),
+            flow: { id: w.run.flowId, name: w.run.flowName, version: w.run.flowVersion },
+            runId: w.run.id,
+            nodeId: node.id,
+        };
+    }
+
+    /** Runs a step with its timeout, renewing the lease while it works; rejects with {@link ABORTED} when the engine is stopped or the claim is lost. */
+    private async runStep(w: Work, node: CompiledNode, execute: FlowStepExecutor, config: Record<string, unknown>): Promise<FlowStepResult> {
+        const ctrl = new AbortController();
+        const onOuter = () => ctrl.abort();
+        w.signal.addEventListener('abort', onOuter, { once: true });
+        let timedOut = false;
+        let finished = false;
+        let leaseHandle: unknown;
+        let timeoutHandle: unknown;
+        const timeout = new Promise<never>((_, reject) => {
+            timeoutHandle = this.timer.set(() => {
+                timedOut = true;
+                // Rejected first, so the executor's own rejection on the abort signal does not win the race
+                reject(new FlowStepError('step_timeout', `the step did not finish within ${node.policy.timeoutMs / 1000} seconds`));
+                ctrl.abort();
+            }, node.policy.timeoutMs);
+        });
+        const aborted = new Promise<never>((_, reject) => {
+            ctrl.signal.addEventListener('abort', () => {
+                if (!timedOut) reject(ABORTED);
+            });
+        });
+        timeout.catch(() => undefined);
+        aborted.catch(() => undefined);
+        const renew = (): void => {
+            leaseHandle = this.timer.set(async () => {
+                if (finished) return;
+                try {
+                    if (!(await this.store.renewLease(w.run.id, w.token, this.iso(new Date(this.now().getTime() + LEASE_MS))))) {
+                        w.lost = true;
+                        ctrl.abort();
+                        return;
+                    }
+                } catch (err) {
+                    this.options.logger?.warn(`flows: renewing the lease of run ${w.run.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+                if (!finished) renew();
+            }, LEASE_RENEW_MS);
+        };
+        renew();
+        let pending: Promise<FlowStepResult>;
+        try {
+            pending = Promise.resolve(execute(this.stepContext(w, node, config, ctrl.signal)));
+        } catch (err) {
+            pending = Promise.reject(err);
+        }
+        pending.catch(() => undefined);
+        try {
+            return await Promise.race([pending, timeout, aborted]);
+        } finally {
+            finished = true;
+            this.timer.clear(timeoutHandle);
+            this.timer.clear(leaseHandle);
+            w.signal.removeEventListener('abort', onOuter);
+        }
+    }
+
+    private async applyResult(w: Work, node: CompiledNode, tok: FlowRunToken, row: FlowRunStepRecord, result: FlowStepResult): Promise<boolean> {
+        const { state } = w;
+        const outputOf = (value: unknown): unknown => (value === undefined ? null : value);
+
+        if ('wait' in result) {
+            const wakeAt = result.wait.until;
+            row.status = 'waiting';
+            row.completedAt = null;
+            row.error = null;
+            this.setRow(w, row);
+            state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt, wait: true }];
+            return this.park(w, wakeAt);
+        }
+
+        if ('end' in result) {
+            if (result.end === 'completed') {
+                const output = outputOf(result.output);
+                row.status = 'completed';
+                row.port = null;
+                row.output = limitRow(w.masker.value(output));
+                row.completedAt = this.iso();
+                this.setRow(w, row);
+                state.steps[node.id] = { output };
+                state.tokens = [];
+                await this.finish(w, 'completed', { output });
+                return false;
+            }
+            return this.failStep(w, node, tok, row, { code: result.error?.code ?? 'failed', message: result.error?.message ?? 'failed' }, true);
+        }
+
+        const output = outputOf(result.output);
+        if (sizeOf(output) > MAX_OUTPUT_BYTES) return this.failStep(w, node, tok, row, { code: 'step_error', message: 'the step output is larger than 1 MB' });
+        row.status = 'completed';
+        row.port = result.port;
+        row.output = limitRow(w.masker.value(output));
+        row.error = null;
+        row.completedAt = this.iso();
+        this.setRow(w, row);
+        state.steps[node.id] = { output };
+        if (result.vars) Object.assign(state.vars, result.vars);
+        this.move(w, tok, node.id, result.port);
+        // The result of a step with side effects is durable before the next one starts
+        if (!node.inline && !(await this.checkpoint(w, {}))) return false;
+        return true;
+    }
+
+    /** A step failed: retry later, or end the row `failed` and let `onError` decide (`endRun`: `control.fail` always fails the run). */
+    private async failStep(w: Work, node: CompiledNode, tok: FlowRunToken, row: FlowRunStepRecord, failure: StepFailure, endRun = false): Promise<boolean> {
+        const error = { code: failure.code, message: w.masker.text(failure.message) };
+        row.error = error;
+        const policy = node.policy;
+        if (!endRun && !NEVER_RETRIED.has(failure.code) && tok.attempt <= policy.retries) {
+            row.status = 'waiting';
+            row.completedAt = null;
+            this.setRow(w, row);
+            w.state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt + 1 }];
+            const delay = retryDelayMs(policy.retryStrategy, policy.retryDelayMs, tok.attempt);
+            return this.park(w, this.iso(new Date(this.now().getTime() + delay)));
+        }
+        row.status = 'failed';
+        row.port = null;
+        row.completedAt = this.iso();
+        this.setRow(w, row);
+        w.state.steps[node.id] = { error };
+        if (endRun || policy.onError === 'fail') {
+            w.state.tokens = [];
+            await this.finish(w, 'failed', { error: { ...error, nodeId: node.id } });
+            return false;
+        }
+        this.move(w, tok, node.id, policy.onError === 'continue' ? 'out' : 'error');
+        if (!node.inline && !(await this.checkpoint(w, {}))) return false;
+        return true;
+    }
+
+    private async resumeWait(w: Work, node: CompiledNode, tok: FlowRunToken): Promise<void> {
+        const row = { ...(await this.loadRow(w, w.state.stepCount, node, tok.attempt)) };
+        const output = { resumedAt: this.iso() };
+        row.status = 'completed';
+        row.port = 'out';
+        row.output = output;
+        row.error = null;
+        row.completedAt = output.resumedAt;
+        this.setRow(w, row);
+        w.state.steps[node.id] = { output };
+        this.move(w, tok, node.id, 'out');
+    }
+
+    /** The run waits: one checkpoint with the buffered rows, the claim released, and a wake-up when it is due soon. */
+    private async park(w: Work, wakeAt: string): Promise<boolean> {
+        if (!(await this.checkpoint(w, { status: 'waiting', wakeAt, claimToken: null, leaseUntil: null }))) return false;
+        await this.emit(w, 'flow:run-waiting');
+        const delay = Date.parse(wakeAt) - this.now().getTime();
+        if (this.options.wake && delay <= (this.options.settings.workerIntervalMs ?? 2000)) this.options.wake(Math.max(0, delay));
+        return false;
+    }
+
+    // ------------------------------------------------------------------ the end
+
+    private async finish(w: Work, status: Extract<FlowRunStatus, 'completed' | 'failed' | 'cancelled' | 'timed_out'>, result: { output?: unknown; error?: FlowRunError }): Promise<void> {
+        const error = result.error ? { ...result.error, message: w.masker.text(result.error.message) } : null;
+        const ok = await this.checkpoint(w, { status, output: result.output ?? null, error, completedAt: this.iso(), wakeAt: null, claimToken: null, leaseUntil: null });
+        if (ok) await this.emit(w, status === 'timed_out' ? 'flow:run-failed' : `flow:run-${status}`);
+    }
+
+    // ------------------------------------------------------------------ checkpoints
+
+    /** One transaction: the run, the buffered rows and the state, on the claim. False when the claim was lost (nothing was written). */
+    private async checkpoint(w: Work, patch: Partial<FlowRunRecord>): Promise<boolean> {
+        if (w.lost) return false;
+        if (!w.trimmed && sizeOf(w.state) > MAX_STATE_BYTES) {
+            w.trimmed = true;
+            w.state = { ...w.state, steps: {}, vars: {}, tokens: [] };
+            await this.finish(w, 'failed', { error: { code: 'state_too_large', message: 'the run state is larger than 4 MB' } });
+            return false;
+        }
+        const insert: FlowRunStepRecord[] = [];
+        const update: FlowRunStepRecord[] = [];
+        for (const seq of w.dirty) {
+            const row = w.rows.get(seq)!;
+            (w.persisted.has(seq) ? update : insert).push(row);
+        }
+        const status = patch.status ?? 'running';
+        const next: FlowRunRecord = {
+            ...w.run,
+            status,
+            state: w.state,
+            wakeAt: null,
+            ...patch,
+            claimToken: patch.claimToken !== undefined ? patch.claimToken : w.token,
+            leaseUntil: patch.leaseUntil !== undefined ? patch.leaseUntil : status === 'running' ? this.iso(new Date(this.now().getTime() + LEASE_MS)) : null,
+        };
+        const ok = await this.store.saveRun(next, w.token, { insert, update });
+        if (!ok) {
+            w.lost = true;
+            return false;
+        }
+        for (const seq of w.dirty) w.persisted.add(seq);
+        w.dirty.clear();
+        w.run = next;
+        if (w.announceStart) {
+            w.announceStart = false;
+            await this.emit(w, 'flow:run-started', 'running');
+        }
+        return true;
+    }
+
+    private async emit(w: Work, type: string, status: string = w.run.status): Promise<void> {
+        try {
+            await this.bus.publish(
+                type,
+                { flowId: w.run.flowId, name: w.run.flowName, runId: w.run.id, status, ...(w.run.error ? { error: w.run.error } : {}) },
+                { permission: 'flows:read' },
+                { correlationId: w.run.correlationId, hops: w.run.hops },
+            );
+        } catch (err) {
+            this.options.logger?.warn(`flows: publishing ${type} failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+}

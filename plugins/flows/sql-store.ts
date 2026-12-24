@@ -614,7 +614,8 @@ export class SqlFlowsStore implements FlowsStore {
             const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
             const held = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
             if (held.length === 0) return false;
-            const fields = SqlFlowsStore.runFields(run);
+            // CancelRequested is written only by requestCancel: a cancel made while the run works is not overwritten
+            const fields = SqlFlowsStore.runFields(run).filter(([n]) => n !== 'CancelRequested');
             await db.query(`UPDATE ${t('FlowRuns')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), run.id]);
             const inserts = steps?.insert ?? [];
             if (inserts.length) {
@@ -697,6 +698,10 @@ export class SqlFlowsStore implements FlowsStore {
             await db.query(`UPDATE ${t('FlowRuns')} SET ${q('CancelRequested')} = 1 WHERE ${q('Id')} = ? AND ${q('Status')} IN (${active})`, [runId, ...ACTIVE_RUN_STATUSES]);
             return true;
         });
+    }
+
+    async isCancelRequested(runId: string): Promise<boolean> {
+        return this.session(async (db, t, q) => flag((await db.query<Row>(`SELECT ${q('CancelRequested')} FROM ${t('FlowRuns')} WHERE ${q('Id')} = ?`, [runId]))[0]?.CancelRequested));
     }
 
     async retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined> {

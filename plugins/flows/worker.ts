@@ -1,0 +1,119 @@
+import { randomUUID } from 'crypto';
+import type { CliPluginLogger } from '@qodalis/cli-server-abstractions';
+import { LEASE_MS, REAL_TIMER, type FlowEngine, type FlowTimer } from './engine';
+import type { FlowsStore } from './store';
+
+export const MAX_CLAIM_PER_TICK = 10;
+
+export interface FlowWorkerOptions {
+    store: FlowsStore;
+    engine: FlowEngine;
+    clock: () => Date;
+    settings: { workerIntervalMs: number; maxParallelRuns: number };
+    /** `maxConcurrentRuns` of a flow (from the compiled cache). */
+    limits: (flowId: string) => number;
+    logger?: CliPluginLogger;
+    timer?: FlowTimer;
+}
+
+interface InFlight {
+    runId: string;
+    token: string;
+    ctrl: AbortController;
+    done: Promise<void>;
+}
+
+/**
+ * Claims runs that are due and advances them (contract section 9, "The worker"): at most `maxParallelRuns` at a time, only
+ * as many claims as there are free slots, one claim query per tick. A waiting run holds no slot and no timer.
+ */
+export class FlowWorker {
+    private readonly timer: FlowTimer;
+    private readonly inFlight = new Map<string, InFlight>();
+    private interval: unknown;
+    private wakeHandle: unknown;
+    private started = false;
+    private draining = false;
+    private ticking = false;
+
+    constructor(private readonly options: FlowWorkerOptions) {
+        this.timer = options.timer ?? REAL_TIMER;
+    }
+
+    get running(): number {
+        return this.inFlight.size;
+    }
+
+    start(): void {
+        if (this.started) return;
+        this.started = true;
+        this.draining = false;
+        const loop = (): void => {
+            this.interval = this.timer.set(() => {
+                void this.tick().catch((err) => this.logError(err));
+                if (this.started) loop();
+            }, this.options.settings.workerIntervalMs);
+        };
+        loop();
+    }
+
+    /** Looks for work now (after `afterMs`): a run was queued, or a wait is due soon. Coalesced. */
+    wake(afterMs = 0): void {
+        if (!this.started || this.draining) return;
+        if (this.wakeHandle !== undefined) this.timer.clear(this.wakeHandle);
+        this.wakeHandle = this.timer.set(() => {
+            this.wakeHandle = undefined;
+            void this.tick().catch((err) => this.logError(err));
+        }, afterMs);
+    }
+
+    /** Claims what is due and starts advancing it; answers how many runs it claimed. Does not wait for them (see {@link settle}). */
+    async tick(): Promise<number> {
+        if (this.draining || this.ticking) return 0;
+        const free = this.options.settings.maxParallelRuns - this.inFlight.size;
+        if (free <= 0) return 0;
+        this.ticking = true;
+        try {
+            const now = this.options.clock();
+            const token = randomUUID();
+            const claimed = await this.options.store.claimRuns(now.toISOString(), Math.min(free, MAX_CLAIM_PER_TICK), { token, leaseUntil: new Date(now.getTime() + LEASE_MS).toISOString() }, this.options.limits);
+            for (const run of claimed) this.launch(run, token);
+            return claimed.length;
+        } finally {
+            this.ticking = false;
+        }
+    }
+
+    private launch(run: Parameters<FlowEngine['advance']>[0], token: string): void {
+        const ctrl = new AbortController();
+        const done = this.options.engine
+            .advance(run, token, ctrl.signal)
+            .catch((err) => this.logError(err, run.id))
+            .finally(() => {
+                this.inFlight.delete(run.id);
+            });
+        this.inFlight.set(run.id, { runId: run.id, token, ctrl, done });
+    }
+
+    /** Resolves when the runs in flight have stopped (tests and shutdown). */
+    async settle(): Promise<void> {
+        while (this.inFlight.size) await Promise.all([...this.inFlight.values()].map((f) => f.done));
+    }
+
+    /** Shutdown: running steps get the abort signal, the claims are released, the loops are awaited; no timer is left. */
+    async drain(): Promise<void> {
+        this.draining = true;
+        this.started = false;
+        this.timer.clear(this.interval);
+        if (this.wakeHandle !== undefined) this.timer.clear(this.wakeHandle);
+        this.wakeHandle = undefined;
+        const flights = [...this.inFlight.values()];
+        for (const flight of flights) flight.ctrl.abort();
+        await Promise.all(flights.map((f) => f.done));
+        for (const flight of flights) await this.options.store.releaseClaim(flight.runId, flight.token).catch((err) => this.logError(err, flight.runId));
+    }
+
+    private logError(err: unknown, runId?: string): void {
+        this.options.logger?.error(`flows: ${runId ? `run ${runId}` : 'worker'}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    }
+}

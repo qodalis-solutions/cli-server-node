@@ -241,7 +241,7 @@ export class MemoryFlowsStore implements FlowsStore {
     async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {
         const current = this.runs.get(run.id);
         if (!current || current.claimToken !== claimToken) return false;
-        this.runs.set(run.id, copy(run));
+        this.runs.set(run.id, { ...copy(run), cancelRequested: current.cancelRequested });
         if (current.dedupKey !== run.dedupKey) {
             if (current.dedupKey) this.dedup.delete(current.dedupKey);
             if (run.dedupKey) this.dedup.set(run.dedupKey, run.id);
@@ -291,6 +291,10 @@ export class MemoryFlowsStore implements FlowsStore {
         if (!run || !ACTIVE_RUN_STATUSES.includes(run.status)) return false;
         run.cancelRequested = true;
         return true;
+    }
+
+    async isCancelRequested(runId: string): Promise<boolean> {
+        return this.runs.get(runId)?.cancelRequested === true;
     }
 
     async retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined> {

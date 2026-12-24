@@ -505,6 +505,23 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('saveRun never overwrites a cancel requested meanwhile, and isCancelRequested reads it', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+            expect(await store.isCancelRequested(r.id)).toBe(false);
+            await store.requestCancel(r.id);
+            expect(await store.isCancelRequested(r.id)).toBe(true);
+            expect(await store.saveRun({ ...mine, cancelRequested: false, state: { ...mine.state, stepCount: 3 } }, 'mine')).toBe(true);
+            expect(await store.isCancelRequested(r.id)).toBe(true);
+            expect((await store.getRun(r.id))?.state.stepCount).toBe(3);
+            expect(await store.isCancelRequested('nope')).toBe(false);
+            await done();
+        });
+
         it('retryRun puts a failed or timed_out run back to queued with a new state, and nothing else', async () => {
             await fresh();
             const f = flow();

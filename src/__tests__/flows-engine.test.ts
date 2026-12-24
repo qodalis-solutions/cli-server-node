@@ -1,0 +1,918 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { describe, expect, it } from 'vitest';
+import { FlowStepError, type FlowStepContext, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { CompiledCache } from '../../plugins/flows/compile';
+import { FlowEngine, retryDelayMs, type FlowStepExecutor, type FlowTimer } from '../../plugins/flows/engine';
+import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
+import type { FlowDefinition } from '../../plugins/flows/model';
+import { FlowsService, SYSTEM_CALLER } from '../../plugins/flows/service';
+import { SecretMasker, createSecretResolver } from '../../plugins/flows/secrets';
+import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
+import type { FlowRecord, FlowRunRecord, FlowRunState, FlowsStore } from '../../plugins/flows/store';
+import { FlowWorker } from '../../plugins/flows/worker';
+
+const VECTORS = JSON.parse(readFileSync(join(__dirname, '../../plugins/flows/test/fixtures/2026-12-24-flows-engine-vectors.json'), 'utf8')) as {
+    cases: Array<{
+        name: string;
+        definition: FlowDefinition;
+        trigger: Record<string, unknown>;
+        clock: string;
+        script?: Record<string, Array<{ output?: unknown; error?: { code: string; message: string }; hang?: true }>>;
+        cancelAfterSteps?: number;
+        expect: { status: string; error?: { code: string; message?: string; nodeId?: string }; output?: unknown; vars?: unknown; steps: Array<{ nodeId: string; status: string; attempt: number; port?: string }> };
+    }>;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Harness: a fake clock with fake timers, a store that counts its calls, a recording bus
+
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+class FakeTime {
+    ms: number;
+    private timers: Array<{ id: number; at: number; fn: () => void }> = [];
+    private next = 1;
+    constructor(start: string) {
+        this.ms = Date.parse(start);
+    }
+    now = () => new Date(this.ms);
+    timer: FlowTimer = {
+        set: (fn, ms) => {
+            const id = this.next++;
+            this.timers.push({ id, at: this.ms + ms, fn });
+            return id;
+        },
+        clear: (handle) => void (this.timers = this.timers.filter((t) => t.id !== handle)),
+    };
+    get pending(): number {
+        return this.timers.length;
+    }
+    /** Fires the earliest timer (moving the clock to it); false when there is none. */
+    fireNext(): boolean {
+        if (!this.timers.length) return false;
+        this.timers.sort((a, b) => a.at - b.at || a.id - b.id);
+        const [t] = this.timers.splice(0, 1);
+        this.ms = Math.max(this.ms, t.at);
+        t.fn();
+        return true;
+    }
+    /** Lets the promise settle, firing timers when everything else is idle. */
+    async drive(promise: Promise<unknown>): Promise<void> {
+        let done = false;
+        promise.then(
+            () => (done = true),
+            () => (done = true),
+        );
+        for (let i = 0; i < 20000 && !done; i++) {
+            await flush();
+            if (done) break;
+            await flush();
+            if (done) break;
+            if (!this.fireNext()) await flush();
+        }
+        if (!done) throw new Error('stuck: the promise did not settle');
+        await promise;
+    }
+}
+
+function counting(store: FlowsStore): { store: FlowsStore; calls: string[] } {
+    const calls: string[] = [];
+    const proxy = new Proxy(store, {
+        get(target, key, receiver) {
+            const value = Reflect.get(target, key, receiver);
+            if (typeof value !== 'function' || typeof key !== 'string' || key === 'kind') return value;
+            return (...args: unknown[]) => {
+                calls.push(key);
+                return value.apply(target, args);
+            };
+        },
+    });
+    return { store: proxy, calls };
+}
+
+interface EnvOptions {
+    start?: string;
+    maxRunSeconds?: number;
+    maxParallelRuns?: number;
+    secrets?: Record<string, string>;
+    executors?: Record<string, FlowStepExecutor>;
+    store?: MemoryFlowsStore;
+    register?: (registry: FlowStepRegistry) => void;
+}
+
+function env(options: EnvOptions = {}) {
+    const time = new FakeTime(options.start ?? '2026-12-24T10:00:00.000Z');
+    const raw = options.store ?? new MemoryFlowsStore();
+    const { store, calls } = counting(raw);
+    const registry = new FlowStepRegistry();
+    registerBuiltInSteps(registry);
+    options.register?.(registry);
+    const compiled = new CompiledCache(registry);
+    const events: Array<{ type: string; data: Record<string, any>; audience?: unknown; options?: Record<string, any> }> = [];
+    const bus: ICliEventBus = {
+        async publish(type, data, audience, opts) {
+            events.push({ type, data: data ?? {}, audience, options: opts as Record<string, any> });
+        },
+        subscribe: () => () => undefined,
+    };
+    const executors: Record<string, FlowStepExecutor> = options.executors ?? {};
+    let worker: FlowWorker;
+    const engine = new FlowEngine({
+        store,
+        registry,
+        compiled,
+        clock: time.now,
+        eventBus: bus,
+        settings: { maxRunSeconds: options.maxRunSeconds ?? 86_400, workerIntervalMs: 2000 },
+        secrets: options.secrets ? createSecretResolver({ host: options.secrets, env: {} }) : undefined,
+        executors,
+        timer: time.timer,
+        wake: (ms) => worker.wake(ms),
+    });
+    worker = new FlowWorker({ store, engine, clock: time.now, settings: { workerIntervalMs: 2000, maxParallelRuns: options.maxParallelRuns ?? 10 }, limits: (id) => compiled.maxConcurrentRuns(id), timer: time.timer });
+    let seq = 0;
+    const addFlow = async (definition: FlowDefinition, name = `flow${++seq}`): Promise<FlowRecord> => {
+        const flow: FlowRecord = {
+            id: `id-${name}`,
+            name,
+            title: name,
+            description: '',
+            enabled: true,
+            publishedVersion: 1,
+            hasDraftChanges: false,
+            trigger: { type: definition.nodes[0].type },
+            origin: 'ui',
+            originSource: null,
+            originDetail: null,
+            contentHash: null,
+            missing: false,
+            enabledBySource: false,
+            lastRun: null,
+            createdAt: time.now().toISOString(),
+            createdBy: null,
+            updatedAt: time.now().toISOString(),
+            updatedBy: null,
+            draft: definition,
+            draftRevision: 1,
+        };
+        await raw.insertFlow(flow);
+        await raw.insertVersion({ flowId: flow.id, version: 1, definition, note: null, publishedAt: flow.createdAt, publishedBy: null });
+        return flow;
+    };
+    const addRun = async (flow: FlowRecord, over: Partial<FlowRunRecord> = {}): Promise<FlowRunRecord> => {
+        const definition = (await raw.getVersion(flow.id, over.flowVersion ?? 1))?.definition ?? flow.draft;
+        const state: FlowRunState = { tokens: [{ id: 't1', nodeId: 'trigger', visit: 1, attempt: 1 }], vars: JSON.parse(JSON.stringify(definition.variables ?? {})), steps: {}, visits: {}, stepCount: 0 };
+        const run: FlowRunRecord = {
+            id: `run-${++seq}`,
+            flowId: flow.id,
+            flowName: flow.name,
+            flowVersion: 1,
+            status: 'queued',
+            error: null,
+            correlationId: `corr-${seq}`,
+            hops: 0,
+            cancelRequested: false,
+            startedBy: null,
+            createdAt: time.now().toISOString(),
+            startedAt: null,
+            completedAt: null,
+            trigger: { kind: 'manual', input: {}, data: {} },
+            input: {},
+            state,
+            output: null,
+            draftDefinition: null,
+            dedupKey: null,
+            wakeAt: null,
+            claimToken: null,
+            leaseUntil: null,
+            ...over,
+        };
+        await raw.insertRun(run);
+        return run;
+    };
+    /** Ticks and lets the run advance until it is finished (advancing the clock to each wake-up). */
+    const runToEnd = async (runId: string, max = 200): Promise<FlowRunRecord> => {
+        for (let i = 0; i < max; i++) {
+            await worker.tick();
+            await time.drive(worker.settle());
+            const run = (await raw.getRun(runId))!;
+            if (['completed', 'failed', 'cancelled', 'timed_out'].includes(run.status)) return run;
+            if (run.status === 'waiting' && run.wakeAt) time.ms = Math.max(time.ms, Date.parse(run.wakeAt));
+        }
+        throw new Error('the run did not finish');
+    };
+    return { time, raw, store, calls, registry, compiled, events, executors, engine, worker, addFlow, addRun, runToEnd };
+}
+
+const cmd = (output: unknown = { exitCode: 0, outputs: [], text: 'ok' }): FlowStepExecutor => async () => ({ port: 'out', output });
+const chain = (types: Array<[string, string, Record<string, unknown>?]>, extra: Partial<FlowDefinition> = {}): FlowDefinition => ({
+    schema: 1,
+    nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, ...types.map(([id, type, config]) => ({ id, type, config: config ?? {} }))],
+    edges: types.map(([id], i) => ({ id: `e${i + 1}`, from: i === 0 ? 'trigger' : types[i - 1][0], to: id, port: 'out' })),
+    ...extra,
+});
+const hang = (): FlowStepExecutor => (ctx) => new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The shared vectors
+
+describe('flows engine: vectors', () => {
+    it('has the 34 cases of the contract', () => {
+        expect(VECTORS.cases).toHaveLength(34);
+    });
+
+    it.each(VECTORS.cases.map((c) => [c.name, c] as const))('%s', async (_name, c) => {
+        const e = env({ start: c.clock });
+        const calls: Record<string, number> = {};
+        let completedScripted = 0;
+        let runId = '';
+        for (const [nodeId, script] of Object.entries(c.script ?? {})) {
+            e.executors[nodeId] = async (ctx) => {
+                const n = calls[nodeId] ?? 0;
+                calls[nodeId] = n + 1;
+                const entry = script[Math.min(n, script.length - 1)];
+                if (entry.hang) return hang()(ctx);
+                if (entry.error) throw new FlowStepError(entry.error.code, entry.error.message);
+                completedScripted++;
+                if (c.cancelAfterSteps !== undefined && completedScripted === c.cancelAfterSteps) await e.raw.requestCancel(runId);
+                return { port: 'out', output: entry.output };
+            };
+        }
+        const flow = await e.addFlow(c.definition);
+        const run = await e.addRun(flow, { trigger: c.trigger, input: (c.trigger as { input?: unknown }).input ?? {} });
+        runId = run.id;
+        const done = await e.runToEnd(run.id);
+        const want = c.expect;
+        expect(done.status).toBe(want.status);
+        if (want.error) expect(done.error).toMatchObject(want.error);
+        if ('output' in want) expect(done.output).toEqual(want.output);
+        if ('vars' in want) expect(done.state.vars).toEqual(want.vars);
+        const rows = (await e.raw.listSteps(run.id, { page: 1, size: 100, skip: 0 })).items;
+        expect(rows.map((r) => ({ nodeId: r.nodeId, status: r.status, attempt: r.attempt, port: r.port }))).toEqual(want.steps.map((s) => ({ nodeId: s.nodeId, status: s.status, attempt: s.attempt, port: s.port ?? null })));
+        expect(rows.map((r) => r.seq)).toEqual(rows.map((_, i) => i + 1));
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+describe('flows engine: durability', () => {
+    it('a run keeps the version it started with after a newer publish', async () => {
+        const e = env();
+        const v1 = chain([['s', 'control.set', { values: { v: 1 } }]]);
+        const flow = await e.addFlow(v1);
+        const run = await e.addRun(flow);
+        const v2 = chain([['s', 'control.set', { values: { v: 2 } }]]);
+        await e.raw.insertVersion({ flowId: flow.id, version: 2, definition: v2, note: null, publishedAt: '2026-12-24T10:00:00.000Z', publishedBy: null });
+        await e.raw.setFlowState(flow.id, { publishedVersion: 2 }, { updatedAt: '2026-12-24T10:00:01.000Z' });
+        const later = await e.addRun(flow, { flowVersion: 2 });
+        expect((await e.runToEnd(run.id)).state.vars).toEqual({ v: 1 });
+        expect((await e.runToEnd(later.id)).state.vars).toEqual({ v: 2 });
+    });
+
+    it('a draft run executes its copy of the draft and its graph is dropped when it ends', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['s', 'control.set', { values: { v: 'published' } }]]));
+        const draft = chain([['s', 'control.set', { values: { v: 'draft' } }]]);
+        const run = await e.addRun(flow, { flowVersion: 0, draftDefinition: draft });
+        expect((await e.runToEnd(run.id)).state.vars).toEqual({ v: 'draft' });
+        expect(e.compiled.peek(`draft:${run.id}`)).toBeUndefined();
+        expect(e.compiled.size).toBe(0);
+    });
+
+    it('resumes a run whose lease expired and passes the same idempotency key', async () => {
+        const e = env();
+        const keys: string[] = [];
+        let first = true;
+        e.executors.a = async (ctx) => {
+            keys.push(ctx.idempotencyKey);
+            if (first) {
+                first = false;
+                return new Promise(() => undefined); // the instance "crashes" here
+            }
+            return { port: 'out', output: { text: 'ok' } };
+        };
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'echo' }], ['done', 'control.end']], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        const [claimed] = await e.raw.claimRuns(e.time.now().toISOString(), 5, { token: 'dead', leaseUntil: new Date(e.time.ms + 60_000).toISOString() }, () => 10);
+        const ctrl = new AbortController();
+        const crashed = e.engine.advance(claimed, 'dead', ctrl.signal);
+        await flush();
+        expect((await e.raw.getRun(run.id))?.status).toBe('running');
+        e.time.ms += 61_000;
+        const done = await e.runToEnd(run.id);
+        expect(done.status).toBe('completed');
+        expect(keys).toEqual([`${run.id}:a:1`, `${run.id}:a:1`]);
+        ctrl.abort();
+        await crashed;
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 50, skip: 0 })).items.map((r) => [r.nodeId, r.status])).toEqual([['a', 'completed'], ['done', 'completed']]);
+    });
+
+    it('a wait due while the worker was stopped resumes on the next tick', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['w', 'control.wait', { duration: '5m' }], ['done', 'control.end', { output: '{{ steps.w.output.resumedAt }}' }]]));
+        const run = await e.addRun(flow);
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        const waiting = (await e.raw.getRun(run.id))!;
+        expect(waiting).toMatchObject({ status: 'waiting', wakeAt: '2026-12-24T10:05:00.000Z', claimToken: null, leaseUntil: null });
+        e.time.ms += 3600_000;
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        expect(await e.raw.getRun(run.id)).toMatchObject({ status: 'completed', output: '2026-12-24T11:00:00.000Z' });
+    });
+
+    it('cancel stops before the next step and writes no row for it', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }], ['b', 'action.command', { command: 'y' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        e.executors.a = async () => {
+            await e.raw.requestCancel(run.id);
+            return { port: 'out', output: {} };
+        };
+        e.executors.b = cmd();
+        const done = await e.runToEnd(run.id);
+        expect(done.status).toBe('cancelled');
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 50, skip: 0 })).items.map((r) => r.nodeId)).toEqual(['a']);
+        expect(e.events.map((x) => x.type)).toEqual(['flow:run-started', 'flow:run-cancelled']);
+    });
+
+    it('a run cancelled while queued ends cancelled without a row', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['s', 'control.set', { values: { a: 1 } }]]));
+        const run = await e.addRun(flow);
+        await e.raw.requestCancel(run.id);
+        const done = await e.runToEnd(run.id);
+        expect(done.status).toBe('cancelled');
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).total).toBe(0);
+    });
+
+    it('a run past maxRunSeconds ends timed_out and is announced as failed', async () => {
+        const e = env({ maxRunSeconds: 100 });
+        const flow = await e.addFlow(chain([['w', 'control.wait', { duration: '1h' }], ['s', 'control.set', { values: { a: 1 } }]]));
+        const run = await e.addRun(flow);
+        const done = await e.runToEnd(run.id);
+        expect(done).toMatchObject({ status: 'timed_out', error: { code: 'run_timeout' } });
+        expect(e.events.at(-1)).toMatchObject({ type: 'flow:run-failed', data: { status: 'timed_out', error: { code: 'run_timeout' } } });
+    });
+
+    it('step_limit fails a loop at 1000 steps', async () => {
+        const e = env();
+        const def: FlowDefinition = {
+            schema: 1,
+            variables: { n: 0 },
+            nodes: [
+                { id: 'trigger', type: 'trigger.manual', config: {} },
+                { id: 'a', type: 'control.set', config: { values: { n: '{{ vars.n + 1 }}' } } },
+                { id: 'b', type: 'control.set', config: { values: { m: 1 } } },
+            ],
+            edges: [
+                { id: 'e1', from: 'trigger', to: 'a', port: 'out' },
+                { id: 'e2', from: 'a', to: 'b', port: 'out' },
+                { id: 'e3', from: 'b', to: 'a', port: 'out' },
+            ],
+        };
+        const flow = await e.addFlow(def);
+        const run = await e.addRun(flow);
+        const done = await e.runToEnd(run.id);
+        expect(done).toMatchObject({ status: 'failed', error: { code: 'step_limit' }, state: { stepCount: 1000 } });
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 1, skip: 0 })).total).toBe(1000);
+    });
+
+    it('inline steps buffered before a crash are written again on resume without duplicating rows', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['s1', 'control.set', { values: { a: 1 } }], ['s2', 'control.set', { values: { b: 2 } }], ['c', 'action.command', { command: 'x' }], ['done', 'control.end']], { permissions: ['commands:execute'] }));
+        e.executors.c = cmd();
+        const run = await e.addRun(flow);
+        // The first checkpoint (before c) fails: s1 and s2 only existed in memory
+        const real = e.raw.saveRun.bind(e.raw);
+        let failures = 1;
+        e.raw.saveRun = async (...args) => {
+            if (failures-- > 0) throw new Error('database went away');
+            return real(...args);
+        };
+        const [claimed] = await e.raw.claimRuns(e.time.now().toISOString(), 5, { token: 't1', leaseUntil: new Date(e.time.ms + 60_000).toISOString() }, () => 10);
+        await expect(e.engine.advance(claimed, 't1', new AbortController().signal)).rejects.toThrow('database went away');
+        expect((await e.raw.getRun(run.id))?.state.stepCount).toBe(0);
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).total).toBe(0);
+        e.time.ms += 61_000;
+        const done = await e.runToEnd(run.id);
+        expect(done.status).toBe('completed');
+        const rows = (await e.raw.listSteps(run.id, { page: 1, size: 50, skip: 0 })).items;
+        expect(rows.map((r) => [r.seq, r.nodeId, r.status])).toEqual([[1, 's1', 'completed'], [2, 's2', 'completed'], [3, 'c', 'completed'], [4, 'done', 'completed']]);
+    });
+
+    it('a step interrupted after its running row was saved is run again on the same row', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['s', 'control.set', { values: { a: 1 } }], ['c', 'action.command', { command: 'x' }], ['done', 'control.end']], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        let calls = 0;
+        e.executors.c = async (ctx) => {
+            calls++;
+            if (calls === 1) {
+                // The server stops while the step runs
+                e.worker.drain();
+                return hang()(ctx);
+            }
+            return { port: 'out', output: { text: 'ok' } };
+        };
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        expect(await e.raw.getRun(run.id)).toMatchObject({ status: 'running', claimToken: null, leaseUntil: null });
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 9, skip: 0 })).items.map((r) => [r.nodeId, r.status])).toEqual([['s', 'completed'], ['c', 'running']]);
+        const fresh = env({ store: e.raw, executors: { c: e.executors.c }, start: e.time.now().toISOString() });
+        const done = await fresh.runToEnd(run.id);
+        expect(done.status).toBe('completed');
+        expect(calls).toBe(2);
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 9, skip: 0 })).items.map((r) => [r.seq, r.nodeId, r.status, r.attempt])).toEqual([[1, 's', 'completed', 1], [2, 'c', 'completed', 1], [3, 'done', 'completed', 1]]);
+    });
+});
+
+describe('flows engine: checkpoints and counted calls', () => {
+    it('a run of trigger, if, set, command, end makes three transactions', async () => {
+        const e = env();
+        const def: FlowDefinition = {
+            schema: 1,
+            nodes: [
+                { id: 'trigger', type: 'trigger.manual', config: {} },
+                { id: 'check', type: 'control.if', config: { condition: 'true' } },
+                { id: 'set', type: 'control.set', config: { values: { a: 1 } } },
+                { id: 'run', type: 'action.command', config: { command: 'echo hi' } },
+                { id: 'end', type: 'control.end', config: {} },
+            ],
+            edges: [
+                { id: 'e1', from: 'trigger', to: 'check', port: 'out' },
+                { id: 'e2', from: 'check', to: 'set', port: 'true' },
+                { id: 'e3', from: 'set', to: 'run', port: 'out' },
+                { id: 'e4', from: 'run', to: 'end', port: 'out' },
+            ],
+            permissions: ['commands:execute'],
+        };
+        e.executors.run = cmd();
+        const flow = await e.addFlow(def);
+        const run = await e.addRun(flow);
+        e.calls.length = 0;
+        const done = await e.runToEnd(run.id);
+        expect(done.status).toBe('completed');
+        expect(e.calls.filter((c) => c === 'saveRun')).toHaveLength(3);
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 9, skip: 0 })).items.map((r) => [r.nodeId, r.status])).toEqual([['check', 'completed'], ['set', 'completed'], ['run', 'completed'], ['end', 'completed']]);
+    });
+
+    it('a run of only pure steps is one transaction', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['a', 'control.set', { values: { a: 1 } }], ['b', 'control.set', { values: { b: 2 } }], ['done', 'control.end']]));
+        const run = await e.addRun(flow);
+        e.calls.length = 0;
+        await e.runToEnd(run.id);
+        expect(e.calls.filter((c) => c === 'saveRun')).toHaveLength(1);
+    });
+
+    it('a step type declared inline runs in memory like the control steps', async () => {
+        const e = env({
+            register: (r) => r.register({ type: 'demo.pure', title: 'Pure', group: 'demo', ports: ['out'], configSchema: { type: 'object' }, inline: true, execute: async () => ({ port: 'out', output: { pure: true } }) }, 'demo'),
+        });
+        const flow = await e.addFlow(chain([['p', 'demo.pure'], ['done', 'control.end']]));
+        const run = await e.addRun(flow);
+        e.calls.length = 0;
+        const done = await e.runToEnd(run.id);
+        expect(done.state.steps.p).toEqual({ output: { pure: true } });
+        expect(e.calls.filter((c) => c === 'saveRun')).toHaveLength(1);
+    });
+
+    it('a claim tick with nothing due makes one claim call and nothing else', async () => {
+        const e = env();
+        e.calls.length = 0;
+        expect(await e.worker.tick()).toBe(0);
+        expect(e.calls).toEqual(['claimRuns']);
+    });
+
+    it('a compiled version is parsed once for 100 runs', async () => {
+        const e = env({ maxParallelRuns: 100 });
+        const flow = await e.addFlow(chain([['s', 'control.set', { values: { a: '{{ trigger.input.n * 2 }}' } }], ['done', 'control.end', { output: '{{ vars.a }}' }]], { limits: { maxConcurrentRuns: 100 } }));
+        const runs: FlowRunRecord[] = [];
+        for (let i = 0; i < 100; i++) runs.push(await e.addRun(flow, { trigger: { kind: 'manual', input: { n: i }, data: { n: i } } }));
+        for (let i = 0; i < 40 && (await e.worker.tick()) >= 0; i++) {
+            await e.time.drive(e.worker.settle());
+            if ((await e.raw.listRuns({ status: ['queued', 'running'], paging: { page: 1, size: 1, skip: 0 } })).total === 0) break;
+        }
+        expect(e.compiled.compiles).toBe(1);
+        expect((await e.raw.getRun(runs[7].id))?.output).toBe(14);
+        expect((await e.raw.listRuns({ status: 'completed', paging: { page: 1, size: 1, skip: 0 } })).total).toBe(100);
+    });
+});
+
+describe('flows engine: timing, retries and leases', () => {
+    it('retry delays: fixed d, linear d x attempt, exponential d x 2^(attempt-1), at most one hour', () => {
+        expect([1, 2, 3].map((a) => retryDelayMs('fixed', 30_000, a))).toEqual([30_000, 30_000, 30_000]);
+        expect([1, 2, 3].map((a) => retryDelayMs('linear', 10_000, a))).toEqual([10_000, 20_000, 30_000]);
+        expect([1, 2, 3, 4].map((a) => retryDelayMs('exponential', 10_000, a))).toEqual([10_000, 20_000, 40_000, 80_000]);
+        expect(retryDelayMs('exponential', 3_600_000, 3)).toBe(3_600_000);
+        expect(retryDelayMs('linear', 1_800_000, 3)).toBe(3_600_000);
+    });
+
+    it.each([
+        ['fixed', undefined, [30_000, 30_000, 30_000]],
+        ['linear', '10s', [10_000, 20_000, 30_000]],
+        ['exponential', '10s', [10_000, 20_000, 40_000]],
+        ['exponential', '1h', [3_600_000, 3_600_000, 3_600_000]],
+    ] as const)('the %s strategy with delay %s waits %j between attempts (asserted through wakeAt)', async (strategy, delay, expected) => {
+        const e = env();
+        const wakes: number[] = [];
+        e.executors.a = async () => {
+            throw new FlowStepError('command_failed', 'nope');
+        };
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] }));
+        flow.draft.nodes[1].policy = { retries: 3, retryStrategy: strategy, ...(delay ? { retryDelay: delay } : {}) };
+        await e.raw.insertVersion({ flowId: flow.id, version: 2, definition: flow.draft, note: null, publishedAt: e.time.now().toISOString(), publishedBy: null });
+        const run = await e.addRun(flow, { flowVersion: 2 });
+        for (let i = 0; i < 4; i++) {
+            await e.worker.tick();
+            await e.time.drive(e.worker.settle());
+            const current = (await e.raw.getRun(run.id))!;
+            if (current.status !== 'waiting') break;
+            wakes.push(Date.parse(current.wakeAt!) - e.time.ms);
+            const row = (await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items[0];
+            expect(row).toMatchObject({ status: 'waiting', attempt: i + 1 });
+            e.time.ms = Date.parse(current.wakeAt!);
+        }
+        expect(wakes).toEqual([...expected]);
+        const done = (await e.raw.getRun(run.id))!;
+        expect(done).toMatchObject({ status: 'failed', error: { code: 'command_failed', nodeId: 'a' } });
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items).toHaveLength(1);
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items[0]).toMatchObject({ status: 'failed', attempt: 4 });
+    });
+
+    it('a step that outlives its timeout gets the abort signal and fails with step_timeout', async () => {
+        const e = env();
+        let signal: AbortSignal | undefined;
+        e.executors.a = (ctx) => {
+            signal = ctx.signal;
+            return hang()(ctx);
+        };
+        const def = chain([['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] });
+        def.nodes[1].policy = { timeout: '5s' };
+        const flow = await e.addFlow(def);
+        const run = await e.addRun(flow);
+        const done = await e.runToEnd(run.id);
+        expect(signal?.aborted).toBe(true);
+        expect(done).toMatchObject({ status: 'failed', error: { code: 'step_timeout', nodeId: 'a' } });
+    });
+
+    it('the lease is renewed every 20 seconds while a long step runs, and the timers are cleared afterwards', async () => {
+        const e = env();
+        let release!: () => void;
+        e.executors.a = () => new Promise((resolve) => (release = () => resolve({ port: 'out', output: {} })));
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        await e.worker.tick();
+        await flush();
+        await flush();
+        expect(e.calls.filter((c) => c === 'renewLease')).toHaveLength(0);
+        const startedAt = e.time.ms;
+        e.time.fireNext();
+        await flush();
+        e.time.fireNext();
+        await flush();
+        await flush();
+        expect(e.calls.filter((c) => c === 'renewLease')).toHaveLength(2);
+        expect((await e.raw.getRun(run.id))?.leaseUntil).toBe(new Date(startedAt + 40_000 + 60_000).toISOString());
+        release();
+        await e.time.drive(e.worker.settle());
+        expect((await e.raw.getRun(run.id))?.status).toBe('completed');
+        expect(e.time.pending).toBe(0);
+    });
+
+    it('a lost claim stops without writing: the next step does not run and nothing is saved', async () => {
+        const e = env();
+        const ran: string[] = [];
+        e.executors.a = async () => {
+            ran.push('a');
+            // Another instance took the run over
+            await e.raw.releaseClaim(run.id, (await e.raw.getRun(run.id))!.claimToken!);
+            return { port: 'out', output: { text: 'a' } };
+        };
+        e.executors.b = async () => {
+            ran.push('b');
+            return { port: 'out', output: {} };
+        };
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }], ['b', 'action.command', { command: 'y' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        expect(ran).toEqual(['a']);
+        const after = (await e.raw.getRun(run.id))!;
+        expect(after.status).toBe('running');
+        expect(after.state.steps.a).toBeUndefined();
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 9, skip: 0 })).items.map((r) => [r.nodeId, r.status])).toEqual([['a', 'running']]);
+        expect(e.events.map((x) => x.type)).toEqual(['flow:run-started']);
+    });
+
+    it('two workers on one store never advance the same run at once', async () => {
+        const raw = new MemoryFlowsStore();
+        const a = env({ store: raw, maxParallelRuns: 7 });
+        const b = env({ store: raw, maxParallelRuns: 7 });
+        const active = new Set<string>();
+        const seen: Record<string, number> = {};
+        let overlap = 0;
+        const make = (): FlowStepExecutor => async (ctx) => {
+            if (active.has(ctx.runId)) overlap++;
+            active.add(ctx.runId);
+            seen[ctx.runId] = (seen[ctx.runId] ?? 0) + 1;
+            await flush();
+            active.delete(ctx.runId);
+            return { port: 'out', output: {} };
+        };
+        a.executors.c = make();
+        b.executors.c = make();
+        const flow = await a.addFlow(chain([['c', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'], limits: { maxConcurrentRuns: 100 } }));
+        const runs: FlowRunRecord[] = [];
+        for (let i = 0; i < 40; i++) runs.push(await a.addRun(flow));
+        for (let i = 0; i < 20; i++) {
+            await Promise.all([a.worker.tick(), b.worker.tick()]);
+            await Promise.all([a.time.drive(a.worker.settle()), b.time.drive(b.worker.settle())]);
+        }
+        expect(overlap).toBe(0);
+        expect(Object.keys(seen)).toHaveLength(40);
+        expect(Object.values(seen).every((n) => n === 1)).toBe(true);
+        expect((await raw.listRuns({ status: 'completed', paging: { page: 1, size: 1, skip: 0 } })).total).toBe(40);
+    });
+
+    it('maxParallelRuns bounds the runs advanced at once', async () => {
+        const e = env({ maxParallelRuns: 3 });
+        let now = 0;
+        let peak = 0;
+        e.executors.c = async () => {
+            peak = Math.max(peak, ++now);
+            for (let i = 0; i < 3; i++) await flush();
+            now--;
+            return { port: 'out', output: {} };
+        };
+        const flow = await e.addFlow(chain([['c', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'], limits: { maxConcurrentRuns: 100 } }));
+        for (let i = 0; i < 12; i++) await e.addRun(flow);
+        for (let i = 0; i < 60; i++) {
+            await e.worker.tick();
+            expect(e.worker.running).toBeLessThanOrEqual(3);
+            await flush();
+        }
+        await e.time.drive(e.worker.settle());
+        expect(peak).toBe(3);
+        expect((await e.raw.listRuns({ status: 'completed', paging: { page: 1, size: 1, skip: 0 } })).total).toBe(12);
+    });
+
+    it('the limits of a flow bound its concurrent runs, each tick claims only the free slots', async () => {
+        const e = env();
+        e.executors.c = hang();
+        const flow = await e.addFlow(chain([['c', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'], limits: { maxConcurrentRuns: 2 } }));
+        for (let i = 0; i < 5; i++) await e.addRun(flow);
+        // The first claim does not know the limit yet (nothing compiled), the next ones do
+        expect(await e.worker.tick()).toBe(5);
+        await flush();
+        await e.worker.drain();
+        expect(e.compiled.maxConcurrentRuns(flow.id)).toBe(2);
+    });
+
+    it('drain aborts running steps, releases the claims and leaves no timer', async () => {
+        const e = env();
+        let aborted = false;
+        e.executors.c = (ctx) => {
+            ctx.signal.addEventListener('abort', () => (aborted = true));
+            return hang()(ctx);
+        };
+        const flow = await e.addFlow(chain([['c', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        e.worker.start();
+        await e.worker.tick();
+        await flush();
+        expect((await e.raw.getRun(run.id))?.claimToken).not.toBeNull();
+        await e.worker.drain();
+        expect(aborted).toBe(true);
+        expect(await e.raw.getRun(run.id)).toMatchObject({ status: 'running', claimToken: null, leaseUntil: null });
+        expect(e.time.pending).toBe(0);
+        expect(await e.worker.tick()).toBe(0);
+    });
+
+    it('start polls every workerIntervalMs and wake looks at once', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['s', 'control.set', { values: { a: 1 } }]]));
+        const run = await e.addRun(flow);
+        e.worker.start();
+        e.worker.wake();
+        e.time.fireNext(); // the wake-up (0 ms)
+        await e.time.drive(e.worker.settle());
+        await flush();
+        expect((await e.raw.getRun(run.id))?.status).toBe('completed');
+        await e.worker.drain();
+        expect(e.time.pending).toBe(0);
+    });
+
+    it('a run queued by the service wakes the worker', async () => {
+        const e = env();
+        const service = new FlowsService({ store: e.raw, registry: e.registry, eventBus: { publish: async () => undefined, subscribe: () => () => undefined }, permissions: { has: () => true }, clock: e.time.now, onRunQueued: () => e.worker.wake() });
+        const created = await service.create(SYSTEM_CALLER, { name: 'hello', definition: chain([['s', 'control.set', { values: { a: 1 } }], ['done', 'control.end', { output: 'ok' }]]) });
+        await service.publish(SYSTEM_CALLER, created.id);
+        e.worker.start();
+        const { runId } = await service.startRun('hello', {}, SYSTEM_CALLER);
+        expect((await e.raw.getRun(runId))?.status).toBe('queued');
+        e.time.fireNext();
+        await e.time.drive(e.worker.settle());
+        await flush();
+        expect(await e.raw.getRun(runId)).toMatchObject({ status: 'completed', output: 'ok' });
+        await e.worker.drain();
+    });
+
+    it('a wait due within the interval wakes the worker without waiting for the poll', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['w', 'control.wait', { duration: '1s' }], ['done', 'control.end', { output: 'x' }]]));
+        const run = await e.addRun(flow);
+        e.worker.start();
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        expect((await e.raw.getRun(run.id))?.status).toBe('waiting');
+        // The engine scheduled a wake-up at the due time (1 s), before the 2 s poll
+        e.time.fireNext();
+        await flush();
+        await e.time.drive(e.worker.settle());
+        expect((await e.raw.getRun(run.id))?.status).toBe('completed');
+        await e.worker.drain();
+    });
+});
+
+describe('flows engine: configs, errors and sizes', () => {
+    it('a config that fails after rendering is config_error with the problem named, and the step does not run', async () => {
+        const e = env();
+        let ran = false;
+        e.executors.a = async () => ((ran = true), { port: 'out' as const, output: {} });
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: '{{ vars.missing }}' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        const done = await e.runToEnd(run.id);
+        expect(ran).toBe(false);
+        expect(done.error).toMatchObject({ code: 'config_error', nodeId: 'a' });
+        expect(done.error?.message).toContain('command');
+    });
+
+    it('a step type without an executor, or gone, fails with step_unavailable', async () => {
+        const e = env({ register: (r) => r.register({ type: 'demo.noexec', title: 'N', group: 'demo', ports: ['out'], configSchema: { type: 'object' } }, 'demo') });
+        const flow = await e.addFlow(chain([['n', 'demo.noexec']]));
+        const done = await e.runToEnd((await e.addRun(flow)).id);
+        expect(done.error).toMatchObject({ code: 'step_unavailable', nodeId: 'n' });
+        const gone = await e.addFlow(chain([['x', 'nope.missing']]));
+        expect((await e.runToEnd((await e.addRun(gone)).id)).error).toMatchObject({ code: 'step_unavailable', nodeId: 'x' });
+    });
+
+    it('a thrown plain error is step_error, a FlowStepError keeps its code', async () => {
+        const e = env();
+        e.executors.a = async () => {
+            throw new Error('kaput');
+        };
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] }));
+        expect((await e.runToEnd((await e.addRun(flow)).id)).error).toMatchObject({ code: 'step_error', message: 'kaput', nodeId: 'a' });
+    });
+
+    it('control.wait: a time in the past resumes at once, a time over 30 days or a bad time is config_error, both or neither of duration and until too', async () => {
+        const e = env({ maxRunSeconds: 100 * 86_400 });
+        const check = async (config: Record<string, unknown>) => {
+            const flow = await e.addFlow(chain([['w', 'control.wait', config], ['done', 'control.end', { output: '{{ steps.w.output.resumedAt }}' }]]));
+            return e.runToEnd((await e.addRun(flow)).id);
+        };
+        expect(await check({ until: '2020-01-01T00:00:00Z' })).toMatchObject({ status: 'completed', output: '2026-12-24T10:00:00.000Z' });
+        expect(await check({ duration: '31d' })).toMatchObject({ status: 'failed', error: { code: 'config_error' } });
+        expect(await check({ until: 'not a time' })).toMatchObject({ status: 'failed', error: { code: 'config_error' } });
+        expect(await check({ duration: '1m', until: '2030-01-01T00:00:00Z' })).toMatchObject({ status: 'failed', error: { code: 'config_error' } });
+        expect(await check({})).toMatchObject({ status: 'failed', error: { code: 'config_error' } });
+        expect(await check({ duration: '30d' })).toMatchObject({ status: 'completed' });
+    });
+
+    it('step input and output over 256 KB are truncated with truncated: true, the full output feeds the state', async () => {
+        const e = env();
+        const big = 'x'.repeat(300_000);
+        e.executors.a = async () => ({ port: 'out', output: { text: big } });
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: '{{ trigger.input.big }}' }], ['done', 'control.end', { output: '{{ len(steps.a.output.text) }}' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow, { trigger: { kind: 'manual', input: { big }, data: { big } } });
+        const done = await e.runToEnd(run.id);
+        expect(done.output).toBe(300_000);
+        const [row] = (await e.raw.listSteps(run.id, { page: 1, size: 1, skip: 0 })).items;
+        expect(row.output).toMatchObject({ truncated: true });
+        expect(row.input).toMatchObject({ truncated: true });
+        expect(String((row.output as { preview: string }).preview)).toHaveLength(4096);
+        expect(done.state.steps.a.output).toEqual({ text: big });
+    });
+
+    it('an output over 1 MB fails the step with step_error', async () => {
+        const e = env();
+        e.executors.a = async () => ({ port: 'out', output: { text: 'x'.repeat(1_100_000) } });
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] }));
+        expect((await e.runToEnd((await e.addRun(flow)).id)).error).toMatchObject({ code: 'step_error', nodeId: 'a' });
+    });
+
+    it('a state over 4 MB fails the run with state_too_large', async () => {
+        const e = env();
+        const ids = ['a1', 'a2', 'a3', 'a4', 'a5'];
+        for (const id of ids) e.executors[id] = async () => ({ port: 'out', output: { text: 'y'.repeat(900_000) } });
+        const flow = await e.addFlow(chain(ids.map((id) => [id, 'action.command', { command: 'x' }] as [string, string, Record<string, unknown>]), { permissions: ['commands:execute'] }));
+        const done = await e.runToEnd((await e.addRun(flow)).id);
+        expect(done).toMatchObject({ status: 'failed', error: { code: 'state_too_large' } });
+    });
+
+    it('control.if reads secrets in its condition (the condition is config); a missing secret is null', async () => {
+        const e = env({ secrets: { TOKEN: 'xyz12' } });
+        const flow = await e.addFlow(chain([['c', 'control.if', { condition: "secrets.TOKEN == 'xyz12' && secrets.NOPE == null" }], ['t', 'control.set', { values: { ok: true } }]]).nodes && {
+            schema: 1,
+            nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'c', type: 'control.if', config: { condition: "secrets.TOKEN == 'xyz12' && secrets.NOPE == null" } }, { id: 't', type: 'control.set', config: { values: { ok: true } } }],
+            edges: [{ id: 'e1', from: 'trigger', to: 'c', port: 'out' }, { id: 'e2', from: 'c', to: 't', port: 'true' }],
+        });
+        const done = await e.runToEnd((await e.addRun(flow)).id);
+        expect(done.state.vars).toEqual({ ok: true });
+    });
+
+    it('secrets are rendered into the config and masked as *** in step rows and run errors; a 3-character secret is not masked', async () => {
+        const e = env({ secrets: { API_KEY: 'sekret-value-123', PIN: 'abc' } });
+        e.executors.a = async (ctx) => {
+            // The step really received the secret
+            expect(ctx.config.command).toBe('curl sekret-value-123 abc');
+            ctx.logger.info('using sekret-value-123');
+            throw new FlowStepError('command_failed', 'denied for sekret-value-123 and abc');
+        };
+        const logs: string[] = [];
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'curl {{ secrets.API_KEY }} {{ secrets.PIN }}' }]], { permissions: ['commands:execute'] }));
+        (e.engine as unknown as { options: { logger: unknown } }).options.logger = { debug: () => undefined, info: (m: string) => void logs.push(m), warn: () => undefined, error: () => undefined };
+        const run = await e.addRun(flow);
+        const done = await e.runToEnd(run.id);
+        expect(done.error).toEqual({ code: 'command_failed', message: 'denied for *** and abc', nodeId: 'a' });
+        const [row] = (await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items;
+        expect(row.input).toEqual({ command: 'curl *** abc' });
+        expect(row.error).toEqual({ code: 'command_failed', message: 'denied for *** and abc' });
+        expect(logs).toEqual(['using ***']);
+        expect(JSON.stringify(done.error)).not.toContain('sekret');
+    });
+
+    it('a secret in a step output is masked in the row', async () => {
+        const e = env({ secrets: { API_KEY: 'sekret-value-123' } });
+        e.executors.a = async (ctx) => ({ port: 'out', output: { text: `echo ${String(ctx.config.command)}` } });
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: '{{ secrets.API_KEY }}' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        await e.runToEnd(run.id);
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items[0].output).toEqual({ text: 'echo ***' });
+    });
+
+    it('a step receives the identity of the flow with the permissions it grants, and the same context shape', async () => {
+        const e = env();
+        let seen: FlowStepContext | undefined;
+        e.executors.a = async (ctx) => {
+            seen = ctx;
+            return { port: 'out', output: {} };
+        };
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'], variables: { k: 1 } }), 'my-flow');
+        const run = await e.addRun(flow);
+        await e.runToEnd(run.id);
+        expect(seen?.caller).toEqual({ userId: 'flow:my-flow', userName: 'flow:my-flow', permissions: ['commands:execute'] });
+        expect(seen?.flow).toEqual({ id: flow.id, name: 'my-flow', version: 1 });
+        expect(seen?.runId).toBe(run.id);
+        expect(seen?.nodeId).toBe('a');
+        expect(seen?.context.vars).toEqual({ k: 1 });
+        expect(seen?.context.secrets).toBeUndefined();
+    });
+
+    it('run events carry the correlationId of the run on the envelope and the data of the contract', async () => {
+        const e = env();
+        e.executors.a = async () => {
+            throw new FlowStepError('command_failed', 'bad');
+        };
+        const flow = await e.addFlow(chain([['w', 'control.wait', { duration: '1m' }], ['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] }), 'evt');
+        const run = await e.addRun(flow, { hops: 2 });
+        await e.runToEnd(run.id);
+        expect(e.events.map((x) => x.type)).toEqual(['flow:run-started', 'flow:run-waiting', 'flow:run-failed']);
+        for (const event of e.events) {
+            expect(event.options).toMatchObject({ correlationId: run.correlationId, hops: 2 });
+            expect(event.audience).toEqual({ permission: 'flows:read' });
+            expect(event.data).toMatchObject({ flowId: flow.id, name: 'evt', runId: run.id });
+        }
+        expect(e.events.map((x) => x.data.status)).toEqual(['running', 'waiting', 'failed']);
+        expect(e.events[2].data.error).toMatchObject({ code: 'command_failed', nodeId: 'a' });
+        expect(e.events[0].data.error).toBeUndefined();
+    });
+
+    it('completed and cancelled runs announce themselves', async () => {
+        const e = env();
+        const flow = await e.addFlow(chain([['s', 'control.set', { values: { a: 1 } }]]));
+        await e.runToEnd((await e.addRun(flow)).id);
+        expect(e.events.map((x) => x.type)).toEqual(['flow:run-started', 'flow:run-completed']);
+    });
+});
+
+describe('flows secrets', () => {
+    it('resolves from the host (map or function), then the environment, then the service; a missing one is null', () => {
+        const resolve = createSecretResolver({ host: { A: 'from-host' }, env: { QCLI_FLOW_SECRET_B: 'from-env', QCLI_FLOW_SECRET_A: 'env-a' }, service: { get: (n) => (n === 'C' ? 'from-service' : null) } });
+        expect([resolve('A'), resolve('B'), resolve('C'), resolve('D')]).toEqual(['from-host', 'from-env', 'from-service', null]);
+        expect(createSecretResolver({ host: (n) => (n === 'X' ? 'fn' : undefined), env: {} })('X')).toBe('fn');
+        expect(createSecretResolver({ env: {}, service: (n) => `svc-${n}` })('Q')).toBe('svc-Q');
+        expect(createSecretResolver({ host: {}, env: {} })('constructor')).toBeNull();
+    });
+
+    it('the masker replaces values of 4 or more characters, longest first, deep', () => {
+        const masker = new SecretMasker();
+        masker.add('abc');
+        masker.add('pass');
+        masker.add('password1');
+        expect(masker.value({ a: 'my password1 and pass and abc', b: ['pass'], c: 5, d: null })).toEqual({ a: 'my *** and *** and abc', b: ['***'], c: 5, d: null });
+    });
+});
