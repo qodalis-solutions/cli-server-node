@@ -66,4 +66,8 @@ export class FlowsError extends Error {
     static notRetryable(): FlowsError {
         return new FlowsError(400, 'not_retryable', 'only a failed or timed out run can be retried');
     }
+
+    static invalidYaml(errors: unknown[]): FlowsError {
+        return new FlowsError(400, 'invalid_yaml', `the YAML has ${errors.length} problem(s); nothing was imported`, undefined, { errors });
+    }
 }

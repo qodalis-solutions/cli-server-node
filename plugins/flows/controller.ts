@@ -2,10 +2,12 @@ import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions'
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { FlowsError } from './errors';
 import { FlowsPermissions, SYSTEM_CALLER, type FlowsCaller, type FlowsService } from './service';
+import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
 import { createHash } from 'crypto';
 
 export const FLOWS_PREFIX = '/api/v1/qcli/flows';
+const MAX_YAML_BODY_BYTES = 256 * 1024;
 
 type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
 
@@ -58,6 +60,14 @@ const versionOf = (value: string): number => (/^\d+$/.test(value) ? Number(value
  */
 export function createFlowsController(service: FlowsService, registry: FlowStepRegistry): Router {
     const router = Router();
+    // The YAML routes take at most 256 KB (a bigger body is 413 too_large; the server's own parser has read it by now)
+    router.use(['/yaml', '/yaml/check', '/import'], (req, res, next) => {
+        if (Number(req.headers['content-length'] ?? 0) > MAX_YAML_BODY_BYTES) {
+            res.status(413).json({ error: 'too_large', message: `the body is at most ${MAX_YAML_BODY_BYTES / 1024} KB` });
+            return;
+        }
+        next();
+    });
     router.use(json({ limit: '2mb' }));
 
     // The step catalog is built once per registry change; the ETag lets the Console keep it for the session
@@ -81,6 +91,30 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
             res.type('application/json').send(cached.text);
         }),
     );
+
+    let schemaCache: { signature: string; etag: string; text: string } | undefined;
+    router.get(
+        '/schema',
+        wrap(async (req, res) => {
+            const caller = callerOf(req);
+            if (!caller.can(FlowsPermissions.read)) throw FlowsError.forbidden(FlowsPermissions.read);
+            const signature = registry.signature();
+            if (!schemaCache || schemaCache.signature !== signature) {
+                const text = JSON.stringify(flowYamlSchema(registry));
+                schemaCache = { signature, text, etag: `"${createHash('sha1').update(text).digest('hex').slice(0, 20)}"` };
+            }
+            res.setHeader('ETag', schemaCache.etag);
+            res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+            if (req.headers['if-none-match'] === schemaCache.etag) {
+                res.status(304).end();
+                return;
+            }
+            res.type('application/json').send(schemaCache.text);
+        }),
+    );
+    router.post('/yaml/check', wrap(async (req, res) => void res.json(await service.yamlCheck(callerOf(req), body(req) as never))));
+    router.post('/yaml', wrap(async (req, res) => void res.json(await service.toYaml(callerOf(req), body(req)))));
+    router.post('/import', wrap(async (req, res) => void res.json(await service.importYaml(callerOf(req), body(req)))));
 
     router.get('/runs', wrap(async (req, res) => void res.json(await service.runs(callerOf(req), req.query as Record<string, unknown>))));
     router.get('/runs/:id', wrap(async (req, res) => void res.json(await service.run(callerOf(req), req.params.id))));

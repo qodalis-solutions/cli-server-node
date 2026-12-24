@@ -21,6 +21,8 @@ import {
     type FlowDefinition,
     type FlowIssue,
 } from './model';
+import { readFlowYaml, type FlowYamlError } from './yaml/read';
+import { writeFlowYaml } from './yaml/write';
 import { checkInput } from './steps/check-config';
 import type { FlowStepCatalogEntry, FlowStepRegistry } from './steps/registry';
 import {
@@ -261,7 +263,7 @@ export class FlowsService {
         return this.view(await this.load(idOrName));
     }
 
-    async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown }): Promise<FlowView> {
+    async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown }, options: { audit?: boolean } = {}): Promise<FlowView> {
         this.require(caller, FlowsPermissions.edit);
         const name = FlowsService.checkName(body.name);
         const title = FlowsService.checkText(body.title, 'title', 200) ?? name;
@@ -293,7 +295,7 @@ export class FlowsService {
             draftRevision: 1,
         };
         await this.insert(flow);
-        await this.audit('flows.create', caller, `flow:${flow.name}`, `Created flow ${flow.name}`, { flowId: flow.id });
+        if (options.audit !== false) await this.audit('flows.create', caller, `flow:${flow.name}`, `Created flow ${flow.name}`, { flowId: flow.id });
         await this.emit('flow:created', flow);
         return this.view(flow);
     }
@@ -307,7 +309,7 @@ export class FlowsService {
         }
     }
 
-    async saveDraft(caller: FlowsCaller, idOrName: string, body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown }): Promise<FlowView> {
+    async saveDraft(caller: FlowsCaller, idOrName: string, body: { title?: unknown; description?: unknown; definition?: unknown; expectedRevision?: unknown }, options: { audit?: boolean } = {}): Promise<FlowView> {
         this.require(caller, FlowsPermissions.edit);
         if (typeof body.expectedRevision !== 'number' || !Number.isInteger(body.expectedRevision) || body.expectedRevision < 1) {
             throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the draftRevision you loaded');
@@ -335,7 +337,7 @@ export class FlowsService {
             if (!current) throw FlowsError.notFound('flow');
             throw FlowsError.conflict(current.draftRevision);
         }
-        await this.audit('flows.update', caller, `flow:${flow.name}`, `Updated the draft of flow ${flow.name}`, { flowId: flow.id });
+        if (options.audit !== false) await this.audit('flows.update', caller, `flow:${flow.name}`, `Updated the draft of flow ${flow.name}`, { flowId: flow.id });
         await this.emit('flow:updated', flow);
         return this.view({ ...next, draftRevision: body.expectedRevision + 1 });
     }
@@ -642,5 +644,101 @@ export class FlowsService {
                 options.signal?.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true });
             });
         }
+    }
+
+    // ------------------------------------------------------------------ YAML
+
+    private readYaml(yaml: unknown, defaults?: { name?: string; title?: string }) {
+        if (typeof yaml !== 'string') throw FlowsError.invalidField('yaml', 'yaml must be text');
+        return readFlowYaml(yaml, this.registry, {
+            hasPermission: (n) => this.options.permissions.has(n),
+            commandPermissions: this.options.commandPermissions,
+            defaults,
+        });
+    }
+
+    /** The reader's result for a text: the flows it gives and the problems with line and column. Writes nothing. */
+    async yamlCheck(caller: FlowsCaller, body: { yaml?: unknown; defaults?: { name?: string; title?: string } }) {
+        this.require(caller, FlowsPermissions.read);
+        const defaults = isObject(body.defaults) ? { name: typeof body.defaults.name === 'string' ? body.defaults.name : undefined, title: typeof body.defaults.title === 'string' ? body.defaults.title : undefined } : undefined;
+        return this.readYaml(body.yaml, defaults);
+    }
+
+    /** YAML text of the given flows (`ids`: stored flows, by id or name) or of one definition given in the body. */
+    async toYaml(caller: FlowsCaller, body: { ids?: unknown; name?: unknown; title?: unknown; description?: unknown; enabled?: unknown; definition?: unknown }): Promise<{ yaml: string }> {
+        this.require(caller, FlowsPermissions.read);
+        if (body.ids !== undefined) {
+            if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.some((id) => typeof id !== 'string')) throw FlowsError.invalidField('ids', 'ids must be a list of flow ids or names');
+            const flows = [];
+            for (const id of body.ids as string[]) {
+                const flow = await this.load(id);
+                flows.push({ name: flow.name, title: flow.title, description: flow.description, enabled: flow.enabled, definition: flow.draft });
+            }
+            return { yaml: writeFlowYaml(flows, this.registry) };
+        }
+        const definition = this.definitionOf(body.definition);
+        const name = typeof body.name === 'string' && body.name ? body.name : 'flow';
+        const title = typeof body.title === 'string' && body.title ? body.title : name;
+        const flow: { name: string; title: string; description?: string; enabled?: boolean; definition: FlowDefinition } = { name, title, definition };
+        if (typeof body.description === 'string') flow.description = body.description;
+        if (typeof body.enabled === 'boolean') flow.enabled = body.enabled;
+        return { yaml: writeFlowYaml([flow], this.registry) };
+    }
+
+    /**
+     * Imports every flow of a text, or none: the text is read (any problem is 400 `invalid_yaml` with `errors`), the names
+     * are checked against the store, then the flows are written as drafts (disabled; `enabled: true` publishes and enables
+     * them, with the publisher's permission check). `overwrite` replaces the draft of an existing flow of the Console; a
+     * flow of a file or of code is never overwritten.
+     */
+    async importYaml(caller: FlowsCaller, body: { yaml?: unknown; overwrite?: unknown }): Promise<{ flows: Array<{ id: string; name: string; created: boolean }> }> {
+        this.require(caller, FlowsPermissions.edit);
+        const overwrite = body.overwrite === true;
+        if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') throw FlowsError.invalidField('overwrite', 'overwrite must be true or false');
+        const read = this.readYaml(body.yaml);
+        if (read.errors.length > 0) throw FlowsError.invalidYaml(read.errors satisfies FlowYamlError[]);
+        if (read.flows.length === 0) throw FlowsError.invalidField('yaml', 'the text holds no flow');
+        const seen = new Set<string>();
+        const existing = new Map<string, FlowRecord>();
+        for (const flow of read.flows) {
+            if (seen.has(flow.name)) throw FlowsError.nameTaken(flow.name);
+            seen.add(flow.name);
+            const found = await this.store.getFlow(flow.name);
+            if (found) {
+                if (FlowsService.isCode(found)) throw FlowsError.codeFlow();
+                if (!overwrite) throw FlowsError.nameTaken(flow.name);
+                existing.set(flow.name, found);
+            }
+        }
+        const publishing = read.flows.filter((f) => f.enabled === true);
+        if (publishing.length > 0) {
+            this.require(caller, FlowsPermissions.publish);
+            for (const flow of publishing) {
+                const lacking = (flow.definition.permissions ?? []).filter((p) => !caller.can(p));
+                if (lacking.length) throw FlowsError.permissionEscalation(lacking);
+            }
+        }
+        const result: Array<{ id: string; name: string; created: boolean }> = [];
+        for (const flow of read.flows) {
+            const before = existing.get(flow.name);
+            let view: FlowView;
+            if (before) {
+                view = await this.saveDraft(caller, before.id, { title: flow.title, description: flow.description ?? '', definition: flow.definition, expectedRevision: before.draftRevision }, { audit: false });
+            } else {
+                view = await this.create(caller, { name: flow.name, title: flow.title, description: flow.description, definition: flow.definition }, { audit: false });
+            }
+            if (flow.enabled === true) {
+                try {
+                    await this.publish(caller, view.id, { note: 'Imported from YAML' });
+                } catch (err) {
+                    // an overwrite that changed nothing has nothing new to publish
+                    if (!(err instanceof FlowsError && err.code === 'nothing_to_publish')) throw err;
+                }
+                await this.setEnabled(caller, view.id, true);
+            }
+            await this.audit('flows.import', caller, `flow:${flow.name}`, `${before ? 'Replaced the draft of' : 'Imported'} flow ${flow.name} from YAML`, { flowId: view.id, overwrite: !!before });
+            result.push({ id: view.id, name: flow.name, created: !before });
+        }
+        return { flows: result };
     }
 }

@@ -1,4 +1,6 @@
 import { callerFromAuth } from './controller';
+import { flowYamlSchema } from './yaml/schema';
+import type { FlowStepRegistry } from './steps/registry';
 import { FlowsError } from './errors';
 import { FlowsPermissions, type FlowsCaller, type FlowsService } from './service';
 
@@ -34,7 +36,10 @@ const paging = { page: { type: 'integer', description: 'Page, from 1', default: 
 export class FlowsMcpToolProvider {
     readonly name = 'flows';
 
-    constructor(private readonly service: FlowsService) {}
+    constructor(
+        private readonly service: FlowsService,
+        private readonly registry?: FlowStepRegistry,
+    ) {}
 
     getTools(): FlowsMcpTool[] {
         const s = this.service;
@@ -75,6 +80,44 @@ export class FlowsMcpToolProvider {
                 call: guarded(async (_args, caller) => json(s.stepCatalog(caller))),
             },
             {
+                name: 'flows_schema',
+                description: 'The JSON Schema (draft 2020-12) of a flow written as YAML, built from the step types available now: the keys of a document, the settings of every step type, the wiring (next, then, else, cases, default, on_error). Read it before writing YAML',
+                inputSchema: schema({}),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (_args, caller) => {
+                    if (!caller.can(FlowsPermissions.read)) throw FlowsError.forbidden(FlowsPermissions.read);
+                    if (!this.registry) throw new FlowsError(503, 'unavailable', 'the step registry is not available');
+                    return json(flowYamlSchema(this.registry) as Record<string, unknown>);
+                }),
+            },
+            {
+                name: 'flows_check_yaml',
+                description: 'Checks a flow written as YAML (or JSON) and returns { flows, errors }: every error has line, column, code and message. Nothing is saved. Write the YAML, check it here until errors is empty, then save it with flows_save_draft or flows_import',
+                inputSchema: schema({ yaml: { type: 'string', description: 'The flow as YAML' } }, ['yaml']),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json(await s.yamlCheck(caller, { yaml: args.yaml }))),
+            },
+            {
+                name: 'flows_import',
+                description: 'Imports the flows of a YAML text as drafts, all or none (a problem anywhere imports nothing and returns invalid_yaml with the errors). A flow with enabled: true is published and enabled. overwrite replaces the draft of an existing flow of the same name',
+                inputSchema: schema({ yaml: { type: 'string', description: 'The flows as YAML, documents separated by ---' }, overwrite: { type: 'boolean', description: 'Replace the draft of a flow of the same name', default: false } }, ['yaml']),
+                requiredPermissions: [FlowsPermissions.edit],
+                call: guarded(async (args, caller) => json(await s.importYaml(caller, { yaml: args.yaml, overwrite: args.overwrite }))),
+            },
+            {
+                name: 'flows_export',
+                description: 'A flow as YAML text, the form to read, change and save back with flows_save_draft or flows_import',
+                inputSchema: schema({ name }, ['name']),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => {
+                    const { yaml } = await s.toYaml(caller, { ids: [String(args.name ?? '')] });
+                    return json({ yaml }, yaml);
+                }),
+            },
+            {
                 name: 'flows_validate',
                 description: 'Checks the draft of a flow, or a definition object given in `definition` (nothing is saved); returns { valid, issues } with code, field and message per problem',
                 inputSchema: schema({ name, definition: { type: 'object', description: 'A definition to check instead of the saved draft' } }, ['name']),
@@ -92,13 +135,28 @@ export class FlowsMcpToolProvider {
                         title: { type: 'string' },
                         description: { type: 'string' },
                         definition: { type: 'object', description: 'The flow definition: schema, nodes (id, type, config), edges (id, from, to, port)' },
+                        yaml: { type: 'string', description: 'The flow as YAML instead of definition (check it first with flows_check_yaml); its name and title are used when name and title are left out' },
                         expectedRevision: { type: 'integer', description: 'The draftRevision you loaded; required to change an existing flow' },
                     },
-                    ['name', 'definition'],
+                    ['name'],
                 ),
                 requiredPermissions: [FlowsPermissions.edit],
                 call: guarded(async (args, caller) => {
                     const flowName = String(args.name ?? '');
+                    let title = args.title;
+                    let description = args.description;
+                    let definition = args.definition;
+                    if (args.yaml !== undefined) {
+                        if (definition !== undefined) throw FlowsError.invalidField('yaml', 'give either yaml or definition');
+                        const read = await s.yamlCheck(caller, { yaml: args.yaml, defaults: { name: flowName, title: typeof args.title === 'string' ? args.title : undefined } });
+                        if (read.errors.length > 0) throw FlowsError.invalidYaml(read.errors);
+                        if (read.flows.length !== 1) throw FlowsError.invalidField('yaml', 'the YAML must hold exactly one flow');
+                        const [flow] = read.flows;
+                        if (flow.name !== flowName) throw FlowsError.invalidField('yaml', `the YAML names the flow ${flow.name}, not ${flowName}`);
+                        definition = flow.definition;
+                        title = title ?? flow.title;
+                        description = description ?? flow.description;
+                    } else if (definition === undefined) throw FlowsError.invalidField('definition', 'give a definition or yaml');
                     let exists = true;
                     try {
                         await s.get(caller, flowName);
@@ -106,8 +164,8 @@ export class FlowsMcpToolProvider {
                         if (err instanceof FlowsError && err.code === 'not_found') exists = false;
                         else throw err;
                     }
-                    if (!exists) return json(await s.create(caller, { name: flowName, title: args.title, description: args.description, definition: args.definition }));
-                    return json(await s.saveDraft(caller, flowName, { title: args.title, description: args.description, definition: args.definition, expectedRevision: args.expectedRevision }));
+                    if (!exists) return json(await s.create(caller, { name: flowName, title, description, definition }));
+                    return json(await s.saveDraft(caller, flowName, { title, description, definition, expectedRevision: args.expectedRevision }));
                 }),
             },
             {

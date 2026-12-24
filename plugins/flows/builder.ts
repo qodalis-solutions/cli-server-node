@@ -365,7 +365,7 @@ export class CliFlowsBuilder {
                 icon: '🔀',
                 processors: [new CliFlowsCommandProcessor(service)],
             },
-            mcpProviders: [new FlowsMcpToolProvider(service)],
+            mcpProviders: [new FlowsMcpToolProvider(service, registry)],
             attentionProviders: [
                 {
                     name: 'flows',

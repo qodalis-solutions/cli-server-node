@@ -111,10 +111,16 @@ class ShowProcessor extends FlowsProcessor {
     description = 'One flow: state, trigger, steps and the problems of its draft';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.read];
-    parameters = [jsonParam];
+    parameters = [new CliCommandParameterDescriptor('yaml', 'Print the flow as YAML', false, 'boolean'), jsonParam];
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
+            if (flag(command, 'yaml')) {
+                const { yaml } = await this.service.toYaml(terminalCaller(), { ids: [nameOf(command, 'flows show <name> --yaml')] });
+                if (command.args?.json) json(out, { yaml });
+                else out.text(yaml.replace(/\n$/, ''));
+                return 0;
+            }
             const flow = await this.service.get(terminalCaller(), nameOf(command, 'flows show <name>'));
             if (command.args?.json) {
                 json(out, flow);
@@ -321,6 +327,70 @@ class StepsProcessor extends FlowsProcessor {
     }
 }
 
+const definitionParam = new CliCommandParameterDescriptor('definition', 'The flow as YAML or JSON text', true, 'string');
+
+class CheckProcessor extends FlowsProcessor {
+    command = 'check';
+    description = 'Checks YAML text and lists the problems as line:column code message; nothing is saved (exit 1 when there are any)';
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [definitionParam, jsonParam];
+    examples = [{ command: "flows check --definition 'name: x\\ntrigger:\\n  type: manual'" }];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const result = await this.service.yamlCheck(terminalCaller(), { yaml: arg(command, 'definition') });
+            if (command.args?.json) json(out, result);
+            else if (result.errors.length === 0) out.success(`${result.flows.length} flow(s) read without problems${result.flows.length ? `: ${result.flows.map((f) => f.name).join(', ')}` : ''}.`);
+            else for (const e of result.errors) out.error(`${e.line}:${e.column} ${e.code} ${e.message}`);
+            return result.errors.length === 0 ? 0 : 1;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class ExportProcessor extends FlowsProcessor {
+    command = 'export';
+    description = 'Prints a flow as YAML (--json: { yaml })';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const result = await this.service.toYaml(terminalCaller(), { ids: [nameOf(command, 'flows export <name>')] });
+            if (command.args?.json) json(out, result);
+            else out.text(result.yaml.replace(/\n$/, ''));
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class ImportProcessor extends FlowsProcessor {
+    command = 'import';
+    description = 'Imports the flows of YAML or JSON text as drafts, all or none (--overwrite replaces the draft of an existing flow)';
+    requiredPermissions = [FlowsPermissions.edit];
+    parameters = [definitionParam, new CliCommandParameterDescriptor('overwrite', 'Replace the draft of a flow of the same name', false, 'boolean'), jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const result = await this.service.importYaml(terminalCaller(), { yaml: arg(command, 'definition'), overwrite: flag(command, 'overwrite') });
+            if (command.args?.json) json(out, result);
+            else for (const f of result.flows) out.success(`${f.name} ${f.created ? 'created' : 'replaced'}.`);
+            return 0;
+        } catch (err) {
+            if (err instanceof FlowsError && err.code === 'invalid_yaml' && !command.args?.json) {
+                for (const e of (err.details?.errors ?? []) as Array<{ line: number; column: number; code: string; message: string }>) out.error(`${e.line}:${e.column} ${e.code} ${e.message}`);
+                out.error('Error: nothing was imported');
+                return 1;
+            }
+            return fail(out, err);
+        }
+    }
+}
+
 class RunsListProcessor extends FlowsProcessor {
     command = 'list';
     description = 'Lists runs, newest first';
@@ -461,7 +531,7 @@ class RunsProcessor extends CliCommandProcessor {
 
 /**
  * `flows`: `list`, `show`, `validate`, `publish`, `enable`, `disable`, `duplicate`, `delete`, `run`, `steps` and
- * `runs [list|show|cancel|retry|prune]`. The YAML commands (`check`, `import`, `export`, `sources`) come with their slice.
+ * `runs [list|show|cancel|retry|prune]`, and the YAML ones: `check`, `export`, `import` (and `show --yaml`).
  */
 export class CliFlowsCommandProcessor extends CliCommandProcessor {
     command = 'flows';
@@ -486,6 +556,9 @@ export class CliFlowsCommandProcessor extends CliCommandProcessor {
             new RunProcessor(service),
             new RunsProcessor(service),
             new StepsProcessor(service),
+            new CheckProcessor(service),
+            new ExportProcessor(service),
+            new ImportProcessor(service),
         ];
     }
 

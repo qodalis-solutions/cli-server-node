@@ -68,11 +68,75 @@ curl -s $BASE/runs/<runId>                             # status, output, state
 Errors are `{ "error": "<code>", "message": "...", "field"?: "..." }` with details (for example `issues` of an invalid
 definition). Lists are `{ items, total }`.
 
+## Flows as YAML
+
+YAML is how flows are written by hand, shown as code and moved between servers; the server owns the format (reader,
+writer and the JSON Schema), so every server writes the same bytes.
+
+```yaml
+name: big-orders
+title: Tell sales about big orders
+enabled: true
+permissions: [messaging:send]
+variables:
+  region: eu
+trigger:
+  type: event
+  event: store:order.created
+  filter: data.total > 100
+steps:
+  - id: is_vip
+    type: if
+    condition: trigger.data.total > 1000
+    then: tell_sales
+    else: done
+  - id: tell_sales
+    type: messaging.send
+    with:
+      channel: email
+      to: sales@example.com
+      subject: Big order {{ trigger.data.id }}
+    retry:
+      times: 2
+      delay: 30s
+      strategy: exponential
+    timeout: 1m
+    on_error: done
+  - id: done
+    type: end
+```
+
+- **Keys of a document**, in this order when written: `name`, `title`, `description`, `enabled`, `permissions`,
+  `variables`, `limits` (`max_concurrent_runs`, `overlap`, `max_queued`), `trigger`, `steps`, `layout`.
+- **Types**: the built-in ones have short names (`set`, `if`, `switch`, `wait`, `command`, `http`, `publish_event`,
+  `notify`, `end`, `fail`; triggers `manual`, `event`, `schedule`); the full names (`control.if`) are read too. A plugin's
+  step keeps its full name.
+- **Settings** of a built-in type are written on the step in snake_case (`expect_status`); a plugin step's are under
+  `with`, as the plugin names them.
+- **Wiring**: without `next` a step goes to the following step in the list (the last one ends the flow); `next: <id>` or
+  `next: end` says otherwise. `if` has `then` and `else`; `switch` a `cases` map (`case: step`) and `default`; `on_error` is a
+  step id, `continue` or `fail`. The trigger goes to the first step unless it says `next`. `end` is not a usable step id.
+- Plain scalars are read by the YAML 1.2 core rules (`yes`, `no`, `on` and `1_000` are strings). Anchors, aliases, tags
+  and merge keys are refused (`yaml_unsupported`), as duplicate keys and texts over 256 KB. JSON is YAML, so it reads too.
+- Errors are `{ line, column, code, message }` pointing at the key or value at fault.
+
+**API**: `GET /flows/schema` (the JSON Schema of a document, built from the step types available now; `ETag`),
+`POST /flows/yaml/check` (`{ yaml }` → `{ flows, errors }`, never writes), `POST /flows/yaml` (`{ name?, title?,
+description?, enabled?, definition }` or `{ ids }` → `{ yaml }`), `POST /flows/import` (`{ yaml, overwrite? }` → `{ flows:
+[{ id, name, created }] }`; all flows or none; new flows are drafts, disabled, unless the text says `enabled: true`, which
+publishes and enables them and needs `flows:publish` and every permission the flow lists; `overwrite` replaces the draft of
+a flow made in the Console; a flow of a file or of code is never overwritten). Bodies are at most 256 KB.
+
+**Terminal**: `flows check --definition <yaml>`, `flows export <name> [--json]`, `flows show <name> --yaml`,
+`flows import --definition <yaml|json> [--overwrite]`. **MCP**: `flows_schema`, `flows_check_yaml`, `flows_import`,
+`flows_export`, and `flows_save_draft` accepts `yaml` instead of `definition`.
+
 ## Terminal
 
 ```
 flows list [--q text] [--enabled true|false] [--skip n] [--take n] [--json]
-flows show <name> | flows validate <name> | flows steps
+flows show <name> [--yaml] | flows validate <name> | flows steps
+flows check --definition '<yaml>' | flows export <name> | flows import --definition '<yaml|json>' [--overwrite]
 flows publish <name> [--note text] | flows enable <name> | flows disable <name>
 flows duplicate <name> --as <new-name>
 flows delete <name> --yes [--force]
@@ -99,4 +163,4 @@ seconds and returns the steps' statuses), `flows_runs`, `flows_run_get` (with it
 checkout, or the folder named by `FLOWS_CONSOLE_DIST` (a build with `extension.js`, e.g. a Console worktree's
 `modules/flows/dist`).
 
-YAML, import and definition files are added by later slices of this plugin.
+Definition files and sources (`*.flow.yaml` read from disk) are added by a later slice of this plugin.

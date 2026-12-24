@@ -28,7 +28,7 @@ afterEach(async () => {
     }
 });
 
-const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_retry', 'flows_run_cancel'];
+const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_retry', 'flows_run_cancel'];
 
 async function start() {
     const cli = createCliServer({ allowAnonymousAdmin: true, mcp: true });
@@ -70,7 +70,7 @@ describe('flows MCP tools', () => {
         }
         const perm = Object.fromEntries(tools.map((t) => [t.name, t.requiredPermissions[0]]));
         expect(perm).toMatchObject({ flows_list: 'flows:read', flows_steps: 'flows:read', flows_save_draft: 'flows:edit', flows_publish: 'flows:publish', flows_set_enabled: 'flows:publish', flows_run: 'flows:run', flows_run_retry: 'flows:run', flows_run_cancel: 'flows:run', flows_run_get: 'flows:read' });
-        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_validate', 'flows_runs', 'flows_run_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
+        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_schema', 'flows_check_yaml', 'flows_export', 'flows_validate', 'flows_runs', 'flows_run_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
         expect(tools.find((t) => t.name === 'flows_save_draft')!.description).toMatch(/validate.*save the draft.*publish.*run/is);
         expect(tools.find((t) => t.name === 'flows_run')!.inputSchema.properties.wait).toMatchObject({ type: 'boolean' });
     });
@@ -81,8 +81,8 @@ describe('flows MCP tools', () => {
         const names = async (token: string) => (await rpc('tools/list', {}, token)).body.result.tools.map((t: any) => t.name).filter((n: string) => own.has(n));
         expect((await names(tokens.root)).sort()).toEqual([...TOOLS].sort());
         expect(await names(tokens.none)).toEqual([]);
-        expect((await names(tokens.reader)).sort()).toEqual(['flows_get', 'flows_list', 'flows_run_get', 'flows_runs', 'flows_steps', 'flows_validate']);
-        expect((await names(tokens.runner)).sort()).toEqual(['flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.reader)).sort()).toEqual(['flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run_get', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.runner)).sort()).toEqual(['flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
     });
 
     it('save, validate, publish, run (queued and with wait), runs, run_get, retry, cancel, enable: they call the service', async () => {
@@ -154,5 +154,31 @@ describe('flows MCP tools', () => {
         const direct = await flows.mcpProviders[0].getTools().find((t) => t.name === 'flows_publish')!.call({ name: 'hello' }, { auth: { userId: 'u', userName: 'u', permissions: ['flows:read'] } });
         expect(direct).toMatchObject({ isError: true });
         expect(direct.structuredContent ?? direct.structured).toMatchObject({ error: 'forbidden' });
+    });
+
+    it('YAML tools: schema, check, import, export, and flows_save_draft with yaml', async () => {
+        const { call, tokens, flows } = await start();
+        const yaml = 'name: shout\ntitle: Shout\ntrigger:\n  type: manual\nsteps:\n  - id: a\n    type: set\n    values: {n: 1}\n  - id: done\n    type: end\n';
+        const schema = await call('flows_schema', {}, tokens.reader);
+        expect(schema.structuredContent.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
+        const checked = await call('flows_check_yaml', { yaml }, tokens.reader);
+        expect(checked.structuredContent.errors).toEqual([]);
+        expect(checked.structuredContent.flows[0].name).toBe('shout');
+        const bad = await call('flows_check_yaml', { yaml: 'name: x\nfoo: 1\n' }, tokens.reader);
+        expect(bad.structuredContent.errors[0]).toMatchObject({ line: 2, column: 1, code: 'unknown_key' });
+        expect((await call('flows_import', { yaml }, tokens.reader))?.isError ?? true).toBe(true);
+        const imported = await call('flows_import', { yaml }, tokens.editor);
+        expect(imported.structuredContent.flows).toEqual([expect.objectContaining({ name: 'shout', created: true })]);
+        const failed = await call('flows_import', { yaml: 'name: z\ntrigger: manual\n' }, tokens.editor);
+        expect(failed.isError).toBe(true);
+        expect(failed.structuredContent).toMatchObject({ error: 'invalid_yaml', errors: [expect.objectContaining({ code: 'invalid_type' })] });
+        const exported = await call('flows_export', { name: 'shout' }, tokens.reader);
+        expect(exported.structuredContent.yaml).toBe((await flows.service.toYaml(SYSTEM_CALLER, { ids: ['shout'] })).yaml);
+        const saved = await call('flows_save_draft', { name: 'viayaml', yaml: yaml.replace('name: shout', 'name: viayaml') }, tokens.editor);
+        expect(saved.structuredContent).toMatchObject({ name: 'viayaml', title: 'Shout' });
+        const mismatch = await call('flows_save_draft', { name: 'other', yaml }, tokens.editor);
+        expect(mismatch.isError).toBe(true);
+        const both = await call('flows_save_draft', { name: 'viayaml', yaml, definition: hello, expectedRevision: 1 }, tokens.editor);
+        expect(both.isError).toBe(true);
     });
 });

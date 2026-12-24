@@ -220,3 +220,49 @@ describe('flows commands', () => {
         await expect(service.get(SYSTEM_CALLER, 'nightly')).rejects.toMatchObject({ code: 'not_found' });
     });
 });
+
+describe('flows YAML commands', () => {
+    const YAML = "name: shout\ntitle: Shout\ntrigger:\n  type: manual\nsteps:\n  - id: a\n    type: set\n    values: {n: 1}\n  - id: done\n    type: end\n";
+
+    it('check prints line:column code message and exits 1 on problems; --json is the API answer', async () => {
+        const { run, service, flows } = await start();
+        void flows;
+        const ok = await run(`flows check --definition '${YAML}'`);
+        expect(ok.exitCode).toBe(0);
+        expect(ok.text).toContain('shout');
+        const bad = await run(`flows check --definition 'name: x\ntrigger:\n  type: manual\n  foo: 1\nsteps:\n  - id: a\n    type: end'`);
+        expect(bad.exitCode).toBe(1);
+        expect(bad.text).toMatch(/4:3 unknown_key /);
+        const json = JSON.parse((await run(`flows check --definition '${YAML}' --json`)).text);
+        expect(json).toEqual(JSON.parse(JSON.stringify(await service.yamlCheck(SYSTEM_CALLER, { yaml: YAML.replace(/\\n/g, '\n') }))));
+        expect(await service.list(SYSTEM_CALLER, {})).toMatchObject({ total: 0 });
+    });
+
+    it('import, export and show --yaml: a round trip; --overwrite; problems print and import nothing', async () => {
+        const { run, service } = await start();
+        const imported = await run(`flows import --definition '${YAML}'`);
+        expect(imported.exitCode).toBe(0);
+        expect(imported.text).toContain('shout created');
+        expect(await service.get(SYSTEM_CALLER, 'shout')).toMatchObject({ title: 'Shout', enabled: false });
+        const exported = await run('flows export shout');
+        expect(exported.exitCode).toBe(0);
+        expect(exported.text).toBe((await service.toYaml(SYSTEM_CALLER, { ids: ['shout'] })).yaml.replace(/\n$/, ''));
+        expect(JSON.parse((await run('flows export shout --json')).text)).toEqual(await service.toYaml(SYSTEM_CALLER, { ids: ['shout'] }));
+        expect((await run('flows show shout --yaml')).text).toBe(exported.text);
+        expect((await run(`flows import --definition '${YAML}'`)).exitCode).toBe(1);
+        expect((await run(`flows import --definition '${YAML}' --overwrite --json`)).text).toContain('"created": false');
+        const bad = await run(`flows import --definition 'name: y\ntrigger: manual'`);
+        expect(bad.exitCode).toBe(1);
+        expect(bad.text).toMatch(/2:10 invalid_type/);
+        await expect(service.get(SYSTEM_CALLER, 'y')).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    it('permissions: check and export need flows:read, import flows:edit', async () => {
+        const { run, tokens } = await start({ reader: ['commands:execute', 'flows:read'], editor: ['commands:execute', 'flows:edit'], none: ['commands:execute'] });
+        expect((await run(`flows check --definition '${YAML}'`, tokens.none)).status).toBe(403);
+        expect((await run(`flows check --definition '${YAML}'`, tokens.reader)).status).toBe(200);
+        expect((await run('flows export x', tokens.none)).status).toBe(403);
+        expect((await run(`flows import --definition '${YAML}'`, tokens.reader)).status).toBe(403);
+        expect((await run(`flows import --definition '${YAML}'`, tokens.editor)).status).toBe(200);
+    });
+});
