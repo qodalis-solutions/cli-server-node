@@ -305,6 +305,35 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         ),
         outputSchema: objectSchema({ key: { type: 'string' } }),
     });
+    registry.register({
+        type: 'action.log',
+        title: 'Write to the log',
+        group: 'action',
+        icon: '📜',
+        description: 'Writes a line to the server log (source flows) and to the run\'s step row',
+        ports: ['out'],
+        inline: true,
+        configSchema: objectSchema(
+            {
+                level: str('Level', { enum: ['debug', 'info', 'warning', 'error'], default: 'info' }),
+                message: str('Message', { description: 'A template' }),
+                data: { type: 'object', title: 'Data', description: 'Values to log with the message; strings are templates' },
+            },
+            ['message'],
+        ),
+        outputSchema: objectSchema({ level: { type: 'string' }, message: { type: 'string' }, data: { type: 'object' } }),
+    });
+    registry.register({
+        type: 'control.assert',
+        title: 'Check',
+        group: 'control',
+        icon: '✅',
+        description: 'Continues when the condition is true; otherwise fails the step with `check_failed` (the error branch or the run decides)',
+        ports: ['out'],
+        inline: true,
+        configSchema: objectSchema({ condition: str('Condition', { format: 'expression' }), message: str('Message', { description: 'What a failure says' }) }, ['condition']),
+        outputSchema: objectSchema({ result: { type: 'boolean' } }),
+    });
     const deps = options.deps;
     if (deps) {
         const attach = (type: string, ready: boolean, reason: string, execute: () => FlowStepType['execute']) => {

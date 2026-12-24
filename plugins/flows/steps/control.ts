@@ -47,6 +47,23 @@ export const CONTROL_EXECUTORS: Record<string, Executor> = {
         return { wait: { until: new Date(at).toISOString() } };
     },
 
+    'control.assert': async ({ config }) => {
+        if (!isTruthy(config.condition)) throw new FlowStepError('check_failed', typeof config.message === 'string' && config.message ? config.message : 'the check failed');
+        return { port: 'out', output: { result: true } };
+    },
+
+    'action.log': async ({ config, logger }) => {
+        const level = typeof config.level === 'string' ? config.level : 'info';
+        const message = String(config.message ?? '');
+        const data = isObject(config.data) ? config.data : undefined;
+        const line = data ? `${message} ${JSON.stringify(data)}` : message;
+        if (level === 'debug') logger.debug?.(line);
+        else if (level === 'warning') logger.warn(line);
+        else if (level === 'error') logger.error(line);
+        else logger.info(line);
+        return { port: 'out', output: { level, message, ...(data ? { data } : {}) } };
+    },
+
     'control.end': async ({ config }) => ({ end: 'completed', output: config.output === undefined ? null : config.output }),
 
     'control.fail': async ({ config }) => ({ end: 'failed', error: { code: 'failed', message: typeof config.message === 'string' ? config.message : String(config.message ?? 'failed') } }),

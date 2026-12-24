@@ -13,6 +13,8 @@ export const SHORT_STEP_TYPES: Readonly<Record<string, string>> = {
     end: 'control.end',
     fail: 'control.fail',
     task: 'human.task',
+    log: 'action.log',
+    check: 'control.assert',
 };
 
 export const SHORT_TRIGGER_TYPES: Readonly<Record<string, string>> = {

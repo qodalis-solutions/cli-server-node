@@ -109,7 +109,7 @@ steps:
 - **Keys of a document**, in this order when written: `name`, `title`, `description`, `enabled`, `permissions`,
   `variables`, `limits` (`max_concurrent_runs`, `overlap`, `max_queued`), `trigger`, `steps`, `layout`.
 - **Types**: the built-in ones have short names (`set`, `if`, `switch`, `wait`, `command`, `http`, `publish_event`,
-  `notify`, `end`, `fail`; triggers `manual`, `event`, `schedule`); the full names (`control.if`) are read too. A plugin's
+  `notify`, `end`, `fail`, `task`, `log`, `check`, `loop`, `wait_for_event`, `run_flow`; triggers `manual`, `event`, `schedule`); the full names (`control.if`) are read too. A plugin's
   step keeps its full name.
 - **Settings** of a built-in type are written on the step in snake_case (`expect_status`); a plugin step's are under
   `with`, as the plugin names them.
@@ -167,6 +167,13 @@ holders of its `permission` (else `flows:tasks`). Terminal: `flows tasks [--all]
 `flows:admin` always may. Triggers (schedule, event, webhook) are not checked. `GET /flows` and `GET /flows/{id}` answer `canRun`
 for the caller, so a UI can hide the Run button. A node's `lane` (YAML `lane: Finance` on a step) names the role that does it;
 it is kept with the layout and has no effect on a run.
+
+## More blocks
+
+| Step (YAML) | What it does |
+|---|---|
+| `action.log` (`log`) | `level` (`info` default, `debug`, `warning`, `error`), `message` (template), `data` (object): writes to the server log and the step row. |
+| `control.assert` (`check`) | `condition` (expression), `message`: continues by `out` when true, else fails with `check_failed` (the `error` port or `on_error` decides). |
 
 ## Add your own step
 
