@@ -800,6 +800,32 @@ sign-out, expiry and kicks. The control messages `connected`, `disconnect` and `
 `eventSocketManager.broadcastMessage(msg)` still sends a raw message; on a protected server a namespaced message
 reaches the holders of its namespace's read permission (`job:*` → `jobs:read`, `user:*` → `users:read`, ...).
 
+### Run commands and HTTP calls from a plugin
+
+A plugin that acts for a user (a flow, a scheduled job) runs terminal commands and makes HTTP calls through two
+actions in `@qodalis/cli-server-abstractions`, so the permission and network rules are the server's, not its own.
+
+```typescript
+import { COMMANDS_EXECUTOR_SERVICE, CliPluginCommandExecutor, runCommandAction, runHttpAction, CliActionError } from '@qodalis/cli-server-abstractions';
+
+const executor = context.services.get(COMMANDS_EXECUTOR_SERVICE) as CliPluginCommandExecutor; // 'commands.executor'
+
+// Commands, as a caller: refused without their permissions (exit code 1, text `permission_denied: a:b, c:d`)
+const { exitCode, outputs, text } = await runCommandAction({ executor }, { commands: ['echo hi', 'jobs list --json'], continueOnError: false }, caller, signal);
+
+// HTTP, SSRF-guarded
+try {
+    const { status, headers, body, truncated } = await runHttpAction({}, { method: 'POST', url: 'https://api.example.com/x', body: { a: 1 }, allowedHosts: ['*.example.com'], idempotencyKey: 'run1:step:0', expectStatus: ['2xx', 404], timeoutMs: 10_000 }, signal);
+} catch (err) {
+    if (err instanceof CliActionError) console.log(err.code, err.message, err.output); // http_blocked | http_status | http_error
+}
+```
+
+- `commands.executor` (`execute(raw, caller, signal)`, `requiredPermissions(raw)`, `text(response)`) is present before any plugin mounts. It parses the line like the terminal, needs `commands:execute` plus the permissions of the command's processors (`missingPermissions(required, granted)` is the server's matcher: trailing `*`, renamed permissions), runs the command with the caller as `getCliCaller()`, honours disabled processors, and publishes `command:executed`. An unknown command answers exit code 1.
+- `runCommandAction` runs the lines in order and stops at the first non-zero exit code unless `continueOnError`; `exitCode` is the first non-zero one, `outputs` and `text` (joined with a newline) are those of every command that ran.
+- `runHttpAction`: `method` defaults to `GET`; a string `body` is sent as is, any other value as JSON (`Content-Type: application/json` unless `headers` set one); `idempotencyKey` is sent as `Idempotency-Key`. Only `http` and `https`; every address the name resolves to is checked (no loopback, private or link-local), redirects are not followed (a 3xx is the answer), and `allowedHosts`, when not empty, must match the host (`*.example.com` matches `sub.example.com`, not `example.com`). The answer has lower-case `headers`, a `body` parsed from JSON when the content type says so (else text) and at most 256 KB of it (`truncated: true` beyond). `expectStatus` (default `["2xx"]`) lists codes or classes, as strings or numbers; another status is `http_status` and the answer is the error's `output`. `http_blocked` is a refused target, `http_error` a network failure or a timeout (`timeoutMs`, default 30000).
+- `guardedFetch` (the guarded client the messaging webhooks use) lives in the abstractions now; `plugins/messaging/safe-http.ts` re-exports it.
+
 ### File storage
 
 ```typescript

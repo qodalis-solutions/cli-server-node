@@ -285,3 +285,8 @@ export {
 } from './server-health';
 export * from './sql-lexer';
 export { redisWords } from './redis-words';
+export { guardedFetch, isPublicAddress, GuardedBlockedError, GuardedFetchFn, GuardedOptions, GuardedResponse } from './http/guarded-fetch';
+export { CliPluginCommandExecutor, COMMANDS_EXECUTOR_SERVICE, missingPermissions } from './commands/command-access';
+export { CliActionError } from './actions/action-error';
+export { runCommandAction, CommandActionDeps, CommandActionInput, CommandActionResult } from './actions/command-action';
+export { runHttpAction, hostAllowed, HttpActionDeps, HttpActionInput, HttpActionResult, HTTP_ACTION_MAX_BODY_BYTES } from './actions/http-action';

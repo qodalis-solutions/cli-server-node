@@ -10,6 +10,7 @@ import { createCliEventsController } from './controllers/cli-events-controller';
 import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
 import { CliEventsCommandProcessor } from './processors/cli-events-command-processor';
 import { CORE_EVENT_DECLARATIONS } from './events/core-event-declarations';
+import { CliPluginCommandExecutorService } from './services/cli-plugin-command-executor';
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
@@ -57,6 +58,7 @@ import {
     ICliConfigStore,
     CliEventDeclaration,
     cliEventBusWithSource,
+    COMMANDS_EXECUTOR_SERVICE,
     ICliEventBus,
     ICliModule,
     createCustomConfigProvider,
@@ -596,6 +598,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const eventCatalog = new CliEventCatalog();
     eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
+    // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)
+    builder.pluginServices.set(COMMANDS_EXECUTOR_SERVICE, new CliPluginCommandExecutorService(registry, executor, () => eventBus));
     const notifications = builder.notifications;
     /** Who reads the notifications: the signed-in caller on a protected server, else one shared reader who sees all. */
     const notificationViewer = (ctx: CliServerAuthContext | undefined): CliNotificationViewer => {
