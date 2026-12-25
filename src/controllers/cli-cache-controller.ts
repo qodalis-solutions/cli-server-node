@@ -25,9 +25,20 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
         return false;
     };
 
+    /** The cache a request names with `store` (`main` by default); answers 400 `unknown_store` itself and gives undefined. */
+    const storeOf = (req: Request, res: Response, source: Record<string, unknown>): CliCache | undefined => {
+        const id = typeof source.store === 'string' && source.store ? source.store : 'main';
+        const cache = deps.cache.forStore(id);
+        if (!cache) res.status(400).json({ error: `unknown store ${id}: the stores of this server are ${deps.cache.storeIds().join(', ')}`, code: 'unknown_store' });
+        return cache;
+    };
+
     router.get('/stats', async (req, res) => {
         if (!need(req, res, READ)) return;
-        res.json(await deps.cache.statistics());
+        const cache = storeOf(req, res, req.query);
+        if (!cache) return;
+        const stats = await cache.statistics();
+        res.json({ ...stats, store: typeof req.query.store === 'string' && req.query.store ? req.query.store : 'main', stores: await deps.cache.storesStats() });
     });
 
     router.get('/keys', async (req, res) => {
@@ -41,7 +52,9 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
         }
         const namespace = typeof req.query.namespace === 'string' && req.query.namespace ? req.query.namespace : undefined;
         const q = typeof req.query.q === 'string' ? req.query.q : '';
-        const page = await deps.cache.keys(namespace, q, paging.page, paging.size);
+        const cache = storeOf(req, res, req.query);
+        if (!cache) return;
+        const page = await cache.keys(namespace, q, paging.page, paging.size);
         res.json(page);
     });
 
@@ -49,22 +62,26 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
         if (!need(req, res, MANAGE)) return;
         const key = typeof req.query.key === 'string' ? req.query.key : '';
         if (!key) return void res.status(400).json({ error: 'key is required', code: 'invalid_request' });
+        const cache = storeOf(req, res, req.query);
+        if (!cache) return;
         let entry;
         try {
-            entry = await deps.cache.entry(key);
+            entry = await cache.entry(key);
         } catch (err) {
             return void res.status(400).json({ error: (err as Error).message, code: 'invalid_request' });
         }
         if (!entry) return void res.status(404).json({ error: 'cache entry not found', code: 'not_found' });
         // An answer kept for one token is private: it exists and has a size, its value stays in the cache
-        if (isPrivateCacheKey(entry.key)) return void res.json({ ...entry, value: '', private: true });
+        if (isPrivateCacheKey(entry.key)) return void res.json({ key: entry.key, private: true, size: entry.bytes, bytes: entry.bytes, expiresAt: entry.expiresAt, value: '' });
         const truncated = entry.value.length > MAX_VALUE_CHARS;
         res.json({ ...entry, value: truncated ? entry.value.slice(0, MAX_VALUE_CHARS) : entry.value, ...(truncated ? { truncated: true } : {}) });
     });
 
     router.post('/clear', async (req, res) => {
         if (!need(req, res, MANAGE)) return;
-        const body = (req.body ?? {}) as { key?: unknown; tag?: unknown; namespace?: unknown; all?: unknown };
+        const body = (req.body ?? {}) as { key?: unknown; tag?: unknown; namespace?: unknown; all?: unknown; store?: unknown };
+        const cache = storeOf(req, res, body as Record<string, unknown>);
+        if (!cache) return;
         const given = (['key', 'tag', 'namespace', 'all'] as const).filter((k) => body[k] !== undefined);
         const invalid = (message: string) => res.status(400).json({ error: message, code: 'invalid_request' });
         if (given.length !== 1) return void invalid('give exactly one of key, tag, namespace and all');
@@ -73,25 +90,25 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
         try {
             if (given[0] === 'key') {
                 if (typeof body.key !== 'string') return void invalid('key is text');
-                deleted = (await deps.cache.delete(body.key)) ? 1 : 0;
+                deleted = (await cache.delete(body.key)) ? 1 : 0;
                 what = `key ${body.key}`;
             } else if (given[0] === 'tag') {
                 if (typeof body.tag !== 'string') return void invalid('tag is text');
-                deleted = await deps.cache.deleteByTag(body.tag);
+                deleted = await cache.deleteByTag(body.tag);
                 what = `tag ${body.tag}`;
             } else if (given[0] === 'namespace') {
                 if (typeof body.namespace !== 'string' || !body.namespace) return void invalid('namespace is text');
-                deleted = await deps.cache.clearNamespace(body.namespace);
+                deleted = await cache.clearNamespace(body.namespace);
                 what = `namespace ${body.namespace}`;
             } else {
                 if (body.all !== true) return void invalid('all is true');
-                deleted = await deps.cache.clearAll();
+                deleted = await cache.clearAll();
                 what = 'everything';
             }
         } catch (err) {
             return void invalid((err as Error).message);
         }
-        deps.audit?.(req, 'cache.clear', `${what}: ${deleted} deleted`);
+        deps.audit?.(req, 'cache.clear', `${typeof body.store === 'string' && body.store && body.store !== 'main' ? `store ${body.store}, ` : ''}${what}: ${deleted} deleted`);
         res.json({ deleted });
     });
 

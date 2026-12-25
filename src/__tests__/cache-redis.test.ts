@@ -207,6 +207,32 @@ describe.skipIf(!URL)('hybrid: two copies on one Redis and one event transport',
     }
     const inMemory = async (front: MemoryCacheStore, key: string) => !!(await front.get(key));
 
+    it('two-level mode lists main (redis) and memory (this copy); clearing memory acts on this copy only, clearing main empties Redis and every copy\'s memory (contract 24.1)', async () => {
+        const [a, b] = await copies();
+        await a.cache.set('app:one', 1);
+        await a.cache.set('app:two', 2);
+        expect(await b.cache.get('app:one')).toBe(1);
+        expect(await b.cache.get('app:two')).toBe(2);
+        expect(a.cache.storeIds()).toEqual(['main', 'memory', 'local']);
+        const stores = await b.cache.storesStats();
+        expect(stores.find((x) => x.id === 'main')).toMatchObject({ kind: 'redis', shared: true, lists: true, entries: 2 });
+        expect(stores.find((x) => x.id === 'memory')).toMatchObject({ kind: 'memory', shared: false, entries: 2 });
+        const memory = b.cache.forStore('memory')!;
+        expect((await memory.keys(undefined, '', 1, 10)).items.map((k) => k.key)).toEqual(['app:one', 'app:two']);
+        // clearing a copy's memory leaves Redis and the other copy alone
+        expect(await memory.clearAll()).toBe(2);
+        expect(await b.cache.get('app:one')).toBe(1); // still in Redis
+        await b.cache.get('app:two');
+        expect(await inMemory(b.front, 'app:two')).toBe(true);
+        await a.cache.get('app:two');
+        expect(await inMemory(a.front, 'app:two')).toBe(true);
+        // clearing main clears Redis and tells every copy to drop its memory level
+        expect(await b.cache.clearAll()).toBe(2);
+        await until(async () => !(await inMemory(a.front, 'app:two')));
+        expect(await a.cache.get('app:two')).toBeUndefined();
+        expect(await b.cache.get('app:one')).toBeUndefined();
+    });
+
     it('a read fills the memory in front; a delete by key, by tag and by prefix on one copy empties the other copy\'s memory', async () => {
         const [a, b] = await copies();
         await a.cache.set('app:one', { v: 1 }, { tags: ['grp'] });

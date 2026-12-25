@@ -1006,8 +1006,16 @@ varies) and never stores or serves a request with `Authorization`, `Cookie`, `X-
 The content public endpoints use it (tag `content:articles`, dropped by every change to content), and a public API route can opt in with
 `api.cached({ ttl, tags?, shared? })` placed after every guard of the route, or with `guard(permission, { cache })` on a route's last guard (a guard that runs after it stops the cache from storing; a request without a token id is never cached; options `{ ttl, tags?, shared? }`: a caller's own token is allowed there, a cookie is not; by default the entry is the token's own, `shared: true` is the host stating the answer does not depend on who asks).
 
-**`cache.local`** is a second cache every server has: always this process's memory, whatever store is mounted (5,000 entries, 16 MB), never listed or read
-through the API, the command or MCP (stats only, namespaces shown as `<name> (local)`). What must not come from a shared store lives there.
+**Stores.** The server holds up to three caches, and `GET /cache/stats` lists them in `stores` (a server without this field is older than this feature):
+`main` (the mounted store: memory, Redis or the two-level mode), `memory` (two-level mode only: this copy's memory in front of Redis) and `local`. Each has
+`{ id, kind: memory|redis|distributed, shared, lists, entries, bytes, maxEntries, maxBytes, hits, misses, evictions }`. `/cache/stats`, `/cache/keys`,
+`/cache/entry`, `/cache/clear` and the `cache` command take `store` (`--store`; default `main`; an unknown one is 400 `unknown_store`) and do the same for
+each: namespaces, keys with filter and paging, an entry, delete, clear by namespace, tag, prefix or everything. Clearing `memory` or `local` acts on this
+copy only; clearing `main` in two-level mode clears Redis and every copy drops its memory level. A **private** entry's value is never shown in any store:
+every entry of the `users` namespace (principals) and every per-token answer answers `{ private: true, size }`.
+
+**`cache.local`** is a second cache every server has: always this process's memory, whatever store is mounted (5,000 entries, 16 MB), listed and managed
+like every store (the API, the command and the Console take `store=local`; see **Stores** below). What must not come from a shared store lives there.
 A value read before an invalidation is not stored after it (every cache counts deletes per namespace; `getOrCreate` checks).
 
 **First users.** The users plugin keeps who a session or API token is and what they may do **on `cache.local`**, never in Redis (a Redis several

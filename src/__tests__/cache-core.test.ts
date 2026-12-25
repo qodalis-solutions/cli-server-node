@@ -299,7 +299,7 @@ describe('cache.local and the invalidation counter (contract 20.1)', () => {
         return { cache: new CliCache({ store }), sets };
     };
 
-    it('local is process memory whatever the store: its entries are not in the store, not listed, shown in stats with the suffix, cleared by all and by namespace', async () => {
+    it('local is process memory whatever the store: its entries are not in the store, not listed by main, a store of its own (listed, cleared) in the API', async () => {
         const { cache, sets } = make();
         await cache.local.set('users:p', { a: 1 }, { ttl: 30 });
         await cache.namespace('users').local.set('q', 2, { ttl: 30 });
@@ -309,16 +309,16 @@ describe('cache.local and the invalidation counter (contract 20.1)', () => {
         expect((await cache.keys(undefined, '', 1, 10)).total).toBe(0);
         expect(sets).toEqual([]);
         const stats = (await cache.statistics()).namespaces;
-        expect(stats.find((n) => n.name === 'users (local)')).toMatchObject({ entries: 2 });
-        expect(stats.find((n) => n.name === 'users')).toMatchObject({ entries: 0 });
-        // a name the stats show is accepted: the suffix addresses the local cache only
-        expect(await cache.clearNamespace('users (local)')).toBe(2);
+        expect(stats.find((n) => n.name === 'users')?.entries ?? 0).toBe(0);
+        const local = cache.forStore('local')!;
+        expect((await local.statistics()).namespaces.find((n) => n.name === 'users')).toMatchObject({ entries: 2 });
+        expect(await local.clearNamespace('users')).toBe(2);
         expect(await cache.local.get('users:p')).toBeUndefined();
         await cache.local.set('users:p', { a: 1 }, { ttl: 30 });
         await cache.namespace('users').local.set('q', 2, { ttl: 30 });
-        expect(await cache.clearNamespace('users')).toBe(2);
+        expect(await cache.forStore('local')!.clearNamespace('users')).toBe(2);
         await cache.local.set('users:p', 1);
-        expect(await cache.clearAll()).toBe(1);
+        expect(await cache.forStore('local')!.clearAll()).toBe(1);
         expect(await cache.local.get('users:p')).toBeUndefined();
     });
 

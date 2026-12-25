@@ -9,6 +9,7 @@ import {
     type CliCacheNamespaceStats,
     type CliCacheOptions,
     type CliCacheStats,
+    type CliCacheStoreInfo,
     type CliCacheStored,
     type CliEvent,
     type ICliCache,
@@ -46,11 +47,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * The cache of the server (contract section 11): serialization, namespaces, single flight, stale-while-revalidate and counters over a
  * store. A store that fails is never thrown to the caller: the cache behaves as empty and the health entry `cache` fails.
  */
-const LOCAL_SUFFIX = ' (local)';
-
-/** An answer kept for one caller (the public API's per-token response cache, key `http:...|token:<id>`): its value is never shown (contract 22). */
+/**
+ * An entry whose value is never shown, in any store (contracts 22 and 24.1): what the server keeps about callers (every entry of the `users` namespace,
+ * the resolved principals) and an answer kept for one token (the public API's response cache, key `http:...|token:<id>`).
+ */
 export function isPrivateCacheKey(key: string): boolean {
-    return key.startsWith('http:') && /\|token:[^|]*$/.test(key);
+    return key.startsWith('users:') || (key.startsWith('http:') && /\|token:[^|]*$/.test(key));
 }
 
 export class CliCache implements ICliCache {
@@ -453,22 +455,61 @@ export class CliCache implements ICliCache {
 
     // ------------------------------------------------------------------ for the API and the commands
 
+    /** The caches of this server by id: `main` (this), `memory` (two-level mode only) and `local`; undefined for an unknown id. */
+    storeIds(): Array<'main' | 'memory' | 'local'> {
+        return ['main', ...(this.memoryLevel() ? (['memory'] as const) : []), ...(this.local ? (['local'] as const) : [])];
+    }
+
+    forStore(id: string): CliCache | undefined {
+        if (id === 'main') return this;
+        if (id === 'local') return this.local;
+        const level = id === 'memory' ? this.memoryLevel() : undefined;
+        if (!level) return undefined;
+        if (!this.memoryView || this.memoryView.store !== level) this.memoryView = new CliCache({ store: level, defaultTtl: this.defaultTtl, maxEntryBytes: this.maxEntryBytes, local: false });
+        return this.memoryView;
+    }
+
+    private memoryView?: CliCache;
+
+    private memoryLevel(): ICliCacheStore | undefined {
+        return (this.store as { memory?: ICliCacheStore }).memory;
+    }
+
+    /** The numbers of every store the server holds. */
+    async storesStats(): Promise<CliCacheStoreInfo[]> {
+        const out: CliCacheStoreInfo[] = [];
+        for (const id of this.storeIds()) {
+            const cache = this.forStore(id)!;
+            const store = cache.store;
+            const stored = await cache.guard(() => store.stats(), { entries: 0, bytes: 0, namespaces: [] });
+            let hits = 0;
+            let misses = 0;
+            let evictions = 0;
+            for (const c of cache.counters.values()) {
+                hits += c.hits;
+                misses += c.misses;
+                evictions += c.evictions;
+            }
+            const hybrid = this.store as { frontHits?: number; frontMisses?: number };
+            if (id === 'memory') [hits, misses] = [hybrid.frontHits ?? 0, hybrid.frontMisses ?? 0];
+            const kind = store.name === 'memory' ? 'memory' : store.name === 'redis' || store.name === 'hybrid' ? 'redis' : 'distributed';
+            out.push({
+                id, kind, shared: store.shared, lists: store.lists, entries: stored.entries, bytes: stored.bytes,
+                ...(store.limits ? { maxEntries: store.limits.maxEntries, maxBytes: store.limits.maxBytes } : {}),
+                hits, misses, evictions,
+            });
+        }
+        return out;
+    }
+
     async statistics(): Promise<CliCacheStats> {
         const stored = await this.guard(() => this.store.stats(), { entries: 0, bytes: 0, namespaces: [] });
         const names = new Set([...stored.namespaces.map((n) => n.name), ...this.counters.keys()]);
-        const own = (cache: CliCache, suffix: string, sizes: Array<{ name: string; entries: number; bytes: number }>) => [...new Set([...sizes.map((n) => n.name), ...cache.counters.keys()])].sort().map((name): CliCacheNamespaceStats => {
-            const size = sizes.find((n) => n.name === name);
-            const c = cache.counters.get(name);
-            return {
-                name: name + suffix, entries: size?.entries ?? 0, bytes: size?.bytes ?? 0, hits: c?.hits ?? 0, misses: c?.misses ?? 0, sets: c?.sets ?? 0, evictions: c?.evictions ?? 0, rejected: c?.rejected ?? 0, factoryCount: c?.factoryCount ?? 0, factoryMs: c?.factoryMs ?? 0,
-            };
-        });
-        const localStats = this.local ? own(this.local, LOCAL_SUFFIX, (await this.local.store.stats()).namespaces) : [];
-        const namespaces: CliCacheNamespaceStats[] = [...[...names].sort().map((name) => {
+        const namespaces: CliCacheNamespaceStats[] = [...names].sort().map((name) => {
             const size = stored.namespaces.find((n) => n.name === name);
             const c = this.counters.get(name);
             return { name, entries: size?.entries ?? 0, bytes: size?.bytes ?? 0, hits: c?.hits ?? 0, misses: c?.misses ?? 0, sets: c?.sets ?? 0, evictions: c?.evictions ?? 0, rejected: c?.rejected ?? 0, factoryCount: c?.factoryCount ?? 0, factoryMs: c?.factoryMs ?? 0 };
-        }), ...localStats];
+        });
         return {
             backend: this.store.name,
             shared: this.store.shared,
@@ -478,6 +519,7 @@ export class CliCache implements ICliCache {
             ...(this.store.limits ? { maxEntries: this.store.limits.maxEntries, maxBytes: this.store.limits.maxBytes } : {}),
             defaultTtl: this.defaultTtl,
             namespaces,
+            ...(this.local ? { stores: await this.storesStats() } : {}),
         };
     }
 
@@ -504,19 +546,16 @@ export class CliCache implements ICliCache {
 
     /** Deletes a namespace; answers how many entries went. */
     async clearNamespace(namespace: string): Promise<number> {
-        // The statistics name the local cache's namespaces with ` (local)`: that name addresses the local cache only; the bare name both
-        if (namespace.endsWith(LOCAL_SUFFIX)) return this.local ? this.local.clearNamespace(namespace.slice(0, -LOCAL_SUFFIX.length)) : 0;
-        const local = this.local ? await this.local.clearNamespace(namespace) : 0;
         if (namespace === 'default') {
             let n = 0;
             for (const k of (await this.keys('default', '', 1, Number.MAX_SAFE_INTEGER)).items) if (await this.delete(k.key)) n++;
-            return n + local;
+            return n;
         }
-        return (await this.deleteByPrefix(`${namespace}:`)) + local;
+        return this.deleteByPrefix(`${namespace}:`);
     }
 
     async clearAll(): Promise<number> {
-        return (await this.deleteByPrefix('')) + (this.local ? await this.local.clearAll() : 0);
+        return this.deleteByPrefix('');
     }
 
     async start(host: { instanceId: string; bus: ICliEventBus }): Promise<void> {

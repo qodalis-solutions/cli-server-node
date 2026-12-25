@@ -137,7 +137,26 @@ export interface CliCacheNamespaceStats {
     factoryMs: number;
 }
 
+/** One cache the server holds (contract 24.1): `main` (the mounted store), `memory` (two-level mode: this copy's memory in front of Redis) and `local`. */
+export interface CliCacheStoreInfo {
+    id: 'main' | 'memory' | 'local';
+    kind: 'memory' | 'redis' | 'distributed';
+    shared: boolean;
+    lists: boolean;
+    entries: number;
+    bytes: number;
+    maxEntries?: number;
+    maxBytes?: number;
+    hits: number;
+    misses: number;
+    evictions: number;
+}
+
 export interface CliCacheStats {
+    /** The stores the server holds (absent on a server older than contract 24.1). */
+    stores?: CliCacheStoreInfo[];
+    /** The store these numbers are about. */
+    store?: string;
     backend: string;
     shared: boolean;
     lists: boolean;

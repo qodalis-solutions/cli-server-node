@@ -21,6 +21,13 @@ export class HybridCacheStore implements ICliCacheStore {
     readonly name = 'hybrid';
     readonly shared = true;
     readonly lists = true;
+    /** Reads the memory in front answered / did not answer (the Console's `memory` store). */
+    frontHits = 0;
+    frontMisses = 0;
+    /** This copy's memory level, for the API (`store=memory`). */
+    get memory(): ICliCacheStore {
+        return this.front;
+    }
     evictionListener?: (key: string) => void;
 
     private bus?: ICliEventBus;
@@ -98,6 +105,8 @@ export class HybridCacheStore implements ICliCacheStore {
     async get(key: string): Promise<CliCacheStored | undefined> {
         if (this.isPending(key)) return undefined;
         const near = await this.front.get(key);
+        if (near) this.frontHits++;
+        else this.frontMisses++;
         if (near) return near;
         const dropsBefore = this.drops;
         const stored = await this.back.get(key);

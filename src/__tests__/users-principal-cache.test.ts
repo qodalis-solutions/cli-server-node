@@ -276,7 +276,7 @@ describe('the principal never comes from a shared store (contract 20.1)', () => 
         for (const secret of [hashOf(ann.token), hashOf(created.body.token), ann.token, created.body.token, credentials?.hash, credentials?.salt, 'tokenHash']) if (secret) expect(text, String(secret)).not.toContain(secret);
         // the Console's view of the shared cache lists none of it, its stats show the local namespace
         const stats = await t.cache.statistics();
-        expect(stats.namespaces.map((n) => n.name)).toContain('users (local)');
+        expect((await t.cache.forStore('local')!.statistics()).namespaces.map((n) => n.name)).toContain('users');
         expect(stats.namespaces.map((n) => n.name)).not.toContain('users');
         // sessions/current answers the same from the cache
         const current = await me(t.app, ann.token);

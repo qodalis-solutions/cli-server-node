@@ -30,18 +30,28 @@ const holds = (permission: string): boolean => {
     return !caller || hasCliPermission(caller.permissions, permission);
 };
 const namespaceParam = new CliCommandParameterDescriptor('namespace', 'Only this namespace (the text of a key before the first `:`)', false, 'string');
+const storeParam = new CliCommandParameterDescriptor('store', 'The cache to use: main (default), memory (two-level mode) or local', false, 'string');
+/** The cache a command names with `--store`; fails with `unknown store` for another name. */
+const storeOf = (cache: CliCache, command: CliProcessCommand, out: ICliOutput): CliCache | undefined => {
+    const id = text(command, 'store') ?? 'main';
+    const found = cache.forStore(id);
+    if (!found) out.error(`Error: unknown store ${printable(id)}: the stores of this server are ${cache.storeIds().join(', ')}`);
+    return found;
+};
 const percent = (hits: number, misses: number): string => (hits + misses === 0 ? '' : `${Math.round((hits / (hits + misses)) * 100)}%`);
 
 class CacheStatsProcessor extends CliCommandProcessor {
     command = 'stats';
     description = 'The cache: backend, size and the counters of each namespace';
     requiredPermissions = [READ];
-    parameters = [namespaceParam];
+    parameters = [namespaceParam, storeParam];
     constructor(private readonly cache: CliCache) {
         super();
     }
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        const stats = await this.cache.statistics();
+        const target = storeOf(this.cache, command, out);
+        if (!target) return 1;
+        const stats = await target.statistics();
         const only = text(command, 'namespace');
         out.info(`Backend ${stats.backend} (${stats.shared ? 'shared by the copies' : 'this copy only'}), ${stats.entries} entries, ${stats.bytes} bytes${stats.maxEntries ? `, limits ${stats.maxEntries} entries / ${stats.maxBytes} bytes` : ''}, default ttl ${stats.defaultTtl} s`);
         const rows = stats.namespaces.filter((n) => !only || n.name === only);
@@ -64,6 +74,7 @@ class CacheKeysProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('q', 'Only keys containing this text', false, 'string'),
         new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1),
         new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20),
+        storeParam,
     ];
     constructor(private readonly cache: CliCache) {
         super();
@@ -71,9 +82,11 @@ class CacheKeysProcessor extends CliCommandProcessor {
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const page = intArg(command, 'page', 1, 1_000_000);
         const size = intArg(command, 'size', 20, 100);
-        const result = await this.cache.keys(text(command, 'namespace'), text(command, 'q') ?? '', page, size);
+        const target = storeOf(this.cache, command, out);
+        if (!target) return 1;
+        const result = await target.keys(text(command, 'namespace'), text(command, 'q') ?? '', page, size);
         if (!result.items.length) {
-            out.info(this.cache.store.lists ? 'No keys.' : `The ${this.cache.store.name} backend cannot list keys.`);
+            out.info(target.store.lists ? 'No keys.' : `The ${target.store.name} backend cannot list keys.`);
             return 0;
         }
         out.table(
@@ -89,20 +102,23 @@ class CacheGetProcessor extends CliCommandProcessor {
     command = 'get';
     description = 'Shows one cache entry with its value (needs cache:manage)';
     requiredPermissions = [MANAGE];
-    parameters = [new CliCommandParameterDescriptor('key', 'The key', true, 'string')];
+    parameters = [new CliCommandParameterDescriptor('key', 'The key', true, 'string'), storeParam];
     constructor(private readonly cache: CliCache) {
         super();
     }
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const key = text(command, 'key') ?? getPositionals(command)[0];
         if (!key) return fail(out, 'usage: cache get <key>');
+        const target = storeOf(this.cache, command, out);
+        if (!target) return 1;
         let entry;
         try {
-            entry = await this.cache.entry(key);
+            entry = await target.entry(key);
         } catch (err) {
             return fail(out, (err as Error).message);
         }
         if (!entry) return fail(out, `no cache entry ${printable(key)}`);
+        if (isPrivateCacheKey(entry.key)) return out.info(`${printable(entry.key)}: private, ${entry.bytes} bytes; its value is never shown`), 0;
         out.info(`${printable(entry.key)}: ${entry.bytes} bytes, expires ${entry.expiresAt}${entry.tags.length ? `, tags ${entry.tags.map(printable).join(', ')}` : ''}`);
         if (isPrivateCacheKey(entry.key)) return out.info('private: an answer kept for one token; its value is never shown'), 0;
         out.text(printable(entry.value.length > 4096 ? `${entry.value.slice(0, 4096)} ...` : entry.value));
@@ -120,6 +136,7 @@ class CacheClearProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('namespace', 'Every entry of this namespace', false, 'string'),
         new CliCommandParameterDescriptor('all', 'Everything', false, 'boolean'),
         new CliCommandParameterDescriptor('yes', 'Confirm', false, 'boolean', ['y']),
+        storeParam,
     ];
     constructor(
         private readonly cache: CliCache,
@@ -134,13 +151,16 @@ class CacheClearProcessor extends CliCommandProcessor {
         const all = command.args?.all === true;
         if ([key, tag, namespace, all || undefined].filter((v) => v !== undefined).length !== 1) return fail(out, 'give exactly one of --key, --tag, --namespace and --all');
         if (!command.args?.yes) return fail(out, 'this deletes cache entries: add --yes to confirm');
+        const target = storeOf(this.cache, command, out);
+        if (!target) return 1;
         let deleted: number;
         let what: string;
         try {
-            if (key) [deleted, what] = [(await this.cache.delete(key)) ? 1 : 0, `key ${key}`];
-            else if (tag) [deleted, what] = [await this.cache.deleteByTag(tag), `tag ${tag}`];
-            else if (namespace) [deleted, what] = [await this.cache.clearNamespace(namespace), `namespace ${namespace}`];
-            else [deleted, what] = [await this.cache.clearAll(), 'everything'];
+            if (key) [deleted, what] = [(await target.delete(key)) ? 1 : 0, `key ${key}`];
+            else if (tag) [deleted, what] = [await target.deleteByTag(tag), `tag ${tag}`];
+            else if (namespace) [deleted, what] = [await target.clearNamespace(namespace), `namespace ${namespace}`];
+            else [deleted, what] = [await target.clearAll(), 'everything'];
+            if (text(command, 'store') && text(command, 'store') !== 'main') what = `store ${text(command, 'store')}, ${what}`;
         } catch (err) {
             return fail(out, (err as Error).message);
         }
