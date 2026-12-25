@@ -433,8 +433,8 @@ export class CliFlowsBuilder {
             originTitle: (source) => holderSources.current?.titleOf(source),
         });
         const flowsPort = {
-            start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }) =>
-                service.startRun(flow, { input }, { userId: caller.userId, userName: caller.userName, permissions: caller.permissions, can: (p) => hasCliPermission(caller.permissions, p) }, { kind: 'manual', checkedAtSave: true }),
+            start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { templatedName?: boolean; manual?: boolean }) =>
+                service.startRun(flow, { input }, { userId: caller.userId, userName: caller.userName, permissions: caller.permissions, can: (p) => hasCliPermission(caller.permissions, p) }, options?.manual ? { kind: 'manual' } : { kind: 'manual', checkedAtSave: true, ...(options?.templatedName ? { templatedName: true as const } : {}) }),
             wait: async (runId: string, signal: AbortSignal) => {
                 const run = await service.waitForRun(SYSTEM_CALLER, runId, { signal, pollMs: 100 });
                 return { status: run.status, output: run.output, error: run.error };

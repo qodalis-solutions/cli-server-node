@@ -24,7 +24,7 @@ export class SubflowService {
                 const caller: FlowsCaller = { userId: ctx.caller.userId, userName: ctx.caller.userName, permissions, can: (p) => hasCliPermission(permissions, p) };
                 let runId: string;
                 try {
-                    ({ runId } = await this.service().startRun(flow, { input: c.input === undefined || c.input === null ? {} : c.input }, caller, { kind: 'flow', parent: { runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1 }, wait, hops, correlationId: ctx.context.run.correlationId }));
+                    ({ runId } = await this.service().startRun(flow, { input: c.input === undefined || c.input === null ? {} : c.input }, caller, { kind: 'flow', parent: { runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1 }, wait, hops, correlationId: ctx.context.run.correlationId, ...(typeof ctx.rawConfig?.flow === 'string' && ctx.rawConfig.flow.includes('{{') ? { templatedName: true as const } : {}) }));
                 } catch (err) {
                     if (err instanceof Error && 'code' in err) throw new FlowStepError(String((err as { code: unknown }).code), err.message);
                     throw err;

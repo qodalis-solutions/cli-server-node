@@ -8,7 +8,7 @@ import { FlowNameTakenError } from '../store';
 import { checkRenderedConfig } from '../steps/check-config';
 import type { FlowStepRegistry } from '../steps/registry';
 import { ACTION_PREFIX, DEFAULT_ACTION_GROUP, canonicalizeAction, requiredPermissionsOf, typeOfAction, validateAction, type ActionDefinition } from './model';
-import { createActionStep, type ActionStepDeps } from './step';
+import { ACTION_TEST_RUN_PREFIX, createActionStep, type ActionStepDeps } from './step';
 
 /** Who is calling (the flows service's caller). */
 export interface ActionsCaller {
@@ -333,6 +333,9 @@ export class FlowActionsService {
         this.require(caller, 'flows:run');
         const found = await this.find(idOrName);
         for (const permission of requiredPermissionsOf(found.definition)) this.require(caller, permission);
+        // A flow kind starts its flow as a person would: the tester must be one of its runners (a templated name is checked when it starts)
+        const target = found.definition.run.type === 'flow' ? found.definition.run.flow : undefined;
+        if (typeof target === 'string' && target && !target.includes('{{') && (await this.options.mayRun?.(caller, target)) === false) throw FlowsError.notRunner();
         const input = isObject(body) && isObject(body.input) ? body.input : {};
         const step = this.registry.get(typeOfAction(found.name));
         if (!step?.execute) throw FlowsError.notFound('action');
@@ -355,7 +358,7 @@ export class FlowActionsService {
             logger: { debug() {}, info() {}, warn() {}, error() {} },
             now: () => new Date(),
             flow: { id: 'test', name: `test:${found.name}`, version: 0 },
-            runId: `test:${found.name}`,
+            runId: `${ACTION_TEST_RUN_PREFIX}${found.name}`,
             nodeId: 'test',
             secrets: masker.reader(this.options.secrets),
         };

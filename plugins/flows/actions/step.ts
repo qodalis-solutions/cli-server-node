@@ -17,7 +17,8 @@ import { ACTION_PREFIX, DEFAULT_ACTION_GROUP, configSchemaOf, requiredPermission
 
 /** The flows the `flow` kind starts and follows (the flows service). */
 export interface ActionFlowsPort {
-    start(flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }): Promise<{ runId: string }>;
+    /** `templatedName`: the name came from a template; `manual`: check the caller as a person starting it (a test of the action). */
+    start(flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { templatedName?: boolean; manual?: boolean }): Promise<{ runId: string }>;
     wait(runId: string, signal: AbortSignal): Promise<{ status: string; output?: unknown; error?: { code?: string; message?: string } | null }>;
     cancel(runId: string): Promise<void>;
 }
@@ -40,6 +41,9 @@ export function effectivePermissions(using: readonly string[] | undefined, own: 
     const b = [...(own ?? [])];
     return [...new Set([...a.filter((p) => hasCliPermission(b, p)), ...b.filter((p) => hasCliPermission(a, p))])];
 }
+
+/** The run id of a test of an action (`POST /actions/{id}/test`) starts with this: there is no flow run. */
+export const ACTION_TEST_RUN_PREFIX = 'test:';
 
 /** The commands of a run are command lines: split into words before a value goes in (contract section 22.3). */
 const COMMAND_RUN_SCHEMA = { properties: { commands: { items: { format: 'command' } } } };
@@ -143,9 +147,11 @@ async function execute(def: ActionDefinition, run: Record<string, unknown>, ctx:
             const name = String(run.flow ?? '');
             let started: { runId: string };
             try {
-                started = await flows.start(name, isObject(run.input) ? run.input : {}, ctx.caller);
+                const templatedName = typeof def.run.flow === 'string' && def.run.flow.includes('{{');
+                started = await flows.start(name, isObject(run.input) ? run.input : {}, ctx.caller, { templatedName, manual: ctx.runId.startsWith(ACTION_TEST_RUN_PREFIX) });
             } catch (err) {
-                throw new FlowStepError('step_error', err instanceof Error ? err.message : String(err));
+                const code = err instanceof Error && (err as { code?: unknown }).code;
+                throw new FlowStepError(code === 'permission_denied' || code === 'not_runner' || code === 'forbidden' ? code : 'step_error', err instanceof Error ? err.message : String(err));
             }
             if (run.wait === false) return { runId: started.runId, status: 'started' };
             const onAbort = () => void flows.cancel(started.runId).catch(() => undefined);

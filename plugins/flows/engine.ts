@@ -342,6 +342,7 @@ export class FlowEngine {
         const logger = this.options.logger;
         return {
             config,
+            rawConfig: node.config,
             context: this.context(w),
             idempotencyKey: `${w.run.id}:${node.id}:${w.state.visits[node.id]}`,
             signal,

@@ -122,7 +122,8 @@ export interface SourceFlowInput {
 
 /** What started a run by hand: a person, or a `control.subflow` step of another run (which waits for it, or not). */
 /** `checkedAtSave`: started by a job, a custom action or a subflow step whose saving already checked that the saver may run the flow (runners are for people, so run time does not check them). */
-export type FlowRunOrigin = { kind: 'manual'; checkedAtSave?: true } | { kind: 'flow'; parent: { runId: string; nodeId: string; visit: number }; wait: boolean; hops: number; correlationId: string };
+/** `templatedName`: the flow's name was a template, so saving could not check the runners: such a start only reaches a flow that names none (`permission_denied` otherwise). */
+export type FlowRunOrigin = { kind: 'manual'; checkedAtSave?: true; templatedName?: true } | { kind: 'flow'; parent: { runId: string; nodeId: string; visit: number }; wait: boolean; hops: number; correlationId: string; templatedName?: true };
 
 export interface FlowView extends FlowListRow {
     /** The caller may start the flow by hand (`flows:run` and, when the flow names runners, a match): the Run button follows it. */
@@ -619,6 +620,7 @@ export class FlowsService {
 
         // Who may start it by hand: the runners of the latest published version, whatever version is run. Triggers start runs by themselves and are not checked; a job, a custom
         // action or a subflow step is checked when it is saved (`mayRun`), not here.
+        if (origin.templatedName && flow.runners) throw new FlowsError(403, 'permission_denied', `${flow.name} limits who may start it; name it without a template`);
         const checkedAtSave = origin.kind === 'flow' || origin.checkedAtSave === true;
         if (!checkedAtSave && !(await this.canRun(caller, flow.runners))) throw FlowsError.notRunner();
         const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);

@@ -58,6 +58,32 @@ describe('runners are checked when a job, an action or a flow is saved', () => {
         expect((await h.flows!.actions.create(ann, { definition: { name: 'start_open', run: { type: 'flow', flow: 'open' } } })).name).toBe('start_open');
     });
 
+    it('testing an action of kind flow checks the tester against the runners of the target, as a manual start would', async () => {
+        const h = await setup();
+        const bob = caller('bob', 'flows:edit', 'flows:read', 'flows:run');
+        const ann = caller('ann', 'flows:edit', 'flows:read', 'flows:run');
+        await h.flows!.actions.create(bob, { definition: { name: 'start_gated', permissions: ['flows:run'], run: { type: 'flow', flow: 'gated' } } });
+        await expect(h.flows!.actions.test(ann, 'start_gated', {})).rejects.toMatchObject({ status: 403, code: 'not_runner' });
+        expect((await h.flows!.actions.test(bob, 'start_gated', {})).status).toBe('completed');
+        // a templated name is checked as the flow starts: the tester is not a runner either
+        await h.flows!.actions.create(bob, { definition: { name: 'start_any', permissions: ['flows:run'], inputs: [{ name: 'f', type: 'string' }], run: { type: 'flow', flow: '{{ input.f }}' } } });
+        expect(await h.flows!.actions.test(ann, 'start_any', { input: { f: 'gated' } })).toMatchObject({ status: 'failed', error: { code: 'not_runner' } });
+        expect((await h.flows!.actions.test(ann, 'start_any', { input: { f: 'open' } })).status).toBe('completed');
+    });
+
+    it('a job of kind flow whose flow name is a template starts only a flow that names no runners', async () => {
+        const h = await setup();
+        const bob = caller('bob', 'jobs:edit', 'jobs:read', 'flows:run');
+        const job = (name: string, f: string) => ({ name, interval: '1h', permissions: ['flows:run'], params: [{ name: 'f', type: 'string', default: f }], run: { type: 'flow', flow: '{{ params.f }}' } });
+        await h.jobs.definitions.create(bob, { definition: job('any-gated', 'gated') });
+        await h.jobs.definitions.create(bob, { definition: job('any-open', 'open') });
+        await h.jobs.scheduler.triggerAsync('def:any-gated');
+        await h.jobs.scheduler.triggerAsync('def:any-open');
+        await waitUntil(async () => ((await h.flows!.service.runs(SYSTEM_CALLER, { flow: 'open' })).items[0]?.status === 'completed' ? true : undefined));
+        // the same job reaches the gated flow only when it names the flow itself; with a template it is permission_denied
+        expect((await h.flows!.service.runs(SYSTEM_CALLER, { flow: 'gated' })).total).toBe(0);
+    });
+
     it('a flow with a run_flow step is checked when it is published; the subflow then starts without a runner check', async () => {
         const h = await setup();
         const parent = (_name: string) => ({

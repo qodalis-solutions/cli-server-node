@@ -56,6 +56,8 @@ export interface FlowSignalResult {
 export interface FlowStepContext {
     /** The node's config, templates already rendered and checked against the schema. */
     config: Record<string, unknown>;
+    /** The node's config as written, templates not rendered (a step that must know whether a setting was a template). */
+    rawConfig?: Record<string, unknown>;
     context: FlowContext;
     /** `<runId>:<nodeId>:<visit>`: the same on a retry or a resume. */
     idempotencyKey: string;

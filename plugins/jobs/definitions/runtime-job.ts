@@ -17,7 +17,7 @@ import type { JobDefinition } from './model';
 
 /** The part of the flows service a runtime job uses (the plugin shares the whole service as `flows`). */
 export interface JobsFlowsService {
-    startRun(idOrName: string, body: { input?: unknown }, caller: FlowsCallerLike, origin?: { kind: 'manual'; checkedAtSave?: true }): Promise<{ runId: string }>;
+    startRun(idOrName: string, body: { input?: unknown }, caller: FlowsCallerLike, origin?: { kind: 'manual'; checkedAtSave?: true; templatedName?: true }): Promise<{ runId: string }>;
     /** Whether the caller may start the flow by hand (undefined: no such flow). Saving a job of kind flow is checked with it. */
     mayRun?(caller: FlowsCallerLike, idOrName: string): Promise<boolean | undefined>;
     waitForRun(caller: FlowsCallerLike, id: string, options?: { timeoutMs?: number; signal?: AbortSignal; pollMs?: number }): Promise<{ id: string; status: string; error?: { code: string; message: string; nodeId?: string } | null }>;
@@ -191,7 +191,7 @@ export class RuntimeJob implements ICliJob {
         if (run.type === 'flow') {
             // The job may follow the run it started: reading it is part of that
             const flowsCaller: FlowsCallerLike = { userId: caller.userId, userName: caller.userName, permissions: [...(caller.permissions ?? []), 'flows:read'], can: (p) => p === 'flows:read' || hasCliPermission(caller.permissions, p) };
-            const started = await flows.startRun(run.flow!, run.input === undefined ? {} : { input: run.input }, flowsCaller, { kind: 'manual', checkedAtSave: true });
+            const started = await flows.startRun(run.flow!, run.input === undefined ? {} : { input: run.input }, flowsCaller, { kind: 'manual', checkedAtSave: true, ...(typeof def.run.flow === 'string' && def.run.flow.includes('{{') ? { templatedName: true as const } : {}) });
             log.info(`Started flow run ${started.runId}`);
             context.properties.flowRunId = started.runId;
             if (run.wait === false) return;
