@@ -52,7 +52,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * the resolved principals) and an answer kept for one token (the public API's response cache, key `http:...|token:<id>`).
  */
 export function isPrivateCacheKey(key: string): boolean {
-    return key.startsWith('users:') || (key.startsWith('http:') && /\|token:[^|]*$/.test(key));
+    // The public API keeps its answers in its own namespace (`public-api:http:...`), a host's own code under `http:...`
+    return key.startsWith('users:') || /^(?:[^:|]+:)?http:.*\|token:[^|]*$/.test(key);
 }
 
 export class CliCache implements ICliCache {

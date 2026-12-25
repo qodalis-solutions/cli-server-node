@@ -22,6 +22,16 @@ async function rig() {
     return { cli, tokens, get: (path: string) => request(cli.app).get(`${V1}/cache/${path}`).set(bearer(tokens.manager)) };
 }
 
+describe('private entries of a plugin namespace', () => {
+    it('a per-token answer kept by the public API (key public-api:http:...|token:<id>) is private in every store', async () => {
+        const { get, cli } = await rig();
+        await cli.cache.set('public-api:http:GET:h:/v1/rates?|token:tok-9', { body: 'SECRET-TOKEN-9' });
+        const body = (await get(`entry?key=${encodeURIComponent('public-api:http:GET:h:/v1/rates?|token:tok-9')}`).expect(200)).body;
+        expect(body).toMatchObject({ private: true, value: '' });
+        expect(JSON.stringify(body)).not.toContain('SECRET');
+    });
+});
+
 describe('the stores of the cache (contract 24.1)', () => {
     it('stats lists main and local, each with its numbers, and no namespace carries the (local) suffix', async () => {
         const { get } = await rig();
