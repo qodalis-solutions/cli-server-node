@@ -134,7 +134,7 @@ The log buffer captures `console.log`/`warn`/`error` output. As a safety net, a 
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/ws/clients` | List connected WebSocket clients |
+| GET | `/ws/clients` | List connected WebSocket clients (needs `events:admin`) |
 
 ### Sign in with the host app's session
 
@@ -738,7 +738,7 @@ console ...`, `config` for their settings), and the Updates tab (`admin updates 
 | `admin plugins remove <name> [--force] [--dry-run] [--yes] [--json]` | `admin:access`, `plugins:install` | The plugins that require it, then asks; refused while installed plugins require it, unless `--force` (which also answers the confirm); it runs until a restart (`DELETE /server/marketplace/installed/{name}`) |
 | `admin updates [--json]` | `admin:access`, `updates:read` or `plugins:install` | The last update check: server and Console plugins from the plugin store, plugins added in code, the server package, each with the command (or the install line) that updates it (`GET /updates`) |
 | `admin updates check [--json]` | `admin:access`, `updates:read` or `plugins:install` | Checks the plugin store and npm now, then lists the updates (`POST /updates/check`) |
-| `admin clients [--json]` | `admin:access` | Connected WebSocket clients: id, type, connected since, address (`GET /ws/clients`) |
+| `admin clients [--json]` | `events:admin` | Connected WebSocket clients: id, type, connected since, address (`GET /ws/clients`) |
 | `admin logs [--level warn,error] [--search <text>] [--service <source>] [--since 5m\|1h\|7d\|<ISO date>] [-n 50] [--json]` | `admin:access`, `logs:read` | The newest matching log entries (1-1000), oldest first, as a table time, level, source, message (`GET /logs`) |
 | `admin console`, `admin console list [--json]` | `admin:access` | The Console plugins installed from the plugin store: page id, package, version, update available, when and by whom (`GET /console/marketplace/installed`) |
 | `admin console search [<query>] [--json]` | `admin:access` | The plugin store's Console plugins: package, version, publisher, verified, status and why, a missing server plugin (`GET /console/marketplace/plugins`) |

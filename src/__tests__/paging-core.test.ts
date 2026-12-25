@@ -98,3 +98,20 @@ async function expectPagedCount(cli: CliServerResult, url: string): Promise<numb
     await expectPaged({ app: cli.app, url, total, idOf: (n) => n.id });
     return total;
 }
+
+describe('/ws/clients needs events:admin', () => {
+    it('a session without it gets 403, one with it (or the static admin) the list', async () => {
+        const mk = (permissions?: string[]) => {
+            const app = express();
+            app.use((req, _res, next) => {
+                if (permissions) (req as any).user = { username: 'u', permissions };
+                next();
+            });
+            app.use('/ws/clients', createWsClientsController({ getClients: () => [{ id: 'c1', connectedAt: '2026-01-01T00:00:00Z', remoteAddress: '1.2.3.4', type: 'events' }] }));
+            return app;
+        };
+        expect((await request(mk(['admin:access'])).get('/ws/clients')).status).toBe(403);
+        expect((await request(mk(['events:admin'])).get('/ws/clients')).status).toBe(200);
+        expect((await request(mk()).get('/ws/clients')).status).toBe(200);
+    });
+});

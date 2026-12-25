@@ -355,6 +355,8 @@ class AdminPluginsProcessor extends CliCommandProcessor {
 class AdminClientsProcessor extends CliCommandProcessor {
     command = 'clients';
     description = 'Lists the connected WebSocket clients: id, type, connected since, address';
+    /** Identity and network details of whoever is connected: the same permission as `GET /events/connections`. */
+    requiredPermissions = ['events:admin'];
     parameters = [jsonParam];
 
     constructor(private readonly clients: WsClientsDeps) {

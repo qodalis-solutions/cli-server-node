@@ -64,11 +64,11 @@ function start(options: { users?: boolean; noRecentSample?: boolean } = {}) {
 const run = runCommand;
 
 describe('admin command: registration', () => {
-    it('is the admin module with status, plugins, clients and logs; admin:access on the root, logs:read on logs', () => {
+    it('is the admin module with status, plugins, clients and logs; admin:access on the root, logs:read on logs, events:admin on clients', () => {
         const { cli } = start();
         const root = cli.registry.findProcessor('admin')!;
         expect(root.requiredPermissions).toEqual(['admin:access']);
-        expect(subPermissions(cli, 'admin')).toEqual({ status: undefined, plugins: undefined, clients: undefined, logs: ['logs:read'] });
+        expect(subPermissions(cli, 'admin')).toEqual({ status: undefined, plugins: undefined, clients: ['events:admin'], logs: ['logs:read'] });
         expect(cli.builder.modules.some((m) => m.name === 'admin')).toBe(true);
         const plugins = root.processors!.find((p) => p.command === 'plugins')!;
         // Modules, the dependencies, then server plugins from the marketplace
