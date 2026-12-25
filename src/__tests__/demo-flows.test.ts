@@ -457,6 +457,15 @@ describe('the demo examples', () => {
         expect(alerts()[1].message).toMatch(/^The step pack failed /);
     });
 
+    it('order-fulfilment: lines that are not a list fail the loop and land on the alert too', async () => {
+        const d = await startDemo();
+        const bad = await fulfilled(d, await hook(d, order({ id: 'D-1', lines: 'not a list' })));
+        expect(bad.status).toBe('failed');
+        const steps = (await d.flows.service.steps(SYSTEM_CALLER, bad.id, { size: 100 })).items.map((s) => s.nodeId);
+        expect(steps.slice(-3)).toEqual(['each_line', 'alert', 'failed']);
+        expect(d.notes.some((n) => n.title === 'Order D-1 could not be fulfilled' && n.message.startsWith('The step each_line failed'))).toBe(true);
+    });
+
     it('the demo copies equal the canonical fixtures byte for byte', () => {
         const same = (demoDir: string, fixtureDir: string, ext: string) => {
             const files = readdirSync(join(ROOT, fixtureDir)).filter((f) => f.endsWith(ext)).sort();
