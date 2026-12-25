@@ -277,7 +277,7 @@ describe('routes', () => {
         expect(res.status).toBe(200);
         expect(res.body.items.map((s: any) => s.id)).toEqual(['b', 'a']);
         expect(res.body.items[0]).toEqual({
-            id: 'b', name: 'Bravo', description: null, state: 'failing', lastOkAt: null, lastFailureAt: expect.any(String), lastError: 'x', failuresInRow: 1, checks24h: 1, failures24h: 1,
+            id: 'b', name: 'Bravo', description: null, state: 'failing', lastOkAt: null, lastFailureAt: expect.any(String), lastError: 'x', failuresInRow: 1, since: expect.any(String), checks24h: 1, failures24h: 1,
         });
     });
 
