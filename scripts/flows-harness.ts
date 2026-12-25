@@ -121,6 +121,9 @@ export async function startFlowsRig(options: { maxParallelRuns?: number; workerI
     const b = new CliFlowsBuilder()
         .useConnection(rec.connection)
         .setConsoleDir(false)
+        // As the demo does: published events have their declarations (a flow triggered by a scoped type must hold its permission)
+        .setEventCatalog(() => cli.builder.pluginServices.get('events.catalog'))
+        .setNotifications(() => cli.notifications)
         .setSettings(() => ({ maxParallelRuns: options.maxParallelRuns ?? 10, workerIntervalMs: options.workerIntervalMs ?? 200 }));
     options.configure?.(b);
     const flows = b.build();

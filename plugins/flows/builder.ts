@@ -532,7 +532,12 @@ export class CliFlowsBuilder {
                         void sources.collectPluginSources().catch((err) => this.loggerRef?.warn(`flows: collecting definition sources: ${String(err)}`));
                     });
                 })
-                .catch((err) => this.loggerRef?.warn(`flows: startup failed: ${err instanceof Error ? err.message : String(err)}`));
+                .catch((err) => {
+                    // Never silent: the worker and the triggers did not start
+                    const message = `flows: startup failed, the worker and the triggers are not running: ${err instanceof Error ? err.message : String(err)}`;
+                    if (this.loggerRef) this.loggerRef.warn(message);
+                    else console.error(message);
+                });
         };
         const storeReady = store.ready();
         storeReady.catch((err) => this.loggerRef?.warn(`flows: schema failed: ${String(err)}`));

@@ -65,6 +65,8 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         .setHttpClient(fetch)
         .setSettings(() => ({ httpAllowedHosts: ['api.open-meteo.com', 'cli.qodalis.com'] }))
         .setScheduler(jobs.scheduler)
+        // As the demo does: the declarations of the published events decide what a flow's trigger may read
+        .setEventCatalog(() => cli.builder.pluginServices.get('events.catalog'))
         .setClock(() => new Date(Date.now() + skew))
         .setTaskDirectory(() => ({ groupsOf: async (id) => (id === 'ana' ? ['admin', 'it'] : id === 'fin' ? ['finance'] : []) }))
         .setExecutor(executor)
