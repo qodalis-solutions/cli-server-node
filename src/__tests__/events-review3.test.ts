@@ -193,3 +193,33 @@ describe('the attempts header of a message (contract 23)', () => {
         expect(attemptsOf({ properties: {} })).toBe(0);
     });
 });
+
+describe('RabbitMQ details (review of the Python port)', () => {
+    it('a broadcast stamped in the future is not fresh and an old one is a replay', async () => {
+        const { broadcastAgeProblem } = await import('../../plugins/events-rabbitmq/rabbit-event-transport');
+        expect(broadcastAgeProblem(1000, 300_000)).toBeUndefined();
+        expect(broadcastAgeProblem(-30_000, 300_000)).toBeUndefined();
+        expect(broadcastAgeProblem(-3_600_000, 300_000)).toBe('future');
+        expect(broadcastAgeProblem(301_000, 300_000)).toBe('old');
+    });
+
+    it('decoding refuses a time that is not ISO 8601 and hops beyond the bound', async () => {
+        const { cloudEventToEvent } = await import('@qodalis/cli-server-abstractions');
+        const good = { specversion: '1.0', id: '1', type: 'a:b', time: '2026-12-25T10:00:00.000Z', source: 'qcli/x', data: {} };
+        expect(cloudEventToEvent(good).event).toBeDefined();
+        expect(cloudEventToEvent({ ...good, time: 'yesterday' }).event).toBeUndefined();
+        expect(cloudEventToEvent({ ...good, time: '2026-12-25' }).event).toBeUndefined();
+        expect(cloudEventToEvent({ ...good, qclihops: 2000 }).event).toBeUndefined();
+        expect(cloudEventToEvent({ ...good, qclihops: 16 }).event).toBeDefined();
+    });
+
+    it('a failed republish is requeued after the delay, not at once', async () => {
+        const { RabbitEventTransport } = await import('../../plugins/events-rabbitmq/rabbit-event-transport');
+        const transport = new RabbitEventTransport({ url: 'amqp://x', secret: 's'.repeat(40), requeueDelayMs: 80 } as never);
+        const nacks: number[] = [];
+        const started = Date.now();
+        await (transport as unknown as { requeueLater(c: unknown, m: unknown): Promise<void> }).requeueLater({ nack: () => void nacks.push(Date.now() - started) }, {});
+        expect(nacks).toHaveLength(1);
+        expect(nacks[0]).toBeGreaterThanOrEqual(70);
+    });
+});

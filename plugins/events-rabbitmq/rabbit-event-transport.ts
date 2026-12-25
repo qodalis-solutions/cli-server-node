@@ -47,6 +47,8 @@ export interface RabbitEventTransportOptions {
     stopWaitMs?: number;
     /** A broadcast message older than this (by its signed `time`) is dropped (default 5 minutes): a replayed old message does nothing. */
     maxBroadcastAgeMs?: number;
+    /** How long a failed republish waits before its message is requeued (default 1 s): a broker that is down must not make a hot redelivery loop. */
+    requeueDelayMs?: number;
     driver?: AmqpDriver;
 }
 
@@ -62,6 +64,20 @@ interface Runtime {
 }
 
 const cut = (text: unknown): string => String((text as Error)?.message ?? text).slice(0, MAX_ERROR_CHARS);
+
+/** How far ahead of this clock a broadcast may be stamped (clock skew between copies). */
+const BROADCAST_FUTURE_SKEW_MS = 60_000;
+/** Broadcasts waiting for this copy's subscribers; beyond it a broadcast is dropped and counted. */
+const MAX_PENDING_BROADCASTS = 10_000;
+/** How long one broadcast subscriber may take. */
+const BROADCAST_HANDLER_MS = 30_000;
+
+/** Why a signed broadcast is not delivered by its `time`: too old (a replay) or stamped in the future beyond the clock skew; undefined when it is fresh. */
+export function broadcastAgeProblem(ageMs: number, maxAgeMs: number): 'old' | 'future' | undefined {
+    if (!(ageMs <= maxAgeMs)) return 'old';
+    if (ageMs < -BROADCAST_FUTURE_SKEW_MS) return 'future';
+    return undefined;
+}
 
 /** The attempts a message has had; a header that is missing or not a whole number counts as 0 (the publisher may be hostile), so a message is always settled. */
 export function attemptsOf(msg: { properties: { headers?: Record<string, unknown> } }): number {
@@ -307,17 +323,54 @@ export class RabbitEventTransport implements ICliEventTransport {
                 const event = decodeEvent(msg.content);
                 if (!event) return;
                 // The signature covers the body, including its `time`, and nothing else is fresh: a signed message older than 5 minutes is a replay
-                const age = Date.now() - Date.parse(event.timestamp);
-                if (!(age <= (this.options.maxBroadcastAgeMs ?? 5 * 60_000))) {
+                const problem = broadcastAgeProblem(Date.now() - Date.parse(event.timestamp), this.options.maxBroadcastAgeMs ?? 5 * 60_000);
+                if (problem) {
                     this.droppedBroadcasts++;
-                    this.host!.log.warn(`a broadcast event older than ${(this.options.maxBroadcastAgeMs ?? 5 * 60_000) / 1000} seconds was dropped (${this.droppedBroadcasts} dropped so far)`);
+                    this.host!.log.warn(`a broadcast event ${problem === 'old' ? `older than ${(this.options.maxBroadcastAgeMs ?? 5 * 60_000) / 1000} seconds` : 'stamped in the future'} was dropped (${this.droppedBroadcasts} dropped so far)`);
                     return;
                 }
-                const job = this.host!.deliverBroadcast(event).catch((err) => this.host!.log.warn(`a broadcast subscriber failed for ${event.type}: ${cut(err)}`));
-                this.track(job);
+                // In order, one at a time, with a bound: a slow subscriber makes the queue grow only to a limit, beyond it a broadcast is dropped and counted
+                if (this.broadcasts.length >= MAX_PENDING_BROADCASTS) {
+                    this.droppedBroadcasts++;
+                    this.host!.log.warn(`a broadcast event was dropped: ${MAX_PENDING_BROADCASTS} wait for the subscribers (${this.droppedBroadcasts} dropped so far)`);
+                    return;
+                }
+                this.broadcasts.push(event);
+                this.pumpBroadcasts();
             },
             { noAck: true },
         );
+    }
+
+    private readonly broadcasts: CliEvent[] = [];
+    private broadcastRunning = false;
+
+    private pumpBroadcasts(): void {
+        if (this.broadcastRunning) return;
+        this.broadcastRunning = true;
+        const job = (async () => {
+            while (this.broadcasts.length && !this.stopped) {
+                const event = this.broadcasts.shift()!;
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    await Promise.race([
+                        this.host!.deliverBroadcast(event),
+                        new Promise<never>((_, reject) => {
+                            timer = setTimeout(() => reject(new Error(`took more than ${BROADCAST_HANDLER_MS / 1000} seconds`)), BROADCAST_HANDLER_MS);
+                            timer.unref?.();
+                        }),
+                    ]);
+                } catch (err) {
+                    this.host!.log.warn(`a broadcast subscriber failed for ${event.type}: ${cut(err)}`);
+                } finally {
+                    if (timer) clearTimeout(timer);
+                }
+            }
+        })().finally(() => {
+            this.broadcastRunning = false;
+            if (this.broadcasts.length && !this.stopped) this.pumpBroadcasts();
+        });
+        this.track(job);
     }
 
     private track<T>(promise: Promise<T>): void {
@@ -495,7 +548,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         } catch (republishError) {
             // The broker did not take it: it stays with the broker and is delivered again
             this.host?.log.warn(`could not move the failed delivery of ${event.type} to its retry queue`, republishError);
-            this.safely(() => channel.nack(msg, false, true));
+            await this.requeueLater(channel, msg);
         }
     }
 
@@ -507,8 +560,14 @@ export class RabbitEventTransport implements ICliEventTransport {
             this.safely(() => channel.ack(msg));
             this.host?.log.warn(`a message for ${runtime.group.name} went to its dead queue: ${error}`);
         } catch {
-            this.safely(() => channel.nack(msg, false, true));
+            await this.requeueLater(channel, msg);
         }
+    }
+
+    /** Requeues after a delay (not at once): a failed republish would otherwise be delivered, fail and be requeued as fast as the broker can go. */
+    private async requeueLater(channel: Channel, msg: ConsumeMessage): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, this.options.requeueDelayMs ?? 1000));
+        this.safely(() => channel.nack(msg, false, true));
     }
 
     // ------------------------------------------------------------------ stats and dead letters

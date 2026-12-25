@@ -1,6 +1,14 @@
 import type { CliEvent, CliEventAudience } from './cli-event';
 
 /** The routing key of an event on a topic exchange: its type with `:` replaced by `.`. */
+/** A document with more hops than this is malformed (the bus drops an event over 16 hops; the bound keeps the number one a person could have written). */
+export const MAX_WIRE_HOPS = 1024;
+
+/** `time` is an ISO 8601 / RFC 3339 timestamp (CloudEvents): a date and a time, with a `Z` or an offset. */
+function isoTime(value: string): boolean {
+    return /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}(:\d{2}(\.\d+)?)?([Zz]|[+-]\d{2}:\d{2})$/.test(value) && !Number.isNaN(Date.parse(value));
+}
+
 export function eventRoutingKey(type: string): string {
     return type.replace(/:/g, '.');
 }
@@ -41,13 +49,13 @@ const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
  */
 export function cloudEventToEvent(doc: unknown): { ok: true; event: CliEvent } | { ok: false; error: string } {
     const refused = { ok: false as const, error: NOT_A_CLOUD_EVENT };
-    if (!isObject(doc) || doc.specversion !== '1.0' || !text(doc.id) || !text(doc.type) || !text(doc.time)) return refused;
+    if (!isObject(doc) || doc.specversion !== '1.0' || !text(doc.id) || !text(doc.type) || !text(doc.time) || !isoTime(doc.time as string)) return refused;
     if (!text(doc.source) || !doc.source.startsWith('qcli/') || doc.source.length === 'qcli/'.length) return refused;
     if (doc.data !== undefined && !isObject(doc.data)) return refused;
     if (doc.qcliaudience !== undefined && !isObject(doc.qcliaudience)) return refused;
     if (doc.qclicorrelationid !== undefined && !text(doc.qclicorrelationid)) return refused;
     if (doc.qclicausationid !== undefined && !text(doc.qclicausationid)) return refused;
-    if (doc.qclihops !== undefined && !(Number.isInteger(doc.qclihops) && (doc.qclihops as number) >= 0)) return refused;
+    if (doc.qclihops !== undefined && !(Number.isInteger(doc.qclihops) && (doc.qclihops as number) >= 0 && (doc.qclihops as number) <= MAX_WIRE_HOPS)) return refused;
     return {
         ok: true,
         event: {
