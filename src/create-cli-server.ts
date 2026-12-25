@@ -714,6 +714,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // Read per request: the jobs plugin is mounted after the routes are created
     const pluginCapabilities: Array<() => Record<string, unknown>> = [];
     const extraCapabilities = (): Record<string, unknown> => ({
+        // The protocol versions of the events socket: a client reads this before it connects (without it, an older server: v1 only)
+        sockets: { events: [1, 2] },
         ...(builder.serverOptions.jobsEnabled ? { jobs: { filters: JOB_FILTERS } } : {}),
         ...Object.assign({}, ...pluginCapabilities.map((fn) => fn())),
     });

@@ -306,7 +306,11 @@ export class CliEventSocketManager {
                 return;
             }
 
-            // Unrecognized path; leave for other upgrade handlers
+            // Under the server's own prefixes (/ws/v<n>/qcli/..., /ws/qcli/...) the server owns the namespace: what it does not serve is 404 at once.
+            // The logs socket is served by its own manager. Paths elsewhere stay for the host's handlers.
+            if (/^\/ws\/(v\d+\/)?qcli\//.test(pathname) && !RESERVED_SOCKET_PATHS.has(pathname)) {
+                rejectUpgrade(socket, 404);
+            }
         });
 
         (this._eventsWss as { on(event: string, listener: (ws: WebSocket, request: IncomingMessage, auth: CliServerAuthContext | undefined, v2: boolean) => void): void }).on('connection', (ws, request, auth, v2) => {

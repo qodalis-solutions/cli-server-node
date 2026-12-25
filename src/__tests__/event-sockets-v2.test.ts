@@ -226,3 +226,32 @@ describe('sign-in and live permissions', () => {
         }
     });
 });
+
+describe('the socket namespace', () => {
+    it('an unknown path under /ws/v<n>/qcli/ or /ws/qcli/ is refused at once with 404; other paths are left alone; capabilities list the events protocols', async () => {
+        const cli = createCliServer({});
+        const { server, port } = await listen(cli);
+        try {
+            expect(await refused(open(port, '/ws/v2/qcli/nothing'))).toBe(404);
+            expect(await refused(open(port, '/ws/v9/qcli/events'))).toBe(404);
+            expect(await refused(open(port, '/ws/qcli/typo'))).toBe(404);
+            (await open(port, '/ws/qcli/events')).ws.close();
+            // outside the prefixes the host's own handlers may serve it: here nobody does, so the upgrade is not answered by the server
+            // outside the prefixes the host's own upgrade handler gets the request
+            const hostSaw: string[] = [];
+            server.on('upgrade', (req, socket) => {
+                if (req.url === '/ws/elsewhere') {
+                    hostSaw.push(req.url);
+                    socket.destroy();
+                }
+            });
+            void open(port, '/ws/elsewhere').catch(() => undefined);
+            await sleep(200);
+            expect(hostSaw).toEqual(['/ws/elsewhere']);
+            const caps = await request(cli.app).get('/api/v1/qcli/capabilities').expect(200);
+            expect(caps.body.sockets).toEqual({ events: [1, 2] });
+        } finally {
+            await stop(cli, server);
+        }
+    });
+});
