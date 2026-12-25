@@ -255,7 +255,7 @@ export const shout: FlowStepType = {
 - **Errors**: throw `new FlowStepError(code, message, output?)`; the codes `config_error`, `permission_denied`,
   `step_unavailable` are never retried, any other exception is `step_error`.
 - **`inline: true`** marks a pure step (no side effect, may run again): the engine runs it without a database round trip of its own.
-- `ctx.signal` aborts a step that timed out, when the server shuts down or when the run's claim is lost (a cancelled run stops between steps); `ctx.timeoutMs` is the node's timeout.
+- `ctx.signal` aborts a step that timed out, when the server shuts down, when the run's claim is lost and when the run is cancelled (the worker looks for a cancel every 2 seconds while a step executes: the step row ends `cancelled`, the run `cancelled`; a step that ignores its signal is left to finish and its result is discarded); `ctx.timeoutMs` is the node's timeout.
 
 Steps shipped with the plugins: `messaging.send` (config `channel`, `to`, `subject`, `body`, `template`, `data`; output
 `{ messageId }`; needs `messaging:send`) and `jobs.trigger` (config `job`, an id or a name; output `{ runId }`; needs `jobs:manage`).

@@ -27,6 +27,8 @@ export type FlowStepExecutor = (ctx: FlowStepContext) => Promise<FlowStepResult>
 
 export const LEASE_MS = 60_000;
 export const LEASE_RENEW_MS = 20_000;
+/** How often the worker looks for a cancel of the run while a step executes. */
+export const CANCEL_POLL_MS = 2_000;
 /** The default of the setting `maxRunSteps`: the steps one run may enter (loops count each pass). */
 export const MAX_STEPS = 10_000;
 export const DEFAULT_MAX_RUN_DAYS = 30;
@@ -61,6 +63,8 @@ export interface FlowEngineOptions {
 }
 
 const ABORTED = Symbol('aborted');
+/** The run's cancel was requested while a step executed: the step's signal is aborted and its result discarded. */
+const CANCELLED = Symbol('cancelled');
 
 interface StepFailure {
     code: string;
@@ -314,6 +318,14 @@ export class FlowEngine {
             result = node.inline ? await execute!(this.stepContext(w, node, rendered!, new AbortController().signal)) : await this.runStep(w, node, execute!, rendered!);
         } catch (err) {
             if (err === ABORTED || w.lost || w.signal.aborted) return false;
+            if (err === CANCELLED) {
+                // The step ends cancelled; the loop then ends the run cancelled
+                row.status = 'cancelled';
+                row.completedAt = this.iso();
+                row.error = null;
+                this.setRow(w, row);
+                return true;
+            }
             return this.failStep(w, node, tok, row, this.toFailure(err));
         }
         return this.applyResult(w, node, tok, row, result);
@@ -356,8 +368,10 @@ export class FlowEngine {
         const onOuter = () => ctrl.abort();
         w.signal.addEventListener('abort', onOuter, { once: true });
         let timedOut = false;
+        let cancelled = false;
         let finished = false;
         let leaseHandle: unknown;
+        let cancelHandle: unknown;
         let timeoutHandle: unknown;
         const timeout = new Promise<never>((_, reject) => {
             timeoutHandle = this.timer.set(() => {
@@ -367,9 +381,11 @@ export class FlowEngine {
                 ctrl.abort();
             }, node.policy.timeoutMs);
         });
+        let cancelStep: (reason: symbol) => void = () => undefined;
         const aborted = new Promise<never>((_, reject) => {
+            cancelStep = reject;
             ctrl.signal.addEventListener('abort', () => {
-                if (!timedOut) reject(ABORTED);
+                if (!timedOut && !cancelled) reject(ABORTED);
             });
         });
         timeout.catch(() => undefined);
@@ -390,6 +406,25 @@ export class FlowEngine {
             }, LEASE_RENEW_MS);
         };
         renew();
+        // A cancel of the run aborts the executing step's signal; the step ends `cancelled` and its result is discarded
+        const poll = (): void => {
+            cancelHandle = this.timer.set(async () => {
+                if (finished) return;
+                try {
+                    if (await this.store.isCancelRequested(w.run.id)) {
+                        cancelled = true;
+                        w.cancel = true;
+                        cancelStep(CANCELLED);
+                        ctrl.abort();
+                        return;
+                    }
+                } catch (err) {
+                    this.options.logger?.warn(`flows: looking for a cancel of run ${w.run.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+                if (!finished) poll();
+            }, CANCEL_POLL_MS);
+        };
+        poll();
         let pending: Promise<FlowStepResult>;
         try {
             pending = Promise.resolve(execute(this.stepContext(w, node, config, ctrl.signal)));
@@ -403,6 +438,7 @@ export class FlowEngine {
             finished = true;
             this.timer.clear(timeoutHandle);
             this.timer.clear(leaseHandle);
+            this.timer.clear(cancelHandle);
             w.signal.removeEventListener('abort', onOuter);
         }
     }

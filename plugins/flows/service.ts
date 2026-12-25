@@ -24,6 +24,7 @@ import { FlowsError } from './errors';
 import {
     DEFAULT_LIMITS,
     FLOW_NAME_PATTERN,
+    RESERVED_FLOW_NAMES,
     MAX_DEFINITION_BYTES,
     MAX_EDGES,
     MAX_NODES,
@@ -189,7 +190,7 @@ export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
     };
 }
 
-const RESERVED_NAMES = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources', 'actions', 'tasks']);
+const RESERVED_NAMES = new Set(RESERVED_FLOW_NAMES);
 
 export class FlowsService {
     private readonly store: FlowsStore;

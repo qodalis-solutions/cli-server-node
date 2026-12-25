@@ -4,6 +4,7 @@ import { YamlTreeReader, type FlowActors, type YamlProblem } from '@qodalis/cli-
 import { DEFAULT_OUTCOMES } from '../tasks/model';
 import {
     FLOW_NAME_PATTERN,
+    RESERVED_FLOW_NAMES,
     NODE_ID_PATTERN,
     TRIGGER_NODE_ID,
     canonicalize,
@@ -578,7 +579,7 @@ class Reader extends YamlTreeReader {
 /** Words an outcome may be named but not wired by as a step key: they are keys of a step or of a task. Such an outcome is wired by `next` in its `outcomes` entry. */
 const TASK_COLLISIONS = new Set([...STEP_RESERVED_KEYS, 'title', 'description', 'actors', 'form', 'outcomes', 'due', 'remind']);
 
-const RESERVED = new Set(['steps', 'runs', 'schema', 'yaml', 'import', 'sources']);
+const RESERVED = new Set(RESERVED_FLOW_NAMES);
 
 /**
  * Reads YAML (or JSON) into flows (contract section 8, "Reading"): `flows` with their definitions in canonical form
