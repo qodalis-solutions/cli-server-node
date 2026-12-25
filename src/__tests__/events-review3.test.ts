@@ -26,3 +26,61 @@ describe('a publish that was not taken fails (22)', () => {
         await expect(transport.publish([createCliEvent('a:one', {}, {}, { source: 'test' })])).rejects.toThrow(/stopped/);
     });
 });
+
+// ------------------------------------------------------------------ the response cache (22)
+import express from 'express';
+import request from 'supertest';
+import { cliResponseCache } from '@qodalis/cli-server-abstractions';
+import { CliCache } from '../cache/cli-cache';
+import { MemoryCacheStore } from '../cache/memory-cache-store';
+
+function cached(options: { tags?: string[] } = {}) {
+    const cache = new CliCache({ store: new MemoryCacheStore() });
+    const calls = { n: 0 };
+    const app = express();
+    app.use('/api', cliResponseCache({ cache, ttl: 60, tags: options.tags ?? ['t'] }) as never);
+    app.get('/api/*', (_req, res) => {
+        calls.n++;
+        res.setHeader('Access-Control-Allow-Origin', 'https://one.example');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.json({ n: calls.n });
+    });
+    return { app, calls, cache };
+}
+const settle = () => new Promise((r) => setTimeout(r, 30));
+
+describe('the response cache (22)', () => {
+    it('a key or a tag over the length limit is answered uncached, never an error', async () => {
+        const long = cached();
+        const res = await request(long.app).get(`/api/x?q=${'a'.repeat(700)}`);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ n: 1 });
+        await settle();
+        expect((await request(long.app).get(`/api/x?q=${'a'.repeat(700)}`)).body).toEqual({ n: 2 });
+        const tagged = cached({ tags: ['t'.repeat(600)] });
+        expect((await request(tagged.app).get('/api/y')).status).toBe(200);
+        await settle();
+        expect((await request(tagged.app).get('/api/y')).body).toEqual({ n: 2 });
+    });
+
+    it('the table of known paths never stops new paths from being cached', async () => {
+        const { app, calls } = cached();
+        // 10,000 distinct paths fill the table; the next path is still cached
+        for (let i = 0; i < 10_000; i++) await request(app).get(`/api/p${i}`);
+        await settle();
+        await request(app).get('/api/late');
+        await settle();
+        const before = calls.n;
+        expect((await request(app).get('/api/late')).headers['x-cache']).toBe('HIT');
+        expect(calls.n).toBe(before);
+    }, 120_000);
+
+    it('Access-Control-* headers are never stored with an answer', async () => {
+        const { app } = cached();
+        await request(app).get('/api/cors').set('Origin', 'https://one.example');
+        await settle();
+        const hit = await request(app).get('/api/cors').set('Origin', 'https://two.example');
+        expect(hit.headers['x-cache']).toBe('HIT');
+        expect(Object.keys(hit.headers).filter((h) => h.startsWith('access-control-'))).toEqual([]);
+    });
+});

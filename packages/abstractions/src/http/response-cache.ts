@@ -107,7 +107,7 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
     const maxBytes = options.maxEntryBytes ?? 1_048_576;
     const known = options.query ? new Set(options.query) : undefined;
     const maxVariants = options.maxVariants ?? 200;
-    // path -> key -> time its entry ends (per process): bounds the variants of a path
+    // path -> key -> time its entry ends (per process): bounds the variants of a path; at most 10,000 paths, the least recently used dropped
     const variants = new Map<string, Map<string, number>>();
     const MAX_PATHS = 10_000;
 
@@ -115,8 +115,12 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
         if (known) return true;
         const now = Date.now();
         let keys = variants.get(path);
-        if (!keys) {
-            if (variants.size >= MAX_PATHS) return false;
+        if (keys) {
+            // Most recently used last: the table drops the path unused the longest, so a new path is always cached
+            variants.delete(path);
+            variants.set(path, keys);
+        } else {
+            if (variants.size >= MAX_PATHS) variants.delete(variants.keys().next().value as string);
             variants.set(path, (keys = new Map()));
         }
         if (keys.has(key)) return true;
@@ -214,7 +218,8 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
             if (storable) {
                 const headers: Record<string, string | string[]> = {};
                 for (const [name, value] of Object.entries(res.getHeaders?.() ?? {})) {
-                    if (NOT_REPLAYED.has(name.toLowerCase()) || value === undefined) continue;
+                    // `Access-Control-*` is set per request (CORS): the next caller's origin is not this one's
+                    if (NOT_REPLAYED.has(name.toLowerCase()) || name.toLowerCase().startsWith('access-control-') || value === undefined) continue;
                     headers[name.toLowerCase()] = Array.isArray(value) ? value.map(String) : String(value);
                 }
                 const utf8 = Buffer.from(body.toString('utf8'), 'utf8').equals(body);
