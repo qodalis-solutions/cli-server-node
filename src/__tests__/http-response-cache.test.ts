@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { cliEtag, cliResponseCache, cliResponseCacheKey, cliResponseNotStoredReason } from '@qodalis/cli-server-abstractions';
+import { cliResponseCache, cliResponseCacheKey, cliResponseNotStoredReason } from '@qodalis/cli-server-abstractions';
 import { CliCache } from '../cache/cli-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 import { CliEventBus } from '../services/cli-event-bus';
@@ -37,9 +37,9 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 
 describe('the key and what is stored (vectors)', () => {
     it('key: GET, path, the query sorted by name then value, the lower-case values of the vary headers', () => {
-        expect(cliResponseCacheKey({ path: '/a/b', query: 'z=1&a=2&a=1' })).toBe('http:GET:/a/b?a=1&a=2&z=1|');
-        expect(cliResponseCacheKey({ path: '/a', query: '', headers: { 'accept-language': 'RO-ro' } })).toBe('http:GET:/a?|ro-ro');
-        expect(cliResponseCacheKey({ path: '/a', headers: { 'accept-language': 'en', 'x-tenant': 'ACME' }, vary: ['accept-language', 'x-tenant', 'accept-encoding'] })).toBe('http:GET:/a?|en|acme');
+        expect(cliResponseCacheKey({ host: 'Example.com', path: '/a/b', query: 'z=1&a=2&a=1' })).toBe('http:GET:example.com:/a/b?a=1&a=2&z=1|');
+        expect(cliResponseCacheKey({ host: 'h', path: '/a', query: '', headers: { 'accept-language': 'RO-ro' } })).toBe('http:GET:h:/a?|ro-ro');
+        expect(cliResponseCacheKey({ host: 'h', path: '/a', headers: { 'accept-language': 'en', 'x-tenant': 'ACME' }, vary: ['accept-language', 'x-tenant', 'accept-encoding'] })).toBe('http:GET:h:/a?|en|acme');
     });
 
     it('stored only with status 200, no Set-Cookie, no private / no-store / no-cache and a body within the limit', () => {
@@ -64,7 +64,8 @@ describe('the middleware', () => {
         const hit = await request(app).get('/api/thing');
         expect(hit.status).toBe(200);
         expect(hit.body).toEqual({ n: 1 });
-        expect(hit.headers).toMatchObject({ 'x-cache': 'HIT', etag: cliEtag('{"n":1}'), 'cache-control': 'public, max-age=30', vary: 'Accept-Language' });
+        // Express made its own (weak) ETag for the handler: a hit sends that one
+        expect(hit.headers).toMatchObject({ 'x-cache': 'HIT', etag: first.headers.etag, 'cache-control': 'public, max-age=30', vary: 'Accept-Language' });
         expect(hit.headers['content-type']).toMatch(/application\/json/);
         expect(Number(hit.headers.age)).toBeGreaterThanOrEqual(0);
         expect(first.headers.etag).toBe(hit.headers.etag);
@@ -166,7 +167,7 @@ describe('the middleware', () => {
         expect(calls.n).toBe(4);
     });
 
-    it('entries are tagged and drop by tag, by the `http` tag, and through an event with invalidateOn', async () => {
+    it('entries are tagged and drop by tag, by prefix, and through an event with invalidateOn', async () => {
         const { app, cache, calls } = rig();
         const bus = new CliEventBus();
         cache.attachBus(bus);
@@ -181,7 +182,9 @@ describe('the middleware', () => {
         expect((await request(app).get('/api/thing')).headers['x-cache']).toBe('MISS');
         expect((await request(app).get('/api/other')).headers['x-cache']).toBe('HIT');
         await settle();
-        expect(await cache.deleteByTag('http')).toBeGreaterThanOrEqual(2);
+        // entries carry the route's tags only; a whole namespace goes by prefix
+        expect(await cache.deleteByTag('http')).toBe(0);
+        expect(await cache.deleteByPrefix('http:')).toBeGreaterThanOrEqual(2);
         expect((await request(app).get('/api/other')).headers['x-cache']).toBe('MISS');
         expect(calls.n).toBeGreaterThan(3);
     });
@@ -194,6 +197,119 @@ describe('the middleware', () => {
         expect(hit.headers['x-cache']).toBe('HIT');
         const cookie = await request(app).get('/api/thing').set('Cookie', 'sid=1');
         expect(cookie.headers['x-cache']).toBeUndefined();
+        expect(calls.n).toBe(2);
+    });
+});
+
+describe('the review rules (contract 20.2)', () => {
+    function app2(options: Record<string, unknown> = {}) {
+        const cache = new CliCache({ store: new MemoryCacheStore() });
+        const calls = { n: 0 };
+        const app = express();
+        app.use('/api', cliResponseCache({ cache, ttl: 60, ...options }) as never);
+        app.get('/api/echo', (req, res) => void (calls.n++, res.json({ q: req.query, host: req.hostname, n: calls.n })));
+        app.get('/api/headers', (_req, res) => {
+            calls.n++;
+            res.setHeader('Last-Modified', 'Wed, 21 Oct 2015 07:28:00 GMT');
+            res.setHeader('Content-Disposition', 'inline; filename="a.json"');
+            res.setHeader('Content-Language', 'de');
+            res.setHeader('X-Custom', 'yes');
+            res.setHeader('ETag', 'W/"v7"');
+            res.setHeader('Set-Cookie-Not', 'x');
+            res.json({ ok: 1 });
+        });
+        app.get('/api/stream', (_req, res) => {
+            calls.n++;
+            res.type('text/plain');
+            for (let i = 0; i < 40; i++) res.write('x'.repeat(100));
+            res.end('end');
+        });
+        return { app, cache, calls };
+    }
+
+    it('a query value with & = | cannot collide with a real query: two keys, two entries', async () => {
+        const { app, calls } = app2();
+        const real = await request(app).get('/api/echo?language=en&taxonomy=MDL');
+        await settle();
+        const forged = await request(app).get('/api/echo?language=en%26taxonomy%3DMDL');
+        expect(forged.headers['x-cache']).toBe('MISS');
+        expect(forged.body.q).toEqual({ language: 'en&taxonomy=MDL' });
+        expect(real.body.q).toEqual({ language: 'en', taxonomy: 'MDL' });
+        await settle();
+        expect((await request(app).get('/api/echo?language=en&taxonomy=MDL')).body.n).toBe(real.body.n);
+        expect((await request(app).get('/api/echo?x=a%7Cb').set('Accept-Language', 'de')).headers['x-cache']).toBe('MISS');
+        expect((await request(app).get('/api/echo?x=a').set('Accept-Language', 'b|de')).headers['x-cache']).toBe('MISS');
+        expect(calls.n).toBe(4);
+    });
+
+    it('a different Host is a different entry (the answer may carry it)', async () => {
+        const { app, calls } = app2();
+        const a = await request(app).get('/api/echo').set('Host', 'good.example');
+        await settle();
+        const evil = await request(app).get('/api/echo').set('Host', 'evil.example');
+        expect(evil.headers['x-cache']).toBe('MISS');
+        expect(evil.body.host).toBe('evil.example');
+        await settle();
+        const again = await request(app).get('/api/echo').set('Host', 'GOOD.example');
+        expect(again.headers['x-cache']).toBe('HIT');
+        expect(again.body.host).toBe('good.example');
+        expect(a.body.n).toBe(again.body.n);
+        expect(calls.n).toBe(2);
+    });
+
+    it('the query list: a request with another parameter passes through uncached', async () => {
+        const { app, calls } = app2({ query: ['page', 'language'] });
+        await request(app).get('/api/echo?page=1');
+        await settle();
+        expect((await request(app).get('/api/echo?page=1')).headers['x-cache']).toBe('HIT');
+        const busting = await request(app).get('/api/echo?page=1&bust=1');
+        expect(busting.headers['x-cache']).toBeUndefined();
+        expect((await request(app).get('/api/echo?page=1&bust=2')).headers['x-cache']).toBeUndefined();
+        expect(calls.n).toBe(3);
+    });
+
+    it('without a query list a path holds at most maxVariants entries; the rest is answered and not stored', async () => {
+        const { app, cache } = app2({ maxVariants: 3 });
+        for (let i = 0; i < 6; i++) await request(app).get(`/api/echo?v=${i}`);
+        await settle();
+        expect((await cache.keys('http', '', 1, 50)).total).toBe(3);
+        expect((await request(app).get('/api/echo?v=0')).headers['x-cache']).toBe('HIT');
+        expect((await request(app).get('/api/echo?v=5')).headers['x-cache']).toBeUndefined();
+    });
+
+    it('a hit carries the handler\'s headers and its own ETag; a conditional request on that ETag is a 304', async () => {
+        const { app, calls } = app2();
+        const first = await request(app).get('/api/headers');
+        expect(first.headers.etag).toBe('W/"v7"');
+        await settle();
+        const hit = await request(app).get('/api/headers');
+        expect(hit.headers).toMatchObject({ 'x-cache': 'HIT', etag: 'W/"v7"', 'last-modified': 'Wed, 21 Oct 2015 07:28:00 GMT', 'content-disposition': 'inline; filename="a.json"', 'content-language': 'de', 'x-custom': 'yes' });
+        expect((await request(app).get('/api/headers').set('If-None-Match', 'W/"v7"')).status).toBe(304);
+        expect(calls.n).toBe(1);
+    });
+
+    it('a HEAD request never creates an entry and never gets a computed ETag for an empty body', async () => {
+        const { app, cache, calls } = app2();
+        const head = await request(app).head('/api/echo');
+        expect(head.headers['x-cache']).toBeUndefined();
+        await settle();
+        expect((await cache.keys('http', '', 1, 10)).total).toBe(0);
+        const get = await request(app).get('/api/echo');
+        expect(get.headers['x-cache']).toBe('MISS');
+        await settle();
+        expect((await request(app).head('/api/echo')).headers['x-cache']).toBe('HIT');
+        expect(calls.n).toBe(2);
+    });
+
+    it('an answer larger than the limit is passed through as it comes, whole, and not stored', async () => {
+        const { app, cache, calls } = app2({ maxEntryBytes: 1000 });
+        const res = await request(app).get('/api/stream');
+        expect(res.text.length).toBe(4003);
+        expect(res.text.endsWith('xend')).toBe(true);
+        await settle();
+        expect((await cache.keys('http', '', 1, 10)).total).toBe(0);
+        const again = await request(app).get('/api/stream');
+        expect(again.text.length).toBe(4003);
         expect(calls.n).toBe(2);
     });
 });

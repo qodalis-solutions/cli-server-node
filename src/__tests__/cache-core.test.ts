@@ -77,26 +77,26 @@ describe('cache values and expiry', () => {
 describe('cache eviction and limits', () => {
     it('the least recently used entry goes first when over maxEntries, and the eviction is counted', async () => {
         const { cache } = rig({ maxEntries: 3 });
-        await cache.set('ns:a', 1);
-        await cache.set('ns:b', 2);
-        await cache.set('ns:c', 3);
-        await cache.get('ns:a');
-        await cache.set('ns:d', 4);
-        expect(await cache.get('ns:b')).toBeUndefined();
-        expect(await cache.get('ns:a')).toBe(1);
+        await cache.set('n1:a', 1);
+        await cache.set('n2:b', 2);
+        await cache.set('n3:c', 3);
+        await cache.get('n1:a');
+        await cache.set('n4:d', 4);
+        expect(await cache.get('n2:b')).toBeUndefined();
+        expect(await cache.get('n1:a')).toBe(1);
         const stats = await cache.statistics();
         expect(stats.entries).toBe(3);
-        expect(stats.namespaces.find((n) => n.name === 'ns')).toMatchObject({ evictions: 1, entries: 3 });
+        expect(stats.namespaces.find((n) => n.name === 'n2')).toMatchObject({ evictions: 1, entries: 0 });
         expect(stats).toMatchObject({ backend: 'memory', shared: false, lists: true, maxEntries: 3 });
     });
 
     it('bounded by bytes of values too', async () => {
         const { cache } = rig({ maxBytes: 100 });
-        for (const k of ['a', 'b', 'c']) await cache.set(k, 'x'.repeat(40));
+        for (const k of ['a:k', 'b:k', 'c:k']) await cache.set(k, 'x'.repeat(40));
         // each value is 42 bytes of JSON: two fit
         expect((await cache.statistics()).entries).toBe(2);
-        expect(await cache.get('a')).toBeUndefined();
-        expect(await cache.get('c')).toBe('x'.repeat(40));
+        expect(await cache.get('a:k')).toBeUndefined();
+        expect(await cache.get('c:k')).toBe('x'.repeat(40));
     });
 
     it('an entry over maxEntryBytes is not stored: set resolves and `rejected` grows', async () => {
@@ -351,5 +351,28 @@ describe('cache.local and the invalidation counter (contract 20.1)', () => {
         await new Promise((r) => setTimeout(r, 20));
         expect(await cache.get('a:x:1')).toBeUndefined();
         expect(await cache.get('a:y:1')).toBe(1);
+    });
+});
+
+describe('no namespace holds more than half of the memory store (contract 20.2)', () => {
+    it('a flood of keys in one namespace evicts its own entries, not another namespace\'s', async () => {
+        const cache = new CliCache({ store: new MemoryCacheStore({ maxEntries: 100 }) });
+        for (let i = 0; i < 10; i++) await cache.set(`keep:${i}`, i);
+        for (let i = 0; i < 1000; i++) await cache.set(`http:flood:${i}`, i);
+        const stats = await cache.statistics();
+        expect(stats.namespaces.find((n) => n.name === 'http')!.entries).toBe(50);
+        expect(stats.namespaces.find((n) => n.name === 'keep')!.entries).toBe(10);
+        // the flood's own least recently used went; the newest are there
+        expect(await cache.get('http:flood:999')).toBe(999);
+        expect(await cache.get('http:flood:0')).toBeUndefined();
+    });
+
+    it('the same by bytes', async () => {
+        const cache = new CliCache({ store: new MemoryCacheStore({ maxBytes: 1000 }) });
+        await cache.set('keep:a', 'k'.repeat(100));
+        for (let i = 0; i < 20; i++) await cache.set(`big:${i}`, 'x'.repeat(100));
+        expect(await cache.get('keep:a')).toBe('k'.repeat(100));
+        const big = (await cache.statistics()).namespaces.find((n) => n.name === 'big')!;
+        expect(big.bytes).toBeLessThanOrEqual(500);
     });
 });

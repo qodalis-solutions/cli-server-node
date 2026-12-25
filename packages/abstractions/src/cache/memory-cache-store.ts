@@ -27,6 +27,8 @@ export class MemoryCacheStore implements ICliCacheStore {
     private readonly items = new Map<string, Item>();
     private readonly tags = new Map<string, Set<string>>();
     private bytes = 0;
+    /** Entries and bytes per namespace: none holds more than half of the store (contract 20.2). */
+    private readonly shares = new Map<string, { entries: number; bytes: number }>();
     private timer?: ReturnType<typeof setInterval>;
     private readonly now: () => number;
 
@@ -64,6 +66,12 @@ export class MemoryCacheStore implements ICliCacheStore {
         if (!item) return false;
         this.items.delete(key);
         this.bytes -= item.bytes;
+        const share = this.shares.get(cacheNamespaceOf(key));
+        if (share) {
+            share.entries--;
+            share.bytes -= item.bytes;
+            if (share.entries <= 0) this.shares.delete(cacheNamespaceOf(key));
+        }
         for (const tag of item.stored.tags) {
             const members = this.tags.get(tag);
             if (members) {
@@ -93,6 +101,22 @@ export class MemoryCacheStore implements ICliCacheStore {
         if (bytes > this.limits.maxBytes) return;
         this.items.set(key, { stored: entry, bytes });
         this.bytes += bytes;
+        const ns = cacheNamespaceOf(key);
+        const share = this.shares.get(ns) ?? { entries: 0, bytes: 0 };
+        share.entries++;
+        share.bytes += bytes;
+        this.shares.set(ns, share);
+        // A namespace over half of the store evicts its own least recently used entries first
+        const halfEntries = Math.max(1, Math.floor(this.limits.maxEntries / 2));
+        const halfBytes = Math.max(1, Math.floor(this.limits.maxBytes / 2));
+        if (share.entries > halfEntries || share.bytes > halfBytes) {
+            for (const other of [...this.items.keys()]) {
+                if (share.entries <= halfEntries && share.bytes <= halfBytes) break;
+                if (other === key || cacheNamespaceOf(other) !== ns) continue;
+                this.remove(other);
+                this.evictionListener?.(other);
+            }
+        }
         for (const tag of entry.tags) {
             let members = this.tags.get(tag);
             if (!members) this.tags.set(tag, (members = new Set()));

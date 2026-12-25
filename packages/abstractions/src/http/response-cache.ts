@@ -10,10 +10,13 @@ export interface CliResponseCacheRequest {
     headers: Record<string, string | string[] | undefined>;
     originalUrl?: string;
     url?: string;
+    /** The host name without the port (Express: `req.hostname`, which follows `trustProxy`); else the `Host` header is used. */
+    hostname?: string;
 }
 export interface CliResponseCacheResponse {
     statusCode: number;
     getHeader(name: string): unknown;
+    getHeaders?(): Record<string, unknown>;
     setHeader(name: string, value: string | number | string[]): unknown;
     removeHeader?(name: string): unknown;
     write(chunk: unknown, ...rest: unknown[]): boolean;
@@ -28,7 +31,14 @@ export interface CliResponseCacheOptions<Req extends CliResponseCacheRequest = C
     /** Request headers that make the answer differ (default `accept-language`; `accept-encoding` is never part of the key). */
     vary?: string[];
     cache: ICliCache;
-    /** Largest body stored (default 1 MB). */
+    /**
+     * The query parameters the route knows: a request with another parameter passes through uncached (contract 20.2). Without it, a path holds
+     * at most `maxVariants` entries.
+     */
+    query?: string[];
+    /** Most entries one path holds in this process when `query` is not given (default 200); beyond that answers are not stored. */
+    maxVariants?: number;
+    /** Largest body stored and buffered (default 1 MB); a larger answer is passed through as it comes and not stored. */
     maxEntryBytes?: number;
     /** Set when the request is from a signed-in caller (a resolved principal): then it is never cached. Default: looks at `req.qcliServerAuth`. */
     hasPrincipal?(req: Req): boolean;
@@ -41,17 +51,17 @@ export interface CliResponseCacheOptions<Req extends CliResponseCacheRequest = C
     scope?(req: Req): string | undefined;
 }
 
-/** The stored response. */
+/** The stored response: what the handler gave, every header but the ones recomputed. */
 interface StoredResponse {
     status: number;
-    contentType?: string;
+    headers: Record<string, string | string[]>;
     body: string;
     encoding: 'utf8' | 'base64';
-    etag: string;
-    cacheControl?: string;
-    vary?: string;
     storedAt: number;
 }
+
+/** Headers a hit does not replay: never stored (`set-cookie`), or recomputed. */
+const NOT_REPLAYED = new Set(['set-cookie', 'date', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'x-cache', 'age']);
 
 const NEVER_HEADERS = ['authorization', 'cookie', 'x-api-key'];
 
@@ -65,13 +75,16 @@ export function cliResponseUncacheable(req: CliResponseCacheRequest, hasPrincipa
     return NEVER_HEADERS.some((h) => req.headers[h] !== undefined);
 }
 
-/** `http:GET:<path>?<query sorted by name then value>|<the values of the vary headers, lower case, joined with |>`. */
-export function cliResponseCacheKey(input: { path: string; query?: string; headers?: Record<string, string | undefined>; vary?: string[]; scope?: string }): string {
-    const params = [...new URLSearchParams(input.query ?? '').entries()].sort(([an, av], [bn, bv]) => (an < bn ? -1 : an > bn ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
+/**
+ * `http:GET:<host>:<path>?<query>|<vary values>[|<scope>]` (contract 20.2): `host` lower case; every query name and value and every vary value is
+ * percent-encoded (so `&`, `=`, `|` and `?` inside a value cannot collide with the separators); parameters sorted by encoded name, then value.
+ */
+export function cliResponseCacheKey(input: { host?: string; path: string; query?: string; headers?: Record<string, string | undefined>; vary?: string[]; scope?: string }): string {
+    const params = [...new URLSearchParams(input.query ?? '').entries()].map(([k, v]) => [encodeURIComponent(k), encodeURIComponent(v)] as const).sort(([an, av], [bn, bv]) => (an < bn ? -1 : an > bn ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
     const query = params.map(([k, v]) => `${k}=${v}`).join('&');
     const vary = (input.vary ?? ['accept-language']).filter((h) => h.toLowerCase() !== 'accept-encoding');
-    const values = vary.map((h) => (input.headers?.[h.toLowerCase()] ?? '').toLowerCase());
-    return `http:GET:${input.path}?${query}|${values.join('|')}${input.scope ? `|${input.scope}` : ''}`;
+    const values = vary.map((h) => encodeURIComponent((input.headers?.[h.toLowerCase()] ?? '').toLowerCase()));
+    return `http:GET:${(input.host ?? '').toLowerCase()}:${input.path}?${query}|${values.join('|')}${input.scope ? `|${input.scope}` : ''}`;
 }
 
 /**
@@ -90,86 +103,126 @@ export function cliResponseNotStoredReason(response: { status: number; headers: 
 export function cliResponseCache<Req extends CliResponseCacheRequest = CliResponseCacheRequest>(options: CliResponseCacheOptions<Req>) {
     const vary = (options.vary ?? ['accept-language']).map((h) => h.toLowerCase()).filter((h) => h !== 'accept-encoding');
     const maxBytes = options.maxEntryBytes ?? 1_048_576;
+    const known = options.query ? new Set(options.query) : undefined;
+    const maxVariants = options.maxVariants ?? 200;
+    // path -> key -> time its entry ends (per process): bounds the variants of a path
+    const variants = new Map<string, Map<string, number>>();
+    const MAX_PATHS = 10_000;
+
+    const room = (path: string, key: string): boolean => {
+        if (known) return true;
+        const now = Date.now();
+        let keys = variants.get(path);
+        if (!keys) {
+            if (variants.size >= MAX_PATHS) return false;
+            variants.set(path, (keys = new Map()));
+        }
+        if (keys.has(key)) return true;
+        if (keys.size >= maxVariants) for (const [k, end] of keys) if (end <= now) keys.delete(k);
+        return keys.size < maxVariants;
+    };
+
     return (req: Req, res: CliResponseCacheResponse & { status(code: number): unknown }, next: (err?: unknown) => void): void => {
         const principal = options.hasPrincipal ? options.hasPrincipal(req) : !!(req as unknown as { qcliServerAuth?: unknown }).qcliServerAuth;
         if (cliResponseUncacheable(req, principal, options.afterGuard)) return next();
         const url = new URL(req.originalUrl ?? req.url ?? '/', 'http://localhost');
-        const key = cliResponseCacheKey({ path: url.pathname, query: url.search.slice(1), headers: Object.fromEntries(vary.map((h) => [h, single(req.headers[h])])), vary, scope: options.scope?.(req) });
+        if (known) for (const name of new Set(url.searchParams.keys())) if (!known.has(name)) return next();
+        const host = req.hostname ?? (single(req.headers.host) ?? '').replace(/:\d+$/, '');
+        const key = cliResponseCacheKey({ host, path: url.pathname, query: url.search.slice(1), headers: Object.fromEntries(vary.map((h) => [h, single(req.headers[h])])), vary, scope: options.scope?.(req) });
         void options.cache
             .get<StoredResponse>(key)
             .catch(() => undefined)
             .then((hit) => {
                 if (hit) return serve(req, res, hit);
+                // A HEAD request never makes an entry (it is answered from GET's), and a path over its variants stores nothing
+                if (req.method !== 'GET' || !room(url.pathname, key)) return next();
                 // The tags are read now: later the router has put the request's url back
-                return capture(req, res, next, key, typeof options.tags === 'function' ? options.tags(req) : options.tags ?? []);
+                return capture(req, res, next, key, url.pathname, typeof options.tags === 'function' ? options.tags(req) : options.tags ?? []);
             })
             .catch(next);
     };
 
     function serve(req: Req, res: CliResponseCacheResponse & { status(code: number): unknown }, hit: StoredResponse): void {
+        for (const [name, value] of Object.entries(hit.headers)) res.setHeader(name, value);
         res.setHeader('X-Cache', 'HIT');
         res.setHeader('Age', String(Math.max(0, Math.floor((Date.now() - hit.storedAt) / 1000))));
-        res.setHeader('ETag', hit.etag);
-        if (hit.cacheControl) res.setHeader('Cache-Control', hit.cacheControl);
-        if (hit.vary) res.setHeader('Vary', hit.vary);
-        if (cliNotModified(req.headers, { etag: hit.etag })) {
+        const etag = single(hit.headers.etag);
+        if (etag && cliNotModified(req.headers, { etag })) {
             res.statusCode = 304;
+            res.removeHeader?.('Content-Type');
             res.end();
             return;
         }
         res.statusCode = hit.status;
-        if (hit.contentType) res.setHeader('Content-Type', hit.contentType);
         const body = Buffer.from(hit.body, hit.encoding);
         res.setHeader('Content-Length', body.length);
         if (req.method === 'HEAD') res.end();
         else res.end(body);
     }
 
-    function capture(req: Req, res: CliResponseCacheResponse & { status(code: number): unknown }, next: (err?: unknown) => void, key: string, tags: string[]): void {
-        const chunks: Buffer[] = [];
+    function capture(req: Req, res: CliResponseCacheResponse & { status(code: number): unknown }, next: (err?: unknown) => void, key: string, path: string, tags: string[]): void {
+        let chunks: Buffer[] = [];
+        let size = 0;
+        let passthrough = false;
         const origWrite = res.write.bind(res);
         const origEnd = res.end.bind(res);
-        const take = (chunk: unknown, encoding?: unknown): void => {
-            if (chunk === undefined || chunk === null || typeof chunk === 'function') return;
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8'));
+        const toBuffer = (chunk: unknown, encoding?: unknown): Buffer | undefined => {
+            if (chunk === undefined || chunk === null || typeof chunk === 'function') return undefined;
+            return Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8');
+        };
+        /** The answer is larger than the limit: what was held goes out and the rest is passed through as it comes. */
+        const startPassthrough = (): void => {
+            passthrough = true;
+            res.write = origWrite as typeof res.write;
+            for (const held of chunks) origWrite(held);
+            chunks = [];
         };
         res.setHeader('X-Cache', 'MISS');
         res.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
-            take(chunk, encoding);
+            const buf = toBuffer(chunk, encoding);
+            if (buf && size + buf.length > maxBytes) {
+                startPassthrough();
+                return origWrite(chunk, encoding, cb);
+            }
+            if (buf) {
+                chunks.push(buf);
+                size += buf.length;
+            }
             const done = typeof encoding === 'function' ? encoding : cb;
             if (typeof done === 'function') (done as () => void)();
             return true;
         }) as typeof res.write;
         res.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
-            take(chunk, encoding);
+            const buf = toBuffer(chunk, encoding);
             res.write = origWrite as typeof res.write;
             res.end = origEnd as typeof res.end;
+            if (passthrough || (buf && size + buf.length > maxBytes)) {
+                if (!passthrough) startPassthrough();
+                return origEnd(chunk, encoding, cb);
+            }
+            if (buf) chunks.push(buf);
             const body = Buffer.concat(chunks);
             const header = (name: string): string | undefined => {
                 const v = res.getHeader(name);
                 return v === undefined ? undefined : Array.isArray(v) ? v.join(', ') : String(v);
             };
-            const storable = req.method === 'GET' && cliResponseNotStoredReason({ status: res.statusCode, headers: { 'set-cookie': header('set-cookie'), 'cache-control': header('cache-control') }, bytes: body.length }, maxBytes) === undefined;
-            // A miss answers with the validator a hit will have
-            if (res.statusCode === 200) res.setHeader('ETag', cliEtag(body));
+            const storable = cliResponseNotStoredReason({ status: res.statusCode, headers: { 'set-cookie': header('set-cookie'), 'cache-control': header('cache-control') }, bytes: body.length }, maxBytes) === undefined;
+            // The handler's own ETag stays; one is computed only when it set none
+            if (res.statusCode === 200 && res.getHeader('etag') === undefined) res.setHeader('ETag', cliEtag(body));
             if (storable) {
+                const headers: Record<string, string | string[]> = {};
+                for (const [name, value] of Object.entries(res.getHeaders?.() ?? {})) {
+                    if (NOT_REPLAYED.has(name.toLowerCase()) || value === undefined) continue;
+                    headers[name.toLowerCase()] = Array.isArray(value) ? value.map(String) : String(value);
+                }
                 const utf8 = Buffer.from(body.toString('utf8'), 'utf8').equals(body);
-                const stored: StoredResponse = {
-                    status: res.statusCode,
-                    contentType: header('content-type'),
-                    body: utf8 ? body.toString('utf8') : body.toString('base64'),
-                    encoding: utf8 ? 'utf8' : 'base64',
-                    etag: cliEtag(body),
-                    cacheControl: header('cache-control'),
-                    vary: header('vary'),
-                    storedAt: Date.now(),
-                };
-                void options.cache.set(key, stored, { ttl: options.ttl, tags: [...tags, 'http'] }).catch(() => undefined);
+                const stored: StoredResponse = { status: res.statusCode, headers, body: utf8 ? body.toString('utf8') : body.toString('base64'), encoding: utf8 ? 'utf8' : 'base64', storedAt: Date.now() };
+                variants.get(path)?.set(key, Date.now() + options.ttl * 1000);
+                void options.cache.set(key, stored, { ttl: options.ttl, tags }).catch(() => undefined);
             }
             if (res.getHeader('content-length') === undefined) res.setHeader('Content-Length', body.length);
-            return req.method === 'HEAD' ? origEnd() : origEnd(body);
+            return origEnd(body, cb);
         }) as typeof res.end;
         next();
     }
 }
-

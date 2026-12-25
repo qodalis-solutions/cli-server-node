@@ -45,7 +45,7 @@ describe('notModified', () => {
 });
 
 describe('responseCacheKeys', () => {
-    it.each(file.responseCacheKeys.map((c: unknown, i: number) => [`${i}: ${label(c)}`, c]))('%s', (_l, c: { path: string; query: string; headers: Record<string, string>; vary?: string[]; key: string }) =>
+    it.each(file.responseCacheKeys.map((c: unknown, i: number) => [`${i}: ${label(c)}`, c]))('%s', (_l, c: { host?: string; path: string; query: string; headers: Record<string, string>; vary?: string[]; scope?: string; key: string }) =>
         expect(cliResponseCacheKey(c)).toBe(c.key),
     );
 });
