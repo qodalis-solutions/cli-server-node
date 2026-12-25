@@ -478,9 +478,9 @@ describe('trigger.webhook', () => {
         ],
         edges: [{ id: 'e1', from: 'trigger', to: 'done', port: 'out' }],
     });
-    const setup = async (config: object = {}, enable = true) => {
+    const setup = async (config: object = {}, enable = true, secrets: Record<string, string> = {}) => {
         const request = (await import('supertest')).default;
-        const r = await rig();
+        const r = await rig((b) => b.setSecrets(secrets));
         const flow = await r.publish('hooked', hookFlow(config), enable);
         const token = (await r.flows.service as any, await (r.flows as any).webhooks?.tokenOf?.(flow.id));
         return { r, request, flow, token };
@@ -520,7 +520,7 @@ describe('trigger.webhook', () => {
     });
 
     it('with a secret the call needs a matching X-Signature of the raw body: 401 otherwise', async () => {
-        const { r, request } = await setup({ secret: 'hunter2' });
+        const { r, request } = await setup({ secret: '{{ secrets.HOOK }}' }, true, { HOOK: 'hunter2' });
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
         const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
         expect(hook.signed).toBe(true);
@@ -536,7 +536,7 @@ describe('trigger.webhook', () => {
     });
 
     it('the signature is the HMAC of the raw bytes (spacing and key order as sent); the body is JSON whatever the content type; not JSON is 400 invalid_json; empty is no data', async () => {
-        const { r, request } = await setup({ secret: 'hunter2' });
+        const { r, request } = await setup({ secret: '{{ secrets.HOOK }}' }, true, { HOOK: 'hunter2' });
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
         const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
         const post = async (body: string, type = 'application/json') => request(r.cli.app).post(hook.path).set('Content-Type', type).set('X-Signature', await sign('hunter2', body)).send(body);

@@ -112,6 +112,15 @@ describe('running custom actions end to end', () => {
         expect((await run(rig, 'f-both')).status).toBe('completed');
     });
 
+    it('the run of an action reads secrets only as bare references (secret_expression when saving)', async () => {
+        const rig = await start();
+        const ok = { name: 'web', permissions: ['http:request'], run: { type: 'http', url: 'https://example.test/x', headers: { A: '{{ secrets.desk }}' } } };
+        expect(validateAction(ok)).toEqual([]);
+        const bad = validateAction({ ...ok, run: { ...ok.run, headers: { A: '{{ upper(secrets.desk) }}' } } });
+        expect(bad).toMatchObject([{ code: 'secret_expression', field: 'run.headers.A' }]);
+        await expect(make(rig, { ...ok, run: { ...ok.run, headers: { A: '{{ secrets.desk + "x" }}' } } })).rejects.toMatchObject({ code: 'invalid_definition' });
+    });
+
     it('a wildcard on one side is cut by the other side: effectivePermissions keeps what both grant', () => {
         expect(effectivePermissions(['*'], ['http:request'])).toEqual(['http:request']);
         expect(effectivePermissions(['users:*', 'http:request'], ['users:read', 'flows:run'])).toEqual(['users:read']);

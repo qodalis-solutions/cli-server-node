@@ -617,9 +617,30 @@ function run(node: FlowExpressionNode, context: unknown, options: FlowEvalOption
     }
 }
 
-/** Evaluates an expression (its text, or an AST from {@link parseExpression}) on a context. Never throws for a parsed AST. */
+/**
+ * Whether an expression is exactly `secrets.<name>` or `secrets["<name>"]`: the one way to read a secret (contract section 22.2). A secret
+ * never goes through a function, an operator, a filter or an index, so a value derived from it cannot slip past the masking.
+ */
+export function isBareSecretReference(node: FlowExpressionNode): boolean {
+    if (node.k === 'member') return node.object.k === 'name' && node.object.name === 'secrets';
+    return node.k === 'index' && node.object.k === 'name' && node.object.name === 'secrets' && node.key.k === 'lit' && typeof node.key.value === 'string';
+}
+
+/** Whether an expression reads the root `secrets` at all. */
+export function readsSecrets(node: FlowExpressionNode): boolean {
+    return expressionRoots(node).has('secrets');
+}
+
+export const SECRET_EXPRESSION_MESSAGE = 'secrets can only be read as secrets.NAME or secrets["NAME"], alone inside its {{ }}: no function, operator or index around it';
+const secretsChecked = new WeakSet<FlowExpressionNode>();
+
+/** Evaluates an expression (its text, or an AST from {@link parseExpression}) on a context. Throws only for a read of `secrets` that is not a bare reference. */
 export function evaluate(expression: string | FlowExpressionNode, context: unknown, options: FlowEvalOptions = {}): unknown {
     const ast = typeof expression === 'string' ? parseExpression(expression) : expression;
+    if (!secretsChecked.has(ast)) {
+        if (readsSecrets(ast) && !isBareSecretReference(ast)) throw new FlowExpressionError('expression_syntax', SECRET_EXPRESSION_MESSAGE, 1);
+        secretsChecked.add(ast);
+    }
     const value = run(ast, context, options);
     return value === undefined ? null : value;
 }

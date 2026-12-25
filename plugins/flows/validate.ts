@@ -17,6 +17,7 @@ import {
 } from './model';
 import { checkExpression } from './expression';
 import { checkConfig } from './steps/check-config';
+import { secretIssues, webhookSecretIssue } from './secret-rules';
 import { validateTaskConfig } from './tasks/model';
 import type { FlowStepRegistry } from './steps/registry';
 
@@ -211,6 +212,11 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         const step = registry.get(node.type)!;
         const config = isObject(node.config) ? node.config : {};
         for (const found of checkConfig(step.configSchema, config)) out.push({ ...found, nodeId: node.id });
+        for (const found of secretIssues(step.configSchema, config, step.secrets === true, node.type === 'trigger.webhook' ? 'secret' : undefined)) out.push({ ...found, nodeId: node.id });
+        if (node.type === 'trigger.webhook') {
+            const literal = webhookSecretIssue(config.secret);
+            if (literal) out.push({ ...literal, nodeId: node.id });
+        }
 
         if (node.type === 'control.waitForEvent' && typeof config.filter === 'string' && config.filter.trim() && !config.filter.includes('{{')) {
             const error = checkExpression(config.filter);

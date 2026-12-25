@@ -351,6 +351,9 @@ export {
     renderTemplate,
     renderConfig,
     expressionRoots,
+    isBareSecretReference,
+    readsSecrets,
+    SECRET_EXPRESSION_MESSAGE,
 } from './expressions/expression';
 export type { FlowExpressionErrorCode, FlowExpressionNode, FlowEvalOptions, FlowTemplatePart, FlowTemplate } from './expressions/expression';
 

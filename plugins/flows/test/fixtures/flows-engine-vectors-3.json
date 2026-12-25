@@ -289,6 +289,156 @@
         "tasks": [],
         "runs": []
       }
+    },
+    {
+      "name": "secrets: the root does not exist in a control step of a draft run (a draft is not validated): the value is null and nothing is read",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "draft": true,
+      "secrets": {
+        "K": "sekret-value-1"
+      },
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "s",
+            "type": "control.set",
+            "config": {
+              "values": {
+                "v": "{{ secrets.K }}"
+              }
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {
+              "output": "{{ vars.v }}"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_s_out",
+            "from": "trigger",
+            "to": "s",
+            "port": "out"
+          },
+          {
+            "id": "e_s_done_out",
+            "from": "s",
+            "to": "done",
+            "port": "out"
+          }
+        ]
+      },
+      "expect": {
+        "status": "completed",
+        "output": null,
+        "vars": {
+          "v": null
+        },
+        "steps": [
+          {
+            "nodeId": "s",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "done",
+            "status": "completed",
+            "attempt": 1
+          }
+        ],
+        "leaked": false,
+        "tasks": [],
+        "runs": []
+      }
+    },
+    {
+      "name": "secrets: a function around a secret in an HTTP step of a draft run fails the step with config_error and sends nothing",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "draft": true,
+      "permissions": [
+        "http:request"
+      ],
+      "secrets": {
+        "K": "sekret-value-1"
+      },
+      "http": {
+        "/x": {
+          "status": 200,
+          "body": "ok"
+        }
+      },
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.http",
+            "config": {
+              "url": "http://stub.test/x",
+              "headers": {
+                "X": "{{ upper(secrets.K) }}"
+              }
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "http:request"
+        ]
+      },
+      "expect": {
+        "status": "failed",
+        "error": {
+          "code": "config_error",
+          "nodeId": "n"
+        },
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "n",
+            "status": "failed",
+            "attempt": 1
+          }
+        ],
+        "requests": [],
+        "leaked": false,
+        "tasks": [],
+        "runs": []
+      }
     }
   ]
 }

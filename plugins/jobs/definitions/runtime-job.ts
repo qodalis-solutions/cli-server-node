@@ -122,7 +122,7 @@ export class RuntimeJob implements ICliJob {
             warning: (m: string) => raw.warning(mask(m)),
         };
         // Every text of `run` is a template over the job's own values (contract section 7b); without the flows plugin there are no secrets
-        const templates = { params: context.params ?? {}, job: { id: this.jobId, name: def.name }, run: { id: context.executionId ?? this.jobId }, ...(event ? { event: { type: event.type, id: event.id, data: event.data ?? {}, timestamp: event.timestamp, source: event.source } } : {}), ...(scope ? { secrets: scope.secrets } : {}) };
+        const templates = { params: context.params ?? {}, job: { id: this.jobId, name: def.name }, run: { id: context.executionId ?? this.jobId }, ...(event ? { event: { type: event.type, id: event.id, data: event.data ?? {}, timestamp: event.timestamp, source: event.source } } : {}), ...(scope && (def.run.type === 'command' || def.run.type === 'http') ? { secrets: scope.secrets } : {}) };
         const render = <T>(value: T, schema?: Record<string, unknown>): T => {
             try {
                 return renderConfig(value, schema, templates) as T;

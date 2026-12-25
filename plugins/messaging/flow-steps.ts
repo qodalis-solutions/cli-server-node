@@ -11,6 +11,7 @@ export function createMessagingFlowSteps(service: Pick<MessagingService, 'send'>
     return [
         {
             type: 'messaging.send',
+            secrets: true,
             title: 'Send a message',
             group: 'Messaging',
             icon: '✉️',

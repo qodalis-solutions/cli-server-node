@@ -1,0 +1,138 @@
+{
+  "description": "Expression vectors added by the code review of 2026-12-25 (contract section 22.2): an expression that reads the root `secrets` is exactly `secrets.NAME` or `secrets[\"NAME\"]`. Each case has `expression` or `template` and a `context`; `result` is the value, `refused: true` means evaluating throws (the evaluator refuses it at run time as validation does when saving).",
+  "version": 1,
+  "cases": [
+    {
+      "name": "secrets: the dotted bare reference reads the value",
+      "expression": "secrets.TOKEN",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "result": "abc"
+    },
+    {
+      "name": "secrets: the indexed bare reference reads the value",
+      "expression": "secrets[\"TOKEN\"]",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "result": "abc"
+    },
+    {
+      "name": "secrets: a bare reference alone in a placeholder, text around it is fine",
+      "template": "Bearer {{ secrets.TOKEN }}!",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "result": "Bearer abc!"
+    },
+    {
+      "name": "secrets: a function around a secret is refused",
+      "expression": "upper(secrets.TOKEN)",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: len of a secret is refused",
+      "expression": "len(secrets.TOKEN)",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: a comparison with a secret is refused",
+      "expression": "secrets.TOKEN == 'abc'",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: an operator joining two secrets is refused",
+      "expression": "secrets.TOKEN + secrets.a",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: a computed index is refused",
+      "expression": "secrets[trigger.k]",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: a conditional that reads a secret is refused",
+      "expression": "true ? secrets.TOKEN : ''",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: the whole root is refused",
+      "expression": "secrets",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: a function around a secret inside a placeholder is refused",
+      "template": "x {{ lower(secrets.TOKEN) }} y",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "secrets: a variable that merely has the name secrets under another root is not the root",
+      "expression": "vars.secrets",
+      "context": {
+        "secrets": {
+          "TOKEN": "abc",
+          "a": "x"
+        }
+      },
+      "result": null
+    }
+  ]
+}

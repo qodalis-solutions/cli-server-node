@@ -3,7 +3,7 @@
  * the canonical form and the validation. JSON is camelCase; YAML writes the same keys in snake_case (yaml.ts).
  */
 import { CronExpressionParser } from 'cron-parser';
-import { validateRunKind, canonicalizeParameters, checkTemplate, expressionRoots, parseTemplate, validateParameters, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { validateRunKind, canonicalizeParameters, checkTemplate, expressionRoots, isBareSecretReference, parseTemplate, readsSecrets, SECRET_EXPRESSION_MESSAGE, validateParameters, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
 import { normalizeJobTags, isValidTimeZone } from '../cli-job-scheduler';
 import { parseInterval } from '../interval-parser';
 
@@ -301,8 +301,11 @@ function validateRun(run: Record<string, unknown>, issues: JobIssue[], context: 
 
 /** The names a template of this job may read: `secrets` only when the flows plugin is there, `event` only for an `on_event` job. */
 function templateRoots(d: Record<string, unknown>, context: JobValidationContext): string[] {
-    return ['params', 'job', 'run', ...(d.onEvent !== undefined ? ['event'] : []), ...(context.flows ? ['secrets'] : [])];
+    return ['params', 'job', 'run', ...(d.onEvent !== undefined ? ['event'] : []), ...(context.flows && SECRET_KINDS.includes(kindOf(d as unknown as JobDefinition)) ? ['secrets'] : [])];
 }
+
+/** The kinds of job whose templates may read `secrets` (contract section 22.2): the two that send a value out of the process. */
+export const SECRET_KINDS: readonly string[] = ['command', 'http'];
 
 /** Checks every text below `run` as a template (it parses, reads only the allowed names); keys are not templates. */
 function checkTemplates(value: unknown, field: string, allowed: string[], issues: JobIssue[], context: JobValidationContext): void {
@@ -311,10 +314,15 @@ function checkTemplates(value: unknown, field: string, allowed: string[], issues
         const error = checkTemplate(value);
         if (error) return void issues.push(issue('invalid_expression', field, `${field}: ${error.message} (position ${error.position})`));
         const roots = new Set<string>();
-        for (const part of parseTemplate(value).parts) if ('node' in part) expressionRoots(part.node, roots);
+        for (const part of parseTemplate(value).parts) {
+            if (!('node' in part)) continue;
+            expressionRoots(part.node, roots);
+            if (readsSecrets(part.node) && !isBareSecretReference(part.node)) issues.push(issue('secret_expression', field, `${field}: ${SECRET_EXPRESSION_MESSAGE}`));
+        }
         for (const root of roots) {
             if (allowed.includes(root)) continue;
-            if (root === 'secrets' && !context.flows) {
+            if (root === 'secrets' && context.flows) issues.push(issue('secret_not_allowed', field, `${field}: only a command or an HTTP job can read secrets`));
+            else if (root === 'secrets' && !context.flows) {
                 if (!context.deferFlows) issues.push(issue('flows_required', field, `${field}: secrets need the flows plugin`));
             } else issues.push(issue('invalid_expression', field, `${field}: ${root} is not available here (use ${allowed.join(', ')})`));
         }

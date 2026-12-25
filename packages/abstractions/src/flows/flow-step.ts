@@ -31,6 +31,8 @@ export interface FlowStepType {
     outputSchema?: FlowJsonSchema;
     /** Permissions a flow using the step must grant (`permissions` of the definition). */
     requiredPermissions?: string[];
+    /** The root `secrets` exists while this type's settings are rendered (only the steps that send a value out of the process: http, command, messaging, databases). */
+    secrets?: boolean;
     /** A custom action's own permission list: inside the action only what the flow or job and this list both hold is held. */
     actionPermissions?: string[];
     /** False hides the type from new flows (a plugin that is gone, a trigger that needs the jobs plugin). */

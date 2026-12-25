@@ -1,4 +1,4 @@
-import { validateRunKind, expressionRoots, canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
+import { validateRunKind, expressionRoots, isBareSecretReference, readsSecrets, SECRET_EXPRESSION_MESSAGE, canonicalizeParameters, parametersToSchema, validateParameters, type FlowJsonSchema, type ParameterDefinition } from '@qodalis/cli-server-abstractions';
 import { checkTemplate, checkExpression, parseExpression, parseTemplate, type FlowExpressionNode } from '../expression';
 import type { FlowIssue } from '../model';
 
@@ -76,7 +76,11 @@ function checkTemplates(value: unknown, field: string, allowed: string[], issues
         }
         if (!value.includes('{{')) return;
         const roots = new Set<string>();
-        for (const part of parseTemplate(value).parts) if ('node' in part) expressionRoots(part.node, roots);
+        for (const part of parseTemplate(value).parts) {
+            if (!('node' in part)) continue;
+            expressionRoots(part.node, roots);
+            if (readsSecrets(part.node) && !isBareSecretReference(part.node)) issues.push(issue('secret_expression', field, `${field}: ${SECRET_EXPRESSION_MESSAGE}`));
+        }
         for (const root of roots) if (!allowed.includes(root)) issues.push(issue('invalid_expression', field, `${field}: ${root} is not available here (use ${allowed.join(', ')})`));
     } else if (Array.isArray(value)) value.forEach((item, i) => checkTemplates(item, `${field}.${i}`, allowed, issues));
     else if (isObject(value)) for (const [key, item] of Object.entries(value)) checkTemplates(item, `${field}.${key}`, allowed, issues);

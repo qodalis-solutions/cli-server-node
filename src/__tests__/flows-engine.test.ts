@@ -6,6 +6,7 @@ import { CompiledCache } from '../../plugins/flows/compile';
 import { FlowEngine, retryDelayMs, type FlowStepExecutor, type FlowTimer } from '../../plugins/flows/engine';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import type { FlowDefinition } from '../../plugins/flows/model';
+import { validateDefinition } from '../../plugins/flows/validate';
 import { FlowsService, SYSTEM_CALLER } from '../../plugins/flows/service';
 import { SecretMasker, createSecretResolver } from '../../plugins/flows/secrets';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
@@ -887,15 +888,22 @@ describe('flows engine: configs, errors and sizes', () => {
         expect(done).toMatchObject({ status: 'failed', error: { code: 'state_too_large' } });
     });
 
-    it('control.if reads secrets in its condition (the condition is config); a missing secret is null', async () => {
+    it('control.if cannot read secrets: validation says secret_not_allowed, and the root is absent when the condition is rendered', async () => {
         const e = env({ secrets: { TOKEN: 'xyz12' } });
-        const flow = await e.addFlow(chain([['c', 'control.if', { condition: "secrets.TOKEN == 'xyz12' && secrets.NOPE == null" }], ['t', 'control.set', { values: { ok: true } }]]).nodes && {
+        const definition: FlowDefinition = {
             schema: 1,
-            nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'c', type: 'control.if', config: { condition: "secrets.TOKEN == 'xyz12' && secrets.NOPE == null" } }, { id: 't', type: 'control.set', config: { values: { ok: true } } }],
+            nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'c', type: 'control.if', config: { condition: 'secrets.TOKEN' } }, { id: 't', type: 'control.set', config: { values: { ok: true } } }],
             edges: [{ id: 'e1', from: 'trigger', to: 'c', port: 'out' }, { id: 'e2', from: 'c', to: 't', port: 'true' }],
-        });
+        };
+        const issues = validateDefinition(definition, e.registry, { hasPermission: () => true });
+        expect(issues.map((i) => [i.code, i.nodeId, i.field])).toEqual([['secret_not_allowed', 'c', 'condition']]);
+        const flow = await e.addFlow(definition);
         const done = await e.runToEnd((await e.addRun(flow)).id);
-        expect(done.state.vars).toEqual({ ok: true });
+        // the secret was never read: the condition saw null
+        expect(done.state.vars).toEqual({});
+        // anything but a bare reference is secret_expression, here and at run time
+        const wrapped: FlowDefinition = { ...definition, nodes: definition.nodes.map((n) => (n.id === 'c' ? { ...n, config: { condition: "upper(secrets.TOKEN) == 'XYZ12'" } } : n)) };
+        expect(validateDefinition(wrapped, e.registry, { hasPermission: () => true }).map((i) => i.code)).toEqual(['secret_expression']);
     });
 
     it('secrets are rendered into the config and masked as *** in step rows and run errors; a 3-character secret is not masked', async () => {
@@ -1013,18 +1021,18 @@ describe('flows engine: cancel, masked state, limits kept with the flow', () => 
         const e = env({ secrets: { API_KEY: 'sekret-value-123' } });
         e.executors.a = async (ctx) => ({ port: 'out', output: { echoed: String(ctx.config.command) } });
         const def = chain([
-            ['s', 'control.set', { values: { key: '{{ secrets.API_KEY }}', note: 'x' } }],
+            ['s', 'control.set', { values: { note: 'x' } }],
             ['a', 'action.command', { command: 'use {{ secrets.API_KEY }}' }],
-            ['done', 'control.end', { output: 'out {{ vars.key }} / {{ steps.a.output.echoed }}' }],
+            ['done', 'control.end', { output: 'out {{ steps.a.output.echoed }}' }],
         ], { permissions: ['commands:execute'] });
         const flow = await e.addFlow(def);
         const run = await e.addRun(flow);
         const done = await e.runToEnd(run.id);
         const text = JSON.stringify(done);
         expect(text).not.toContain('sekret-value-123');
-        expect(done.state.vars).toEqual({ key: '***', note: 'x' });
+        expect(done.state.vars).toEqual({ note: 'x' });
         expect(done.state.steps.a).toEqual({ output: { echoed: 'use ***' } });
-        expect(done.output).toBe('out *** / use ***');
+        expect(done.output).toBe('out use ***');
     });
 
     it('a failed step error with a secret in it is masked in the saved state', async () => {

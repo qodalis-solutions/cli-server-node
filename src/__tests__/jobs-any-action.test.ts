@@ -136,11 +136,11 @@ describe('a job of a custom action kind', () => {
     it('each run kind of a custom action: command, http (with a secret that stays out of the log) and flow', async () => {
         const h = await build(true);
         const flows = h.flows!;
-        await flows.actions.create(SYSTEM_CALLER, { definition: { name: 'say', inputs: [{ name: 'what', type: 'string', default: 'hi' }], run: { type: 'command', commands: ['echo {{ input.what }}'] } } });
-        await flows.actions.create(SYSTEM_CALLER, { definition: { name: 'ticket', inputs: [{ name: 'subject', type: 'string', required: true }], run: { type: 'http', method: 'POST', url: `${h.base}/t`, headers: { Authorization: 'Bearer {{ secrets.desk }}' }, body: { subject: '{{ input.subject }}' } }, output: 'result.body.id' } });
+        await flows.actions.create(SYSTEM_CALLER, { definition: { name: 'say', permissions: ['commands:execute'], inputs: [{ name: 'what', type: 'string', default: 'hi' }], run: { type: 'command', commands: ['echo {{ input.what }}'] } } });
+        await flows.actions.create(SYSTEM_CALLER, { definition: { name: 'ticket', permissions: ['http:request'], inputs: [{ name: 'subject', type: 'string', required: true }], run: { type: 'http', method: 'POST', url: `${h.base}/t`, headers: { Authorization: 'Bearer {{ secrets.desk }}' }, body: { subject: '{{ input.subject }}' } }, output: 'result.body.id' } });
         await flows.service.create(SYSTEM_CALLER, { name: 'inner', definition: { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 'done', port: 'out' }] } });
         await flows.service.publish(SYSTEM_CALLER, 'inner', {});
-        await flows.actions.create(SYSTEM_CALLER, { definition: { name: 'call_inner', run: { type: 'flow', flow: 'inner' } } });
+        await flows.actions.create(SYSTEM_CALLER, { definition: { name: 'call_inner', permissions: ['flows:run'], run: { type: 'flow', flow: 'inner' } } });
 
         await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: job('j-say', { type: 'custom.say', with: { what: 'job {{ job.name }}' } }) });
         expect((await logs(h, 'j-say')).status).toBe('completed');
@@ -159,7 +159,7 @@ describe('a job of a custom action kind', () => {
 
     it('a failed action fails the job run with its code and message in the run log; the failure branch keeps its code', async () => {
         const h = await build(true);
-        await h.flows!.actions.create(SYSTEM_CALLER, { definition: { name: 'broken', run: { type: 'command', commands: ['nope-command'] } } });
+        await h.flows!.actions.create(SYSTEM_CALLER, { definition: { name: 'broken', permissions: ['commands:execute'], run: { type: 'command', commands: ['nope-command'] } } });
         await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: job('j-broken', { type: 'custom.broken', with: {} }) });
         const result = await logs(h, 'j-broken');
         expect(result.status).toBe('failed');
@@ -185,6 +185,14 @@ describe('templates in a job: event, secrets and flows', () => {
         expect(result.status).toBe('completed');
         expect(JSON.stringify(result.logs)).not.toContain('desk-token-4711');
         expect(JSON.stringify(result.logs)).toContain('$ echo ');
+    });
+
+    it('a job reads secrets only as bare references and only in its command and HTTP kinds', async () => {
+        const h = await build(true);
+        const create = (name: string, run: object) => h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: job(name, run as never, { permissions: ['flows:run', 'http:request'] }) });
+        await expect(create('s1', { type: 'command', commands: ['echo {{ upper(secrets.desk) }}'] })).rejects.toMatchObject({ details: { issues: [{ code: 'secret_expression' }] } });
+        await expect(create('s2', { type: 'flow', flow: 'x', input: { k: '{{ secrets.desk }}' } })).rejects.toMatchObject({ details: { issues: expect.arrayContaining([expect.objectContaining({ code: 'secret_not_allowed' })]) } });
+        await create('s3', { type: 'http', url: 'https://example.test/x', headers: { A: '{{ secrets.desk }}' } });
     });
 
     it('a flow job passes its templated input; jobs.trigger passes params to another job', async () => {

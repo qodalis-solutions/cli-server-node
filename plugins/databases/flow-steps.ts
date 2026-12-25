@@ -192,6 +192,7 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
     return [
         {
             type: 'databases.query',
+            secrets: true,
             title: 'Query a database',
             group: 'Databases',
             icon: '🗄️',

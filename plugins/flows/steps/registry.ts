@@ -258,6 +258,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
 
     registry.register({
         type: 'action.command',
+        secrets: true,
         title: 'Run a command',
         group: 'action',
         icon: '💻',
@@ -269,6 +270,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
     });
     registry.register({
         type: 'action.http',
+        secrets: true,
         title: 'HTTP request',
         group: 'action',
         icon: '🌐',
