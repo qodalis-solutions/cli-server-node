@@ -53,6 +53,12 @@ export class DefinitionSourceError extends Error {
 }
 
 /** What a source looks like from outside. */
+/** A faulty item of a source: `item` is the file (or package entry), `message` says what is wrong with it. */
+export interface DefinitionSourceFault {
+    item: string;
+    message: string;
+}
+
 export interface DefinitionSourceState {
     id: string;
     title: string;
@@ -63,8 +69,8 @@ export interface DefinitionSourceState {
     lastLoadedAt?: string;
     /** The last load's fault: a failed load, or the first faulty item (with the count of the others). */
     error?: string;
-    /** The faulty items of the last load (each message names the item); their other items loaded. */
-    faults?: string[];
+    /** The faulty items of the last load (`item` is the file, `message` names it too); their other items loaded. */
+    faults?: DefinitionSourceFault[];
     reloadable: true;
 }
 
@@ -126,7 +132,7 @@ interface Entry<TItem, T> {
     set: Map<string, ResolvedDefinition<T>>;
     lastLoadedAt?: string;
     error?: { message: string; at: string };
-    faults?: string[];
+    faults?: DefinitionSourceFault[];
     unwatch?: () => void;
     debounce?: NodeJS.Timeout;
     queue: Promise<unknown>;
@@ -357,7 +363,7 @@ export class DefinitionSourceSync<TItem, T> {
             entry.lastLoadedAt = this.now();
             const hadError = !!entry.error;
             const messages = faults.map((f) => this.messageOf(id, f));
-            entry.faults = messages.length ? messages : undefined;
+            entry.faults = faults.length ? faults.map((f, i) => ({ item: f.detail, message: messages[i] })) : undefined;
             entry.error = messages.length ? { message: messages.length === 1 ? messages[0] : `${messages[0]} (and ${messages.length - 1} more faulty ${messages.length === 2 ? 'item' : 'items'})`, at: this.now() } : undefined;
             if (entry.error) this.reportFault(id, entry.error.message, startup);
             else this.loggedErrors.delete(id);

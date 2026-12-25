@@ -582,6 +582,11 @@ describe('settings (plugin entry)', () => {
         const row = t.flows.sources.list().find((r) => r.id === 'mine')!;
         expect(row.flows).toBe(2);
         expect(row.error).toMatch(/^Flows: source mine: broken\.flow\.yaml: line 1, column \d+: /);
+        // the route's answer carries the faults as { item, message }
+        const routed = (t.service.listSources(SYSTEM_CALLER) as Array<{ id: string; faults?: Array<{ item: string; message: string }> }>).find((r) => r.id === 'mine')!;
+        expect(routed.faults).toHaveLength(1);
+        expect(routed.faults![0].item).toBe('broken.flow.yaml');
+        expect(routed.faults![0].message).toMatch(/^Flows: source mine: broken\.flow\.yaml: line 1/);
         expect(t.notifications.notified).toEqual(['flows:source:mine']);
         expect(t.events).toEqual([expect.objectContaining({ source: 'mine', startup: true })]);
         expect(t.flows.attentionProviders[0].getAsync().some((i) => i.id === 'flows.source:mine')).toBe(true);

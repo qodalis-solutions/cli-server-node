@@ -75,6 +75,7 @@ export interface FlowSourceRow {
     flows: number;
     lastLoadedAt?: string;
     error?: string;
+    faults?: Array<{ item: string; message: string }>;
     reloadable: boolean;
 }
 
@@ -229,7 +230,7 @@ export class FlowSources {
     }
 
     private row(s: DefinitionSourceState): FlowSourceRow {
-        return { id: s.id, title: s.title, kind: s.kind, mode: s.mode, flows: s.count, ...(s.lastLoadedAt ? { lastLoadedAt: s.lastLoadedAt } : {}), ...(s.error ? { error: s.error } : {}), reloadable: s.kind !== 'code' };
+        return { id: s.id, title: s.title, kind: s.kind, mode: s.mode, flows: s.count, ...(s.lastLoadedAt ? { lastLoadedAt: s.lastLoadedAt } : {}), ...(s.error ? { error: s.error } : {}), ...(s.faults ? { faults: s.faults } : {}), reloadable: s.kind !== 'code' };
     }
 
     titleOf(source: string): string | undefined {
