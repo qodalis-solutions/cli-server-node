@@ -1,0 +1,92 @@
+{
+    "name": "@qodalis/cli-server-plugin-events-database",
+    "version": "1.0.0-beta.55",
+    "description": "Events over a database for the Qodalis CLI server: broadcast between copies and delivery groups with retries and dead letters, on the databases plugin's SQLite, PostgreSQL, MySQL or SQL Server database",
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "tsc"
+    },
+    "keywords": [
+        "cli",
+        "qodalis",
+        "events",
+        "transport",
+        "database",
+        "outbox",
+        "cli-server",
+        "plugin"
+    ],
+    "author": "Nicolae Lupei",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/qodalis-solutions/cli-server-node",
+        "directory": "plugins/events-database"
+    },
+    "dependencies": {
+        "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "^5.6.0"
+    },
+    "qodalis": {
+        "kind": "server",
+        "plugin": "events-database",
+        "entry": "./dist/plugin.js",
+        "order": 40,
+        "title": "Events on a database",
+        "icon": "🗃️",
+        "config": {
+            "entries": [
+                {
+                    "key": "database",
+                    "label": "Database",
+                    "description": "The name of a database of the databases plugin that keeps the events, groups and deliveries",
+                    "type": "string",
+                    "default": "main",
+                    "required": true,
+                    "requiresRestart": true,
+                    "validation": {
+                        "required": true,
+                        "max": 64
+                    }
+                },
+                {
+                    "key": "pollMs",
+                    "label": "Poll interval (ms)",
+                    "description": "How often a copy looks for events to deliver (a publish in the same process is delivered at once)",
+                    "type": "number",
+                    "default": 1000,
+                    "requiresRestart": true,
+                    "validation": {
+                        "min": 50,
+                        "max": 60000
+                    }
+                },
+                {
+                    "key": "retentionHours",
+                    "label": "Retention (hours)",
+                    "description": "Events older than this that no group still has to deliver are deleted hourly",
+                    "type": "number",
+                    "default": 72,
+                    "requiresRestart": true,
+                    "validation": {
+                        "min": 1,
+                        "max": 8760
+                    }
+                }
+            ]
+        },
+        "optional": {
+            "databases": "*"
+        }
+    }
+}
