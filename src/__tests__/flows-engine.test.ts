@@ -101,6 +101,7 @@ interface EnvOptions {
     secrets?: Record<string, string>;
     executors?: Record<string, FlowStepExecutor>;
     store?: MemoryFlowsStore;
+    onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean }) => Promise<void> | void;
     register?: (registry: FlowStepRegistry) => void;
 }
 
@@ -132,6 +133,7 @@ function env(options: EnvOptions = {}) {
         executors,
         timer: time.timer,
         wake: (ms) => worker.wake(ms),
+        onRunEnd: options.onRunEnd,
     });
     worker = new FlowWorker({ store, engine, clock: time.now, settings: { workerIntervalMs: 2000, maxParallelRuns: options.maxParallelRuns ?? 10 }, limits: (id) => compiled.maxConcurrentRuns(id), timer: time.timer });
     let seq = 0;
@@ -392,6 +394,33 @@ describe('flows engine: durability', () => {
         const flow = await e.addFlow(def);
         const done = await e.runToEnd((await e.addRun(flow)).id);
         expect(done).toMatchObject({ status: 'failed', error: { code: 'step_timeout', nodeId: 'h' } });
+    });
+
+    it('what the end of a run owes others (tasks, children, parent) is done before the final save and repeated when a crash interrupted it', async () => {
+        const seen: Array<{ saved: string; status: string }> = [];
+        let fail = true;
+        // eslint-disable-next-line prefer-const
+        let e: ReturnType<typeof env>;
+        e = env({
+            onRunEnd: async (run) => {
+                seen.push({ saved: ((await e.raw.getRun(run.id))!).status, status: run.status });
+                if (fail) throw new Error('the database went away');
+            },
+        });
+        const def = chain([['s', 'control.set', { values: { a: 1 } }]]);
+        // the end is owed to a parent: the run was started by a flow
+        const flow = await e.addFlow(def);
+        const run = await e.addRun(flow, { trigger: { kind: 'flow', parent: { runId: 'p', nodeId: 'n', visit: 1 }, wait: true } });
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        // the first end failed before the final save: the run is still running, claimed, and nothing was told as final
+        expect(((await e.raw.getRun(run.id))!).status).toBe('running');
+        expect(seen).toEqual([{ saved: 'running', status: 'completed' }]);
+        fail = false;
+        e.time.ms += 120_000;
+        const done = await e.runToEnd(run.id);
+        expect(done.status).toBe('completed');
+        expect(seen).toEqual([{ saved: 'running', status: 'completed' }, { saved: 'running', status: 'completed' }]);
     });
 
     it('a step waiting for its next attempt is closed with its run: cancelled for a cancel, timed_out for a limit', async () => {

@@ -45,3 +45,23 @@ describe('subflows cancelled with their parent', () => {
         expect(cancelled).toEqual(['child-1']);
     });
 });
+
+describe('a parent that waits on a child that ended unseen', () => {
+    it('is signalled by the sweep with the result of the child, once it has ended (a running child is left alone, a missing one fails the wait)', async () => {
+        const store = await seeded(3, 3);
+        await store.insertVersion({ flowId: 'f1', version: 1, definition: { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'w', type: 'control.subflow', config: { flow: 'child' } }], edges: [] }, note: null, publishedAt: T, publishedBy: null });
+        const [row] = await store.stepsWithStatus('r1', ['waiting']);
+        const [claimed] = await store.claimRuns('2999-01-01T00:00:00.000Z', 1, { token: 't2', leaseUntil: '2999-01-01T00:00:00.000Z' }, () => 1);
+        const park = (output: unknown) => store.saveRun({ ...claimed, status: 'waiting', wakeAt: '2999-01-01T00:00:00.000Z', claimToken: null, leaseUntil: null }, 't2', { update: [{ ...row, type: 'control.subflow', output }] });
+        await park({ runId: 'child-1' });
+        const child = { id: 'child-1', flowId: 'f1', flowName: 'child', flowVersion: 1, status: 'running', error: null, correlationId: 'c', hops: 1, cancelRequested: false, startedBy: null, createdAt: T, startedAt: T, completedAt: null, trigger: { kind: 'flow', parent: { runId: 'r1', nodeId: row.nodeId, visit: 1 }, wait: true }, input: {}, state: { tokens: [], vars: {}, steps: {}, visits: {}, stepCount: 0 }, output: null, draftDefinition: null, dedupKey: null, wakeAt: null, claimToken: null, leaseUntil: null } as FlowRunRecord;
+        await store.insertRun(child);
+        const told: Array<{ runId: string; result: unknown }> = [];
+        const subflows = new SubflowService(() => ({ signal: async (runId: string, _n: string, _v: number, result: unknown) => (told.push({ runId, result }), true) }) as never, store);
+        expect(await subflows.sweep()).toBe(0);
+        const [c2] = await store.claimRuns('2999-01-01T00:00:00.000Z', 1, { token: 'c', leaseUntil: '2999-01-01T00:00:00.000Z' }, () => 5);
+        await store.saveRun({ ...c2, status: 'completed', output: { ok: 1 }, completedAt: T, claimToken: null, leaseUntil: null }, 'c');
+        expect(await subflows.sweep()).toBe(1);
+        expect(told).toEqual([{ runId: 'r1', result: { port: 'out', output: { ok: 1 } } }]);
+    });
+});

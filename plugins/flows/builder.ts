@@ -400,9 +400,9 @@ export class CliFlowsBuilder {
                 return settings().maxParallelRuns;
             },
         };
-        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), onRunEnd: (run, flags) => {
-                if (flags.task) void holder.tasks?.cancelForRun(run.id).catch((err) => this.loggerRef?.warn(`flows: closing the tasks of run ${run.id}: ${String(err)}`));
-                void holder.subflows?.onRunEnd(run, flags).catch((err) => this.loggerRef?.warn(`flows: after the run ${run.id} ended: ${String(err)}`));
+        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), onRunEnd: async (run, flags) => {
+                if (flags.task) await holder.tasks?.cancelForRun(run.id);
+                await holder.subflows?.onRunEnd(run, flags);
             } });
         const worker = new FlowWorker({
             store,
@@ -507,6 +507,7 @@ export class CliFlowsBuilder {
                 .then(async () => {
                     await triggers.start();
                     worker.start();
+                    subflows.start();
                     if (scheduler) {
                         try {
                             scheduler.register(
@@ -611,6 +612,7 @@ export class CliFlowsBuilder {
                 if (pruneTimer) clearInterval(pruneTimer);
                 if (pruneJobRegistered) scheduler?.unregister?.(PRUNE_JOB_ID);
                 triggers.dispose();
+                subflows.dispose();
                 actions.dispose();
                 tasks.dispose();
                 waiters.dispose();

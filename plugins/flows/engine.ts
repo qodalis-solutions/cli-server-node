@@ -52,7 +52,11 @@ export interface FlowEngineOptions {
      * A run ended: told only for runs that can have something to clean up (a graph with a task or subflow step, or a run
      * another run started), so a plain flow costs nothing here.
      */
-    onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean }) => void;
+    /**
+     * Everything a run's end owes others: closing its tasks, cancelling its children, telling its parent. Awaited before the final save and
+     * idempotent, so a crash in between repeats it when the run is claimed again; a failure stops the end (the run is retried).
+     */
+    onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean }) => Promise<void> | void;
     /** Resolves `secrets.<NAME>` while a step's config is rendered. */
     secrets?: FlowSecretResolver;
     /** Test hook: a scripted executor for a node id, used instead of its step type's `execute`. */
@@ -587,13 +591,15 @@ export class FlowEngine {
     private async finish(w: Work, status: Extract<FlowRunStatus, 'completed' | 'failed' | 'cancelled' | 'timed_out'>, result: { output?: unknown; error?: FlowRunError }): Promise<void> {
         const error = result.error ? { ...result.error, message: w.masker.text(result.error.message) } : null;
         if (status === 'cancelled' || status === 'timed_out') await this.closeWaitingRow(w, status, error);
-        const ok = await this.checkpoint(w, { status, output: result.output ?? null, error, completedAt: this.iso(), wakeAt: null, claimToken: null, leaseUntil: null });
-        if (ok) await this.emit(w, status === 'timed_out' ? 'flow:run-failed' : `flow:run-${status}`);
-        if (ok && this.options.onRunEnd) {
+        const completedAt = this.iso();
+        // What the end owes others happens before the final save: if this process dies in between, the run is claimed again and ends again
+        if (this.options.onRunEnd && !w.lost) {
             const flags = nodeKinds(w.graph);
             const child = isObject(w.run.trigger) && (w.run.trigger as { kind?: unknown }).kind === 'flow';
-            if (flags.task || flags.subflow || child) this.options.onRunEnd(w.run, flags);
+            if (flags.task || flags.subflow || child) await this.options.onRunEnd({ ...w.run, status, output: result.output ?? null, error, completedAt, state: w.state }, flags);
         }
+        const ok = await this.checkpoint(w, { status, output: result.output ?? null, error, completedAt, wakeAt: null, claimToken: null, leaseUntil: null });
+        if (ok) await this.emit(w, status === 'timed_out' ? 'flow:run-failed' : `flow:run-${status}`);
     }
 
     /** A run that ends while a step waits closes that step with it: `cancelled` for a cancelled run, `timed_out` (with the run's error) for a run limit. */
