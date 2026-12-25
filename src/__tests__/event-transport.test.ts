@@ -325,3 +325,21 @@ describe('the server: instance id and transport selection', () => {
         await expect(missing.startEvents()).rejects.toThrow(/rabbitmq/);
     });
 });
+
+describe('publishDurable (the outbox relay)', () => {
+    it('the transport takes the event first and this copy then delivers it; a refusal rejects and delivers nothing; the id and source of the row are kept', async () => {
+        const transport = new FakeTransport();
+        const bus = busWith(transport);
+        await bus.start();
+        const seen: CliEvent[] = [];
+        bus.subscribe('o:*', (e) => void seen.push(e));
+        await bus.publishDurable('o:one', { n: 1 }, undefined, { id: 'fixed-id', source: 'orders' });
+        expect(transport.published[0][0]).toMatchObject({ id: 'fixed-id', source: 'orders' });
+        expect(seen.map((e) => e.id)).toEqual(['fixed-id']);
+        transport.refuse = true;
+        await expect(bus.publishDurable('o:two', {}, undefined, { id: 'second' })).rejects.toThrow('broker down');
+        expect(seen).toHaveLength(1);
+        const stopped = busWith(new FakeTransport());
+        await expect(stopped.publishDurable('o:three')).rejects.toThrow('not started');
+    });
+});

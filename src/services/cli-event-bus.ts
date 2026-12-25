@@ -201,7 +201,8 @@ export class CliEventBus implements ICliEventBus {
         this._trusted.set(source, new Set([...(this._trusted.get(source) ?? []), ...types]));
     }
 
-    async publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
+    /** Builds the event of a publish (chain, source, ownership, audience); undefined when it is dropped. */
+    private _prepare(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): CliEvent | undefined {
         const parent = this._chain.getStore();
         const chained: CliEventPublishOptions = { ...options };
         if (parent) {
@@ -212,18 +213,24 @@ export class CliEventBus implements ICliEventBus {
         const event = createCliEvent(type, data, audience, chained);
         if (event.hops > MAX_EVENT_HOPS) {
             this._logOnce(`hops:${type}`, `dropped ${type}: its chain is more than ${MAX_EVENT_HOPS} events long`);
-            return;
+            return undefined;
         }
         const declared = this._options.catalog?.()?.find(type);
         // The host's own bus reference (source `core`, which a plugin's view can never claim) may publish any declared type
         if (declared && declared.source !== event.source && event.source !== 'core' && !declared.publishable && !this._trusted.get(event.source)?.has(type)) {
             // Delivered to nobody: the type belongs to its plugin
             this._logOnce(`owner:${type}:${event.source}`, `refused ${type} from ${event.source}: it belongs to ${declared.source}`, true);
-            return;
+            return undefined;
         }
-        // The declaration decides who may see it; the publisher's `audience` only names the user (a permission in it is ignored)
+        // The declaration decides who may see it; the publisher's `audience` only narrows it
         event.audience = resolveEventAudience(declared?.audience, audience);
         if (options?.local || declared?.local) event.local = true;
+        return event;
+    }
+
+    async publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
+        const event = this._prepare(type, data, audience, options);
+        if (!event) return;
         this._remember(event);
         await this._runBroadcast(event);
         // A local event never leaves this copy: no group, no transport
@@ -237,6 +244,28 @@ export class CliEventBus implements ICliEventBus {
             return;
         }
         await this._send([event]);
+    }
+
+    /**
+     * Publishes for a caller that must see a refusal (the outbox relay): the transport takes the event first, then this copy's
+     * broadcast subscribers get it; when the transport refuses (or is not started) nothing is delivered and this rejects, so the
+     * caller keeps the event and tries again. Not on the plugins' view of the bus.
+     */
+    async publishDurable(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
+        const event = this._prepare(type, data, audience, options);
+        if (!event) return;
+        if (!event.local) {
+            if (this._stopped || !this._transportStarted) throw new Error('the events transport is not started');
+            try {
+                await this._transport.publish([event]);
+                this._options.health?.ok();
+            } catch (err) {
+                this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
+                throw err;
+            }
+        }
+        this._remember(event);
+        await this._runBroadcast(event);
     }
 
     subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void {

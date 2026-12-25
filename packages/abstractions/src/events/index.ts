@@ -29,6 +29,8 @@ export {
     CliEventDeadLetter,
     CliEventTransportHost,
     ICliEventTransport,
+    EVENTS_RELAY_SERVICE,
+    type CliEventRelay,
 } from './cli-event-transport';
 export { eventRoutingKey, eventBindingKey, eventToCloudEvent, cloudEventToEvent, NOT_A_CLOUD_EVENT } from './cli-event-wire';
 export {

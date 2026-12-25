@@ -97,7 +97,8 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
-import type { CliAppOptions, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { EVENTS_RELAY_SERVICE } from '@qodalis/cli-server-abstractions';
+import type { CliAppOptions, CliEventAudience, CliEventPublishOptions, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
 import type { CliAttentionService } from './health/attention-service';
@@ -651,6 +652,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const wantedTransport = (options.events?.transport ?? process.env.QCLI_EVENTS_TRANSPORT?.trim() ?? '').toLowerCase();
     let transportOwner: string | undefined;
     const startEvents = async (): Promise<void> => {
+        // The plugins that load after the server started (entries) may set the transport: wait for them
+        await serverPlugins.ready();
         if ((wantedTransport === 'database' || wantedTransport === 'rabbitmq') && eventBus.transportName !== wantedTransport) {
             throw new Error(`events.transport is ${wantedTransport} but no plugin provides that transport: mount the events-${wantedTransport} plugin`);
         }
@@ -665,6 +668,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     }
     notificationBus = eventBus;
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
+    // For the outbox relay of the databases plugin: publishes with the source of the row and rejects when the transport refuses (database access is trusted)
+    builder.pluginServices.set(EVENTS_RELAY_SERVICE, { publish: (type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions) => eventBus.publishDurable(type, data, audience, options) });
     // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)
     builder.pluginServices.set(COMMANDS_EXECUTOR_SERVICE, new CliPluginCommandExecutorService(registry, executor, () => eventBus));
     const notifications = builder.notifications;

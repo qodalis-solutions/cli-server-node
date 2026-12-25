@@ -1,4 +1,4 @@
-import type { CliEvent, CliEventHandler } from './cli-event';
+import type { CliEvent, CliEventAudience, CliEventHandler, CliEventPublishOptions } from './cli-event';
 
 /** Options of `subscribe`: without `group` a handler is a broadcast subscriber of this copy; with one, one copy of the group acts on each event. */
 export interface CliEventSubscribeOptions {
@@ -85,4 +85,15 @@ export interface ICliEventTransport {
     discard(group: string, ids?: string[]): Promise<number>;
     /** Resolves when no delivery of this copy is running (tests; a retry waiting for its delay does not count). */
     idle?(): Promise<void>;
+}
+
+/** The plugin service the outbox relay publishes through (`context.services.get<CliEventRelay>(EVENTS_RELAY_SERVICE)`). */
+export const EVENTS_RELAY_SERVICE = 'events.relay';
+
+/**
+ * Publishes for a caller that must see a refusal: the transport takes the event first and this copy's broadcast subscribers get it
+ * after; when the transport refuses, nothing is delivered and this rejects (the caller keeps the event). `options.source` and `options.id` are honoured.
+ */
+export interface CliEventRelay {
+    publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
 }

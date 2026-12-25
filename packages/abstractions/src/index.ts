@@ -179,6 +179,8 @@ export {
     CliEventDeadLetter,
     CliEventTransportHost,
     ICliEventTransport,
+    EVENTS_RELAY_SERVICE,
+    CliEventRelay,
     eventFields,
     limitWireData,
     resolveEventAudience,
