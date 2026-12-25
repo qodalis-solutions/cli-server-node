@@ -24,6 +24,10 @@ export interface VectorCase {
     otherFlows?: Array<{ name: string; definition: unknown }>;
     actions?: unknown[];
     people?: Record<string, string[]>;
+    /** Requests to `http://stub.test/<path>` are answered from this table by path: { status?, headers?, body? } (a body that is not text is sent as JSON). */
+    http?: Record<string, { status?: number; headers?: Record<string, string>; body?: unknown }>;
+    /** The secrets `{{ secrets.NAME }}` reads. */
+    secrets?: Record<string, string>;
     trigger?: { input?: unknown };
     timeline?: Array<Record<string, any>>;
     expect: Record<string, any>;
@@ -45,6 +49,7 @@ const parkStep: FlowStepType = {
 
 export async function runVectorCase(c: VectorCase): Promise<Record<string, any>> {
     let skew = 0;
+    const requests: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
     const base = Date.parse(c.clock);
     const now = () => new Date(base + skew);
     const cli = createCliServer({
@@ -62,8 +67,18 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
         .useMemory()
         .setConsoleDir(false)
         .setTaskSweep(0)
+        .setSecrets(c.secrets ?? {})
+        .setHttpClient(async (url, init) => {
+            requests.push({ method: String(init.method ?? 'GET'), url, headers: { ...(init.headers as Record<string, string>) } });
+            const path = new URL(url).pathname;
+            const answer = c.http?.[path] ?? { status: 404, body: 'not found' };
+            const status = answer.status ?? 200;
+            const text = typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body ?? null);
+            const headerValues = Object.fromEntries(Object.entries({ 'content-type': typeof answer.body === 'string' ? 'text/plain' : 'application/json', ...(answer.headers ?? {}) }).map(([k, v]) => [k.toLowerCase(), v]));
+            return { ok: status < 400, status, headers: { get: (n: string) => headerValues[n.toLowerCase()] ?? null }, headerValues, text };
+        })
         .setClock(now)
-        .setSettings(() => ({ maxRunSeconds: 86_400, maxRunDays: 30, maxRunSteps: 10_000, ...(c.settings ?? {}) }))
+        .setSettings(() => ({ httpAllowedHosts: ['stub.test'], maxRunSeconds: 86_400, maxRunDays: 30, maxRunSteps: 10_000, ...(c.settings ?? {}) }))
         .setTaskDirectory(() => ({ groupsOf: async (id) => c.people?.[id] ?? [] }))
         .setExecutor(() => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
         .addStep(parkStep)
@@ -133,8 +148,10 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
             ...(run.error ? { error: { code: run.error.code, message: run.error.message, ...(run.error.nodeId ? { nodeId: run.error.nodeId } : {}) } } : {}),
             output: run.output ?? null,
             vars: run.state?.vars ?? {},
-            steps: rows.map((r) => ({ nodeId: r.nodeId, status: r.status, attempt: r.attempt, ...(r.port ? { port: r.port } : {}) })),
+            steps: rows.map((r) => ({ nodeId: r.nodeId, status: r.status, attempt: r.attempt, ...(r.port ? { port: r.port } : {}), ...(r.status === 'timed_out' && r.error ? { error: { code: r.error.code } } : {}) })),
             tasks: tasks.map((t) => ({ nodeId: t.nodeId, status: t.status, ...((t as any).outcome ? { outcome: (t as any).outcome } : {}) })),
+            requests: requests.map((r) => ({ method: r.method, url: r.url, headers: Object.fromEntries(Object.entries(r.headers).filter(([k]) => k.toLowerCase() !== 'idempotency-key')) })),
+            leaked: Object.values(c.secrets ?? {}).some((secret) => JSON.stringify({ rows, run: run.state, output: run.output }).includes(secret)),
             runs: all.filter((r) => r.id !== runId).map((r) => ({ flow: r.flowName, status: r.status, output: r.output ?? null })).sort((a, b) => a.flow.localeCompare(b.flow)),
         };
     } finally {

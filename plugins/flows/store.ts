@@ -159,7 +159,7 @@ export interface FlowRunRecord extends FlowRunListRow {
     leaseUntil: string | null;
 }
 
-export type FlowRunStepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'skipped';
+export type FlowRunStepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'skipped' | 'cancelled' | 'timed_out';
 
 export interface FlowRunStepRecord {
     runId: string;

@@ -304,7 +304,14 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
     )) {
         out.push(problem('cycle_without_wait', `${id} is part of a cycle with no wait`, { nodeId: id }));
     }
-    return out;
+    // Two checks can find the same problem (the settings schema and a step's own rule): it is reported once
+    const seen = new Set<string>();
+    return out.filter((issue) => {
+        const key = [issue.code, issue.nodeId ?? '', issue.edgeId ?? '', issue.field ?? '', issue.severity].join('\u0000');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
 }
 
 /** True when the issues hold no error. */

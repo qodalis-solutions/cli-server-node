@@ -1,5 +1,5 @@
 {
-  "description": "More shared vectors of flow definition validation (contract 2026-12-24-flows-and-events-design.md sections 4, 7a-7d), in the format of 2026-12-24-flows-validation-vectors.json, which supplies `steps`, `permissions` and `commandPermissions` too (this file repeats none of them). Differences: the harness also registers the step `human.task` (its ports are its outcome names, default approve and reject, plus `timeout` when `due` is set) and the context has `maxRunDays: 10` (`extraPermissions` are known to the catalog besides those of the first file; a task `due`, a `wait` duration or a `wait_for_event` timeout longer than that and at most 30 days is invalid_field; over 30 days only the 30 day issue). `issues` compares as in the first file.",
+  "description": "More shared vectors of flow definition validation (contract 2026-12-24-flows-and-events-design.md sections 4, 7a-7d), in the format of 2026-12-24-flows-validation-vectors.json, which supplies `steps`, `permissions` and `commandPermissions` too (this file repeats none of them). Differences: the harness also registers the step `human.task` (its ports are its outcome names, default approve and reject, plus `timeout` when `due` is set) and the context has `maxRunDays: 10` (`extraPermissions` are known to the catalog besides those of the first file; a task `due`, a `wait` duration or a `wait_for_event` timeout longer than that and at most 30 days is invalid_field; over 30 days only the 30 day issue). `issues` compares as in the first file, and an issue found by two checks is reported once (same code, node, edge and field).",
   "version": 1,
   "maxRunDays": 10,
   "extraPermissions": [
@@ -887,6 +887,64 @@
         ]
       },
       "issues": [
+        {
+          "code": "missing_field",
+          "nodeId": "ask",
+          "field": "actors",
+          "severity": "error"
+        }
+      ]
+    },
+    {
+      "name": "task: actors with a key that is not users, groups or permission (reported once, plus the missing actors)",
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "ask",
+            "type": "human.task",
+            "config": {
+              "title": "Approve",
+              "actors": {
+                "nobody": [
+                  "x"
+                ]
+              }
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_ask_out",
+            "from": "trigger",
+            "to": "ask",
+            "port": "out"
+          },
+          {
+            "id": "e_ask_done_approve",
+            "from": "ask",
+            "to": "done",
+            "port": "approve"
+          }
+        ]
+      },
+      "issues": [
+        {
+          "code": "invalid_field",
+          "nodeId": "ask",
+          "field": "actors.nobody",
+          "severity": "error"
+        },
         {
           "code": "missing_field",
           "nodeId": "ask",
@@ -2731,6 +2789,42 @@
           "code": "invalid_field",
           "nodeId": "trigger",
           "field": "inputSchema",
+          "severity": "error"
+        }
+      ]
+    },
+    {
+      "name": "trigger params: params that is not a list (reported once)",
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {
+              "params": "a"
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_done_out",
+            "from": "trigger",
+            "to": "done",
+            "port": "out"
+          }
+        ]
+      },
+      "issues": [
+        {
+          "code": "invalid_field",
+          "nodeId": "trigger",
+          "field": "params",
           "severity": "error"
         }
       ]

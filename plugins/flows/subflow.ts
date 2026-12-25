@@ -58,10 +58,11 @@ export class SubflowService {
         this.logger?.warn(`flows: the run ${parent.runId} did not take the result of its subflow ${child.id}`);
     }
 
+    /** The child a step of this run waits for (its row is `waiting`, or closed with the run: `cancelled` or `timed_out`). */
     private async cancelChildren(runId: string): Promise<void> {
         const steps = await this.store.listSteps(runId, { page: 1, size: 100, skip: 0 });
         for (const row of steps.items) {
-            const child = row.type === 'control.subflow' && row.status === 'waiting' && row.output && typeof row.output === 'object' ? (row.output as { runId?: unknown }).runId : undefined;
+            const child = row.type === 'control.subflow' && ['waiting', 'cancelled', 'timed_out'].includes(row.status) && row.output && typeof row.output === 'object' ? (row.output as { runId?: unknown }).runId : undefined;
             if (typeof child === 'string') await this.service().cancel(SYSTEM_CALLER, child).catch(() => undefined);
         }
     }

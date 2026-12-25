@@ -1,5 +1,5 @@
 {
- "description": "More shared vectors of the flows YAML format (contract 2026-12-24-flows-and-events-design.md section 8), in the format of 2026-12-24-flows-yaml-vectors.json (read it for the case members and the rules of error positions, and use its `steps` and `permissions` besides the ones below). The harness also registers the step `human.task` (its ports are its outcome names, default approve and reject, plus `timeout` when `due` is set) and these `steps`: `custom.create_account`; `permissions` adds `flows:run`. Covers: manual `params`, schedule `input`, webhook, a task with `outcomes` that carry `next` (the writer always writes `next` inside each outcome when the list is written; the `timeout` branch stays a step key; with no `outcomes` list approve and reject are step keys), the outcome name read as a step key when it does not collide with a key of the step or task (`title`, `due`, `retry`, ... are wired by `next` only), loop (`each`, `done`), wait_for_event (`match`, `filter`, `timeout` a setting, `on_timeout` the port), run_flow, log, check, a custom action and a plugin step under `with`, runners and lanes, switch `cases` keys that are numbers or booleans read as their text. Every write case reads back to its flow.",
+ "description": "More shared vectors of the flows YAML format (contract 2026-12-24-flows-and-events-design.md section 8), in the format of 2026-12-24-flows-yaml-vectors.json (read it for the case members and the rules of error positions, and use its `steps` and `permissions` besides the ones below). The harness also registers the step `human.task` (its ports are its outcome names, default approve and reject, plus `timeout` when `due` is set) and these `steps`: `custom.create_account`; `permissions` adds `flows:run`. Covers: manual `params`, schedule `input`, webhook, a task with `outcomes` that carry `next` (the writer always writes `next` inside each outcome when the list is written; the `timeout` branch stays a step key; with no `outcomes` list approve and reject are step keys), the outcome name read as a step key when it does not collide with a key of the step or task (`title`, `due`, `retry`, ... are wired by `next` only), loop (`each`, `done`), wait_for_event (`match`, `filter`, `timeout` a setting, `on_timeout` the port), run_flow, log, check, a custom action and a plugin step under `with`, runners and lanes, switch `cases` keys that are numbers or booleans read as their text. Every write case reads back to its flow. An outcome wired both by `outcomes[].next` and by a step key of its name is one error (`invalid_field` at the step key), no flow.",
  "version": 1,
  "steps": [
   {
@@ -902,50 +902,15 @@
    ]
   },
   {
-   "name": "r-an outcome next together with the same outcome as a step key is wired twice and refused by validation, not by the reader",
+   "name": "err-an-outcome-wired-by-next-and-by-a-step-key",
    "yaml": "name: twice\ntitle: twice\ntrigger:\n  type: manual\nsteps:\n  - id: ask\n    type: task\n    title: T\n    actors:\n      groups: [admin]\n    outcomes:\n      - name: ok\n        next: end\n    ok: end\n",
-   "flows": [
+   "errors": [
     {
-     "name": "twice",
-     "title": "twice",
-     "definition": {
-      "schema": 1,
-      "nodes": [
-       {
-        "id": "trigger",
-        "type": "trigger.manual",
-        "config": {}
-       },
-       {
-        "id": "ask",
-        "type": "human.task",
-        "config": {
-         "title": "T",
-         "actors": {
-          "groups": [
-           "admin"
-          ]
-         },
-         "outcomes": [
-          {
-           "name": "ok"
-          }
-         ]
-        }
-       }
-      ],
-      "edges": [
-       {
-        "id": "e1",
-        "from": "trigger",
-        "to": "ask",
-        "port": "out"
-       }
-      ]
-     }
+     "line": 14,
+     "column": 5,
+     "code": "invalid_field"
     }
-   ],
-   "note": "doubt: both wirings are accepted by the reader; the file keeps this case out of the expected flows by reading only the errors"
+   ]
   },
   {
    "name": "err-outcome-next-unknown-step",

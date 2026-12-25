@@ -966,7 +966,7 @@ describe('flows engine: cancel, masked state, limits kept with the flow', () => 
         const done = (await e.raw.getRun(run.id))!;
         expect(done.status).toBe('cancelled');
         expect(e.time.ms).toBe(Date.parse('2026-12-24T10:00:00.000Z'));
-        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items.map((r) => [r.nodeId, r.status])).toEqual([['w', 'waiting']]);
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items.map((r) => [r.nodeId, r.status])).toEqual([['w', 'cancelled']]);
     });
 
     it('a queued run behind a full flow ends cancelled without waiting for a slot', async () => {

@@ -531,6 +531,7 @@ export class FlowEngine {
 
     private async finish(w: Work, status: Extract<FlowRunStatus, 'completed' | 'failed' | 'cancelled' | 'timed_out'>, result: { output?: unknown; error?: FlowRunError }): Promise<void> {
         const error = result.error ? { ...result.error, message: w.masker.text(result.error.message) } : null;
+        if (status === 'cancelled' || status === 'timed_out') await this.closeWaitingRow(w, status, error);
         const ok = await this.checkpoint(w, { status, output: result.output ?? null, error, completedAt: this.iso(), wakeAt: null, claimToken: null, leaseUntil: null });
         if (ok) await this.emit(w, status === 'timed_out' ? 'flow:run-failed' : `flow:run-${status}`);
         if (ok && this.options.onRunEnd) {
@@ -538,6 +539,19 @@ export class FlowEngine {
             const child = isObject(w.run.trigger) && (w.run.trigger as { kind?: unknown }).kind === 'flow';
             if (flags.task || flags.subflow || child) this.options.onRunEnd(w.run, flags);
         }
+    }
+
+    /** A run that ends while a step waits closes that step with it: `cancelled` for a cancelled run, `timed_out` (with the run's error) for a run limit. */
+    private async closeWaitingRow(w: Work, status: 'cancelled' | 'timed_out', error: FlowRunError | null): Promise<void> {
+        const tok = w.state.tokens[0];
+        const node = tok?.wait ? w.graph.nodes.get(tok.nodeId) : undefined;
+        if (!tok || !node) return;
+        const row = { ...(await this.loadRow(w, w.state.stepCount, node, tok.attempt)) };
+        if (row.status !== 'waiting' || row.nodeId !== node.id) return;
+        row.status = status;
+        row.completedAt = this.iso();
+        if (status === 'timed_out' && error) row.error = { code: error.code, message: error.message };
+        this.setRow(w, row);
     }
 
     // ------------------------------------------------------------------ checkpoints

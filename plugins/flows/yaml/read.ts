@@ -384,6 +384,8 @@ class Reader extends YamlTreeReader {
         let explicitNext: string | undefined | null = null;
         let hasNext = false;
         let onErrorTarget: string | undefined;
+        const wiredByOutcome = new Set<string>();
+        const wiredByKey = new Map<string, YNode>();
         for (const e of entries) {
             const key = e.key;
             if (key === 'id' || key === 'type') continue;
@@ -452,7 +454,7 @@ class Reader extends YamlTreeReader {
                     list.push(outcome);
                     if (next && typeof outcome.name === 'string') {
                         const to = this.target(next.node, known, `${outcome.name} next`);
-                        if (to !== null) stepEdges.push({ port: outcome.name, to });
+                        if (to !== null) (stepEdges.push({ port: outcome.name, to }), wiredByOutcome.add(outcome.name));
                     }
                 }
                 config.outcomes = list;
@@ -460,7 +462,7 @@ class Reader extends YamlTreeReader {
             }
             if (isTask && taskKeys.has(key) && !(TASK_COLLISIONS.has(key) && key !== 'timeout')) {
                 const to = this.target(e.value, known, key);
-                if (to !== null) stepEdges.push({ port: key, to });
+                if (to !== null) (stepEdges.push({ port: key, to }), wiredByKey.set(key, e.keyNode));
                 continue;
             }
             if (key === 'timeout' && type === 'control.waitForEvent') {
@@ -522,6 +524,7 @@ class Reader extends YamlTreeReader {
             }
             config[property] = this.toJs(e.value);
         }
+        for (const [name, keyNode] of wiredByKey) if (wiredByOutcome.has(name)) this.error(this.at(keyNode), 'invalid_field', `${name} is wired by its outcome already (outcomes[].next): remove the key ${name}`);
         if (this.errors.length > start) return undefined;
         const primary = PORT_KEYS[type]?.primary ?? { key: 'next', port: 'out' };
         if (wiring.includes(primary.key)) {
