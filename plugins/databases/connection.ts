@@ -4,10 +4,15 @@ export type CliSqlDialect = 'postgres' | 'mysql' | 'mssql' | 'sqlite';
 export const SQL_DIALECTS: readonly CliSqlDialect[] = ['postgres', 'mysql', 'mssql', 'sqlite'];
 
 /** One connection held for a while (a lock, a transaction): every statement runs on it, in order. */
+/** `singleStatement`: the driver sends the statement so that the server accepts exactly one (PostgreSQL's extended protocol); other drivers ignore it. */
+export interface CliSqlQueryOptions {
+    singleStatement?: boolean;
+}
+
 export interface CliSqlSession {
     readonly dialect: CliSqlDialect;
     /** One statement with positional parameters written `?` (converted to the driver's style); its rows. */
-    query<T = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<T[]>;
+    query<T = Record<string, unknown>>(sql: string, params?: readonly unknown[], options?: CliSqlQueryOptions): Promise<T[]>;
     /** A script of one or more statements, without parameters (a migration's SQL). */
     exec(script: string): Promise<void>;
 }
@@ -116,8 +121,10 @@ export function postgresConnection(pool: PgPool): CliSqlConnection {
             try {
                 return await fn({
                     dialect: 'postgres',
-                    query: async <T,>(sql: string, params: readonly unknown[] = []) =>
-                        (await client.query(numberPlaceholders(sql, (n) => `$${n}`), [...params])).rows as T[],
+                    query: async <T,>(sql: string, params: readonly unknown[] = [], options?: CliSqlQueryOptions) => {
+                        const text = numberPlaceholders(sql, (n) => `$${n}`);
+                        return (await (options?.singleStatement ? client.query({ text, values: [...params], queryMode: 'extended' } as never) : client.query(text, [...params]))).rows as T[];
+                    },
                     exec: async (script) => {
                         await client.query(script);
                     },

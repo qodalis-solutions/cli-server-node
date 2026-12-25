@@ -168,7 +168,7 @@ describe('databases.query', () => {
             await pool.query(`CREATE TABLE ${table} (id int)`);
             await pool.query(`INSERT INTO ${table} VALUES (1), (2)`);
             const connection = postgresConnection(pool as never);
-            const attempts = [`DELETE FROM ${table}`, `WITH x AS (DELETE FROM ${table} RETURNING id) SELECT * FROM x`, `/* SELECT */ INSERT INTO ${table} VALUES (3)`, `UPDATE ${table} SET id = id + 1`, `DROP TABLE ${table}`, `SELECT 1; DELETE FROM ${table}`];
+            const attempts = [`DELETE FROM ${table}`, `WITH x AS (DELETE FROM ${table} RETURNING id) SELECT * FROM x`, `/* SELECT */ INSERT INTO ${table} VALUES (3)`, `UPDATE ${table} SET id = id + 1`, `DROP TABLE ${table}`, `SELECT 1; DELETE FROM ${table}`, `SELECT $$'$$; COMMIT; DROP TABLE ${table}; --'`, `SELECT E'\\''; COMMIT; DELETE FROM ${table}; --'`];
             for (const sql of attempts) await expect(connection.session((s) => runReadOnly(s, sql, [])), sql).rejects.toThrow(/read-only|multiple commands/i);
             expect((await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n).toBe(2);
             expect(await connection.session((s) => runReadOnly(s, `SELECT id FROM ${table} ORDER BY id`, []))).toEqual([{ id: 1 }, { id: 2 }]);

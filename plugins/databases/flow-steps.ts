@@ -1,6 +1,6 @@
 import { FlowStepError, MissingParameterError, bindNamedParameters, hasCliPermission, hasParameters, type FlowStepType } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from './databases';
-import type { CliSqlSession } from './connection';
+import type { CliSqlDialect, CliSqlSession } from './connection';
 
 export const DEFAULT_MAX_ROWS = 100;
 export const MAX_ROWS = 1000;
@@ -8,44 +8,146 @@ export const MAX_ROWS = 1000;
 const READ_START = /^(select|with|show|describe|explain|values)\b/i;
 const WRITE_WORDS = /\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|exec|execute|call|attach|detach|replace|vacuum|copy|lock|set|into)\b/i;
 
-/** The statement without comments and quoted text (their contents cannot hide a keyword or a second statement). */
-function bare(sql: string): string {
+/** The dialects the scanner knows; `generic` (unknown) reads with the strictest rules of all of them. */
+type ScanDialect = CliSqlDialect | 'generic';
+
+const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
+const TAG_START = /[A-Za-z_\u0080-￿]/;
+const TAG_CHAR = /[A-Za-z0-9_\u0080-￿]/;
+
+/**
+ * The statement without comments and quoted text (their contents cannot hide a keyword or a second statement), read with the quoting rules of
+ * the dialect: PostgreSQL dollar-quoted strings (`$$ ... $$`, `$tag$ ... $tag$`), `E'...'` strings with backslash escapes and nested block
+ * comments; MySQL `#` comments, `--` comments only before a space, executable comments (refused), `"` as a string; `[...]` as a quoted
+ * name only on SQL Server and SQLite (on PostgreSQL it is an array index). Undefined when the text cannot be read with certainty: an
+ * unterminated quote or comment, a MySQL string with a backslash (its meaning depends on the server's sql_mode).
+ */
+export function bareStatement(sql: string, dialect: ScanDialect = 'generic'): string | undefined {
+    const pg = dialect === 'postgres';
+    const my = dialect === 'mysql';
+    const brackets = dialect === 'mssql' || dialect === 'sqlite' || dialect === 'generic';
+    const nested = pg || dialect === 'mssql' || dialect === 'generic';
     let out = '';
-    for (let i = 0; i < sql.length; i++) {
+    let i = 0;
+    const n = sql.length;
+    /** The index after the closing quote of a quoted run; undefined when unterminated. `backslash`: a backslash escapes the next character. */
+    const quoted = (from: number, close: string, backslash: boolean): number | undefined => {
+        let j = from;
+        while (j < n) {
+            if (backslash && sql[j] === '\\') {
+                j += 2;
+                continue;
+            }
+            if (sql[j] === close) {
+                if (sql[j + 1] === close) {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j++;
+        }
+        return undefined;
+    };
+    while (i < n) {
         const c = sql[i];
-        if (c === '-' && sql[i + 1] === '-') {
-            while (i < sql.length && sql[i] !== '\n') i++;
+        const next = sql[i + 1];
+        if (c === '-' && next === '-' && (!my || /[\s\u0000-\u001f]/.test(sql[i + 2] ?? ' '))) {
+            while (i < n && sql[i] !== '\n') i++;
             out += ' ';
-        } else if (c === '/' && sql[i + 1] === '*') {
-            const end = sql.indexOf('*/', i + 2);
-            i = end < 0 ? sql.length : end + 1;
+        } else if (my && c === '#') {
+            while (i < n && sql[i] !== '\n') i++;
             out += ' ';
-        } else if (c === "'" || c === '"' || c === '`' || c === '[') {
-            const close = c === '[' ? ']' : c;
-            let j = i + 1;
-            while (j < sql.length && !(sql[j] === close && sql[j + 1] !== close)) j += sql[j] === close ? 2 : 1;
+        } else if (c === '/' && next === '*') {
+            if (my && (sql[i + 2] === '!' || sql[i + 2] === '+')) return undefined;
+            let depth = 1;
+            let j = i + 2;
+            while (j < n && depth > 0) {
+                if (sql[j] === '*' && sql[j + 1] === '/') {
+                    depth--;
+                    j += 2;
+                } else if (nested && sql[j] === '/' && sql[j + 1] === '*') {
+                    depth++;
+                    j += 2;
+                } else j++;
+            }
+            if (depth > 0) return undefined;
             i = j;
+            out += ' ';
+        } else if (c === "'") {
+            const prev = out[out.length - 1];
+            const escape = pg && (prev === 'E' || prev === 'e') && !IDENT_CHAR.test(out[out.length - 2] ?? ' ');
+            // MySQL reads a backslash as an escape unless sql_mode says otherwise: a string with one is not read with certainty
+            const end = quoted(i + 1, "'", escape || my);
+            if (end === undefined || (my && sql.slice(i, end).includes('\\'))) return undefined;
+            if (escape) out = out.slice(0, -1);
+            i = end;
             out += "''";
-        } else out += c;
+        } else if (c === '"') {
+            const end = quoted(i + 1, '"', false);
+            if (end === undefined || (my && sql.slice(i, end).includes('\\'))) return undefined;
+            i = end;
+            out += "''";
+        } else if (c === '`') {
+            const end = quoted(i + 1, '`', false);
+            if (end === undefined) return undefined;
+            i = end;
+            out += "''";
+        } else if (c === '[' && brackets) {
+            const end = quoted(i + 1, ']', false);
+            if (end === undefined) return undefined;
+            i = end;
+            out += "''";
+        } else if (c === '$' && (pg || dialect === 'generic') && !IDENT_CHAR.test(out[out.length - 1] ?? ' ')) {
+            // `$$` or `$tag$` opens a string that ends at the same marker; `$1` is a parameter
+            let j = i + 1;
+            if (TAG_START.test(sql[j] ?? ' ')) while (j < n && TAG_CHAR.test(sql[j])) j++;
+            if (sql[j] === '$') {
+                const marker = sql.slice(i, j + 1);
+                const close = sql.indexOf(marker, j + 1);
+                if (close < 0) return undefined;
+                i = close + marker.length;
+                out += "''";
+            } else {
+                out += c;
+                i++;
+            }
+        } else {
+            out += c;
+            i++;
+        }
     }
     return out;
 }
 
-/** Why a statement is not a plain read, or undefined. A single SELECT-like statement only: no second statement, no writing keyword. */
-export function notReadOnly(sql: string): string | undefined {
-    const text = bare(sql).trim().replace(/;\s*$/, '');
+/** What only SQL Server has to be told apart: it has no read-only mode, so these reach out of the database or run procedures. */
+const MSSQL_REACH = /\b(openquery|openrowset|opendatasource)\b|\b(xp|sp)_\w+/i;
+
+const UNCERTAIN = 'the statement cannot be read with certainty (an unterminated quote or comment, or quoting that depends on the server settings); write it plainly or use parameters';
+
+/**
+ * Why a statement is not a plain read, or undefined. A single SELECT-like statement only: no second statement, no writing keyword, and nothing
+ * the scanner cannot read with certainty. `dialect` selects the quoting rules ({@link bareStatement}); without it the strictest reading is used.
+ */
+export function notReadOnly(sql: string, dialect: ScanDialect = 'generic'): string | undefined {
+    const scanned = bareStatement(sql, dialect);
+    if (scanned === undefined) return UNCERTAIN;
+    const text = scanned.trim().replace(/;\s*$/, '');
     if (text === '') return 'the statement is empty';
     if (text.includes(';')) return 'only one statement is allowed';
     if (!READ_START.test(text)) return 'a read-only query starts with SELECT, WITH, SHOW, DESCRIBE, EXPLAIN or VALUES (set write: true for anything else)';
     const word = WRITE_WORDS.exec(text);
     // `SET` and `INTO` are the only words a read can contain by accident; they are refused all the same (SELECT ... INTO writes)
     if (word) return `${word[1].toUpperCase()} is not allowed in a read-only query (set write: true)`;
+    if ((dialect === 'mssql' || dialect === 'generic') && MSSQL_REACH.test(text)) return 'OPENQUERY, OPENROWSET, OPENDATASOURCE and xp_ / sp_ procedures are not allowed in a read-only query';
     return undefined;
 }
 
-/** The statement without a trailing `;`, or why it is more than one statement (a `;` outside quotes and comments). */
-export function notOneStatement(sql: string): string | undefined {
-    const text = bare(sql).trim().replace(/;\s*$/, '');
+/** Why the text is not exactly one statement (a `;` outside quotes and comments, or text that cannot be read with certainty). */
+export function notOneStatement(sql: string, dialect: ScanDialect = 'generic'): string | undefined {
+    const scanned = bareStatement(sql, dialect);
+    if (scanned === undefined) return UNCERTAIN;
+    const text = scanned.trim().replace(/;\s*$/, '');
     if (text === '') return 'the statement is empty';
     return text.includes(';') ? 'only one statement is allowed' : undefined;
 }
@@ -61,7 +163,8 @@ export async function runReadOnly<T = Record<string, unknown>>(session: CliSqlSe
         case 'mysql': {
             await session.exec(session.dialect === 'postgres' ? 'BEGIN READ ONLY' : 'START TRANSACTION READ ONLY');
             try {
-                return await session.query<T>(sql, values);
+                // PostgreSQL gets the statement with the extended protocol: one statement by construction, whatever the text holds
+                return await session.query<T>(sql, values, session.dialect === 'postgres' ? { singleStatement: true } : undefined);
             } finally {
                 await session.exec('ROLLBACK').catch(() => undefined);
             }
@@ -117,7 +220,7 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
                 if (write && !can('databases:migrate')) throw new FlowStepError('permission_denied', 'writing needs databases:migrate');
                 if (!can('databases:query')) throw new FlowStepError('permission_denied', 'querying needs databases:query');
                 const sql = String(c.sql ?? '');
-                const problem = write ? notOneStatement(sql) : notReadOnly(sql);
+                const problem = write ? notOneStatement(sql, db.connection.dialect) : notReadOnly(sql, db.connection.dialect);
                 if (problem) throw new FlowStepError('config_error', problem);
                 const limit = c.maxRows === undefined || c.maxRows === null ? DEFAULT_MAX_ROWS : Number(c.maxRows);
                 if (!Number.isInteger(limit) || limit < 1 || limit > MAX_ROWS) throw new FlowStepError('config_error', `maxRows is from 1 to ${MAX_ROWS}`);
