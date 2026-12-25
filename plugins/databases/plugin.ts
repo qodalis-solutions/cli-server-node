@@ -9,7 +9,7 @@
  */
 import { createRequire } from 'module';
 import { isAbsolute, join } from 'path';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliAuditStore } from '@qodalis/cli-server-abstractions';
+import { EVENTS_RELAY_SERVICE, type CliConfigSettingDefinition, type CliEventRelay, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type ICliAuditStore } from '@qodalis/cli-server-abstractions';
 import { CliDatabasesBuilder } from './builder';
 import { mssqlConnection, mysqlConnection, postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlDialect } from './connection';
 
@@ -97,5 +97,9 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     const result = builder.build();
     await result.applyOnStartup();
     context.services.set('databases', result.databases);
+    const relay = context.services.get<CliEventRelay>(EVENTS_RELAY_SERVICE);
+    if (relay) result.databases.setEventRelay(relay);
+    result.databases.setLogger((message, error) => context.logger.warn(error ? `${message}: ${(error as Error)?.message ?? error}` : message));
+    (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('databases outbox', () => result.databases.dispose());
     return result;
 }

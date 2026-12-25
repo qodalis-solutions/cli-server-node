@@ -45,6 +45,8 @@ export interface CliDatabasesPluginResult {
     /** Shared with the flows plugin as the service `flows.steps:databases`. */
     flowSteps: { plugin: 'databases'; steps: FlowStepType[] };
     setEventBus(eventBus: ICliEventBus): void;
+    /** Where the event outboxes publish (the server hands it `events.relay`). */
+    setEventRelay(relay: import('@qodalis/cli-server-abstractions').CliEventRelay): void;
     /**
      * Applies the pending migrations of the databases marked `applyOnStartup`, one after another, waiting for
      * another process's run; rejects with the first failure. Await it before the server listens.
@@ -150,6 +152,7 @@ export class CliDatabasesBuilder {
             databases,
             flowSteps: { plugin: 'databases', steps: createDatabasesFlowSteps(() => databases) },
             setEventBus: (bus) => databases.setEventBus(bus),
+            setEventRelay: (relay) => databases.setEventRelay(relay),
             applyOnStartup: async () => {
                 const runs: CliMigrationRun[] = [];
                 for (const db of this.databases.filter((d) => d.options.applyOnStartup)) {

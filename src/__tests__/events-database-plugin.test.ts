@@ -1,0 +1,65 @@
+/** The events-database plugin in a server: the entry mounts the transport, the bus uses it, the outbox relays through it. */
+import { afterEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { databasesPluginEntry, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { eventsDatabasePluginEntry } from '@qodalis/cli-server-plugin-events-database';
+import { createCliServer } from '../create-cli-server';
+import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const dirs: string[] = [];
+const closers: Array<() => void> = [];
+afterEach(() => {
+    for (const c of closers.splice(0)) c();
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+describe('events-database as a server plugin', () => {
+    it('with QCLI_EVENTS_TRANSPORT=database the bus runs over the database; a group acts once; the outbox relays through it', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qcli-events-plugin-'));
+        dirs.push(dir);
+        const db = new Database(':memory:');
+        closers.push(() => db.close());
+        const cli = createCliServer({ dataDir: dir, events: { transport: 'database' }, instanceId: 'copy-1' });
+        cli.builder.addPlugin(databasesPluginEntry, { configure: (b: { addDatabase(name: string, o: object): unknown }) => b.addDatabase('main', { connection: sqliteConnection(db) }) });
+        cli.builder.addPlugin(eventsDatabasePluginEntry, { database: 'main', pollMs: 25 });
+        await cli.serverPlugins.ready();
+        await cli.startEvents();
+        closers.push(() => void cli.eventBus.stop());
+        expect(cli.eventBus.transportName).toBe('database');
+        expect((await cli.eventBus.transportStats()).name).toBe('database');
+
+        const got: string[] = [];
+        cli.eventBus.subscribe('app:*', (e) => void got.push(e.type), { group: 'test.plugin' });
+        await sleep(100);
+        await cli.eventBus.publish('app:one', { n: 1 });
+        // the outbox of the same database publishes through the same transport
+        const databases = cli.builder.pluginServices.get<CliDatabases>('databases')!;
+        const outbox = databases.outbox('main', { relayMs: 3_600_000 });
+        await outbox.ready();
+        await sqliteConnection(db).session(async (s) => void (await outbox.enqueue(s, 'app:two', { n: 2 })));
+        expect(await outbox.relayOnce()).toBe(1);
+        const end = Date.now() + 5000;
+        while (got.length < 2 && Date.now() < end) await sleep(20);
+        expect(got.sort()).toEqual(['app:one', 'app:two']);
+        databases.dispose();
+    });
+
+    it('without the plugin, the database transport option fails the start; without the databases plugin the entry leaves the server on memory', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qcli-events-plugin-'));
+        dirs.push(dir);
+        const failing = createCliServer({ dataDir: dir, events: { transport: 'database' } });
+        await expect(failing.startEvents()).rejects.toThrow(/mount the events-database plugin/);
+        const dir2 = mkdtempSync(join(tmpdir(), 'qcli-events-plugin-'));
+        dirs.push(dir2);
+        const cli = createCliServer({ dataDir: dir2 });
+        cli.builder.addPlugin(eventsDatabasePluginEntry, {});
+        const states = await cli.serverPlugins.ready();
+        expect(states.find((s) => s.name === 'events-database')?.status).toBe('needs-configuration');
+        await cli.startEvents();
+        expect(cli.eventBus.transportName).toBe('memory');
+    });
+});

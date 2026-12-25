@@ -98,7 +98,7 @@ import {
     syncRestartNotification,
 } from './notifications';
 import { EVENTS_RELAY_SERVICE } from '@qodalis/cli-server-abstractions';
-import type { CliAppOptions, CliEventAudience, CliEventPublishOptions, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { CliAppOptions, CliEventRelay, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
 import type { CliAttentionService } from './health/attention-service';
@@ -219,6 +219,8 @@ export interface MountablePlugin {
     eventTransport?: ICliEventTransport;
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
+    /** Hands the plugin the relay for callers that must see a transport refusal (the databases plugin's outbox). */
+    setEventRelay?(relay: CliEventRelay): void;
     /** Receives the server's permission catalog when mounted (the reports plugin offers it as a select). */
     setPermissionCatalog?(catalog: { all(): CliPermissionInput[] }): void;
     /** Releases the plugin's resources (timers, pools); called by a restart's graceful shutdown. */
@@ -669,7 +671,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     notificationBus = eventBus;
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
     // For the outbox relay of the databases plugin: publishes with the source of the row and rejects when the transport refuses (database access is trusted)
-    builder.pluginServices.set(EVENTS_RELAY_SERVICE, { publish: (type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions) => eventBus.publishDurable(type, data, audience, options) });
+    const eventRelay: CliEventRelay = { publish: (type, data, audience, options) => eventBus.publishDurable(type, data, audience, options) };
+    builder.pluginServices.set(EVENTS_RELAY_SERVICE, eventRelay);
     // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)
     builder.pluginServices.set(COMMANDS_EXECUTOR_SERVICE, new CliPluginCommandExecutorService(registry, executor, () => eventBus));
     const notifications = builder.notifications;
@@ -1216,6 +1219,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
+        plugin.setEventRelay?.(eventRelay);
         plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);

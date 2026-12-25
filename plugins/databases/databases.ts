@@ -1,4 +1,5 @@
-import type { ICliAuditStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import type { CliEventRelay, ICliAuditStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { CliEventOutbox, type CliEventOutboxOptions } from './outbox';
 import { CliMigrationError, CliMigrationRunner, type CliMigrationRun, type CliMigrationRunOptions } from './runner';
 import { collectDatabaseStats, databaseSizeOn, type CliDatabaseStats } from './stats';
 
@@ -26,6 +27,9 @@ export class CliDatabases {
     private readonly runners = new Map<string, CliMigrationRunner>();
     private eventBus?: ICliEventBus;
     private auditStore?: ICliAuditStore;
+    private eventRelay?: CliEventRelay;
+    private readonly outboxes = new Map<string, CliEventOutbox>();
+    private logWarn?: (message: string, error?: unknown) => void;
 
     add(runner: CliMigrationRunner): void {
         if (this.runners.has(runner.name)) throw new Error(`migration database already added: ${runner.name}`);
@@ -46,6 +50,37 @@ export class CliDatabases {
 
     setAuditStore(store: ICliAuditStore | undefined): void {
         this.auditStore = store;
+    }
+
+    /** Where the outboxes publish (`events.relay`: the server's bus, rejecting when the transport refuses). Set by the server when the plugin is mounted. */
+    setEventRelay(relay: CliEventRelay | undefined): void {
+        this.eventRelay = relay;
+    }
+
+    /** Where a refused or failed relay is reported. */
+    setLogger(warn: ((message: string, error?: unknown) => void) | undefined): void {
+        this.logWarn = warn;
+    }
+
+    /**
+     * The event outbox of a database (contract section 7): `enqueue(session, type, data?, audience?, options?)` writes the event in
+     * the caller's transaction and a relay publishes it afterwards, in order, from one copy at a time. The first call adds the
+     * migration source `qcli-events-outbox` to the database and starts the relay.
+     */
+    outbox(name: string, options: CliEventOutboxOptions = {}): CliEventOutbox {
+        const known = this.outboxes.get(name);
+        if (known) return known;
+        const runner = this.database(name);
+        if (!runner) throw new CliMigrationError(`unknown database: ${name}`, 404);
+        const outbox = new CliEventOutbox(name, runner, () => this.eventRelay, { onError: (message, error) => this.logWarn?.(message, error), ...options });
+        this.outboxes.set(name, outbox);
+        outbox.start();
+        return outbox;
+    }
+
+    /** Stops the relays (the server is shutting down). */
+    dispose(): void {
+        for (const outbox of this.outboxes.values()) outbox.stop();
     }
 
     async overview(): Promise<CliDatabaseSummary[]> {
