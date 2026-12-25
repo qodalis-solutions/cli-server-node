@@ -1026,6 +1026,17 @@ if (PG) {
             }
         }, 60_000);
 
+        it('maxConcurrentRuns holds across instances: eight claims at once on two instances, on a flow with one slot, take one run, 30 rounds', async () => {
+            for (let round = 0; round < 30; round++) {
+                const f = flow();
+                await stores[0].insertFlow(f);
+                await stores[0].insertRuns([1, 2, 3, 4, 5, 6, 7, 8].map((i) => run(f.id, { createdAt: at(i) })));
+                const got = await Promise.all(Array.from({ length: 8 }, (_, i) => stores[i % 2].claimRuns(at(1000), 3, claim(`S${i}-${round}`, at(5000)), () => 1)));
+                expect(got.flat().length).toBe(1);
+                expect(await stores[0].activeRunCounts([f.id])).toEqual(new Map([[f.id, 1]]));
+            }
+        }, 60_000);
+
         it('a dedup key inserted from both instances at once makes one run', async () => {
             const f = flow();
             await stores[0].insertFlow(f);

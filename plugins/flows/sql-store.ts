@@ -1018,7 +1018,7 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     async claimRuns(now: string, limit: number, claim: { token: string; leaseUntil: string }, maxConcurrent: (flowId: string) => number): Promise<FlowRunRecord[]> {
-        const picked = await this.session(async (db, t, q) => {
+        const found = await this.session(async (db, t, q) => {
             const cap = Math.max(limit * CLAIM_CANDIDATE_FACTOR, 100);
             const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: cap, skip: 0 });
             // The one query of an idle tick: ids and flows of what is due, oldest first (no document column). One branch per
@@ -1035,33 +1035,14 @@ export class SqlFlowsStore implements FlowsStore {
                 // queued; waiting and due; running and unclaimed or expired (each cut at `cap`), then the cut of the union
                 [...p.params, now, ...p.params, now, ...p.params, ...outer.params],
             );
-            if (candidates.length === 0) return [];
-            const queuedFlows = [...new Set(candidates.filter((r) => r.Status === 'queued' && !flag(r.CancelRequested)).map((r) => String(r.FlowId)))];
-            const active = new Map<string, number>();
-            if (queuedFlows.length) {
-                // Grouped by flow over the (Status, FlowId) index alone: a `FlowId IN (...)` filter made planners walk each flow's whole history
-                const rows = await db.query<Row>(
-                    `SELECT ${q('FlowId')}, COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${marks(SLOT_RUN_STATUSES.length)}) GROUP BY ${q('FlowId')}`,
-                    [...SLOT_RUN_STATUSES],
-                );
-                for (const r of rows) active.set(String(r.FlowId), num(r.N));
-            }
-            const taken = new Map<string, number>();
-            const ids: string[] = [];
-            for (const r of candidates) {
-                if (ids.length >= limit) break;
-                // A run with a cancel requested needs no slot: the engine only ends it
-                if (r.Status === 'queued' && !flag(r.CancelRequested)) {
-                    const flowId = String(r.FlowId);
-                    if ((active.get(flowId) ?? 0) + (taken.get(flowId) ?? 0) >= maxConcurrent(flowId)) continue;
-                    taken.set(flowId, (taken.get(flowId) ?? 0) + 1);
-                }
-                ids.push(String(r.Id));
-            }
-            return ids;
+            const needsSlot = candidates.filter((r) => r.Status === 'queued' && !flag(r.CancelRequested));
+            // Slots are counted in the same transaction as the claim under a lock on the flows concerned, but only where another instance can interfere (SQLite has one writer)
+            if (needsSlot.length === 0 || db.dialect === 'sqlite') return { candidates, picked: await SqlFlowsStore.pickRuns(db, t, q, candidates, limit, maxConcurrent), locked: false };
+            return { candidates, picked: [] as string[], locked: true };
         });
-        if (picked.length === 0) return [];
-        return this.tx(async (db, t, q) => {
+        if (found.candidates.length === 0) return [];
+        const take = async (db: CliSqlSession, t: Table, q: Quote, picked: string[]): Promise<FlowRunRecord[]> => {
+            if (picked.length === 0) return [];
             // One conditional update for all of them: a run another instance took meanwhile no longer matches
             await db.query(
                 `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ? WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
@@ -1069,7 +1050,44 @@ export class SqlFlowsStore implements FlowsStore {
             );
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('ClaimToken')} = ? AND ${q('Id')} IN (${marks(picked.length)}) ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [claim.token, ...picked]);
             return rows.map(SqlFlowsStore.run);
+        };
+        if (!found.locked) return found.picked.length === 0 ? [] : this.tx((db, t, q) => take(db, t, q, found.picked));
+        return this.tx(async (db, t, q) => {
+            // The flows that have queued candidates are locked in key order (no deadlock between instances), then their slots are counted: an instance
+            // that comes second waits here and sees what the first one claimed
+            const flows = [...new Set(found.candidates.filter((r) => r.Status === 'queued' && !flag(r.CancelRequested)).map((r) => String(r.FlowId)))].sort();
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            await db.query(`SELECT ${q('Id')} FROM ${t('Flows')}${hint} WHERE ${q('Id')} IN (${marks(flows.length)}) ORDER BY ${q('Id')}${suffix}`, flows);
+            return take(db, t, q, await SqlFlowsStore.pickRuns(db, t, q, found.candidates, limit, maxConcurrent));
         });
+    }
+
+    /** Which of the candidates to claim: those with a cancel requested or no slot to take, and queued ones while their flow has a free slot. */
+    private static async pickRuns(db: CliSqlSession, t: Table, q: Quote, candidates: Row[], limit: number, maxConcurrent: (flowId: string) => number): Promise<string[]> {
+        if (candidates.length === 0) return [];
+        const queuedFlows = [...new Set(candidates.filter((r) => r.Status === 'queued' && !flag(r.CancelRequested)).map((r) => String(r.FlowId)))];
+        const active = new Map<string, number>();
+        if (queuedFlows.length) {
+            // Grouped by flow over the (Status, FlowId) index alone: a `FlowId IN (...)` filter made planners walk each flow's whole history
+            const rows = await db.query<Row>(
+                `SELECT ${q('FlowId')}, COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')} WHERE ${q('Status')} IN (${marks(SLOT_RUN_STATUSES.length)}) GROUP BY ${q('FlowId')}`,
+                [...SLOT_RUN_STATUSES],
+            );
+            for (const r of rows) active.set(String(r.FlowId), num(r.N));
+        }
+        const taken = new Map<string, number>();
+        const ids: string[] = [];
+        for (const r of candidates) {
+            if (ids.length >= limit) break;
+            // A run with a cancel requested needs no slot: the engine only ends it
+            if (r.Status === 'queued' && !flag(r.CancelRequested)) {
+                const flowId = String(r.FlowId);
+                if ((active.get(flowId) ?? 0) + (taken.get(flowId) ?? 0) >= maxConcurrent(flowId)) continue;
+                taken.set(flowId, (taken.get(flowId) ?? 0) + 1);
+            }
+            ids.push(String(r.Id));
+        }
+        return ids;
     }
 
     /** `queued`, `waiting` and due, or `running` with an expired or released lease (parameters: now, now). */
