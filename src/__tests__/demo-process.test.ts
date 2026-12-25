@@ -57,21 +57,37 @@ describe('the demo process', () => {
             token = await call('/auth/login', { method: 'POST', body: JSON.stringify({ username: 'root', password: 'admin' }) }).then((r) => r.body?.token ?? '', () => '');
             if (!token) await sleep(300);
         }
-        // every source: no error (a bad file would stop the worker and the triggers)
-        const sources = (await call('/flows/sources', { token })).body as Array<{ id: string; flows: number; error?: string }>;
+        /** Polls until `done` answers a value, up to `ms` (the demo loads its sources and starts its worker after it starts listening). */
+        const until = async <T>(what: string, ms: number, done: () => Promise<T | undefined>): Promise<T> => {
+            const stop = Date.now() + ms;
+            for (;;) {
+                const value = await done().catch(() => undefined);
+                if (value !== undefined) return value;
+                if (Date.now() > stop) throw new Error(`timed out waiting for ${what}:\n${log.join('').slice(-3000)}`);
+                await sleep(300);
+            }
+        };
+        // every source loaded, without an error (a bad file would stop the worker and the triggers)
+        const sources = await until('the flow sources', 90_000, async () => {
+            const list = (await call('/flows/sources', { token })).body as Array<{ id: string; flows: number; error?: string }> | undefined;
+            return Array.isArray(list) && (list.find((s) => s.id === 'demo-flows')?.flows ?? 0) >= 10 ? list : undefined;
+        });
         expect(sources.filter((s) => s.error).map((s) => `${s.id}: ${s.error}`)).toEqual([]);
-        expect(sources.find((s) => s.id === 'demo-flows')!.flows).toBeGreaterThanOrEqual(10);
         expect(log.join('')).not.toMatch(/flows: startup failed|failed to load/i);
-        const hello = (await call('/flows?size=100', { token })).body.items.find((f: { name: string }) => f.name === 'hello');
-        const started = await call(`/flows/${hello.id}/run`, { method: 'POST', token, body: '{}' });
-        expect(started.status).toBeLessThan(300);
-        let status = '';
-        for (let i = 0; i < 100 && status !== 'completed'; i++) {
-            status = (await call(`/flows/runs/${started.body.runId}`, { token })).body?.status ?? '';
-            if (status !== 'completed') await sleep(200);
-        }
-        expect(status).toBe('completed');
-        const history = await call('/events/history?type=flow:run-completed', { token });
+        const hello = await until('the hello flow', 60_000, async () => (await call('/flows?size=100', { token })).body?.items?.find((f: { name: string }) => f.name === 'hello'));
+        const started = await until('the hello run to start', 60_000, async () => {
+            const r = await call(`/flows/${hello.id}/run`, { method: 'POST', token, body: '{}' });
+            return r.status < 300 && r.body?.runId ? r : undefined;
+        });
+        await until('the hello run to complete', 90_000, async () => {
+            const status = (await call(`/flows/runs/${started.body.runId}`, { token })).body?.status;
+            if (status === 'failed' || status === 'cancelled') throw new Error(`the hello run ${status}`);
+            return status === 'completed' ? true : undefined;
+        });
+        const history = await until('flow:run-completed in the history', 30_000, async () => {
+            const r = await call('/events/history?type=flow:run-completed', { token });
+            return r.body?.items?.length > 0 ? r : undefined;
+        });
         expect(history.body.items.length).toBeGreaterThan(0);
-    }, 150_000);
+    }, 300_000);
 });
