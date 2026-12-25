@@ -30,6 +30,23 @@ const ONE = (name: string, interval = '1m') => `'${JSON.stringify({ name, interv
 const YAML = (name: string) => `name: ${name}\ninterval: 1m\npermissions: [commands:execute]\nrun:\n  type: command\n  commands: [echo hi]\n`;
 
 describe('definitions API', () => {
+    it('job:created, job:updated and job:deleted are published by the API, with the ids the catalog describes', async () => {
+        const { h, api } = await start();
+        const seen: Array<{ type: string; data: any }> = [];
+        h.cli.eventBus.subscribe('job:*', (e) => void seen.push({ type: e.type, data: e.data }));
+        const created = await api('post', '', 'editor', { definition: def('evented') });
+        expect(created.status).toBe(201);
+        const updated = await api('put', '/evented', 'editor', { definition: def('evented', { title: 'new title' }), expectedRevision: 1 });
+        expect(updated.status).toBe(200);
+        expect((await api('delete', '/evented', 'editor')).status).toBe(204);
+        const relevant = seen.filter((e) => ['job:created', 'job:updated', 'job:deleted'].includes(e.type));
+        expect(relevant.map((e) => e.type)).toEqual(['job:created', 'job:updated', 'job:deleted']);
+        expect(relevant.every((e) => e.data.jobId === 'def:evented')).toBe(true);
+        const { JOBS_EVENTS, JOB_DEFINITION_EVENTS } = await import('../../plugins/jobs/events');
+        const declared = [...JOBS_EVENTS, ...JOB_DEFINITION_EVENTS].map((x) => x.type);
+        for (const type of ['job:created', 'job:updated', 'job:deleted', 'job:source-error']) expect(declared).toContain(type);
+    });
+
     it('create, list, get, update, test, versions, restore, delete: the answers of section 17, field by field', async () => {
         const { api } = await start();
         const created = await api('post', '', 'editor', { definition: def('nightly', { schedule: '0 3 * * *', timeZone: 'Europe/Bucharest', enabled: true }) });

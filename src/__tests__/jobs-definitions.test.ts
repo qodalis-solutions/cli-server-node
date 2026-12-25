@@ -509,10 +509,15 @@ describe('job files', () => {
         await h.jobs.sources.reload('files');
         expect(h.jobs.scheduler.get('def:filed')!.schedule).toBe('0 5 * * *');
 
+        const sourceErrors: Array<{ type: string; data: any }> = [];
+        h.cli.eventBus.subscribe('job:source-error', (e) => void sourceErrors.push({ type: e.type, data: e.data }));
         put(dir, 'jobs/a.job.yaml', 'name: filed\nschedule: "61 * * * *"\nrun:\n  type: command\n  commands: [echo]\n');
         await expect(h.jobs.sources.reload('files')).rejects.toThrow(/^Jobs: source files: a\.job\.yaml: line 2, column 11: /);
         expect(h.jobs.scheduler.get('def:filed')!.schedule).toBe('0 5 * * *');
         expect(h.notified.has('jobs:source:files')).toBe(true);
+        expect(sourceErrors).toHaveLength(1);
+        expect(sourceErrors[0].data).toMatchObject({ source: 'files', startup: false });
+        expect(sourceErrors[0].data.message).toContain('a.job.yaml');
         expect(h.jobs.attentionProviders.flatMap((p) => p.getAsync() as Array<{ id: string }>).some((i) => i.id === 'jobs.source:files')).toBe(true);
         put(dir, 'jobs/a.job.yaml', JOB('filed').replace('0 4', '0 6'));
         await h.jobs.sources.reload('files');
