@@ -1,14 +1,17 @@
 /**
  * Writes the expected answers of the Docker plugin for its fixtures (`plugins/docker/fixtures/expected`): the
- * `/execute` answers of the commands (`commands.v2.jsonl`, `commands.v1.jsonl`) and the REST answers (`rest/*.json`).
+ * `/execute` answers of the commands (`commands.v2.jsonl`, `commands.v1.jsonl`) and the REST answers (`rest/*.json`), and the Overview vectors
+ * (`fixtures/overview/history-vectors.json`, `events-vectors.json`).
  * `npm run generate:docker-expected`; `src/__tests__/docker-expected.test.ts` fails when a committed file differs.
  */
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { buildCommandTranscripts, buildRestAnswers } from '../src/__tests__/docker/transcripts';
+import { buildEventsVectors, buildHistoryVectors } from '../src/__tests__/docker/overview-vectors';
 
 const dir = join(__dirname, '..', 'plugins', 'docker', 'fixtures', 'expected');
+const overviewDir = join(__dirname, '..', 'plugins', 'docker', 'fixtures', 'overview');
 
 /**
  * Atomic: everything is built in memory and written to a temporary folder next to `expected` first; the committed
@@ -18,6 +21,9 @@ const dir = join(__dirname, '..', 'plugins', 'docker', 'fixtures', 'expected');
 async function main(): Promise<void> {
     const commands = await buildCommandTranscripts();
     const rest = await buildRestAnswers();
+    // pure and instant: built before anything is written
+    const history = buildHistoryVectors();
+    const events = buildEventsVectors();
 
     const parent = join(dir, '..');
     const staging = mkdtempSync(join(parent, '.expected-new-'));
@@ -39,7 +45,9 @@ async function main(): Promise<void> {
     } finally {
         rmSync(staging, { recursive: true, force: true });
     }
-    console.log(`wrote commands.v2.jsonl, commands.v1.jsonl and ${Object.keys(rest).length} REST answers to ${dir}`);
+    writeFileSync(join(overviewDir, 'history-vectors.json'), history);
+    writeFileSync(join(overviewDir, 'events-vectors.json'), events);
+    console.log(`wrote commands.v2.jsonl, commands.v1.jsonl and ${Object.keys(rest).length} REST answers to ${dir}, and the Overview vectors to ${overviewDir}`);
 }
 
 main().then(
