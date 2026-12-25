@@ -21,6 +21,7 @@ import {
     type FlowRunState,
     type FlowRunStepRecord,
     type FlowEventWaitRow,
+    type FlowEventWaitCount,
     type FlowStatePatch,
     type FlowsStore,
     type FlowTriggerRow,
@@ -580,6 +581,20 @@ export class MemoryFlowsStore implements FlowsStore {
 
     async eventWaitsOfTypes(types: readonly string[]): Promise<FlowEventWaitRow[]> {
         return [...this.eventWaits.values()].filter((w) => types.includes(w.type)).map((w) => ({ ...w }));
+    }
+
+    async eventWaitCounts(limit: number): Promise<FlowEventWaitCount[]> {
+        const counts = new Map<string, FlowEventWaitCount>();
+        for (const w of this.eventWaits.values()) {
+            const run = this.runs.get(w.runId);
+            const flow = run ? this.flows.get(run.flowId) : undefined;
+            if (!run || !flow) continue;
+            const key = `${flow.id}\u0000${w.type}`;
+            const known = counts.get(key);
+            if (known) known.count++;
+            else counts.set(key, { flowId: flow.id, flowName: flow.name, type: w.type, count: 1 });
+        }
+        return [...counts.values()].sort((a, b) => (a.flowName < b.flowName ? -1 : a.flowName > b.flowName ? 1 : a.type < b.type ? -1 : a.type > b.type ? 1 : 0)).slice(0, limit);
     }
 
     async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number> {

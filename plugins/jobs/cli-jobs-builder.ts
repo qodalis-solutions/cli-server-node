@@ -33,7 +33,7 @@ import { jobsInstalledPlugin } from './package-info';
 import { jobsConsolePage } from './console-page';
 import { createJobsConfigProvider } from './jobs-config-provider';
 import { JOBS_EVENTS, JOB_DEFINITION_EVENTS } from './events';
-import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import type { CliEventDeclaration, CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
 
 export interface CliJobsPluginResult {
     /** Default mount prefix for this plugin. */
@@ -57,6 +57,8 @@ export interface CliJobsPluginResult {
      * broadcast function. `mountPlugin` calls it with the server's bus.
      */
     setEventBus(eventBus: ICliEventBus): void;
+    /** The server's handle on the subscribers registry (`GET /events/subscribers`): registers what the group `jobs.events` does. `mountPlugin` calls it. */
+    setEventSubscribers(registrar: CliEventSubscribersRegistrar): void;
     /** The failing-jobs contributor of "needs attention" (`GET /api/v1/qcli/attention`), registered by `mountPlugin`. */
     attentionProviders: ICliAttentionProvider[];
     /** The step `jobs.trigger`, for the flows plugin (the server shares it as `flows.steps:jobs`). */
@@ -311,6 +313,7 @@ export class CliJobsBuilder {
         const ready = definitions.start().then(() => sources.start());
         ready.catch(() => undefined);
         if (explicitBus) definitions.setEventBus(explicitBus);
+        let unregisterSubscribers: (() => void) | undefined;
 
         const root = Router();
         root.use('/definitions', createJobDefinitionsController(definitions));
@@ -351,7 +354,12 @@ export class CliJobsBuilder {
                 if (!explicitBus) scheduler.setEventBus(eventBus);
                 definitions.setEventBus(explicitBus ?? eventBus);
             },
+            setEventSubscribers: (registrar) => {
+                unregisterSubscribers?.();
+                unregisterSubscribers = registrar.register('jobs.events', () => definitions.eventSubscribers());
+            },
             dispose: async () => {
+                unregisterSubscribers?.();
                 sources.dispose();
                 definitions.dispose();
                 await store.close();

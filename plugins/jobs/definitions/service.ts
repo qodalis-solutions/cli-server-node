@@ -18,6 +18,7 @@ import {
     type CliPluginLogger,
     type ICliEventBus,
     type PageRequest,
+    type CliEventSubscriberDraft,
 } from '@qodalis/cli-server-abstractions';
 import { CliJobExecutionContext } from '../cli-job-execution-context';
 import { JobError, type CliJobScheduler, type JobDto } from '../cli-job-scheduler';
@@ -253,6 +254,18 @@ export class JobDefinitionsService {
             // A second jobs plugin on one bus: the first one acts for the group
             this.options.logger?.warn(`jobs: on_event jobs are not subscribed: ${err instanceof Error ? err.message : String(err)}`);
         }
+    }
+
+    /** What the group `jobs.events` does, for `GET /events/subscribers`: one entry per enabled job with an event trigger (read on every request). */
+    eventSubscribers(): CliEventSubscriberDraft[] {
+        const out: CliEventSubscriberDraft[] = [];
+        for (const [name, registered] of this.runtimes) {
+            const def = registered.job.definition;
+            if (!def.onEvent || def.enabled === false) continue;
+            const id = jobIdOf(name);
+            out.push({ kind: 'job', pattern: def.onEvent, id, title: def.title || name, link: `/jobs/${encodeURIComponent(id)}`, readPermission: JobsPermissions.read });
+        }
+        return out;
     }
 
     private stopListening(): void {

@@ -91,6 +91,14 @@ export interface FlowVersionRecord extends FlowVersionListRow {
     definition: FlowDefinition;
 }
 
+/** Runs waiting for an event type, counted per flow (`GET /events/subscribers`). */
+export interface FlowEventWaitCount {
+    flowId: string;
+    flowName: string;
+    type: string;
+    count: number;
+}
+
 /** A run waiting for an event (`control.waitForEvent`); the match, filter and deadline are in `matchJson`. */
 export interface FlowEventWaitRow {
     id: string;
@@ -488,6 +496,8 @@ export interface FlowsStore {
     insertEventWait(row: FlowEventWaitRow): Promise<void>;
     /** The waits whose `type` is one of `types` (an exact type or a `ns:*` pattern), in one query. */
     eventWaitsOfTypes(types: readonly string[]): Promise<FlowEventWaitRow[]>;
+    /** The waits there are, per flow and awaited type, at most `limit` (by flow name, then type). */
+    eventWaitCounts(limit: number): Promise<FlowEventWaitCount[]>;
     /** Deletes waits by id, of a run, or created before a time; how many. */
     deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number>;
     /** Deletes finished runs completed before `before`, and their steps, `batchSize` runs per transaction; how many runs. */

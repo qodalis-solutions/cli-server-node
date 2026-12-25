@@ -1,0 +1,482 @@
+{
+  "description": "GET /events/subscribers over collected subscribers (contract 26.2): `entries` carry the plugin read permission; `can` is what the caller holds; `expected` is the answer body (items, total)",
+  "entries": [
+    {
+      "kind": "flow",
+      "pattern": "user:*",
+      "source": "flows",
+      "id": "f1",
+      "title": "welcome",
+      "link": "/flows/f1",
+      "readPermission": "flows:read"
+    },
+    {
+      "kind": "flow",
+      "pattern": "user:created",
+      "source": "flows",
+      "id": "f2",
+      "title": "audit",
+      "link": "/flows/f2",
+      "readPermission": "flows:read"
+    },
+    {
+      "kind": "flow-wait",
+      "pattern": "order:paid",
+      "source": "flows",
+      "id": "f1",
+      "title": "welcome",
+      "link": "/flows/f1",
+      "count": 2,
+      "readPermission": "flows:read"
+    },
+    {
+      "kind": "job",
+      "pattern": "order:*",
+      "source": "jobs",
+      "id": "def:nightly",
+      "title": "Nightly",
+      "link": "/jobs/def%3Anightly",
+      "readPermission": "jobs:read"
+    },
+    {
+      "kind": "handler",
+      "pattern": "*",
+      "source": "core",
+      "group": "cache.sync"
+    },
+    {
+      "kind": "handler",
+      "pattern": "user:created",
+      "source": "reports"
+    },
+    {
+      "kind": "socket",
+      "pattern": "*",
+      "source": "core",
+      "count": 3
+    },
+    {
+      "kind": "socket",
+      "pattern": "user:*",
+      "source": "core",
+      "count": 1
+    }
+  ],
+  "cases": [
+    {
+      "name": "everything, ordered by kind then pattern then title",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "flow",
+            "pattern": "user:*",
+            "source": "flows",
+            "id": "f1",
+            "title": "welcome",
+            "link": "/flows/f1"
+          },
+          {
+            "kind": "flow",
+            "pattern": "user:created",
+            "source": "flows",
+            "id": "f2",
+            "title": "audit",
+            "link": "/flows/f2"
+          },
+          {
+            "kind": "flow-wait",
+            "pattern": "order:paid",
+            "source": "flows",
+            "id": "f1",
+            "title": "welcome",
+            "link": "/flows/f1",
+            "count": 2
+          },
+          {
+            "kind": "job",
+            "pattern": "order:*",
+            "source": "jobs",
+            "id": "def:nightly",
+            "title": "Nightly",
+            "link": "/jobs/def%3Anightly"
+          },
+          {
+            "kind": "handler",
+            "pattern": "*",
+            "source": "core",
+            "group": "cache.sync"
+          },
+          {
+            "kind": "handler",
+            "pattern": "user:created",
+            "source": "reports"
+          },
+          {
+            "kind": "socket",
+            "pattern": "*",
+            "source": "core",
+            "count": 3
+          },
+          {
+            "kind": "socket",
+            "pattern": "user:*",
+            "source": "core",
+            "count": 1
+          }
+        ],
+        "total": 8
+      }
+    },
+    {
+      "name": "type user:created: exact, namespace and catch-all patterns match",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "type": "user:created",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "flow",
+            "pattern": "user:*",
+            "source": "flows",
+            "id": "f1",
+            "title": "welcome",
+            "link": "/flows/f1"
+          },
+          {
+            "kind": "flow",
+            "pattern": "user:created",
+            "source": "flows",
+            "id": "f2",
+            "title": "audit",
+            "link": "/flows/f2"
+          },
+          {
+            "kind": "handler",
+            "pattern": "*",
+            "source": "core",
+            "group": "cache.sync"
+          },
+          {
+            "kind": "handler",
+            "pattern": "user:created",
+            "source": "reports"
+          },
+          {
+            "kind": "socket",
+            "pattern": "*",
+            "source": "core",
+            "count": 3
+          },
+          {
+            "kind": "socket",
+            "pattern": "user:*",
+            "source": "core",
+            "count": 1
+          }
+        ],
+        "total": 6
+      }
+    },
+    {
+      "name": "type order:paid",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "type": "order:paid",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "flow-wait",
+            "pattern": "order:paid",
+            "source": "flows",
+            "id": "f1",
+            "title": "welcome",
+            "link": "/flows/f1",
+            "count": 2
+          },
+          {
+            "kind": "job",
+            "pattern": "order:*",
+            "source": "jobs",
+            "id": "def:nightly",
+            "title": "Nightly",
+            "link": "/jobs/def%3Anightly"
+          },
+          {
+            "kind": "handler",
+            "pattern": "*",
+            "source": "core",
+            "group": "cache.sync"
+          },
+          {
+            "kind": "socket",
+            "pattern": "*",
+            "source": "core",
+            "count": 3
+          }
+        ],
+        "total": 4
+      }
+    },
+    {
+      "name": "kind job",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "kind": "job",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "job",
+            "pattern": "order:*",
+            "source": "jobs",
+            "id": "def:nightly",
+            "title": "Nightly",
+            "link": "/jobs/def%3Anightly"
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "name": "q searches the title (case-insensitive) of what the caller may read",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "q": "WELCOME",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "flow",
+            "pattern": "user:*",
+            "source": "flows",
+            "id": "f1",
+            "title": "welcome",
+            "link": "/flows/f1"
+          },
+          {
+            "kind": "flow-wait",
+            "pattern": "order:paid",
+            "source": "flows",
+            "id": "f1",
+            "title": "welcome",
+            "link": "/flows/f1",
+            "count": 2
+          }
+        ],
+        "total": 2
+      }
+    },
+    {
+      "name": "q searches the group",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "q": "cache",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "handler",
+            "pattern": "*",
+            "source": "core",
+            "group": "cache.sync"
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "name": "q searches the source",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "q": "reports",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "handler",
+            "pattern": "user:created",
+            "source": "reports"
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "name": "a caller who may not read flows or jobs gets those entries without id, title and link, and cannot find them by what is hidden",
+      "can": [],
+      "query": {
+        "q": "welcome",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [],
+        "total": 0
+      }
+    },
+    {
+      "name": "the same caller, kind flow",
+      "can": [],
+      "query": {
+        "kind": "flow",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "flow",
+            "pattern": "user:*",
+            "source": "flows"
+          },
+          {
+            "kind": "flow",
+            "pattern": "user:created",
+            "source": "flows"
+          }
+        ],
+        "total": 2
+      }
+    },
+    {
+      "name": "a caller who may read flows but not jobs",
+      "can": [
+        "flows:read"
+      ],
+      "query": {
+        "kind": "job",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "job",
+            "pattern": "order:*",
+            "source": "jobs"
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "name": "paging: second page of 3",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "page": 2,
+        "size": 3
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "job",
+            "pattern": "order:*",
+            "source": "jobs",
+            "id": "def:nightly",
+            "title": "Nightly",
+            "link": "/jobs/def%3Anightly"
+          },
+          {
+            "kind": "handler",
+            "pattern": "*",
+            "source": "core",
+            "group": "cache.sync"
+          },
+          {
+            "kind": "handler",
+            "pattern": "user:created",
+            "source": "reports"
+          }
+        ],
+        "total": 8
+      }
+    },
+    {
+      "name": "paging: past the end",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "page": 9,
+        "size": 3
+      },
+      "expected": {
+        "items": [],
+        "total": 8
+      }
+    },
+    {
+      "name": "type and kind together",
+      "can": [
+        "flows:read",
+        "jobs:read"
+      ],
+      "query": {
+        "type": "user:created",
+        "kind": "handler",
+        "page": 1,
+        "size": 20
+      },
+      "expected": {
+        "items": [
+          {
+            "kind": "handler",
+            "pattern": "*",
+            "source": "core",
+            "group": "cache.sync"
+          },
+          {
+            "kind": "handler",
+            "pattern": "user:created",
+            "source": "reports"
+          }
+        ],
+        "total": 2
+      }
+    }
+  ]
+}

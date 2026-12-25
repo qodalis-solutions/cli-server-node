@@ -36,6 +36,7 @@ import {
     type FlowRunStatus,
     type FlowRunStepRecord,
     type FlowEventWaitRow,
+    type FlowEventWaitCount,
     type FlowStatePatch,
     type FlowsStore,
     type FlowTriggerRow,
@@ -1409,6 +1410,19 @@ export class SqlFlowsStore implements FlowsStore {
                 createdAt: String(r.CreatedAt),
             })),
         );
+    }
+
+    async eventWaitCounts(limit: number): Promise<FlowEventWaitCount[]> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(
+                `SELECT r.${q('FlowId')} AS ${q('FlowId')}, f.${q('Name')} AS ${q('FlowName')}, w.${q('Type')} AS ${q('Type')}, COUNT(*) AS ${q('N')} FROM ${t('FlowEventWaits')} w JOIN ${t('FlowRuns')} r ON r.${q('Id')} = w.${q('RunId')} JOIN ${t('Flows')} f ON f.${q('Id')} = r.${q('FlowId')} GROUP BY r.${q('FlowId')}, f.${q('Name')}, w.${q('Type')}`,
+                [],
+            );
+            return rows
+                .map((r) => ({ flowId: String(r.FlowId), flowName: String(r.FlowName), type: String(r.Type), count: num(r.N) }))
+                .sort((a, b) => (a.flowName < b.flowName ? -1 : a.flowName > b.flowName ? 1 : a.type < b.type ? -1 : a.type > b.type ? 1 : 0))
+                .slice(0, limit);
+        });
     }
 
     async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number> {

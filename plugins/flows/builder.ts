@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import { checkEventTrigger, hasCliPermission, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
 import type {
     AuditEntry,
     CliAttentionItemInput,
@@ -25,6 +25,7 @@ import { FLOWS_EVENTS } from './events';
 import { FlowActionsService } from './actions/service';
 import { SubflowService } from './subflow';
 import { EventWaiters } from './wait-for-event';
+import { registerFlowSubscribers } from './subscribers';
 import { FlowWebhooks, HOOKS_PREFIX } from './webhooks';
 import { FlowTasksService, type TaskDirectory } from './tasks/service';
 import { createTaskStep } from './tasks/step';
@@ -98,6 +99,8 @@ export interface CliFlowsPluginResult {
     /** Resolves once the store is ready and the definition sources loaded; rejects when the schema fails or a source with `failOnError` fails. */
     ready: Promise<void>;
     setEventBus(eventBus: ICliEventBus): void;
+    /** The server's handle on the subscribers registry (`GET /events/subscribers`): registers what the groups `flows.triggers` and `flows.waits` do. */
+    setEventSubscribers(registrar: CliEventSubscribersRegistrar): void;
     /**
      * The server's plugin services, given when the server mounts the plugin: unless the host passed its own sources, the steps
      * (`flows.steps:<id>`) and definition sources (`flows.definitionSources:<id>`) other plugins share are read from them.
@@ -363,6 +366,7 @@ export class CliFlowsBuilder {
             subscribe: (pattern, handler, options) => (bus ? bus.subscribe(pattern, handler, options) : () => undefined),
             subscribeBatch: (pattern, handler, options) => (bus?.subscribeBatch ? bus.subscribeBatch(pattern, handler, options) : bus ? bus.subscribe(pattern, (event) => handler([event]), options) : () => undefined),
         };
+        let unregisterSubscribers: (() => void) | undefined;
         const holderSources: { current?: FlowSources } = {};
         const registry = new FlowStepRegistry();
         const scheduler = this.scheduler;
@@ -600,6 +604,10 @@ export class CliFlowsBuilder {
                 bus = next;
                 start();
             },
+            setEventSubscribers: (registrar) => {
+                unregisterSubscribers?.();
+                unregisterSubscribers = registerFlowSubscribers(registrar, () => store);
+            },
             setServices: (services) => {
                 if (!this.taskDirectoryExplicit) this.taskDirectoryFn = () => usersDirectory(services);
                 if (!this.pluginStepsExplicit) this.pluginStepsFn = pluginStepsFromServices(services);
@@ -620,6 +628,7 @@ export class CliFlowsBuilder {
             prune,
             dispose: () => (disposing ??= (async () => {
                 unsubscribePlugins?.();
+                unregisterSubscribers?.();
                 if (pruneTimer) clearInterval(pruneTimer);
                 if (pruneJobRegistered) scheduler?.unregister?.(PRUNE_JOB_ID);
                 triggers.dispose();
