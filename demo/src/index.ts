@@ -42,6 +42,8 @@ import Database from 'better-sqlite3';
 import { Router } from 'express';
 import { DatabaseEventTransport } from '@qodalis/cli-server-plugin-events-database';
 import { RabbitEventTransport } from '@qodalis/cli-server-plugin-events-rabbitmq';
+import { HybridCacheStore, RedisCacheStore } from '@qodalis/cli-server-plugin-cache-redis';
+import { MemoryCacheStore } from '@qodalis/cli-server-abstractions';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -561,6 +563,14 @@ if (process.env.QCLI_DEMO_EVENTS === 'database') {
 if (process.env.QCLI_DEMO_EVENTS === 'rabbitmq') {
     const eventsTransport = new RabbitEventTransport({ url: process.env.QCLI_RABBITMQ_URL ?? 'amqp://guest:guest@localhost:5672', secret: process.env.QCLI_EVENTS_SECRET ?? 'demo-events-secret-of-at-least-32-characters' });
     mountPlugin({ prefix: '/events-rabbitmq', router: Router(), eventTransport: eventsTransport } as never);
+}
+
+// The cache in Redis (QCLI_CACHE_REDIS_URL, e.g. redis://localhost:6379; QCLI_CACHE_BACKEND=redis for Redis alone, hybrid is the default): every copy of
+// the demo shares one cache. `docker run --rm -d -p 6379:6379 redis:7`.
+if (process.env.QCLI_CACHE_REDIS_URL) {
+    const redis = new RedisCacheStore({ url: process.env.QCLI_CACHE_REDIS_URL });
+    const cacheStore = process.env.QCLI_CACHE_BACKEND === 'redis' ? redis : new HybridCacheStore(redis, new MemoryCacheStore({ maxEntries: 2000 }));
+    mountPlugin({ prefix: '/cache-redis', router: Router(), cacheStore } as never);
 }
 
 // -----------------------------------------------------------

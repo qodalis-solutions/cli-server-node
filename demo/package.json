@@ -39,6 +39,7 @@
         "better-sqlite3": "^13.0.3",
         "@qodalis/cli-server-plugin-events-database": "file:../plugins/events-database",
         "@qodalis/cli-server-plugin-events-rabbitmq": "file:../plugins/events-rabbitmq",
+        "@qodalis/cli-server-plugin-cache-redis": "file:../plugins/cache-redis",
         "@qodalis/cli-server-plugin-flows": "file:../plugins/flows",
         "@qodalis/cli-server-plugin-reports": "file:../plugins/reports",
         "@qodalis/cli-server-plugin-reports-xlsx": "file:../plugins/reports-xlsx",

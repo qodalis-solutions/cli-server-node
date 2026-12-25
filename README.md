@@ -67,6 +67,10 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 | `QCLI_SHELL_TOKEN` | none | Enables the remote shell in token mode |
 | `QCLI_INSTANCE_ID` | a UUID made at start | This copy's id (option `instanceId`); in `GET /status` (`instanceId`) and the v2 events `hello`; never in an event |
 | `QCLI_EVENTS_TRANSPORT` | the mounted transport plugin, else `memory` | `memory`, `database` or `rabbitmq` (option `events: { transport }`): `memory` ignores transport plugins, the others fail the start when their plugin is not mounted |
+| `QCLI_CACHE_BACKEND` | the mounted store plugin, else `memory` | `memory`, `redis` or `hybrid` (option `cache: { backend }`): `memory` ignores store plugins; `redis` and `hybrid` fail the start without the `cache-redis` plugin and set its mode |
+| `QCLI_CACHE_MAX_ENTRIES` / `QCLI_CACHE_MAX_BYTES` | 10,000 / 64 MB | Bounds of the memory store (least recently used out first) |
+| `QCLI_CACHE_DEFAULT_TTL` | 300 | Seconds an entry lives when the caller gives no `ttl` |
+| `QCLI_CACHE_REDIS_URL` | none | Redis url of the `cache-redis` plugin (setting `url`) |
 | `QCLI_DATA_DIR` | `./qcli-data` | The server's data directory when `createCliServer` gets no `dataDir`: runtime-installed server plugins, Console plugins, plugin data and settings. Must be writable |
 
 Plugin authors who only need the base types can depend on [`@qodalis/cli-server-abstractions`](packages/abstractions/README.md) (zero dependencies).
@@ -905,6 +909,57 @@ builder.addDataExplorerProvider(new SqlDataExplorerProvider({ type: 'sqlite', fi
 The same provider class can be registered several times under different names. Implement `IDataExplorerProvider` for other sources.
 
 Sources are **read-only by default**: set `readOnly: false` on a source that must write. Per source you can also require permissions (`requiredPermissions`), limit the tables, collections or keys it shows (`allowedObjects`), mask or drop columns (`maskColumns`, `dropColumns`), limit queries per user (`rateLimit`) and gate exports (`exportPermissions`). Every query is written to the audit log as `data_query` unless `audit: false`. See the [data explorer README](plugins/data-explorer/README.md#read-only-sources).
+
+## Cache
+
+The server has one cache (`createCliServer().cache`, the plugin service `cache`; a plugin gets `context.cache`, already the namespace of its
+id). Values are JSON (serialized on write, parsed on every read, so two readers never share an object); a key is 1 to 512 characters
+without control characters and its **namespace** is the text before the first `:` (`default` without one).
+
+```ts
+const cache = context.cache;                       // keys are "<plugin id>:..." underneath
+await cache.set('rates:EUR', rates, { ttl: 600, tags: ['rates'] });
+const hit = await cache.get<Rates>('rates:EUR');   // undefined: not there (null is a value)
+const value = await cache.getOrCreate('rates:EUR', () => fetchRates(), { ttl: 600, staleWhileRevalidate: 60 });
+await cache.deleteByTag('rates');                  // also deleteByPrefix('rates:'), delete(key)
+cache.invalidateOn('rates:*', (event) => ['rates']);   // tags to delete when a (broadcast) event arrives
+```
+
+Options: `ttl` (seconds, default `QCLI_CACHE_DEFAULT_TTL`; 0 or less: not stored), `slidingTtl` (each read moves the expiry, never beyond `ttl`
+from the write), `tags` (at most 16), `staleWhileRevalidate`. `getOrCreate` runs the factory once for concurrent callers (single flight; a
+shared backend adds a lock of at most 10 seconds), a throwing factory caches nothing, and inside the stale window callers get the old value
+while one refresh runs. An entry over 1 MB is not stored (counter `rejected`). A failing store makes the cache answer "not there" and
+reports the service `cache` failing. Counters per namespace (hits, misses, sets, evictions, rejected, factory count and time) are per process.
+
+**Stores.** The default is memory (bounded, least recently used out first). The `cache-redis` plugin
+([`@qodalis/cli-server-plugin-cache-redis`](plugins/cache-redis/README.md)) keeps the cache in Redis (`redis`) or in Redis with a small memory
+in front that the other copies empty through the event `cache:invalidated` (`hybrid`, the default mode; use a shared event transport with
+several copies). One store plugin only: a second one fails the mount, and `builder.setCacheStore(store)` is the same from code.
+
+**HTTP.** `cliEtag`, `cliWeakEtag`, `cliNotModified`, `cliSendCached` and `CliCacheControl` (abstractions) answer ETag, `Last-Modified`,
+`Cache-Control` and 304s; the Console's static files, the flows and jobs schema routes and the content public API use them.
+`cliResponseCache({ cache, ttl, tags })` stores whole GET answers (key `http:GET:<path>?<sorted query>|<vary values>`, `Accept-Language`
+varies) and never stores or serves a request with `Authorization`, `Cookie`, `X-Api-Key` or a signed-in caller, nor an answer that is not a
+200, sets a cookie, is `private`, `no-store` or `no-cache`, or is over the size limit; it answers `X-Cache: HIT` or `MISS`, `Age` and 304s.
+The content public endpoints use it (tag `content:articles`, dropped by every change to content), and a public API route can opt in with
+`guard(permission, { cache: { ttl, tags } })` (after the guard: a caller's own token is allowed there, a cookie is not).
+
+**First users.** The users plugin keeps who a session or API token is and what they may do (`users:principal:<token hash>`, setting
+`principalCacheSeconds`, default 10, 0 turns it off) and writes a session's last activity once a minute at most; the Plugin store's lists
+and details (`admin:marketplace:*`, 300 seconds, `?refresh=1` asks the store again); a data source's schema (`data-explorer:schema:<source>`,
+600 seconds, `?refresh=1` on `GET /data-explorer/schema`); the weather answers (10 minutes). A change that ends or alters an access
+(a kicked or signed-out session, a deleted token, a changed user, group, password or permission) drops the cached principals at once on
+the copy that made it, through the stores themselves, and on the other copies through the `user:*`, `group:*`, `session:*` and `token:*`
+events; the cache time bounds anything an event cannot reach (a store written to behind the plugin's back).
+
+| Route (`/api/v1/qcli/cache`) | Permission | Answer |
+|---|---|---|
+| `GET /stats` | `cache:read` | backend, shared, lists, entries, bytes, limits, `defaultTtl`, counters per namespace |
+| `GET /keys?namespace&q&page&size` | `cache:read` | `{ items: [{ key, bytes, expiresAt, tags }], total }` sorted by key |
+| `GET /entry?key` | `cache:manage` | the entry with its value (cut at 4,096 characters, `truncated`) |
+| `POST /clear` `{ key }` or `{ tag }` or `{ namespace }` or `{ all: true }` | `cache:manage` | `{ deleted }`; audited as `cache.clear` |
+
+Commands: `cache stats`, `cache keys [--namespace] [--q]`, `cache get <key>`, `cache clear --key|--tag|--namespace|--all --yes`.
 
 ## Security
 

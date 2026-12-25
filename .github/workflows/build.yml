@@ -27,6 +27,13 @@ jobs:
           - 5672
         options: >-
           --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 5s --health-timeout 10s --health-retries 20
+      # Redis for the cache-redis tests (QCLI_TEST_REDIS)
+      redis:
+        image: redis:7
+        ports:
+          - 6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
@@ -87,6 +94,7 @@ jobs:
           cd ../identity && npx tsc
           cd ../identity-github && npx tsc
           cd ../config-redis && npx tsc
+          cd ../cache-redis && npx tsc
           cd ../public-api && npx tsc
           cd ../docs && npx tsc
           cd ../data-explorer && npx tsc
@@ -112,3 +120,4 @@ jobs:
         env:
           QCLI_TEST_POSTGRES: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/qcli_test
           QCLI_TEST_RABBITMQ: amqp://guest:guest@localhost:${{ job.services.rabbitmq.ports['5672'] }}
+          QCLI_TEST_REDIS: redis://localhost:${{ job.services.redis.ports['6379'] }}
