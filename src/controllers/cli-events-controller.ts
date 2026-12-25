@@ -84,7 +84,7 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         const issues = declared?.schema ? validateEventData(declared.schema, data) : [];
         if (issues.length) return void res.status(400).json({ error: 'the data does not match the event type', code: 'invalid_data', issues });
         const id = randomUUID();
-        await deps.bus.publish(body.type, data, req.qcliServerAuth ? { userId: req.qcliServerAuth.userId } : undefined, { source: 'manual', id });
+        await deps.bus.publish(body.type, data, undefined, { source: 'manual', id });
         deps.audit?.(req, 'events.publish', `${body.type} ${id}`);
         res.status(201).json({ id, type: body.type });
     });

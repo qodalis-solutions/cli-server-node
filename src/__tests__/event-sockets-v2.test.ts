@@ -227,6 +227,39 @@ describe('sign-in and live permissions', () => {
     });
 });
 
+describe('an authenticated type reaches every signed-in user', () => {
+    it('published by root through the HTTP route, a non-admin user gets it on v1, v2 and in the history', async () => {
+        const cli = createCliServer({});
+        const users = new CliUsersBuilder().setDefaultAdminPassword('rootpass1').setIpRateLimit(10_000).build();
+        await users.ready;
+        cli.mountPlugin(users);
+        cli.builder.pluginServices.get<{ add(source: string, e: unknown[]): void }>('events.catalog').add('test', [{ type: 'demo:ping', description: 'x', group: 'Test', audience: 'authenticated', publishable: true, schema: eventFields('note') }]);
+        const { server, port } = await listen(cli);
+        try {
+            const login = async (u: string, p: string) => (await request(cli.app).post(`${V1}/sessions`).send({ username: u, password: p }).expect(201)).body.token as string;
+            const root = await login('root', 'rootpass1');
+            await request(cli.app).post(`${V1}/groups`).set(bearer(root)).send({ name: 'watchers', permissions: ['admin:access', 'events:read'] }).expect(201);
+            await request(cli.app).post(`${V1}/users`).set(bearer(root)).send({ name: 'ann', email: 'a@x.io', password: 'annpass123', groups: ['users', 'watchers'] }).expect(201);
+            const ann = await login('ann', 'annpass123');
+            const ticket = async () => (await request(cli.app).post(`${V1}/sessions/ws-ticket`).set(bearer(ann)).expect(201)).body.ticket as string;
+            const v2 = await open(port, `/ws/v2/qcli/events?ticket=${await ticket()}`);
+            v2.send({ op: 'subscribe', id: 'all', patterns: ['*'] });
+            const v1 = await open(port, `/ws/qcli/events?ticket=${await ticket()}`);
+            await waitFor(() => v2.messages.some((m) => m.op === 'subscribed'));
+            await request(cli.app).post(`${V1}/events/publish`).set(bearer(root)).send({ type: 'demo:ping', data: { note: 'http' } }).expect(201);
+            await waitFor(() => v2.messages.filter((m) => m.op === 'event').length >= 1 && v1.messages.some((m) => m.type === 'demo:ping'));
+            expect(v2.messages.find((m) => m.op === 'event').event.data).toEqual({ note: 'http' });
+            const history = await request(cli.app).get(`${V1}/events/history?type=demo:ping`).set(bearer(ann)).expect(200);
+            expect(history.body.items.map((e: { data: unknown }) => e.data)).toEqual([{ note: 'http' }]);
+            v1.ws.close();
+            v2.ws.close();
+        } finally {
+            users.dispose();
+            await stop(cli, server);
+        }
+    });
+});
+
 describe('the socket namespace', () => {
     it('an unknown path under /ws/v<n>/qcli/ or /ws/qcli/ is refused at once with 404; other paths are left alone; capabilities list the events protocols', async () => {
         const cli = createCliServer({});

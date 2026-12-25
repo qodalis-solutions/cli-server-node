@@ -129,7 +129,7 @@ class EventsPublishProcessor extends CliCommandProcessor {
         if (declared && declared.publishable !== true) return fail(out, `the event type ${type} is reserved: only the ${declared.source} plugin publishes it`);
         const issues = declared?.schema ? validateEventData(declared.schema, data) : [];
         if (issues.length) return fail(out, `the data does not match ${type}: ${issues.map((i) => i.message).join('; ')}`);
-        await bus.publish(type, data, getCliCaller() ? { userId: getCliCaller()!.userId } : undefined, { source: 'manual' });
+        await bus.publish(type, data, undefined, { source: 'manual' });
         out.success(`Published ${type}.`);
         return 0;
     }
