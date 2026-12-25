@@ -62,6 +62,7 @@ export class CliCache implements ICliCache {
     private readonly lockMs: number;
     private readonly counters = new Map<string, Counters>();
     private readonly flights = new Map<string, Promise<string>>();
+    private readonly flightGenerations = new Map<string, string>();
     private readonly refreshing = new Set<string>();
     /** Until when a failed stale-while-revalidate refresh of a key is not tried again. */
     private readonly refreshBackoff = new Map<string, number>();
@@ -301,12 +302,18 @@ export class CliCache implements ICliCache {
 
     /** One run of the factory per key in this process: concurrent callers share it (and its error); it resolves to the value's JSON. */
     private flight<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<string> {
+        const generation = this.generationOf(cacheNamespaceOf(key));
         const existing = this.flights.get(key);
-        if (existing) return existing;
+        // A caller that joins after an invalidation must not get a value read before it: when the counter changed while the flight ran, it starts a new one (contract 22)
+        if (existing && this.flightGenerations.get(key) === generation) return existing;
         const run = this.produce(key, factory, options, rereadAfterWait).finally(() => {
-            if (this.flights.get(key) === run) this.flights.delete(key);
+            if (this.flights.get(key) === run) {
+                this.flights.delete(key);
+                this.flightGenerations.delete(key);
+            }
         });
         this.flights.set(key, run);
+        this.flightGenerations.set(key, generation);
         return run;
     }
 

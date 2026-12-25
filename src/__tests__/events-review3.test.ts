@@ -84,3 +84,37 @@ describe('the response cache (22)', () => {
         expect(Object.keys(hit.headers).filter((h) => h.startsWith('access-control-'))).toEqual([]);
     });
 });
+
+describe('the cache (22)', () => {
+    it('a caller that joins a flight after an invalidation gets no value from before it: a new flight starts', async () => {
+        const cache = new CliCache({ store: new MemoryCacheStore() });
+        let runs = 0;
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const factory = async () => {
+            const n = ++runs;
+            if (n === 1) await gate;
+            return `value-${n}`;
+        };
+        const early = cache.getOrCreate('ns:k', factory, { ttl: 60 });
+        await settle();
+        await cache.deleteByPrefix('ns:'); // the data changed while the factory ran
+        const late = cache.getOrCreate('ns:k', factory, { ttl: 60 });
+        await settle();
+        release();
+        expect(await late).toBe('value-2');
+        expect(runs).toBe(2);
+        await early;
+    });
+
+    it('a plugin reaches only its own namespace of cache.local too', async () => {
+        const root = new CliCache({ store: new MemoryCacheStore() });
+        const view = root.namespace('plug');
+        await view.local.set('k', 1);
+        expect(await root.local.get('plug:k')).toBe(1);
+        expect(await view.local.get('k')).toBe(1);
+        await root.local.set('other:k', 2);
+        expect(await view.local.get('other:k')).toBeUndefined();
+        expect(await view.local.get('../other:k')).toBeUndefined();
+    });
+});
