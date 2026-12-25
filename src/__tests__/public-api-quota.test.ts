@@ -60,6 +60,10 @@ async function start(configure: (b: CliPublicApiBuilder) => void = () => undefin
     cli.app.get('/v1/rates', api.guard('rates:read'), (req, res) => {
         res.json({ tokenId: req.qcliCaller!.tokenId });
     });
+    let ratesBuilt = 0;
+    cli.app.get('/v1/cached', api.guard('rates:read', { cache: { ttl: 60, tags: ['rates'] } }), (_req, res) => {
+        res.json({ built: ++ratesBuilt });
+    });
     cli.app.get('/v1/open', api.guard(), (_req, res) => {
         res.json({ ok: true });
     });
@@ -606,5 +610,27 @@ describe('InMemoryPublicApiUsageStore', () => {
         expect(await store.accountCount('u1', '2026-11-18')).toBe(0);
         expect(await store.accountCount('u1', '2026-11-19T23:59')).toBe(0);
         expect(await store.accountCount('u1', '2026-11-19')).toBe(2);
+    });
+});
+
+describe('public-api guard with the response cache', () => {
+    it('after the guard (token valid, quota counted) a cached answer is served to the tokens; a missing or wrong token never gets one; the quota counts hits', async () => {
+        const h = await start();
+        const alice = await h.hostToken('alice');
+        const bob = await h.hostToken('bob');
+        const first = await request(h.server).get('/v1/cached').set(auth(alice.token));
+        expect(first.headers['x-cache']).toBe('MISS');
+        await new Promise((r) => setTimeout(r, 30));
+        const hit = await request(h.server).get('/v1/cached').set(auth(bob.token));
+        expect(hit.status).toBe(200);
+        expect(hit.headers['x-cache']).toBe('HIT');
+        expect(hit.body).toEqual({ built: 1 });
+        // the guard still refuses before the cache is looked at
+        expect((await request(h.server).get('/v1/cached')).status).toBe(401);
+        expect((await request(h.server).get('/v1/cached').set(auth('qcli_pat_wrong'))).status).toBe(401);
+        // both token owners were counted, the hit included
+        expect(await h.store.accountCount(bob.userId, day(h))).toBe(1);
+        expect(await h.cli.cache.deleteByTag('public-api:rates')).toBe(1);
+        expect((await request(h.server).get('/v1/cached').set(auth(alice.token))).headers['x-cache']).toBe('MISS');
     });
 });

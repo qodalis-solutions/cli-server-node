@@ -1,3 +1,4 @@
+import { cliResponseCache, type ICliCache } from '@qodalis/cli-server-abstractions';
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express';
 import type { CliInstalledPlugin, ICliModule } from '@qodalis/cli-server-abstractions';
 import { CliApiCommandProcessor } from './api-command';
@@ -95,7 +96,9 @@ export interface PublicApiPluginResult {
      *
      * @example app.get('/v1/rates', publicApi.guard('rates:read'), handler)
      */
-    guard(permission?: string): RequestHandler[];
+    guard(permission?: string, options?: { cache?: { ttl: number; tags?: string[] | ((req: Request) => string[]) } }): RequestHandler[];
+    /** Receives the server's cache when mounted (the namespace `public-api`): the `cache` option of `guard` keeps answers in it. */
+    setCache(cache: ICliCache): void;
     /** Usage for a host's own pages. */
     usage: { account(userId: string): Promise<PublicApiAccountUsage> };
     /** The usage counters. */
@@ -381,7 +384,8 @@ export class CliPublicApiBuilder {
             })().catch((err) => internalError(req, res, 'guard failed', err));
         };
 
-        const guard = (permission?: string): RequestHandler[] => {
+        let cache: ICliCache | undefined;
+        const guard = (permission?: string, guardOptions?: { cache?: { ttl: number; tags?: string[] | ((req: Request) => string[]) } }): RequestHandler[] => {
             // authentication, then host tokens only, then the permission (the users plugin's texts)
             const authenticate = users.requireHostToken(...(permission ? [permission] : []));
             const check: RequestHandler = (req, res, next) => {
@@ -404,7 +408,18 @@ export class CliPublicApiBuilder {
                     res.status(403).json({ error: `forbidden: missing permission ${permission}` });
                 });
             };
-            return [check, admit];
+            const handlers = [check, admit];
+            if (guardOptions?.cache) {
+                const { ttl, tags } = guardOptions.cache;
+                let middleware: RequestHandler | undefined;
+                // After the guard: the token is valid and counted, so a cached answer is served to it. The answer must not depend on the caller.
+                handlers.push((req, res, next) => {
+                    if (!cache) return next();
+                    middleware ??= cliResponseCache<Request>({ cache, ttl, tags, afterGuard: true }) as unknown as RequestHandler;
+                    middleware(req, res, next);
+                });
+            }
+            return handlers;
         };
 
         // The document and Swagger UI: no sign-in, credentials ignored
@@ -446,6 +461,9 @@ export class CliPublicApiBuilder {
             cliRoutes: false,
             publicRoutes,
             guard,
+            setCache: (c) => {
+                cache = c;
+            },
             usage: { account: (userId: string) => usage.account(userId) },
             store,
             portalSection: { kind: 'api', title: this.title, basePath },

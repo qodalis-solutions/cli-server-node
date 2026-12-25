@@ -1,6 +1,7 @@
 import type { Router } from 'express';
-import type { AuditEntry, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliModule, ICliNotifications, ICliJob, CliJobOptions } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, CliEventDeclaration, ICliCache, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliModule, ICliNotifications, ICliJob, CliJobOptions } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import { eventFields } from '@qodalis/cli-server-abstractions';
 import { CliContentCommandProcessor } from './commands';
 import { CONTENT_PERMISSION_ENTRIES, CONTENT_PREFIX, CONTENT_PUBLIC_PREFIX, createContentController } from './controller';
 import { contentConsolePage } from './console-page';
@@ -33,6 +34,8 @@ export type ContentSourceInput = Partial<Omit<SourceRecord, 'lastFetchedAt' | 'l
 export const PUBLISH_JOB_ID = 'content-publish-scheduled';
 export const importJobId = (sourceId: string) => `content-import:${sourceId}`;
 
+export const CONTENT_CHANGED_EVENT = 'content:changed';
+
 export interface CliContentPluginResult {
     /** The admin API (`/api/v1/qcli/content`). */
     prefix: typeof CONTENT_PREFIX;
@@ -56,6 +59,10 @@ export interface CliContentPluginResult {
     /** Resolves once the store is ready, the code sources are saved and the jobs are registered; rejects when the schema fails. */
     ready: Promise<void>;
     setEventBus(eventBus: ICliEventBus): void;
+    /** Receives the server's cache (the namespace `content`): public answers are kept in it and dropped when `content:changed` arrives. */
+    setCache(cache: ICliCache): void;
+    /** `content:changed`: published after every change, so every copy of the server drops its cached public answers. */
+    events: CliEventDeclaration[];
     /** Stops the timers (the scheduled-publish fallback). */
     dispose(): void;
 }
@@ -270,9 +277,17 @@ export class CliContentBuilder {
     build(): CliContentPluginResult {
         const store = this.store ?? new MemoryContentStore();
         const notifications = this.notificationsFn;
+        let bus: ICliEventBus | undefined;
+        let cache: ICliCache | undefined;
         const service = new ContentService({
             version: contentInstalledPlugin.version ?? '1.0.0',
             ...this.serviceOptions,
+            changed: async (event, properties) => {
+                const [, kind = 'content', action = event] = event.split('.');
+                // This copy drops its answers before the change is reported done; the event tells the other copies
+                await cache?.deleteByTag('content:articles').catch(() => undefined);
+                void bus?.publish(CONTENT_CHANGED_EVENT, { kind, action, ...(typeof properties?.slug === 'string' ? { slug: properties.slug } : {}) })?.catch?.(() => undefined);
+            },
             store,
             ...(notifications ? { notifications } : {}),
         });
@@ -370,6 +385,7 @@ export class CliContentBuilder {
             cacheSeconds: this.publicOptions.cacheSeconds ?? 60,
             commenter: this.commenterHook,
             logger: this.serviceOptions.logger,
+            cache: () => cache,
         });
         return {
             prefix: CONTENT_PREFIX,
@@ -397,7 +413,15 @@ export class CliContentBuilder {
             service,
             store,
             ready,
-            setEventBus: () => undefined,
+            setEventBus: (eventBus) => {
+                bus = eventBus;
+            },
+            setCache: (c) => {
+                cache = c;
+                // Any change drops every cached public answer (they all carry the tag `content:articles`)
+                c.invalidateOn(CONTENT_CHANGED_EVENT, () => ['content:articles']);
+            },
+            events: [{ type: CONTENT_CHANGED_EVENT, description: 'Content changed (an article, category or comment): cached public answers are dropped', group: 'Content', audience: 'internal', triggers: false, sample: { kind: 'article', action: 'publish', slug: 'hello' }, schema: eventFields({ kind: 'string', action: 'string', slug: 'string' }) }],
             dispose: () => {
                 if (timer) clearInterval(timer);
             },

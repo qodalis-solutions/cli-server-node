@@ -64,6 +64,8 @@ export interface ContentServiceOptions {
     /** `Cache-Control: public, max-age=` of the public API (default 60). */
     cacheSeconds?: number;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void>;
+    /** Called after every change to content (an audited action): the plugin publishes `content:changed` from it. */
+    changed?: (event: string, properties?: Record<string, unknown>) => void | Promise<void>;
     notifications?: () => ICliNotifications | undefined;
     fetcher?: FeedFetcher;
     importTimeoutMs?: number;
@@ -128,6 +130,11 @@ export class ContentService {
     // ---------------------------------------------------------------- audit
 
     private async audit(event: string, caller: ContentCaller, target: string, details: string, properties?: Record<string, unknown>): Promise<void> {
+        try {
+            await this.options.changed?.(event, properties);
+        } catch (err) {
+            this.options.logger?.warn(`content: change hook failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
         if (!this.options.audit) return;
         try {
             const username = caller.name ?? 'system';
