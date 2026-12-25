@@ -104,6 +104,9 @@ export class CliEventGroupError extends Error {
     }
 }
 
+/** Dead letters one `replay-all` or `discard-all` call acts on. */
+export const DEAD_LETTER_BATCH = 500;
+
 /** A copy's own broadcast group (`instance.<id>`) is not a queue (contract 28.2). */
 export const isInstanceGroup = (name: string): boolean => name.startsWith('instance.');
 
@@ -333,12 +336,36 @@ export class CliEventBus implements ICliEventBus {
         return info;
     }
 
+    /** An action on a system group needs `confirm` to be the group's name (contract 28.2): an acknowledgement, not an access control. */
+    private _confirmed(info: CliEventGroupInfo, confirm: string | undefined): void {
+        if (info.system && confirm !== info.group) throw new CliEventGroupError(409, 'confirm_required', `${info.group} is a system group: repeat its name as confirm to act on it`);
+    }
+
     /** Pauses or resumes a group (contract 28.2); answers the previous state and whether the new one survives a restart. */
-    async setGroupState(name: string, state: 'running' | 'paused'): Promise<{ state: 'running' | 'paused'; previous: 'running' | 'paused'; durable: boolean }> {
+    async setGroupState(name: string, state: 'running' | 'paused', options: { confirm?: string } = {}): Promise<{ state: 'running' | 'paused'; previous: 'running' | 'paused'; durable: boolean }> {
         const info = await this.requireGroup(name);
+        this._confirmed(info, options.confirm);
         if (!this._transport.setGroupState) throw new CliEventGroupError(409, 'not_supported_by_transport', `the ${this._transport.name} transport cannot pause a group`);
         const { durable } = await this._transport.setGroupState(name, state);
         return { state, previous: info.state, durable };
+    }
+
+    /** Drops a group's pending deliveries (contract 28.2): never the ones in flight, the dead letters or the events themselves. */
+    async purgeGroup(name: string, options: { confirm?: string } = {}): Promise<{ purged: number }> {
+        const info = await this.requireGroup(name);
+        if (!info.purge) throw new CliEventGroupError(409, 'not_purgeable', `${name} cannot be purged: dropping its events loses what cannot be recomputed`);
+        this._confirmed(info, options.confirm);
+        if (!this._transport.purgeGroup) throw new CliEventGroupError(409, 'not_supported_by_transport', `the ${this._transport.name} transport cannot purge a group`);
+        return { purged: await this._transport.purgeGroup(name) };
+    }
+
+    /** Replays or discards the dead letters of a group, at most 500 per call; `more` says whether dead letters are left (the Console repeats while it does). */
+    async actOnAllDeadLetters(name: string, action: 'replay' | 'discard', options: { confirm?: string } = {}): Promise<{ count: number; more: boolean }> {
+        const info = await this.requireGroup(name);
+        this._confirmed(info, options.confirm);
+        const count = action === 'replay' ? await this._transport.replay(name, undefined, DEAD_LETTER_BATCH) : await this._transport.discard(name, undefined, DEAD_LETTER_BATCH);
+        const more = count >= DEAD_LETTER_BATCH && (await this._transport.deadLetters(name, 1, 1)).total > 0;
+        return { count, more };
     }
 
     /** One listed group; undefined for an unknown one and for a broadcast (instance) group, which every action treats as unknown. */

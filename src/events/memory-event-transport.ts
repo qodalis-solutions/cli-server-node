@@ -181,6 +181,19 @@ export class MemoryEventTransport implements ICliEventTransport {
         return { durable: false };
     }
 
+    /** Drops the group's pending deliveries of this copy: waiting, queued, held and waiting for a retry. In flight and dead letters stay. */
+    async purgeGroup(name: string): Promise<number> {
+        const state = this.groups.get(name);
+        if (!state) return 0;
+        let purged = state.waiting.length + state.queue.length + state.held.length + state.pending.size;
+        for (const entry of state.pending) if (entry.timer) clearTimeout(entry.timer);
+        state.pending.clear();
+        state.waiting.length = 0;
+        state.queue.length = 0;
+        state.held.length = 0;
+        return purged;
+    }
+
     async stats(): Promise<CliEventTransportStats> {
         const groups: CliEventGroupStats[] = [...this.groups.values()]
             .sort((a, b) => a.name.localeCompare(b.name))
@@ -194,10 +207,10 @@ export class MemoryEventTransport implements ICliEventTransport {
         return { items: all.slice(from, from + size), total: all.length };
     }
 
-    async replay(group: string, ids?: string[]): Promise<number> {
+    async replay(group: string, ids?: string[], limit?: number): Promise<number> {
         const state = this.groups.get(group);
         if (!state) return 0;
-        const chosen = [...state.dead.values()].filter((d) => !ids || ids.includes(d.id));
+        const chosen = [...state.dead.values()].filter((d) => !ids || ids.includes(d.id)).slice(0, limit ?? Infinity);
         for (const letter of chosen) {
             state.dead.delete(letter.id);
             // Delivered again from the first attempt, outside this call
@@ -209,10 +222,10 @@ export class MemoryEventTransport implements ICliEventTransport {
         return chosen.length;
     }
 
-    async discard(group: string, ids?: string[]): Promise<number> {
+    async discard(group: string, ids?: string[], limit?: number): Promise<number> {
         const state = this.groups.get(group);
         if (!state) return 0;
-        const chosen = [...state.dead.values()].filter((d) => !ids || ids.includes(d.id));
+        const chosen = [...state.dead.values()].filter((d) => !ids || ids.includes(d.id)).slice(0, limit ?? Infinity);
         for (const letter of chosen) state.dead.delete(letter.id);
         return chosen.length;
     }

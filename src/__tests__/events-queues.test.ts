@@ -9,7 +9,7 @@ import { CliEventBus } from '../services/cli-event-bus';
 import { MemoryEventTransport } from '../events/memory-event-transport';
 import { CliFlowsBuilder } from '../../plugins/flows/index';
 import { CliJobsBuilder } from '../../plugins/jobs/index';
-import { V1 } from './command-test-helpers';
+import { V1, protect } from './command-test-helpers';
 
 const E = `${V1}/events`;
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-queues-vectors.json'), 'utf8'));
@@ -246,5 +246,124 @@ describe('pause and resume', () => {
         await expect(bus.setGroupState('no.such', 'paused')).rejects.toMatchObject({ status: 404, code: 'unknown_group' });
         await expect(bus.setGroupState('a.b', 'paused')).rejects.toMatchObject({ status: 409, code: 'not_supported_by_transport' });
         await bus.stop();
+    });
+});
+
+describe('purge, replay all, discard all and the routes that operate a group', () => {
+    const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    it('purge drops the pending deliveries of this group only: other groups, the one in flight and the dead letters stay', async () => {
+        const cli = server();
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const done: number[] = [];
+        const other: number[] = [];
+        cli.eventBus.subscribe('w:*', async (e) => {
+            if (e.data.n === 100) throw new Error('boom');
+            if (e.data.n === 0) await gate;
+            done.push(e.data.n as number);
+        }, { group: 'w.work', maxAttempts: 1, parallel: 1 });
+        cli.eventBus.subscribe('w:*', (e) => void other.push(e.data.n as number), { group: 'w.other' });
+        await cli.startEvents();
+        await cli.eventBus.publish('w:job', { n: 100 }); // a dead letter
+        await sleep(20);
+        await cli.eventBus.publish('w:job', { n: 0 }); // in flight (blocks the slot)
+        for (let i = 1; i <= 4; i++) await cli.eventBus.publish('w:job', { n: i });
+        await sleep(20);
+        const res = await request(cli.app).post(`${E}/groups/w.work/purge`).expect(200);
+        expect(res.body).toEqual({ group: 'w.work', purged: 4 });
+        release();
+        await cli.eventBus.idle();
+        expect(done).toEqual([0]); // the in flight one finished, the four purged ones never ran
+        expect(other).toEqual([100, 0, 1, 2, 3, 4]);
+        const g = (await request(cli.app).get(`${E}/groups`).expect(200)).body.items.find((i: { group: string }) => i.group === 'w.work');
+        expect(g).toMatchObject({ pending: 0, inFlight: 0, dead: 1 });
+    });
+
+    it('a group that declares purge: false answers 409 not_purgeable; a system group needs confirm=<group>; an instance group is 404', async () => {
+        const cli = server();
+        cli.eventBus.subscribe('i:*', () => undefined, { group: 'identity.links', ...{ system: true, purge: false, pauseEffect: 'Links stay' } });
+        cli.eventBus.subscribe('j:*', () => undefined, { group: 'jobs.events', system: true });
+        await cli.startEvents();
+        const purge = await request(cli.app).post(`${E}/groups/identity.links/purge?confirm=identity.links`).expect(409);
+        expect(purge.body.code).toBe('not_purgeable');
+        const noConfirm = await request(cli.app).post(`${E}/groups/jobs.events/pause`).expect(409);
+        expect(noConfirm.body.code).toBe('confirm_required');
+        await request(cli.app).post(`${E}/groups/jobs.events/pause?confirm=other`).expect(409);
+        const paused = await request(cli.app).post(`${E}/groups/jobs.events/pause?confirm=jobs.events`).expect(200);
+        expect(paused.body).toMatchObject({ group: 'jobs.events', state: 'paused', previous: 'running', durable: false });
+        const resumed = await request(cli.app).post(`${E}/groups/jobs.events/resume`).send({ confirm: 'jobs.events' }).expect(200);
+        expect(resumed.body.state).toBe('running');
+        const gone = await request(cli.app).post(`${E}/groups/instance.0b1c/pause`).expect(404);
+        expect(gone.body.code).toBe('unknown_group');
+        await request(cli.app).post(`${E}/groups/no.such/purge`).expect(404);
+    });
+
+    it('pause answers the group\'s pauseEffect so the Console can show it', async () => {
+        const cli = server();
+        cli.eventBus.subscribe('w:*', () => undefined, { group: 'w.work', pauseEffect: 'No work is done' });
+        await cli.startEvents();
+        expect((await request(cli.app).post(`${E}/groups/w.work/pause`).expect(200)).body).toEqual({ group: 'w.work', state: 'paused', previous: 'running', durable: false, pauseEffect: 'No work is done' });
+    });
+
+    it('replay all and discard all act on 500 dead letters per call and say whether more are left', async () => {
+        const cli = server();
+        let failing = true;
+        const ran: string[] = [];
+        cli.eventBus.subscribe('w:*', (e) => {
+            if (failing) throw new Error('boom');
+            ran.push(e.id);
+        }, { group: 'w.work', maxAttempts: 1, parallel: 100 });
+        await cli.startEvents();
+        for (let i = 0; i < 700; i++) await cli.eventBus.publish('w:job', { n: i });
+        await cli.eventBus.idle();
+        const info = (id: string) => request(cli.app).get(`${E}/groups`).expect(200).then((r) => r.body.items.find((g: { group: string }) => g.group === id));
+        expect(await info('w.work')).toMatchObject({ dead: 700 });
+        failing = false;
+        const first = await request(cli.app).post(`${E}/groups/w.work/dead-letters/replay-all`).expect(200);
+        expect(first.body).toEqual({ group: 'w.work', count: 500, more: true });
+        const second = await request(cli.app).post(`${E}/groups/w.work/dead-letters/replay-all`).expect(200);
+        expect(second.body).toEqual({ group: 'w.work', count: 200, more: false });
+        await cli.eventBus.idle();
+        expect(ran).toHaveLength(700);
+        failing = true;
+        for (let i = 0; i < 600; i++) await cli.eventBus.publish('w:job', { n: i });
+        await cli.eventBus.idle();
+        expect((await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all`).expect(200)).body).toEqual({ group: 'w.work', count: 500, more: true });
+        expect((await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all`).expect(200)).body).toEqual({ group: 'w.work', count: 100, more: false });
+        expect(await info('w.work')).toMatchObject({ dead: 0 });
+    });
+
+    it('operating needs events:operate: 403 with events:admin alone; every action is audited with who, group and the count or the states', async () => {
+        const cli = createCliServer({});
+        open.push(cli);
+        const audits: Array<{ event: string; username?: string; details?: string }> = [];
+        cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
+        cli.eventBus.subscribe('w:*', () => undefined, { group: 'w.work' });
+        const { tokens } = await protect(cli, {
+            adminOnly: ['commands:execute', 'events:read', 'events:admin'],
+            operator: ['commands:execute', 'events:read', 'events:admin', 'events:operate'],
+        });
+        await cli.startEvents();
+        for (const path of ['pause', 'resume', 'purge', 'dead-letters/replay-all', 'dead-letters/discard-all']) {
+            const denied = await request(cli.app).post(`${E}/groups/w.work/${path}`).set(bearer(tokens.adminOnly)).expect(403);
+            expect(denied.body.error).toContain('events:operate');
+        }
+        // reading is events:admin
+        await request(cli.app).get(`${E}/groups`).set(bearer(tokens.adminOnly)).expect(200);
+        await request(cli.app).post(`${E}/groups/w.work/pause`).set(bearer(tokens.operator)).expect(200);
+        await request(cli.app).post(`${E}/groups/w.work/resume`).set(bearer(tokens.operator)).expect(200);
+        await request(cli.app).post(`${E}/groups/w.work/purge`).set(bearer(tokens.operator)).expect(200);
+        await request(cli.app).post(`${E}/groups/w.work/dead-letters/replay-all`).set(bearer(tokens.operator)).expect(200);
+        await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all`).set(bearer(tokens.operator)).expect(200);
+        const operated = audits.filter((a) => a.event.startsWith('events.group.'));
+        expect(operated.map((a) => [a.event, a.username, a.details])).toEqual([
+            ['events.group.pause', 'operator', 'w.work running -> paused'],
+            ['events.group.resume', 'operator', 'w.work paused -> running'],
+            ['events.group.purge', 'operator', 'w.work 0'],
+            ['events.group.replay-all', 'operator', 'w.work 0'],
+            ['events.group.discard-all', 'operator', 'w.work 0'],
+        ]);
     });
 });

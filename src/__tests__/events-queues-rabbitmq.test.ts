@@ -103,4 +103,46 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
         await until(() => handled.length === 4, 15_000);
         expect((await transport.stats()).groups[0].dead).toBe(0);
     });
+
+    it('purge drops the group queue and its retry queues, never the dead letters or the other groups', async () => {
+        const { transport } = await copy('a', exchangeOf(), { retryDelaysMs: [1500, 1500, 1500, 1500] });
+        const calls: number[] = [];
+        await transport.addGroup(
+            group('test.work', 't:*', (e) => {
+                calls.push(e.data.n as number);
+                if (e.data.n === 100 || (e.data.n === 7 && calls.filter((n) => n === 7).length === 1)) throw new Error('boom');
+            }, { maxAttempts: 2 }),
+        );
+        await transport.addGroup(group('test.other', 't:*', () => undefined));
+        await transport.publish([event('t:job', 100)]); // fails twice: dead after 1.5 s
+        await until(async () => (await transport.stats()).groups.find((g) => g.group === 'test.work')!.dead === 1, 15_000);
+        await transport.publish([event('t:job', 7)]); // fails once: waits in a retry queue
+        await until(() => calls.filter((n) => n === 7).length === 1);
+        await sleep(200);
+        await transport.setGroupState('test.work', 'paused');
+        await transport.publish([event('t:job', 1), event('t:job', 2)]);
+        await sleep(300);
+        expect(await transport.purgeGroup('test.work')).toBe(3);
+        const g = (await transport.stats()).groups.find((x) => x.group === 'test.work')!;
+        expect(g).toMatchObject({ pending: 0, dead: 1 });
+        await transport.setGroupState('test.work', 'running');
+        await sleep(2000);
+        expect(calls.filter((n) => n === 7)).toHaveLength(1); // the retry was purged
+    });
+
+    it('replay all and discard all take at most the limit per call', async () => {
+        const { transport } = await copy('a', exchangeOf());
+        let failing = true;
+        const ran: string[] = [];
+        await transport.addGroup(group('test.work', 't:*', (e) => { if (failing) throw new Error('boom'); ran.push(e.id); }, { maxAttempts: 1 }));
+        await transport.publish(Array.from({ length: 9 }, (_, i) => event('t:job', i)));
+        await until(async () => (await transport.stats()).groups[0].dead === 9);
+        failing = false;
+        expect(await transport.replay('test.work', undefined, 5)).toBe(5);
+        await until(() => ran.length === 5);
+        expect((await transport.stats()).groups[0].dead).toBe(4);
+        failing = true;
+        expect(await transport.discard('test.work', undefined, 3)).toBe(3);
+        expect((await transport.stats()).groups[0].dead).toBe(1);
+    });
 });

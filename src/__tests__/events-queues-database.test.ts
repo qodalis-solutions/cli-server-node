@@ -199,6 +199,64 @@ function suite(name: string, backend: Backend): void {
             await a.transport.setGroupState('test.work', 'running');
             await until(() => handled.length === 4);
         });
+
+        it('purge drops this group\'s pending deliveries only: another group, the one in flight and the dead letters stay', async () => {
+            const { make, count } = await rig();
+            const a = await make(0, 'copy-a');
+            let release!: () => void;
+            const gate = new Promise<void>((r) => (release = r));
+            const done: number[] = [];
+            await a.transport.addGroup({
+                ...group('test.work', 't:*', async (e) => {
+                    if (e.data.n === 100) throw new Error('boom');
+                    if (e.data.n === 0) await gate;
+                    done.push(e.data.n as number);
+                }, 1),
+                parallel: 1,
+            });
+            await a.transport.addGroup({ ...group('test.other', 't:*', () => undefined), consume: false });
+            await a.transport.publish([event('t:job', 100)]);
+            await until(async () => (await a.transport.stats()).groups.find((g) => g.group === 'test.work')!.dead === 1);
+            await a.transport.publish([event('t:job', 0)]);
+            await until(async () => (await a.transport.stats()).groups.find((g) => g.group === 'test.work')!.inFlight === 1);
+            await a.transport.publish([1, 2, 3].map((n) => event('t:job', n)));
+            await until(async () => (await a.transport.stats()).groups.find((g) => g.group === 'test.work')!.pending === 3);
+            expect(await a.transport.purgeGroup('test.work')).toBe(3);
+            release();
+            await until(() => done.length === 1);
+            await sleep(150);
+            expect(done).toEqual([0]);
+            const g = (await a.transport.stats()).groups.find((x) => x.group === 'test.work')!;
+            expect(g).toMatchObject({ pending: 0, inFlight: 0, dead: 1 });
+            // the events are still there for the other group
+            expect(await count('EventDeliveries', ` WHERE "GroupName" = 'test.other'`)).toBe(5);
+            expect(await a.transport.purgeGroup('test.work')).toBe(0);
+        });
+
+        it('replay all and discard all take at most the limit per call', async () => {
+            const { make } = await rig();
+            const a = await make(0, 'copy-a');
+            let failing = true;
+            const ran: string[] = [];
+            await a.transport.addGroup(
+                group('test.work', 't:*', (e) => {
+                    if (failing) throw new Error('boom');
+                    ran.push(e.id);
+                }, 1),
+            );
+            await a.transport.publish(Array.from({ length: 30 }, (_, i) => event('t:job', i)));
+            await until(async () => (await a.transport.stats()).groups[0].dead === 30, 15_000);
+            failing = false;
+            expect(await a.transport.replay('test.work', undefined, 20)).toBe(20);
+            await until(() => ran.length === 20);
+            expect(await a.transport.replay('test.work', undefined, 20)).toBe(10);
+            await until(() => ran.length === 30);
+            failing = true;
+            await a.transport.publish(Array.from({ length: 12 }, (_, i) => event('t:job', 100 + i)));
+            await until(async () => (await a.transport.stats()).groups[0].dead === 12);
+            expect(await a.transport.discard('test.work', undefined, 5)).toBe(5);
+            expect((await a.transport.stats()).groups[0].dead).toBe(7);
+        });
     });
 }
 

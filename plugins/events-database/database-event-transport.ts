@@ -699,6 +699,28 @@ export class DatabaseEventTransport implements ICliEventTransport {
         });
     }
 
+    /**
+     * Drops the group's pending deliveries that nobody holds (`pending` and not under a live lease, which includes the ones waiting for a retry), in pages of
+     * 1,000 so a large backlog does not lock the table. The events stay for the other groups (and for retention); in flight and dead letters are not touched.
+     */
+    async purgeGroup(name: string): Promise<number> {
+        let total = 0;
+        for (;;) {
+            const deleted = await this.session(async (db, t, q) => {
+                const p = DatabaseEventTransport.paging(db.dialect, RETENTION_BATCH);
+                const now = this.iso();
+                const rows = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'pending' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?) ORDER BY ${q('AvailableAt')}, ${q('Id')}${p.sql}`, [name, now, ...p.params]);
+                const ids = rows.map((r) => String(r.Id));
+                // The lease condition again: a delivery another copy claimed since the select is in flight now and stays
+                for (const part of chunks(ids, IN_CHUNK)) await db.query(`DELETE FROM ${t('EventDeliveries')} WHERE ${q('Status')} = 'pending' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?) AND ${q('Id')} IN (${marks(part.length)})`, [now, ...part]);
+                return ids.length;
+            });
+            total += deleted;
+            if (deleted < RETENTION_BATCH) break;
+        }
+        return total;
+    }
+
     /** Pauses or resumes a group (contract 28.2): the column is read by every copy with its poll, this copy applies it at once. Survives a restart. */
     async setGroupState(name: string, state: 'running' | 'paused'): Promise<{ durable: boolean }> {
         await this.session((db, t, q) => db.query(`UPDATE ${t('EventGroups')} SET ${q('State')} = ? WHERE ${q('Name')} = ? AND ${q('Kind')} = 'group'`, [state, name]));
@@ -1010,19 +1032,22 @@ export class DatabaseEventTransport implements ICliEventTransport {
     }
 
     /** The event ids of a group's dead deliveries, the chosen ones when `ids` is given. */
-    private async deadIds(group: string, ids?: string[]): Promise<string[]> {
+    private async deadIds(group: string, ids?: string[], limit?: number): Promise<string[]> {
         return this.session(async (db, t, q) => {
-            if (!ids) return (await db.query<Row>(`SELECT ${q('EventId')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead'`, [group])).map((r) => String(r.EventId));
+            if (!ids) {
+                const p = limit ? DatabaseEventTransport.paging(db.dialect, limit) : undefined;
+                return (await db.query<Row>(`SELECT ${q('EventId')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead' ORDER BY ${q('FailedAt')}, ${q('Id')}${p?.sql ?? ''}`, [group, ...(p?.params ?? [])])).map((r) => String(r.EventId));
+            }
             const found: string[] = [];
             for (const part of chunks(ids, IN_CHUNK)) {
                 found.push(...(await db.query<Row>(`SELECT ${q('EventId')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead' AND ${q('EventId')} IN (${marks(part.length)})`, [group, ...part])).map((r) => String(r.EventId)));
             }
-            return found;
+            return found.slice(0, limit ?? found.length);
         });
     }
 
-    async replay(group: string, ids?: string[]): Promise<number> {
-        const chosen = await this.deadIds(group, ids);
+    async replay(group: string, ids?: string[], limit?: number): Promise<number> {
+        const chosen = await this.deadIds(group, ids, limit);
         await this.session(async (db, t, q) => {
             for (const part of chunks(chosen, IN_CHUNK)) {
                 await db.query(
@@ -1035,8 +1060,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
         return chosen.length;
     }
 
-    async discard(group: string, ids?: string[]): Promise<number> {
-        const chosen = await this.deadIds(group, ids);
+    async discard(group: string, ids?: string[], limit?: number): Promise<number> {
+        const chosen = await this.deadIds(group, ids, limit);
         await this.session(async (db, t, q) => {
             for (const part of chunks(chosen, IN_CHUNK)) {
                 await db.query(`DELETE FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead' AND ${q('EventId')} IN (${marks(part.length)})`, [group, ...part]);

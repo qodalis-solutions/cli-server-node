@@ -773,7 +773,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         }
     }
 
-    async replay(group: string, ids?: string[]): Promise<number> {
+    async replay(group: string, ids?: string[], limit?: number): Promise<number> {
         // A group queue that does not exist would swallow the message: look first
         if (!this.connection) throw new Error('the events broker is not connected');
         const probe = await this.connection.createChannel();
@@ -785,7 +785,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         } finally {
             await probe.close().catch(() => undefined);
         }
-        return this.settle(group, ids, async (msg) => {
+        return this.settle(group, ids, limit, async (msg) => {
             const headers: Record<string, unknown> = { ...msg.properties.headers, [ATTEMPTS_HEADER]: 0 };
             delete headers[ERROR_HEADER];
             delete headers[FAILED_AT_HEADER];
@@ -793,13 +793,31 @@ export class RabbitEventTransport implements ICliEventTransport {
         });
     }
 
-    async discard(group: string, ids?: string[]): Promise<number> {
-        return this.settle(group, ids, async () => undefined);
+    async discard(group: string, ids?: string[], limit?: number): Promise<number> {
+        return this.settle(group, ids, limit, async () => undefined);
+    }
+
+    /**
+     * Drops the pending messages of a group: its queue and its four retry queues (the answer is the sum). Messages in flight are not purged, and if their
+     * handler then fails they are retried (a purge is not a barrier for what was already running).
+     */
+    async purgeGroup(name: string): Promise<number> {
+        const { admin } = this.requireConnected();
+        let purged = 0;
+        for (const queue of [this.groupQueue(name), ...RETRY_SUFFIXES.map((_, i) => this.retryQueue(name, i))]) {
+            try {
+                purged += (await admin.purgeQueue(queue)).messageCount;
+            } catch (err) {
+                // the queue does not exist: nothing to purge (a failed purge closes the channel; the watch reopens everything)
+                this.host?.log.warn(`purging ${queue} failed`, err);
+            }
+        }
+        return purged;
     }
 
     /** Takes the chosen dead letters (all when `ids` is omitted), does `act` for each and acknowledges it; the rest go back. */
-    private async settle(group: string, ids: string[] | undefined, act: (msg: GetMessage) => Promise<void>): Promise<number> {
-        const held = await this.holdDead(group, 10_000);
+    private async settle(group: string, ids: string[] | undefined, limit: number | undefined, act: (msg: GetMessage) => Promise<void>): Promise<number> {
+        const held = await this.holdDead(group, limit ?? 10_000);
         if (!held) return 0;
         const wanted = ids ? new Set(ids) : undefined;
         let done = 0;

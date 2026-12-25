@@ -19,7 +19,7 @@ import type { CliEventSubscribersRegistry } from '../events/cli-event-subscriber
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
 import { StatsInputError } from '../events/cli-event-stats';
 import { eventStats, eventStatsHistory, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
-import type { CliEventBus } from '../services/cli-event-bus';
+import { CliEventGroupError, type CliEventBus } from '../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
 
 export interface CliEventsControllerDeps {
@@ -41,6 +41,7 @@ export interface CliEventsControllerDeps {
 const READ = 'events:read';
 const PUBLISH = 'events:publish';
 const ADMIN = 'events:admin';
+const OPERATE = 'events:operate';
 
 /**
  * `/api/v1/qcli/events` (the gate requires `events:read`; each route below checks its own permission):
@@ -198,6 +199,48 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         const items = (await deps.bus.listGroups()).filter((g) => matchesText(req.query.q, g.group, g.pattern, g.title ?? '', g.source)).sort((a, b) => a.group.localeCompare(b.group));
         res.json(pageOf(items, p));
     });
+
+    // Operating a group (contract 28.2): `events:operate`, audited with who, group and count (or old and new state); a system group needs `confirm=<group>`
+    const operate = (action: (req: Request, group: string, confirm: string | undefined) => Promise<{ body: unknown; audit: string }>, event: string) => async (req: Request, res: Response) => {
+        if (!need(req, res, OPERATE)) return;
+        const raw = typeof req.query.confirm === 'string' ? req.query.confirm : (req.body as { confirm?: unknown } | undefined)?.confirm;
+        const confirm = typeof raw === 'string' ? raw : undefined;
+        const group = req.params.group;
+        try {
+            const done = await action(req, group, confirm);
+            deps.audit?.(req, event, `${group} ${done.audit}`);
+            res.json(done.body);
+        } catch (err) {
+            if (err instanceof CliEventGroupError) return void res.status(err.status).json({ error: err.message, code: err.code });
+            throw err;
+        }
+    };
+    for (const [path, state] of [['pause', 'paused'], ['resume', 'running']] as const) {
+        router.post(
+            `/groups/:group/${path}`,
+            operate(async (_req, group, confirm) => {
+                const info = await deps.bus.requireGroup(group);
+                const done = await deps.bus.setGroupState(group, state, { confirm });
+                return { body: { group, state: done.state, previous: done.previous, durable: done.durable, ...(info.pauseEffect ? { pauseEffect: info.pauseEffect } : {}) }, audit: `${done.previous} -> ${done.state}` };
+            }, `events.group.${path}`),
+        );
+    }
+    router.post(
+        '/groups/:group/purge',
+        operate(async (_req, group, confirm) => {
+            const done = await deps.bus.purgeGroup(group, { confirm });
+            return { body: { group, purged: done.purged }, audit: String(done.purged) };
+        }, 'events.group.purge'),
+    );
+    for (const action of ['replay', 'discard'] as const) {
+        router.post(
+            `/groups/:group/dead-letters/${action}-all`,
+            operate(async (_req, group, confirm) => {
+                const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm });
+                return { body: { group, count: done.count, more: done.more }, audit: `${done.count}${done.more ? '+' : ''}` };
+            }, `events.group.${action}-all`),
+        );
+    }
 
     router.get('/subscribers', async (req, res) => {
         if (!need(req, res, ADMIN)) return;
