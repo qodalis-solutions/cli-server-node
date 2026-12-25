@@ -392,7 +392,7 @@ describe('host tokens on an unprotected server', () => {
         expect((await request(h.cli.app).get('/api/rates').set(auth(cli.token))).status).toBe(200);
     });
 
-    it('the events socket still opens anonymously and with a cli-token bearer', async () => {
+    it('the events socket needs a ticket whenever there is an auth provider: anonymous and a bearer are refused (401)', async () => {
         const h = await start({ protectServer: false });
         const cli = await h.plugin.apiTokens.create(h.userId, { name: 'cli' });
         const open = (headers: Record<string, string>) =>
@@ -405,8 +405,8 @@ describe('host tokens on an unprotected server', () => {
                 ws.on('unexpected-response', (_req, res) => resolve(`status ${res.statusCode}`));
                 ws.on('error', () => undefined);
             });
-        expect(await open({})).toBe('open');
-        expect(await open({ Authorization: `Bearer ${cli.token}` })).toBe('open');
+        expect(await open({})).toBe('status 401');
+        expect(await open({ Authorization: `Bearer ${cli.token}` })).toBe('status 401');
     });
 });
 

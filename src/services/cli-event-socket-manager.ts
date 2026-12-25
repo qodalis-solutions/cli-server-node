@@ -2,6 +2,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { Server, IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
 import { URL } from 'url';
+import { randomUUID } from 'crypto';
 import { CliShellSessionManager } from './cli-shell-session-manager';
 import { CliShellAuthMode, CliShellOptions } from './cli-shell-options';
 import { createLogger } from '../utils/logger';
@@ -11,7 +12,7 @@ import { authorizeWsUpgrade, hostTokenRefusal, rejectUpgrade } from '../auth/ws-
 import { ShellCloseCodes, effectiveSessionCheckIntervalMs } from './cli-shell-options';
 import { closeReason } from './cli-shell-session-manager';
 import { SessionBoundSockets } from './session-bound-sockets';
-import { CliEvent, CliEventAudience, CliPluginSocket, ICliEventBus, audienceAllows, limitWireData, toCliEventMessage } from '@qodalis/cli-server-abstractions';
+import { CliEvent, CliEventAudience, CliPluginSocket, ICliEventBus, audienceAllows, cliEventPatternMatches, limitWireData, toCliEventMessage } from '@qodalis/cli-server-abstractions';
 
 const logger = createLogger('EventSocket');
 
@@ -27,9 +28,38 @@ interface ClientEntry {
     id: string;
     connectedAt: Date;
     remoteAddress: string;
-    /** Identity from a WS ticket, when one was presented. */
+    /** Identity from a WS ticket, when one was presented (its permissions are re-resolved while the socket is open). */
     auth?: CliServerAuthContext;
+    request: IncomingMessage;
+    /** Protocol v2 (`/ws/v2/qcli/events`): nothing arrives before a subscribe. v1 has the implicit subscription `*`. */
+    v2: boolean;
+    subs: Map<string, string[]>;
+    /** Frames written and not yet flushed by the socket (count, bytes). */
+    inflight: number;
+    inflightBytes: number;
+    /** Events dropped since the queue last drained; when the drop began (a socket that stays full for 30 s is closed). */
+    dropped: number;
+    lagSince?: number;
+    /** Times of the inbound frames of the last 10 s. */
+    frames: number[];
 }
+
+/** Limits of the events sockets (contract 3A.4). */
+export interface CliSocketLimits {
+    perUser: number;
+    total: number;
+    queueEvents: number;
+    queueBytes: number;
+}
+export const DEFAULT_SOCKET_LIMITS: CliSocketLimits = { perUser: 20, total: 1000, queueEvents: 1000, queueBytes: 4 * 1024 * 1024 };
+const MAX_INBOUND_FRAME_BYTES = 8 * 1024;
+const MAX_INBOUND_FRAMES = 20;
+const INBOUND_WINDOW_MS = 10_000;
+const SLOW_SOCKET_MS = 30_000;
+const PRINCIPAL_REFRESH_MS = 30_000;
+const MAX_SUBSCRIPTIONS = 32;
+const MAX_PATTERNS = 16;
+const PATTERN = /^(\*|[A-Za-z][\w.-]*:\*|[A-Za-z][\w.:-]*)$/;
 
 export interface CliEventSocketManagerOptions {
     /** Accept interactive shell sessions on `/ws/v1/qcli/shell` (default false). */
@@ -45,6 +75,10 @@ export interface CliEventSocketManagerOptions {
     allowedOrigins?: string[];
     /** False on a server without CLI routes (`createCliServer({ cliRoutes: false })`): `attach()` does nothing. Default true. */
     cliRoutes?: boolean;
+    /** Limits of the events sockets (defaults: 20 per user, 1,000 in all, 1,000 queued events or 4 MB per socket). */
+    sockets?: Partial<CliSocketLimits>;
+    /** The id of this server instance, sent in the v2 `hello` (default: a new UUID). */
+    instanceId?: string;
 }
 
 /**
@@ -57,7 +91,7 @@ export type CliEventPersonalizer = (message: Record<string, unknown>, auth: CliS
 const USER_SCOPED_EVENTS = new Set(['session-kicked']);
 
 /** The paths of the server's own sockets (versioned and not); a plugin cannot serve them. */
-const RESERVED_SOCKET_PATHS = new Set(['events', 'shell', 'logs'].flatMap((n) => [`/ws/v1/qcli/${n}`, `/ws/qcli/${n}`]));
+const RESERVED_SOCKET_PATHS = new Set([...['events', 'shell', 'logs'].flatMap((n) => [`/ws/v1/qcli/${n}`, `/ws/qcli/${n}`]), '/ws/v2/qcli/events']);
 
 /**
  * Manages WebSocket connections for server-push events and interactive shell sessions.
@@ -73,6 +107,11 @@ const RESERVED_SOCKET_PATHS = new Set(['events', 'shell', 'logs'].flatMap((n) =>
  */
 export class CliEventSocketManager {
     private _wss: WebSocketServer | null = null;
+    /** The events sockets: inbound frames are at most 8 KB. */
+    private _eventsWss: WebSocketServer | null = null;
+    private readonly _limits: CliSocketLimits;
+    readonly instanceId: string;
+    private _timers: Array<ReturnType<typeof setInterval>> = [];
     private _pluginWss: WebSocketServer | null = null;
     /** Sockets plugins serve (`MountablePlugin.sockets`), by path (versioned and unversioned). */
     private readonly _pluginSockets = new Map<string, CliPluginSocket>();
@@ -103,6 +142,8 @@ export class CliEventSocketManager {
             shell: options.shell,
             trustProxy: options.trustProxy,
         });
+        this._limits = { ...DEFAULT_SOCKET_LIMITS, ...options.sockets };
+        this.instanceId = options.instanceId ?? randomUUID();
         this._allowedOrigins = options.allowedOrigins;
         this._cliRoutes = options.cliRoutes ?? true;
         this._trustProxy = options.trustProxy ?? false;
@@ -110,7 +151,9 @@ export class CliEventSocketManager {
 
     /** Installs the auth provider (users plugin) used to authenticate upgrades with tickets. */
     setAuth(auth: ICliServerAuth | undefined): void {
+        this._unsubscribeSessions?.();
         this._auth = auth;
+        this._unsubscribeSessions = auth?.onSessionEvent?.(() => void this.principalChanged());
         this._shellManager.setAuth(auth);
         this._sessionBound.setAuth(auth);
     }
@@ -150,6 +193,7 @@ export class CliEventSocketManager {
     private static readonly EVENT_PATHS = new Set([
         '/ws/v1/qcli/events',
         '/ws/qcli/events',
+        '/ws/v2/qcli/events',
     ]);
 
     private static readonly SHELL_PATHS = new Set([
@@ -184,7 +228,9 @@ export class CliEventSocketManager {
         if (!this._cliRoutes) return;
         this._wss = new WebSocketServer({ noServer: true });
         this._pluginWss = new WebSocketServer({ noServer: true });
+        this._eventsWss = new WebSocketServer({ noServer: true, maxPayload: MAX_INBOUND_FRAME_BYTES });
         this._shellManager.logStartupState();
+        this._startTimers();
 
         server.on('upgrade', (request, socket, head) => {
             let parsed: URL;
@@ -196,14 +242,19 @@ export class CliEventSocketManager {
             const pathname = parsed.pathname;
 
             if (CliEventSocketManager.EVENT_PATHS.has(pathname)) {
-                authorizeWsUpgrade(request, parsed, { auth: this._auth, allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy }).then(
+                authorizeWsUpgrade(request, parsed, { auth: this._auth, allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy, requireTicket: true }).then(
                     (result) => {
                         if (!result.ok) {
                             rejectUpgrade(socket, result.status);
                             return;
                         }
-                        this._wss!.handleUpgrade(request, socket, head, (ws) => {
-                            this._wss!.emit('connection', ws, request, result.ctx);
+                        if (!this._hasRoom(result.ctx)) {
+                            rejectUpgrade(socket, 429);
+                            return;
+                        }
+                        const v2 = pathname === '/ws/v2/qcli/events';
+                        this._eventsWss!.handleUpgrade(request, socket, head, (ws) => {
+                            this._eventsWss!.emit('connection', ws, request, result.ctx, v2);
                         });
                     },
                     () => rejectUpgrade(socket, 401),
@@ -242,22 +293,31 @@ export class CliEventSocketManager {
             // Unrecognized path; leave for other upgrade handlers
         });
 
-        this._wss.on('connection', (ws, request: IncomingMessage, auth?: CliServerAuthContext) => {
+        (this._eventsWss as { on(event: string, listener: (ws: WebSocket, request: IncomingMessage, auth: CliServerAuthContext | undefined, v2: boolean) => void): void }).on('connection', (ws, request, auth, v2) => {
             this._clients.add(ws);
             const id = `evt-${this._nextClientId++}`;
-            this._clientMeta.set(ws, {
+            const meta: ClientEntry = {
                 id,
                 connectedAt: new Date(),
                 remoteAddress: request.socket.remoteAddress ?? 'unknown',
                 auth,
-            });
+                request,
+                v2,
+                subs: new Map(),
+                inflight: 0,
+                inflightBytes: 0,
+                dropped: 0,
+                frames: [],
+            };
+            this._clientMeta.set(ws, meta);
             this._sessionBound.bind(ws, auth, request);
-            logger.info('Client connected (id=%s)', id);
-            ws.send(JSON.stringify({ type: 'connected' }));
+            logger.info('Client connected (id=%s, v%d)', id, v2 ? 2 : 1);
+            // v1 keeps its greeting and its implicit subscription to everything; v2 says hello and waits for a subscribe
+            this._write(ws, meta, JSON.stringify(v2 ? { op: 'hello', v: 2, instanceId: this.instanceId, limits: { subscriptions: MAX_SUBSCRIPTIONS, patterns: MAX_PATTERNS } } : { type: 'connected' }), true);
 
+            ws.on('message', (raw: unknown) => this._onFrame(ws, meta, String(raw)));
             const disconnected = () => {
-                const meta = this._clientMeta.get(ws);
-                logger.info('Client disconnected (id=%s)', meta?.id ?? 'unknown');
+                logger.info('Client disconnected (id=%s)', meta.id);
                 this._sessionBound.unbind(ws);
                 this._clients.delete(ws);
                 this._clientMeta.delete(ws);
@@ -265,6 +325,125 @@ export class CliEventSocketManager {
             ws.on('close', disconnected);
             ws.on('error', disconnected);
         });
+    }
+
+    /** True while another events socket fits the limits (per user and in all). */
+    private _hasRoom(ctx: CliServerAuthContext | undefined): boolean {
+        if (this._clients.size >= this._limits.total) return false;
+        if (!ctx) return true;
+        let own = 0;
+        for (const meta of this._clientMeta.values()) if (meta.auth?.userId === ctx.userId) own++;
+        return own < this._limits.perUser;
+    }
+
+    /** Writes a frame; beyond the queue limits the frame is dropped and counted instead (control frames always go). */
+    private _write(ws: WebSocket, meta: ClientEntry, frame: string, control = false): boolean {
+        if (ws.readyState !== WebSocket.OPEN) return false;
+        const bytes = Buffer.byteLength(frame);
+        if (!control && (meta.inflight >= this._limits.queueEvents || meta.inflightBytes + bytes > this._limits.queueBytes)) {
+            meta.dropped++;
+            meta.lagSince ??= Date.now();
+            return false;
+        }
+        meta.inflight++;
+        meta.inflightBytes += bytes;
+        try {
+            ws.send(frame, () => {
+                meta.inflight--;
+                meta.inflightBytes -= bytes;
+                if (meta.inflight === 0 && meta.dropped > 0) {
+                    // Drained: a v2 socket is told how many events it missed
+                    const dropped = meta.dropped;
+                    meta.dropped = 0;
+                    meta.lagSince = undefined;
+                    if (meta.v2) this._write(ws, meta, JSON.stringify({ op: 'lagged', dropped }), true);
+                }
+            });
+        } catch {
+            meta.inflight--;
+            meta.inflightBytes -= bytes;
+            return false;
+        }
+        return true;
+    }
+
+    /** An inbound frame: at most 20 in 10 seconds (else close 4408); v2 frames are the protocol, v1 sends nothing meaningful. */
+    private _onFrame(ws: WebSocket, meta: ClientEntry, text: string): void {
+        const now = Date.now();
+        meta.frames = meta.frames.filter((t) => now - t < INBOUND_WINDOW_MS);
+        meta.frames.push(now);
+        if (meta.frames.length > MAX_INBOUND_FRAMES) {
+            ws.close(4408, closeReason('too many messages'));
+            return;
+        }
+        if (!meta.v2) return;
+        const error = (code: string, message: string, id?: string) => this._write(ws, meta, JSON.stringify({ op: 'error', code, message, ...(id !== undefined ? { id } : {}) }), true);
+        let frame: { op?: unknown; id?: unknown; patterns?: unknown };
+        try {
+            frame = JSON.parse(text);
+        } catch {
+            return void error('bad_frame', 'a frame is a JSON object');
+        }
+        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return void error('bad_frame', 'a frame is a JSON object');
+        const id = typeof frame.id === 'string' && frame.id.length >= 1 && frame.id.length <= 64 ? frame.id : undefined;
+        switch (frame.op) {
+            case 'ping':
+                this._write(ws, meta, JSON.stringify({ op: 'pong' }), true);
+                return;
+            case 'subscribe': {
+                if (id === undefined) return void error('bad_frame', 'id is 1 to 64 characters');
+                const patterns = frame.patterns;
+                if (!Array.isArray(patterns) || patterns.length === 0 || patterns.length > MAX_PATTERNS) return void error('bad_pattern', `patterns is a list of 1 to ${MAX_PATTERNS}`, id);
+                if (patterns.some((p) => typeof p !== 'string' || p.length > 100 || !PATTERN.test(p))) return void error('bad_pattern', 'a pattern is an event type, `namespace:*` or `*`', id);
+                if (!meta.subs.has(id) && meta.subs.size >= MAX_SUBSCRIPTIONS) return void error('too_many_subscriptions', `at most ${MAX_SUBSCRIPTIONS} subscriptions`, id);
+                const kept = [...new Set(patterns as string[])];
+                meta.subs.set(id, kept);
+                this._write(ws, meta, JSON.stringify({ op: 'subscribed', id, patterns: kept }), true);
+                return;
+            }
+            case 'unsubscribe':
+                if (id === undefined) return void error('bad_frame', 'id is 1 to 64 characters');
+                meta.subs.delete(id);
+                this._write(ws, meta, JSON.stringify({ op: 'unsubscribed', id }), true);
+                return;
+            default:
+                return void error('bad_frame', 'unknown op');
+        }
+    }
+
+    /** Housekeeping: slow sockets are closed; principals are resolved again. */
+    private _startTimers(): void {
+        const slow = setInterval(() => {
+            const now = Date.now();
+            for (const [ws, meta] of this._clientMeta) {
+                if (meta.lagSince !== undefined && now - meta.lagSince > SLOW_SOCKET_MS) ws.close(4409, closeReason('too slow'));
+            }
+        }, 5000);
+        const refresh = setInterval(() => void this.principalChanged(), PRINCIPAL_REFRESH_MS);
+        slow.unref?.();
+        refresh.unref?.();
+        this._timers.push(slow, refresh);
+    }
+    private _unsubscribeSessions?: () => void;
+
+    /**
+     * A principal changed (a user, group, token or session of the users plugin): the sockets of `userId` (all when absent) resolve
+     * their permissions again, so what they receive follows the change. Also runs every 30 seconds.
+     */
+    async principalChanged(userId?: string): Promise<void> {
+        const auth = this._auth;
+        if (!auth?.revalidate) return;
+        for (const [ws, meta] of [...this._clientMeta]) {
+            if (!meta.auth || (userId && meta.auth.userId !== userId) || ws.readyState !== WebSocket.OPEN) continue;
+            try {
+                const fresh = await auth.revalidate(meta.auth, meta.request);
+                if (!fresh) continue;
+                meta.auth = { ...meta.auth, permissions: fresh.permissions };
+                if (auth.protectServer && !hasServerAccess(auth, fresh)) ws.close(ShellCloseCodes.LoginRequired, closeReason('permission removed'));
+            } catch {
+                // an unreadable session is the session binding's to close
+            }
+        }
     }
 
     /**
@@ -389,7 +568,10 @@ export class CliEventSocketManager {
             if (ws.readyState !== WebSocket.OPEN) continue;
             const auth = this._clientMeta.get(ws)?.auth;
             if (!auth || !userId || auth.userId !== userId) continue;
-            ws.send(message);
+            const meta = this._clientMeta.get(ws)!;
+            // v2 carries it as an event frame under any subscription; v1 as the flat message
+            if (meta.v2) this._write(ws, meta, JSON.stringify({ op: 'event', subs: [...meta.subs.keys()], event: { id: event.id, type: event.type, time: event.timestamp, source: event.source, data: payload } }), true);
+            else this._write(ws, meta, message, true);
             if (auth.sessionId && auth.sessionId === payload.sessionId) toClose.push(ws);
         }
         for (const ws of toClose) this._sessionBound.kicked(ws);
@@ -415,7 +597,7 @@ export class CliEventSocketManager {
             logger.warn('%s: the fields %s are not in its schema and do not leave the server', event.type, Object.keys(event.data).filter((k) => !(k in wire)).join(', '));
         }
         const message = toCliEventMessage({ type: event.type, timestamp: event.timestamp, data: wire });
-        this._send(message, event.audience);
+        this._send(message, event);
     }
 
     /**
@@ -437,33 +619,48 @@ export class CliEventSocketManager {
         }
     }
 
-    /** Sends `message` to every open socket the audience allows (sockets of ended sessions excepted). */
-    private _send(message: Record<string, unknown>, audience: CliEventAudience): void {
+    /** Sends `message` to every open socket the audience allows and whose subscriptions match (sockets of ended sessions excepted). */
+    private _send(message: Record<string, unknown>, event: CliEvent): void {
+        const audience = event.audience;
         const personalize = typeof message.type === 'string' ? this._personalizers.get(message.type) : undefined;
         const shared = personalize ? '' : JSON.stringify(message);
         for (const ws of this._clients) {
             if (ws.readyState !== WebSocket.OPEN) continue;
             // A socket whose session ended only waits for its session-kicked
             if (this._sessionBound.isEnding(ws)) continue;
-            const auth = this._clientMeta.get(ws)?.auth;
+            const meta = this._clientMeta.get(ws);
+            if (!meta) continue;
+            const auth = meta.auth;
+            // v2 receives only what it subscribed to
+            let subs: string[] | undefined;
+            if (meta.v2) {
+                subs = [...meta.subs].filter(([, patterns]) => patterns.some((p) => cliEventPatternMatches(event.type, p))).map(([id]) => id);
+                if (subs.length === 0) continue;
+            }
             if (!this._allows(auth, audience)) continue;
+            let own: Record<string, unknown> = message;
             let data = shared;
             if (personalize) {
-                let own: Record<string, unknown> | undefined;
+                let result: Record<string, unknown> | undefined;
                 try {
-                    own = personalize(message, this._auth ? auth : undefined);
+                    result = personalize(message, this._auth ? auth : undefined);
                 } catch {
                     // Fails closed: a personalizer that throws never lets the raw message reach this socket
                     continue;
                 }
-                if (!own) continue;
-                data = JSON.stringify(own);
+                if (!result) continue;
+                own = result;
+                data = JSON.stringify(result);
             }
-            try {
-                ws.send(data);
-            } catch {
-                // A closing socket: never log here (log entries are events too)
+            if (meta.v2) {
+                const { type: _type, timestamp: _timestamp, ...rest } = own;
+                data = JSON.stringify({
+                    op: 'event',
+                    subs,
+                    event: { id: event.id, type: event.type, time: event.timestamp, source: event.source, ...(event.correlationId ? { correlationId: event.correlationId } : {}), ...(event.causationId ? { causationId: event.causationId } : {}), data: rest },
+                });
             }
+            this._write(ws, meta, data);
         }
     }
 
@@ -487,7 +684,8 @@ export class CliEventSocketManager {
             if (ws.readyState === WebSocket.OPEN) {
                 promises.push(
                     new Promise<void>((resolve) => {
-                        ws.send(message, () => {
+                        const meta = this._clientMeta.get(ws);
+                        ws.send(meta?.v2 ? JSON.stringify({ op: 'error', code: 'disconnect', message: reason }) : message, () => {
                             ws.close(code, reason);
                             resolve();
                         });
@@ -500,8 +698,16 @@ export class CliEventSocketManager {
         if (code === 1000) this._shellManager.dispose();
         else this._shellManager.dispose(code, reason);
         this._sessionBound.dispose();
+        this._stopTimers();
         this._clients.clear();
         this._clientMeta.clear();
+    }
+
+    private _stopTimers(): void {
+        for (const t of this._timers) clearInterval(t);
+        this._timers = [];
+        this._unsubscribeSessions?.();
+        this._unsubscribeSessions = undefined;
     }
 
     /**
@@ -536,6 +742,8 @@ export class CliEventSocketManager {
         this._clientMeta.clear();
         for (const ws of this._pluginWss?.clients ?? []) ws.terminate();
         this._pluginWss?.close();
+        this._stopTimers();
+        this._eventsWss?.close();
         this._wss?.close();
     }
 }

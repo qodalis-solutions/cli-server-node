@@ -1,5 +1,6 @@
 import express, { Express, NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import cors from 'cors';
+import type { CliSocketLimits } from './services/cli-event-socket-manager';
 import { CliCommandRegistry, CliCommandExecutorService, CliEventBus, CliEventSocketManager, CliLogSocketManager } from './services';
 import { withFileStorageEvents } from './filesystem/file-storage-events';
 import { CliBuilder } from './extensions';
@@ -259,6 +260,10 @@ export interface CliServerOptions {
      * matches any port). Every WS upgrade with an `Origin` header is checked.
      */
     allowedOrigins?: string[];
+    /** Limits of the events sockets: `{ perUser: 20, total: 1000, queueEvents: 1000, queueBytes: 4 MB }` by default. */
+    sockets?: Partial<CliSocketLimits>;
+    /** The id of this server instance (default: a new UUID per start); sent in the v2 events `hello`. */
+    instanceId?: string;
     /**
      * Accept interactive shell WebSocket sessions (default false). When enabled,
      * access is decided by one mode: users plugin mounted (ticket +
@@ -604,13 +609,17 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         allowAnonymousAdmin || serverAuth?.protectServer || getCliCaller() ? undefined : anonymousAdminRefusal(permissions);
     const executor = new CliCommandExecutorService(registry, { maxTableRows: options.maxTableRows, refuse: anonymousRefusal });
 
-    const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, trustProxy, cliRoutes });
+    const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, trustProxy, cliRoutes, sockets: options.sockets, instanceId: options.instanceId });
     const eventCatalog = new CliEventCatalog((message) => console.warn(`[events] ${message}`));
     eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
     const eventBus = new CliEventBus({ catalog: () => eventCatalog });
     eventSocketManager.setEventBus(eventBus);
     eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
     eventBus.subscribe('*', (event) => eventSocketManager.deliverEvent(event));
+    // A user, group or token changed: the sockets of that user resolve their permissions again now (and every 30 s anyway)
+    for (const pattern of ['user:*', 'group:*', 'token:*']) {
+        eventBus.subscribe(pattern, (event) => void eventSocketManager.principalChanged(typeof event.data.userId === 'string' ? event.data.userId : undefined));
+    }
     notificationBus = eventBus;
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
     // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)

@@ -45,6 +45,8 @@ export interface WsUpgradeAuthOptions {
     trustProxy?: boolean | number;
     /** Permission required on top of authentication (protected mode only). */
     permission?: string;
+    /** With an auth provider the upgrade needs a ticket whether or not the provider protects the HTTP routes (events sockets). */
+    requireTicket?: boolean;
 }
 
 export type WsUpgradeAuthResult =
@@ -53,8 +55,8 @@ export type WsUpgradeAuthResult =
 
 /**
  * Authorizes a WebSocket upgrade:
- * - when `allowedOrigins` is set, a present `Origin` header must be allowed or
- *   be the server's own origin (same-origin, e.g. the bundled Console) (403);
+ * - a present `Origin` header must be allowed (`allowedOrigins`) or be the server's own
+ *   origin (same-origin, e.g. the bundled Console) (403), also without sign-in;
  * - with a protecting auth provider, a valid single-use `?ticket=` is required
  *   (401) and the optional permission is checked (403);
  * - otherwise a ticket, when present, only attaches an identity.
@@ -65,7 +67,8 @@ export async function authorizeWsUpgrade(
     options: WsUpgradeAuthOptions,
 ): Promise<WsUpgradeAuthResult> {
     const origin = request.headers.origin;
-    if (options.allowedOrigins && options.allowedOrigins.length > 0 && origin !== undefined) {
+    // An upgrade that names an origin must come from the server's own or a listed one, with or without sign-in (a client without the header is not a browser)
+    if (origin !== undefined) {
         if (!isOriginAllowed(origin, options.allowedOrigins) && !isSameOrigin(origin, request, options.trustProxy ?? false)) {
             return { ok: false, status: 403 };
         }
@@ -89,7 +92,7 @@ export async function authorizeWsUpgrade(
     if (hostToken || (await hostTokenRefusal(auth, request))) {
         return { ok: false, status: 403 };
     }
-    if (!auth.protectServer) {
+    if (!auth.protectServer && !(options.requireTicket && !ctx)) {
         return { ok: true, ctx };
     }
     if (!ctx) {
@@ -111,6 +114,7 @@ export function rejectUpgrade(socket: Duplex, status: number): void {
         401: 'Unauthorized',
         403: 'Forbidden',
         404: 'Not Found',
+        429: 'Too Many Requests',
         409: 'Conflict',
         502: 'Bad Gateway',
     };

@@ -263,7 +263,7 @@ describe('M3: the compose log is for docker:admin only', () => {
         const admin = await connect(tokens.admin);
         const reader = await connect(tokens.reader);
         await request(h.cli.app).post(`${DOCKER}/admin/stacks/analytics/up`).set('Authorization', `Bearer ${tokens.admin}`).send({}).expect(202);
-        await until(() => admin.some((m) => m.state === 'done') && reader.some((m) => m.state === 'done'));
+        await until(() => admin!.some((m) => m.state === 'done') && reader.some((m) => m.state === 'done'));
         const finalAdmin = admin.filter((m) => m.state === 'done');
         expect(finalAdmin).toHaveLength(1);
         expect(finalAdmin[0].log.length).toBeGreaterThan(0);
@@ -818,15 +818,17 @@ describe('the deploy log goes to a caller without a principal only with allowUnp
         const port = await listen(h);
         const collect = async (token?: string) => {
             const messages: any[] = [];
+            // an events socket needs a ticket whenever there is an auth provider: without one the upgrade is refused (401)
             const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/v1/qcli/events${token ? `?ticket=${await ticket(token)}` : ''}`);
             ws.on('message', (raw) => {
                 const m = JSON.parse(raw.toString());
                 if (m.type === 'docker:operation') messages.push(m);
             });
-            await new Promise<void>((resolve, reject) => {
-                ws.on('open', () => resolve());
-                ws.on('error', reject);
+            const opened = await new Promise<boolean>((resolve) => {
+                ws.on('open', () => resolve(true));
+                ws.on('error', () => resolve(false));
             });
+            if (!opened) return undefined;
             disposables.push(() => ws.close());
             return messages;
         };
@@ -838,10 +840,10 @@ describe('the deploy log goes to a caller without a principal only with allowUnp
         await until(() => admin.some((m) => m.state === 'done'));
         await new Promise((r) => setTimeout(r, 50));
         const op = allowUnprotected ? (await request(h.cli.app).get(`${DOCKER}/operations/${up.id}`)).body.operation : undefined; // no principal
-        return { anonymous: anonymous.filter((m) => m.state === 'done')[0], admin: admin.filter((m) => m.state === 'done')[0], op };
+        return { anonymous: anonymous?.filter((m) => m.state === 'done')[0], admin: admin!.filter((m) => m.state === 'done')[0], op };
     };
 
-    it('allowUnprotected off: the event is blanked for a socket without a principal; the admin principal sees it', async () => {
+    it('allowUnprotected off: a socket without a principal is refused at the upgrade; the admin principal sees the event', async () => {
         const r = await run(false);
         expect(r.admin.log.length).toBeGreaterThan(0);
         expect(r.anonymous).toBeUndefined();
@@ -883,13 +885,18 @@ describe('cross-site calls without a signed-in caller are refused (allowUnprotec
         expect(res.status).toBe(202);
     });
 
-    it('the exec socket closes 4403 cross-site requests are refused for a foreign Origin; the same host and no Origin are served', async () => {
+    it('the exec socket upgrade is refused with 403 for a foreign Origin; the same host and no Origin are served', async () => {
         const { h } = await start();
         const port = await listen(h);
         const url = `ws://127.0.0.1:${port}/ws/v1/qcli/docker/exec?container=web`;
-        const foreign = await socket(url, { Origin: 'https://evil.example' });
-        expect(await foreign.closed).toEqual({ code: 4403, reason: 'cross-site requests are refused' });
-        expect(foreign.messages).toEqual([]);
+        // the server refuses the upgrade itself (HTTP 403) for a foreign Origin, before the plugin's socket sees it
+        const status = await new Promise<number>((resolve) => {
+            const ws = new WebSocket(url, { headers: { Origin: 'https://evil.example' } });
+            ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+            ws.on('open', () => resolve(101));
+            ws.on('error', () => undefined);
+        });
+        expect(status).toBe(403);
         const same = await socket(url, { Origin: `http://127.0.0.1:${port}` });
         await until(() => same.messages.some((m) => m.type === 'ready'));
         same.ws.terminate();
