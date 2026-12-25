@@ -943,7 +943,7 @@ several copies). One store plugin only: a second one fails the mount, and `build
 varies) and never stores or serves a request with `Authorization`, `Cookie`, `X-Api-Key` or a signed-in caller, nor an answer that is not a
 200, sets a cookie, is `private`, `no-store` or `no-cache`, or is over the size limit; it answers `X-Cache: HIT` or `MISS`, `Age` and 304s.
 The content public endpoints use it (tag `content:articles`, dropped by every change to content), and a public API route can opt in with
-`guard(permission, { cache: { ttl, tags?, shared? } })` (after the guard: a caller's own token is allowed there, a cookie is not; by default the entry is the token's own, `shared: true` is the host stating the answer does not depend on who asks).
+`api.cached({ ttl, tags?, shared? })` placed after every guard of the route, or with `guard(permission, { cache })` on a route's last guard (a guard that runs after it stops the cache from storing; a request without a token id is never cached; options `{ ttl, tags?, shared? }`: a caller's own token is allowed there, a cookie is not; by default the entry is the token's own, `shared: true` is the host stating the answer does not depend on who asks).
 
 **`cache.local`** is a second cache every server has: always this process's memory, whatever store is mounted (5,000 entries, 16 MB), never listed or read
 through the API, the command or MCP (stats only, namespaces shown as `<name> (local)`). What must not come from a shared store lives there.

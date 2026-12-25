@@ -29,6 +29,8 @@ export const NO_API_ACCESS = 'forbidden: no API access';
 
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 /** Set on a request once a guard counted it: the token and the windows it was counted in. */
+/** Set on a request by the cache: a guard that runs later calls it, and the answer is not stored. */
+const SKIP_CACHE = Symbol('qcli.public-api.skip-cache');
 const COUNTED: unique symbol = Symbol('qcli.publicApi.counted');
 const RATE_LIMIT_HEADERS = ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'];
 
@@ -97,7 +99,13 @@ export interface PublicApiPluginResult {
      * @example app.get('/v1/rates', publicApi.guard('rates:read'), handler)
      */
     guard(permission?: string, options?: { cache?: { ttl: number; tags?: string[] | ((req: Request) => string[]); shared?: boolean } }): RequestHandler[];
-    /** Receives the server's cache when mounted (the namespace `public-api`): the `cache` option of `guard` keeps answers in it. */
+    /**
+     * Caches the answers of a route (after every guard of it: put it last): by default each token has its own entries (its id is part of the key),
+     * `shared: true` uses one entry for every token of the route (the host states the answer does not depend on who asks); a request without a token
+     * id, or with a `Cookie`, is not cached. Each hit is counted in the quota like any request.
+     */
+    cached(options: { ttl: number; tags?: string[] | ((req: Request) => string[]); shared?: boolean }): RequestHandler;
+    /** Receives the server's cache when mounted (the namespace `public-api`): the `cache` option of `guard` and `cached` keep answers in it. */
     setCache(cache: ICliCache): void;
     /** Usage for a host's own pages. */
     usage: { account(userId: string): Promise<PublicApiAccountUsage> };
@@ -390,6 +398,8 @@ export class CliPublicApiBuilder {
             const authenticate = users.requireHostToken(...(permission ? [permission] : []));
             const check: RequestHandler = (req, res, next) => {
                 const marked = req as CountedRequest;
+                // A guard after a `cache` option: the cache would sit between two guards, so it stores nothing (use `cached()` after the last guard)
+                (marked as { [SKIP_CACHE]?: () => void })[SKIP_CACHE]?.();
                 const counted = marked[COUNTED];
                 if (!counted) {
                     authenticate(req, res, next);
@@ -409,18 +419,31 @@ export class CliPublicApiBuilder {
                 });
             };
             const handlers = [check, admit];
-            if (guardOptions?.cache) {
-                const { ttl, tags, shared } = guardOptions.cache;
-                let middleware: RequestHandler | undefined;
-                // After the guard: the token is valid and counted, so a cached answer is served to it. By default the entry is the token's own
-                // (its id is part of the key); `shared` is the host stating that the answer does not depend on who asks.
-                handlers.push((req, res, next) => {
-                    if (!cache) return next();
-                    middleware ??= cliResponseCache<Request>({ cache, ttl, tags, afterGuard: true, ...(shared ? {} : { scope: (r) => `token:${(r as CountedRequest).qcliCaller?.tokenId ?? ''}` }) }) as unknown as RequestHandler;
-                    middleware(req, res, next);
-                });
-            }
+            if (guardOptions?.cache) handlers.push(cached(guardOptions.cache));
             return handlers;
+        };
+
+        const cached = (options: { ttl: number; tags?: string[] | ((req: Request) => string[]); shared?: boolean }): RequestHandler => {
+            const { ttl, tags, shared } = options;
+            let middleware: RequestHandler | undefined;
+            // The token is valid and counted, so a cached answer is served to it. By default the entry is the token's own (its id is part of the key)
+            return (req, res, next) => {
+                const marked = req as CountedRequest & { [SKIP_CACHE]?: () => void };
+                if (!cache || !marked.qcliCaller?.tokenId) return next();
+                let skipped = false;
+                marked[SKIP_CACHE] = () => {
+                    skipped = true;
+                };
+                middleware ??= cliResponseCache<Request>({
+                    cache,
+                    ttl,
+                    tags,
+                    afterGuard: true,
+                    shouldStore: () => !skipped,
+                    ...(shared ? {} : { scope: (r) => `token:${(r as CountedRequest).qcliCaller?.tokenId ?? ''}` }),
+                }) as unknown as RequestHandler;
+                middleware(req, res, next);
+            };
         };
 
         // The document and Swagger UI: no sign-in, credentials ignored
@@ -462,6 +485,7 @@ export class CliPublicApiBuilder {
             cliRoutes: false,
             publicRoutes,
             guard,
+            cached,
             setCache: (c) => {
                 cache = c;
             },

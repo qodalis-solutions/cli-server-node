@@ -38,6 +38,8 @@ export interface CliResponseCacheOptions<Req extends CliResponseCacheRequest = C
     query?: string[];
     /** Most entries one path holds in this process when `query` is not given (default 200); beyond that answers are not stored. */
     maxVariants?: number;
+    /** Asked when an answer is about to be stored: false keeps it out (a later guard ran on the request). */
+    shouldStore?(req: Req): boolean;
     /** Largest body stored and buffered (default 1 MB); a larger answer is passed through as it comes and not stored. */
     maxEntryBytes?: number;
     /** Set when the request is from a signed-in caller (a resolved principal): then it is never cached. Default: looks at `req.qcliServerAuth`. */
@@ -206,7 +208,7 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
                 const v = res.getHeader(name);
                 return v === undefined ? undefined : Array.isArray(v) ? v.join(', ') : String(v);
             };
-            const storable = cliResponseNotStoredReason({ status: res.statusCode, headers: { 'set-cookie': header('set-cookie'), 'cache-control': header('cache-control') }, bytes: body.length }, maxBytes) === undefined;
+            const storable = (options.shouldStore ? options.shouldStore(req) : true) && cliResponseNotStoredReason({ status: res.statusCode, headers: { 'set-cookie': header('set-cookie'), 'cache-control': header('cache-control') }, bytes: body.length }, maxBytes) === undefined;
             // The handler's own ETag stays; one is computed only when it set none
             if (res.statusCode === 200 && res.getHeader('etag') === undefined) res.setHeader('ETag', cliEtag(body));
             if (storable) {

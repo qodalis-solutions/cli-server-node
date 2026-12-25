@@ -68,6 +68,15 @@ async function start(configure: (b: CliPublicApiBuilder) => void = () => undefin
     cli.app.get('/v1/shared', api.guard('rates:read', { cache: { ttl: 60, tags: ['rates'], shared: true } }), (_req, res) => {
         res.json({ built: ++sharedBuilt });
     });
+    let stackedBuilt = 0;
+    // misuse: the cache option on a guard that is followed by another one
+    cli.app.get('/v1/stacked', api.guard('rates:read', { cache: { ttl: 60, shared: true } }), api.guard('banks:read'), (_req, res) => {
+        res.json({ built: ++stackedBuilt });
+    });
+    let afterBuilt = 0;
+    cli.app.get('/v1/after', api.guard('rates:read'), api.guard('banks:read'), api.cached({ ttl: 60, shared: true }), (_req, res) => {
+        res.json({ built: ++afterBuilt });
+    });
     cli.app.get('/v1/open', api.guard(), (_req, res) => {
         res.json({ ok: true });
     });
@@ -653,5 +662,33 @@ describe('public-api guard with the response cache', () => {
         expect(hit.body).toEqual({ built: 1 });
         expect(await h.store.accountCount(bob.userId, day(h))).toBe(1);
         expect((await request(h.server).get('/v1/shared')).status).toBe(401);
+    });
+});
+
+describe('public-api cache with stacked guards (contract 20.2)', () => {
+    it('the cache option on a guard followed by another guard never stores: a token without the second permission cannot get an answer made for one with it', async () => {
+        const h = await start();
+        const both = await h.hostToken('alice', ['rates:read', 'banks:read']);
+        const one = await h.hostToken('bob', ['rates:read']);
+        for (let i = 0; i < 3; i++) expect((await request(h.server).get('/v1/stacked').set(auth(both.token))).status).toBe(200);
+        await new Promise((r) => setTimeout(r, 30));
+        expect((await h.cli.cache.keys('public-api', '', 1, 10)).total).toBe(0);
+        expect((await request(h.server).get('/v1/stacked').set(auth(one.token))).status).toBe(403);
+        expect(await h.store.accountCount(one.userId, day(h))).toBe(0);
+    });
+
+    it('api.cached() after every guard: the later guard checks first, hits are served to tokens that passed all of them, the quota counts hits', async () => {
+        const h = await start();
+        const both = await h.hostToken('alice', ['rates:read', 'banks:read']);
+        const other = await h.hostToken('carol', ['rates:read', 'banks:read']);
+        const one = await h.hostToken('bob', ['rates:read']);
+        expect((await request(h.server).get('/v1/after').set(auth(both.token))).headers['x-cache']).toBe('MISS');
+        await new Promise((r) => setTimeout(r, 30));
+        const hit = await request(h.server).get('/v1/after').set(auth(other.token));
+        expect(hit.headers['x-cache']).toBe('HIT');
+        expect(hit.body).toEqual({ built: 1 });
+        expect(await h.store.accountCount(other.userId, day(h))).toBe(1);
+        // the second guard refuses before the cache is looked at
+        expect((await request(h.server).get('/v1/after').set(auth(one.token))).status).toBe(403);
     });
 });
