@@ -363,7 +363,7 @@ export class DockerService {
     private readonly samplers = new Map<string, HostSampler>();
     private samplerKey = '';
     private watcher?: NodeJS.Timeout;
-    private stopped = false;
+    private started = false;
 
     /** The service's clock (tests fix it). */
     get clock(): Date {
@@ -802,7 +802,7 @@ export class DockerService {
 
     /** Starts the sampler: one timer per host, restarted (with empty buffers) when a stats setting or the host list changes. */
     startSampler(): void {
-        this.stopped = false;
+        this.started = true;
         this.syncSampler();
         if (!this.watcher) {
             this.watcher = setInterval(() => this.syncSampler(), SAMPLER_WATCH_MS);
@@ -811,7 +811,7 @@ export class DockerService {
     }
 
     stopSampler(): void {
-        this.stopped = true;
+        this.started = false;
         if (this.watcher) clearInterval(this.watcher);
         this.watcher = undefined;
         for (const state of this.samplers.values()) if (state.timer) clearInterval(state.timer);
@@ -826,7 +826,6 @@ export class DockerService {
 
     /** Applies a change of `statsIntervalSeconds`, `statsHistoryHours` or of the hosts: empty buffers, new timers. */
     private syncSampler(): void {
-        if (this.stopped) return;
         const interval = this.statsInterval;
         const hosts = Array.from(this.hostConfigs().keys());
         const key = JSON.stringify([interval, this.historyHours, hosts]);
@@ -834,7 +833,7 @@ export class DockerService {
         for (const state of this.samplers.values()) if (state.timer) clearInterval(state.timer);
         this.samplers.clear();
         this.samplerKey = key;
-        if (!interval) return;
+        if (!interval || !this.started) return;
         for (const name of hosts) {
             const state = this.samplerOf(name);
             state.timer = setInterval(() => void this.sampleTick(name).catch(() => undefined), interval * 1000);

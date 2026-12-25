@@ -50,7 +50,7 @@ describe('docker permissions', () => {
 
     it('reads need docker:read (401 without a session, 403 without the permission)', async () => {
         const { tokens, call } = await protectedServer();
-        const reads = ['/hosts', '/info', '/df', '/events', '/containers', '/containers/web', '/containers/web/logs', '/stats', '/images', '/stacks', '/stacks/shop', '/stacks/shop/logs', '/volumes', '/networks', '/operations'];
+        const reads = ['/hosts', '/info', '/df', '/events', '/containers', '/containers/web', '/containers/web/logs', '/stats', '/stats/history', '/events/summary', '/images', '/stacks', '/stacks/shop', '/stacks/shop/logs', '/volumes', '/networks', '/operations'];
         for (const path of reads) {
             expect([path, (await call('get', path)).status]).toEqual([path, 401]);
             expect([path, (await call('get', path, tokens.none)).status]).toEqual([path, 403]);
