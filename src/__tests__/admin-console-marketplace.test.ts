@@ -293,7 +293,7 @@ describe('Console marketplace: install, update, remove', () => {
         const js = await request(h.cli.app).get(page.entry);
         expect(js.status).toBe(200);
         expect(js.headers['content-type']).toMatch(/^text\/javascript/);
-        expect(js.headers['cache-control']).toBe('no-cache');
+        expect(js.headers['cache-control']).toBe(page.entry.includes('?v=') ? 'public, max-age=31536000, immutable' : 'no-cache');
         expect(js.text).toContain("version: '1.1.0'");
         expect((await request(h.cli.app).get('/qcli/modules/jobs/extension.js').set('If-None-Match', js.headers.etag)).status).toBe(304);
         expect((await request(h.cli.app).get(page.styles[0])).headers['content-type']).toMatch(/^text\/css/);

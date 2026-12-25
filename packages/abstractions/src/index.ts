@@ -330,6 +330,7 @@ export {
 } from './server-health';
 export * from './sql-lexer';
 export { redisWords } from './redis-words';
+export { cliEtag, cliWeakEtag, cliNotModified, cliSendCached, CliCacheControl, CliValidators, CliHttpRequestLike, CliHttpResponseLike, CliSendCachedOptions } from './http/cache';
 export { guardedFetch, isPublicAddress, GuardedBlockedError, GuardedFetchFn, GuardedOptions, GuardedResponse } from './http/guarded-fetch';
 export { CliPluginCommandExecutor, COMMANDS_EXECUTOR_SERVICE, missingPermissions } from './commands/command-access';
 export { CliActionError } from './actions/action-error';

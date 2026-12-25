@@ -176,7 +176,7 @@ describe('definitions API', () => {
         const { api } = await start();
         const res = await api('get', '/schema', 'reader');
         expect(res.status).toBe(200);
-        expect(res.headers.etag).toMatch(/^"[0-9a-f]{20}"$/);
+        expect(res.headers.etag).toMatch(/^"[A-Za-z0-9_-]{22}"$/);
         expect(res.body.kinds.map((k: any) => [k.type, k.available])).toEqual([['command', true], ['http', true], ['flow', false]]);
         expect(res.body.kinds[0]).toMatchObject({ title: 'Command', configSchema: { required: ['commands'], properties: { commands: { type: 'array' }, continueOnError: { type: 'boolean' } } } });
         expect(Object.keys(res.body.kinds[1].configSchema.properties)).toEqual(['method', 'url', 'headers', 'body', 'expectStatus']);

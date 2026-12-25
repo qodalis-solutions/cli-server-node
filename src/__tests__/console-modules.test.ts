@@ -71,7 +71,9 @@ describe('consoleModulePage', () => {
         expect(js.status).toBe(200);
         expect(js.text).toBe('export default {};');
         expect(js.headers['content-type']).toMatch(/^text\/javascript/);
-        expect(js.headers['cache-control']).toBe('no-cache');
+        // asked for with its content hash the entry never changes under that URL; without it the browser asks every time
+        expect(js.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+        expect((await request(app).get('/qcli/modules/jobs/extension.js')).headers['cache-control']).toBe('no-cache');
         expect((await request(app).get('/qcli/modules/jobs/extension.css')).headers['content-type']).toMatch(/^text\/css/);
         expect((await request(app).get('/qcli/modules/jobs/assets/logo.svg')).headers['content-type']).toBe('image/svg+xml');
         const again = await request(app).get('/qcli/modules/jobs/extension.js').set('If-None-Match', js.headers.etag);

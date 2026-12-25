@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { cliEtag, cliSendCached } from '@qodalis/cli-server-abstractions';
 import { Router, json, type Request, type Response } from 'express';
 import { callerOf, contentErrorHandler, wrap } from './controller';
 import { ContentError, type ArticleRecord, type ContentCommenter } from './model';
@@ -32,15 +32,7 @@ export function createPublicContentController(service: ContentService, options: 
     const maxAge = options.cacheSeconds;
 
     const send = (req: Request, res: Response, contentType: string, body: string): void => {
-        const etag = `"${createHash('sha1').update(body).digest('base64url')}"`;
-        res.setHeader('ETag', etag);
-        res.setHeader('Cache-Control', `public, max-age=${maxAge}`);
-        const given = req.headers['if-none-match'];
-        if (typeof given === 'string' && given.split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
-            res.status(304).end();
-            return;
-        }
-        res.status(200).type(contentType).send(body);
+        void cliSendCached(req, res, { etag: cliEtag(body), cacheControl: `public, max-age=${maxAge}` }, () => res.status(200).type(contentType).send(body));
     };
     const sendJson = (req: Request, res: Response, value: unknown) => send(req, res, 'application/json; charset=utf-8', JSON.stringify(value));
     // Anything else than a cached read is never cached

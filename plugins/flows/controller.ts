@@ -1,3 +1,4 @@
+import { cliEtag, cliSendCached, CliCacheControl } from '@qodalis/cli-server-abstractions';
 import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { FlowsError } from './errors';
@@ -7,7 +8,6 @@ import type { FlowTasksService } from './tasks/service';
 import { HOOKS_PREFIX, type FlowWebhooks } from './webhooks';
 import { flowYamlSchema } from './yaml/schema';
 import type { FlowStepRegistry } from './steps/registry';
-import { createHash } from 'crypto';
 
 export const FLOWS_PREFIX = '/api/v1/qcli/flows';
 const MAX_YAML_BODY_BYTES = 256 * 1024;
@@ -84,15 +84,10 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
             // Built (and serialized, and hashed) once per registry signature, not on every request
             if (!cached || cached.signature !== signature) {
                 const text = JSON.stringify(service.stepCatalog(caller));
-                cached = { signature, text, etag: `"${createHash('sha1').update(text).digest('hex').slice(0, 20)}"` };
+                cached = { signature, text, etag: cliEtag(text) };
             }
-            res.setHeader('ETag', cached.etag);
-            res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
-            if (req.headers['if-none-match'] === cached.etag) {
-                res.status(304).end();
-                return;
-            }
-            res.type('application/json').send(cached.text);
+            const catalog = cached;
+            await cliSendCached(req, res, { etag: catalog.etag, cacheControl: CliCacheControl.revalidate }, () => res.type('application/json').send(catalog.text));
         }),
     );
 
@@ -119,15 +114,10 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
             const signature = registry.signature();
             if (!schemaCache || schemaCache.signature !== signature) {
                 const text = JSON.stringify(flowYamlSchema(registry));
-                schemaCache = { signature, text, etag: `"${createHash('sha1').update(text).digest('hex').slice(0, 20)}"` };
+                schemaCache = { signature, text, etag: cliEtag(text) };
             }
-            res.setHeader('ETag', schemaCache.etag);
-            res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
-            if (req.headers['if-none-match'] === schemaCache.etag) {
-                res.status(304).end();
-                return;
-            }
-            res.type('application/json').send(schemaCache.text);
+            const current = schemaCache;
+            await cliSendCached(req, res, { etag: current.etag, cacheControl: CliCacheControl.revalidate }, () => res.type('application/json').send(current.text));
         }),
     );
     router.post('/yaml/check', wrap(async (req, res) => void res.json(await service.yamlCheck(callerOf(req), body(req) as never))));

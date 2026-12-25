@@ -1,3 +1,4 @@
+import { CliCacheControl, cliNotModified, cliWeakEtag } from './http/cache';
 import { createHash } from 'crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'fs';
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -163,11 +164,12 @@ export function consoleModulePage(dir: string, info: CliConsoleModuleInfo, prefi
             next();
             return;
         }
-        const etag = `W/"${size.toString(16)}-${Math.floor(mtime).toString(16)}"`;
-        res.setHeader('Cache-Control', 'no-cache');
+        const etag = cliWeakEtag(`${size.toString(16)}-${Math.floor(mtime).toString(16)}`);
+        // The entry is asked for with its content hash (`?v=`): that URL never changes its content, so it is immutable
+        res.setHeader('Cache-Control', new URL(req.url ?? '/', 'http://localhost').searchParams.get('v') ? CliCacheControl.immutable : 'no-cache');
         res.setHeader('ETag', etag);
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        if (req.headers['if-none-match'] === etag) {
+        if (cliNotModified(req.headers, { etag })) {
             res.statusCode = 304;
             res.end();
             return;

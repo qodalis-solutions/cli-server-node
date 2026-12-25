@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { cliEtag, cliSendCached, CliCacheControl } from '@qodalis/cli-server-abstractions';
 import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { JobDefinitionError } from './errors';
@@ -64,14 +64,7 @@ export function createJobDefinitionsController(service: JobDefinitionsService): 
         '/schema',
         wrap(async (req, res) => {
             const text = JSON.stringify(service.schema(jobsCallerOf(req)));
-            const etag = `"${createHash('sha1').update(text).digest('hex').slice(0, 20)}"`;
-            res.setHeader('ETag', etag);
-            res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
-            if (req.headers['if-none-match'] === etag) {
-                res.status(304).end();
-                return;
-            }
-            res.type('application/json').send(text);
+            await cliSendCached(req, res, { etag: cliEtag(text), cacheControl: CliCacheControl.revalidate }, () => res.type('application/json').send(text));
         }),
     );
     router.post('/yaml/check', wrap(async (req, res) => void res.json(await service.yamlCheck(jobsCallerOf(req), body(req)))));

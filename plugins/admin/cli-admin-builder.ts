@@ -32,7 +32,7 @@ import {
     ConsoleMarketplaceOptions,
     resolveConsolePluginsDir,
 } from './services/console-marketplace';
-import { CONSOLE_MODULES_PREFIX } from '@qodalis/cli-server-abstractions';
+import { CONSOLE_MODULES_PREFIX, CliCacheControl } from '@qodalis/cli-server-abstractions';
 import { join, resolve, sep } from 'path';
 import { DATA_DIR_HINT, QCLI_DATA_DIR_ENV, unwritableFoldersWarning } from './services/plugins-folder';
 import * as crypto from 'crypto';
@@ -551,10 +551,20 @@ export class CliAdminBuilder {
         });
 
         if (consoleDistDir) {
-            consoleRouter.use(expressStatic(consoleDistDir));
+            // Hashed assets never change under their name; the page that names them is looked at every time
+            const assetsDir = join(consoleDistDir, 'assets') + sep;
+            consoleRouter.use(
+                expressStatic(consoleDistDir, {
+                    setHeaders: (res, file) => {
+                        if (file.startsWith(assetsDir)) res.setHeader('Cache-Control', CliCacheControl.immutable);
+                        else if (file.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
+                    },
+                }),
+            );
 
             // SPA fallback: serve index.html for all non-file routes
             consoleRouter.get('*', (_req, res) => {
+                res.setHeader('Cache-Control', 'no-cache');
                 res.sendFile(join(consoleDistDir, 'index.html'));
             });
         } else {
