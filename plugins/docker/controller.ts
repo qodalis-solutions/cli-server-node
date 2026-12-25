@@ -141,6 +141,17 @@ export function createDockerController(service: DockerService): Router {
             res.json(await service.stats(host(req), ids));
         }),
     );
+    router.get(
+        '/stats/history',
+        wrap(async (req, res) => {
+            const ids = str(req.query.ids)
+                ?.split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+            res.json(await service.statsHistory(host(req), { ids, from: str(req.query.from), to: str(req.query.to), step: str(req.query.step) }));
+        }),
+    );
+    router.get('/events/summary', wrap(async (req, res) => void res.json(await service.eventsSummary(host(req), str(req.query.hours)))));
     router.get('/compose', wrap(async (req, res) => void res.json(await service.compose(host(req)))));
     router.get('/images', list('images', (req) => service.images(host(req)), (i: any, req) => matchesText(req.query.q, i.id, i.shortId, ...(i.tags ?? []))));
     router.get('/stacks', list('stacks', (req) => service.stacks(host(req)), (s: any, req) => matchesText(req.query.q, s.name, ...(s.services ?? []))));

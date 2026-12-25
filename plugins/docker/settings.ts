@@ -96,6 +96,22 @@ export const dockerSettings: CliConfigSettingDefinition[] = [
         default: 900,
         validation: { min: 10, max: 3600 },
     },
+    {
+        key: 'statsIntervalSeconds',
+        label: 'Stats sampling interval (seconds)',
+        description: 'Seconds between two samples of the running containers (the Overview charts); 0 turns the sampler off, 1-4 are used as 5',
+        type: 'number',
+        default: 30,
+        validation: { min: 0, max: 3600 },
+    },
+    {
+        key: 'statsHistoryHours',
+        label: 'Stats history (hours)',
+        description: 'How long samples and event counts are kept in memory',
+        type: 'number',
+        default: 24,
+        validation: { min: 1, max: 168 },
+    },
     { key: 'timeoutSeconds', label: 'Timeout (seconds)', description: 'Timeout of one Engine API call (not of streams, pulls or exec)', type: 'number', default: 15, validation: { min: 1, max: 120 } },
 ];
 
@@ -115,6 +131,11 @@ export function readDockerSettings(value: (key: string) => CliConfigValue | unde
     }
     const timeout = Number(value('timeoutSeconds'));
     const composeTimeout = Number(value('composeTimeoutSeconds'));
+    const number = (key: string, fallback: number, min: number, max: number): number => {
+        const raw = value(key);
+        const n = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
+        return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
+    };
     return {
         endpoint: text(value('endpoint')),
         tlsCa: text(value('tlsCa')) || undefined,
@@ -133,6 +154,8 @@ export function readDockerSettings(value: (key: string) => CliConfigValue | unde
         bindMounts: list(value('bindMounts')),
         allowPrivileged: value('allowPrivileged') === true,
         composeTimeoutSeconds: Number.isFinite(composeTimeout) && composeTimeout >= 10 ? Math.min(3600, composeTimeout) : 900,
+        statsIntervalSeconds: number('statsIntervalSeconds', 30, 0, 3600),
+        statsHistoryHours: number('statsHistoryHours', 24, 1, 168),
         timeoutSeconds: Number.isFinite(timeout) && timeout >= 1 ? Math.min(120, timeout) : 15,
     };
 }

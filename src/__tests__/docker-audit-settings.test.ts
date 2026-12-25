@@ -115,19 +115,25 @@ describe('docker audit', () => {
 });
 
 describe('docker settings', () => {
-    it('declares the eighteen settings of the contract with their types and defaults', () => {
+    it('declares the twenty settings of the contract with their types and defaults', () => {
         expect(dockerSettings.map((s) => [s.key, s.type, s.default ?? null, s.required === true])).toEqual([
             ['endpoint', 'string', null, true], ['tlsCa', 'string', null, false], ['tlsCert', 'string', null, false], ['tlsKey', 'string', null, false], ['tlsVerify', 'boolean', true, false],
-            ['hosts', 'json', {}, false], ['readOnly', 'boolean', false, false], ['hide', 'string[]', [], false], ['protect', 'string[]', [], false], ['composeRoots', 'string[]', [], false], ['allowUnprotected', 'boolean', false, false], ['bindMounts', 'string[]', [], false], ['allowPrivileged', 'boolean', false, false], ['composeCommand', 'string', 'docker compose', false], ['composeHosts', 'string[]', ['local'], false], ['composeEnv', 'string[]', [], false], ['composeTimeoutSeconds', 'number', 900, false], ['timeoutSeconds', 'number', 15, false],
+            ['hosts', 'json', {}, false], ['readOnly', 'boolean', false, false], ['hide', 'string[]', [], false], ['protect', 'string[]', [], false], ['composeRoots', 'string[]', [], false], ['allowUnprotected', 'boolean', false, false], ['bindMounts', 'string[]', [], false], ['allowPrivileged', 'boolean', false, false], ['composeCommand', 'string', 'docker compose', false], ['composeHosts', 'string[]', ['local'], false], ['composeEnv', 'string[]', [], false], ['composeTimeoutSeconds', 'number', 900, false], ['statsIntervalSeconds', 'number', 30, false], ['statsHistoryHours', 'number', 24, false], ['timeoutSeconds', 'number', 15, false],
         ]);
         expect(dockerSettings.find((s) => s.key === 'timeoutSeconds')!.validation).toEqual({ min: 1, max: 120 });
+        expect(dockerSettings.find((s) => s.key === 'statsIntervalSeconds')!.validation).toEqual({ min: 0, max: 3600 });
+        expect(dockerSettings.find((s) => s.key === 'statsHistoryHours')!.validation).toEqual({ min: 1, max: 168 });
     });
 
     it('reads the values: trimmed strings, a hosts object (or its JSON text), lists, a clamped timeout', () => {
         const values: Record<string, any> = { endpoint: ' unix:///var/run/docker.sock ', tlsVerify: false, hosts: '{"a":{"endpoint":"tcp://a:2375"}}', readOnly: true, hide: [' x* ', ''], protect: ['label:a'], timeoutSeconds: 500 };
         expect(readDockerSettings((k) => values[k])).toEqual({
-            endpoint: 'unix:///var/run/docker.sock', tlsCa: undefined, tlsCert: undefined, tlsKey: undefined, tlsVerify: false, hosts: { a: { endpoint: 'tcp://a:2375' } }, readOnly: true, hide: ['x*'], protect: ['label:a'], composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900, composeHosts: ['local'], composeEnv: [], bindMounts: [], allowPrivileged: false, timeoutSeconds: 120,
+            endpoint: 'unix:///var/run/docker.sock', tlsCa: undefined, tlsCert: undefined, tlsKey: undefined, tlsVerify: false, hosts: { a: { endpoint: 'tcp://a:2375' } }, readOnly: true, hide: ['x*'], protect: ['label:a'], composeRoots: [], allowUnprotected: false, composeCommand: 'docker compose', composeTimeoutSeconds: 900, composeHosts: ['local'], composeEnv: [], bindMounts: [], allowPrivileged: false, statsIntervalSeconds: 30, statsHistoryHours: 24, timeoutSeconds: 120,
         });
+        // the stats settings: 0 is a value (off), clamped to their ranges, an empty or invalid value is the default
+        expect(readDockerSettings((k) => ({ statsIntervalSeconds: 0, statsHistoryHours: 500 } as Record<string, any>)[k])).toMatchObject({ statsIntervalSeconds: 0, statsHistoryHours: 168 });
+        expect(readDockerSettings((k) => ({ statsIntervalSeconds: 9999, statsHistoryHours: 0 } as Record<string, any>)[k])).toMatchObject({ statsIntervalSeconds: 3600, statsHistoryHours: 1 });
+        expect(readDockerSettings((k) => ({ statsIntervalSeconds: '', statsHistoryHours: 'x' } as Record<string, any>)[k])).toMatchObject({ statsIntervalSeconds: 30, statsHistoryHours: 24 });
         expect(readDockerSettings(() => undefined)).toMatchObject({ endpoint: '', tlsVerify: true, hosts: {}, readOnly: false, hide: [], protect: [], timeoutSeconds: 15 });
         expect(readDockerSettings((k) => (k === 'hosts' ? '{nope' : undefined)).hosts).toEqual({});
     });

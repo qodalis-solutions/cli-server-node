@@ -74,6 +74,7 @@ export class CliDockerBuilder {
     private _composeDownTimeoutMs?: number;
     private _logger?: { warn(message: string, ...args: unknown[]): void };
     private _eventBus?: ICliEventBus;
+    private _sampler?: boolean;
 
     /** The settings, read on every call (a function reading the plugin's config provider). */
     setSettings(settings: DockerSettings | (() => DockerSettings)): this {
@@ -105,7 +106,8 @@ export class CliDockerBuilder {
     }
 
     /** Tests: the pause between the two stats samples, the clock and the operation ids. */
-    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; suffix?: () => string; progressTickMs?: number; pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number }): this {
+    setTesting(options: { statsGapMs?: number; now?: () => Date; newId?: () => string; suffix?: () => string; progressTickMs?: number; pullSilenceMs?: number; composeTimeoutMs?: number; composeDownTimeoutMs?: number; sampler?: boolean }): this {
+        this._sampler = options.sampler;
         this._pullSilenceMs = options.pullSilenceMs;
         this._progressTickMs = options.progressTickMs;
         this._composeTimeoutMs = options.composeTimeoutMs;
@@ -133,7 +135,9 @@ export class CliDockerBuilder {
             serverDataDir: this._serverDataDir,
             composeTimeoutMs: this._composeTimeoutMs,
             composeDownTimeoutMs: this._composeDownTimeoutMs,
+            sampler: this._sampler,
         });
+        if (this._sampler !== false) service.startSampler();
         const page = dockerConsolePage(this._consoleDir);
         return {
             prefix: DOCKER_PREFIX,
