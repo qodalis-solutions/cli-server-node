@@ -42,17 +42,39 @@ export function schemaProperties(schema: Record<string, unknown> | undefined): s
     return isObject(props) ? Object.keys(props) : [];
 }
 
-/** A schema naming these top-level fields (the ones of `data` that leave the server). */
-export function eventFields(...names: string[]): Record<string, unknown> {
-    return { type: 'object', properties: Object.fromEntries(names.map((n) => [n, {}])) };
+/** The JSON Schema type of a field, with an optional description for the catalog. */
+export type EventFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object' | 'null' | { type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object' | 'null'; description?: string };
+
+/**
+ * A schema naming these top-level fields (the ones of `data` that leave the server) with their types:
+ * `eventFields({ jobId: 'string', attempt: 'integer', error: { type: 'string', description: 'The failure message' } })`.
+ * Plain names (no type) are accepted for declarations written before and are typed from the declaration's sample.
+ */
+export function eventFields(...fields: Array<string | Record<string, EventFieldType>>): Record<string, unknown> {
+    const properties: Record<string, unknown> = {};
+    for (const field of fields) {
+        if (typeof field === 'string') properties[field] = {};
+        else for (const [name, def] of Object.entries(field)) properties[name] = typeof def === 'string' ? { type: def } : { ...def };
+    }
+    return { type: 'object', properties };
+}
+
+/** The JSON Schema type of a sample value. */
+const jsonTypeOf = (value: unknown): string => (Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value === 'object' ? 'object' : typeof value);
+
+/** `schema` with a `type` on every property that has none, taken from the same field of the sample (a field the sample lacks stays untyped). */
+export function typedSchema(schema: Record<string, unknown>, sample: Record<string, unknown> | undefined): Record<string, unknown> {
+    const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
+    if (!properties) return schema;
+    const typed = Object.fromEntries(Object.entries(properties).map(([key, def]) => [key, def && typeof def === 'object' && def.type === undefined && sample && key in sample ? { ...def, type: jsonTypeOf(sample[key]) } : def]));
+    return { ...schema, properties: typed };
 }
 
 /** A schema naming the top-level keys of a sample: what a declaration without a schema gets (the plugin's documented fields). */
 export function schemaFromSample(sample: Record<string, unknown> | undefined): Record<string, unknown> {
     const properties: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(sample ?? {})) {
-        const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value === 'object' ? 'object' : typeof value;
-        properties[key] = { type };
+        properties[key] = { type: jsonTypeOf(value) };
     }
     return { type: 'object', properties };
 }

@@ -241,6 +241,13 @@ describe('the catalog covers every type the code publishes', () => {
         expect(without).toEqual([]);
     });
 
+    it('every property of every schema has a JSON Schema type (written, or taken from the sample)', () => {
+        const catalog = new CliEventCatalog();
+        for (const [source, list] of sets) catalog.add(source, list);
+        const untyped = catalog.all().flatMap((e) => Object.entries(((e.schema as { properties?: Record<string, { type?: unknown }> } | undefined)?.properties) ?? {}).filter(([, def]) => !def || typeof def.type !== 'string').map(([key]) => `${e.type}.${key}`));
+        expect(untyped).toEqual([]);
+    });
+
     it('the types published through constants and computed names are declared', () => {
         for (const type of ['config:changed', 'notification:changed', 'server:restarting', 'server:restart-required', 'console:extensions-changed', 'dashboard:extensions-changed', 'docker:operation', 'databases:migration-run', 'reports:export-ready', 'reports:export-failed', 'reports:source-error', 'flow:source-error', 'job:source-error', 'job:created', 'job:updated', 'job:deleted', 'job:started', 'job:completed', 'job:failed', 'user:created', 'group:created', 'token:created', 'session-kicked', 'log:entry', 'audit:recorded', 'command:executed', 'fs:changed', 'messaging:status']) {
             expect(all.find(type), type).toBeDefined();

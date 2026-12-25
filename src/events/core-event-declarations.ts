@@ -8,7 +8,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         group: 'Commands',
         audience: { permission: 'audit:read' },
         triggers: false,
-        schema: eventFields('command', 'success', 'durationMs', 'userId'),
+        schema: eventFields({ command: 'string', success: 'boolean', durationMs: 'integer', userId: 'string' }),
         sample: { command: 'echo', success: true, durationMs: 12, userId: 'u1' },
     },
     {
@@ -16,7 +16,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         description: 'A file or folder changed through the filesystem API or MCP',
         group: 'Files',
         audience: { permission: 'files:read' },
-        schema: eventFields('action', 'path', 'newPath'),
+        schema: eventFields({ action: 'string', path: 'string', newPath: 'string' }),
         sample: { action: 'upload', path: '/docs/a.txt' },
     },
     {
@@ -24,7 +24,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         description: 'A setting changed (API, config command or MCP)',
         group: 'Config',
         audience: { permission: 'config:read' },
-        schema: eventFields('provider', 'section', 'keys', 'version', 'requiresRestart', 'store', 'user'),
+        schema: eventFields({ provider: 'string', section: 'string', keys: 'array', version: 'string', requiresRestart: 'boolean', store: 'string', user: 'string' }),
         sample: { provider: 'server', section: 'general', keys: ['name'], version: 3, requiresRestart: false },
     },
     {
@@ -33,7 +33,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         group: 'Server',
         // Each socket is told what it may see: the personalizer drops a notification the caller's permissions do not cover
         audience: 'authenticated',
-        schema: eventFields('action', 'id', 'key', 'item', 'unreadCount'),
+        schema: eventFields({ action: 'string', id: 'string', key: 'string', item: 'object', unreadCount: 'integer' }),
         sample: { action: 'created', id: 'n_1', key: 'restart-required' },
     },
     {
@@ -42,7 +42,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         group: 'Server',
         audience: { permission: 'admin:access' },
         local: true,
-        schema: eventFields('pending'),
+        schema: eventFields({ pending: 'array' }),
         sample: { pending: [] },
     },
     {
@@ -50,7 +50,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         description: 'The server is restarting now (an administrator asked for it)',
         group: 'Server',
         audience: { permission: 'admin:access' },
-        schema: eventFields('by', 'pending', 'mode'),
+        schema: eventFields({ by: 'string', pending: 'array', mode: 'string' }),
         sample: { by: 'root', pending: [], mode: 'supervisor' },
     },
 ];

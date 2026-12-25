@@ -45,6 +45,8 @@ export {
     schemaProperties,
     schemaFromSample,
     eventFields,
+    EventFieldType,
+    typedSchema,
     limitWireData,
     resolveEventAudience,
     audienceAllows,

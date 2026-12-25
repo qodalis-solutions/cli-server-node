@@ -1,4 +1,5 @@
-import { matchesText, normalizeEventAudience, schemaFromSample, type CliEventDeclaration, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
+import { matchesText, normalizeEventAudience, schemaFromSample,
+    typedSchema, type CliEventDeclaration, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
 
 /** The plugin service name of the catalog (`builder.pluginServices`). */
 export const EVENTS_CATALOG_SERVICE = 'events.catalog';
@@ -37,7 +38,7 @@ export class CliEventCatalog {
             }
             const { permission: _old, ...rest } = entry;
             // An internal type has no data on the wire; any other without a schema gets the fields of its sample
-            const schema = rest.schema ?? (audience === 'internal' ? undefined : schemaFromSample(rest.sample));
+            const schema = rest.schema ? typedSchema(rest.schema, rest.sample) : audience === 'internal' ? undefined : schemaFromSample(rest.sample);
             if (!rest.schema && audience !== 'internal' && !this.warned.has(`schema:${source}`)) {
                 this.warned.add(`schema:${source}`);
                 this.warn(`${source} declares ${entry.type} without a schema: only the keys of its sample leave the server; write a schema`);

@@ -2,8 +2,8 @@ import { eventFields, type CliEventDeclaration } from '@qodalis/cli-server-abstr
 
 /** The events the admin plugin publishes (its event catalog entries). */
 export const ADMIN_EVENTS: CliEventDeclaration[] = [
-    { type: 'log:entry', description: 'A server log line was captured', group: 'Admin', audience: { permission: 'logs:read' }, local: true, triggers: false, sample: { level: 'information', message: 'started' }, schema: eventFields('level', 'message', 'source') },
-    { type: 'console:extensions-changed', description: 'A Console plugin was installed, updated or removed', group: 'Admin', audience: { permission: 'admin:access' }, schema: eventFields('action', 'name', 'version', 'id') },
-    { type: 'dashboard:extensions-changed', description: 'Legacy name of console:extensions-changed, still published for old Console builds', group: 'Admin', audience: { permission: 'admin:access' }, schema: eventFields('action', 'name', 'version', 'id') },
-    { type: 'server:plugins-changed', description: 'A server plugin was installed, updated or removed', group: 'Admin', audience: { permission: 'admin:access' }, local: true, schema: eventFields('action', 'name', 'version', 'id') },
+    { type: 'log:entry', description: 'A server log line was captured', group: 'Admin', audience: { permission: 'logs:read' }, local: true, triggers: false, sample: { level: 'information', message: 'started' }, schema: eventFields({ level: 'string', message: 'string', source: 'string' }) },
+    { type: 'console:extensions-changed', description: 'A Console plugin was installed, updated or removed', group: 'Admin', audience: { permission: 'admin:access' }, schema: eventFields({ action: 'string', name: 'string', version: 'string', id: 'string' }) },
+    { type: 'dashboard:extensions-changed', description: 'Legacy name of console:extensions-changed, still published for old Console builds', group: 'Admin', audience: { permission: 'admin:access' }, schema: eventFields({ action: 'string', name: 'string', version: 'string', id: 'string' }) },
+    { type: 'server:plugins-changed', description: 'A server plugin was installed, updated or removed', group: 'Admin', audience: { permission: 'admin:access' }, local: true, schema: eventFields({ action: 'string', name: 'string', version: 'string', id: 'string' }) },
 ];

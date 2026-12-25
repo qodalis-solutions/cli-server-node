@@ -184,6 +184,8 @@ export {
     EVENTS_RELAY_SERVICE,
     CliEventRelay,
     eventFields,
+    EventFieldType,
+    typedSchema,
     limitWireData,
     resolveEventAudience,
     audienceAllows,
