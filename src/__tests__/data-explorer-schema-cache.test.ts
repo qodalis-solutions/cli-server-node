@@ -24,15 +24,28 @@ function setup(withCache = true) {
 const tables = (res: request.Response) => res.body.tables.map((t: { name: string }) => t.name);
 
 describe('data explorer schema cache', () => {
+    it('the key holds a hash of what filters the schema: hiding a table is another entry', async () => {
+        const { registry, cache, getSchemaAsync } = setup();
+        const entry = registry.get('main')!;
+        await registry.schemaOf(entry);
+        entry.options.allowedObjects = ['t1'];
+        await registry.schemaOf(entry);
+        expect(getSchemaAsync).toHaveBeenCalledTimes(2);
+        expect((await cache.keys('data-explorer', '', 1, 10)).total).toBe(2);
+    });
+
     it('reads the source once, shares one introspection between concurrent requests, refresh=1 reads again', async () => {
         const { app, cache, getSchemaAsync } = setup();
         const both = await Promise.all([request(app).get('/de/schema?source=main'), request(app).get('/de/schema?source=main')]);
         expect(both.map(tables)).toEqual([['t1'], ['t1']]);
         expect(tables(await request(app).get('/de/schema?source=main'))).toEqual(['t1']);
         expect(getSchemaAsync).toHaveBeenCalledTimes(1);
-        expect((await cache.keys('data-explorer', '', 1, 10)).items.map((k) => k.key)).toEqual(['data-explorer:schema:main']);
+        expect((await cache.keys('data-explorer', '', 1, 10)).items.map((k) => k.key)).toEqual([expect.stringMatching(/^data-explorer:schema:main:[A-Za-z0-9_-]{16}$/)]);
         expect(tables(await request(app).get('/de/schema?source=main&refresh=1'))).toEqual(['t2']);
         expect(tables(await request(app).get('/de/schema?source=main'))).toEqual(['t2']);
+        expect(getSchemaAsync).toHaveBeenCalledTimes(2);
+        // refresh is honoured at most once every 10 seconds per source
+        expect(tables(await request(app).get('/de/schema?source=main&refresh=1'))).toEqual(['t2']);
         expect(getSchemaAsync).toHaveBeenCalledTimes(2);
     });
 

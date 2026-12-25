@@ -5,7 +5,8 @@ import {
     DataExplorerSchemaResult,
     DataExplorerSourceInfo,
 } from '@qodalis/cli-server-abstractions';
-import type { ICliCache } from '@qodalis/cli-server-abstractions';
+import { createHash } from 'crypto';
+import { CliRefreshGate, type ICliCache } from '@qodalis/cli-server-abstractions';
 import { MASKING_MODES, canExport, canUseSource, filterSchema, isReadOnly, maskingMode } from './data-explorer-policy';
 import { capabilitiesOf, DataExplorerCapabilityExtras, kindOf, termsOf } from './data-explorer-capabilities';
 import { rowLimitOf } from './data-explorer-sets';
@@ -24,6 +25,7 @@ export class DataExplorerRegistry {
     private readonly _providers = new Map<string, DataExplorerRegistryEntry>();
     /** The server's cache (the namespace `data-explorer`): a source's schema is kept in it for {@link SCHEMA_CACHE_SECONDS}. */
     schemaCache?: ICliCache;
+    private readonly refreshGate = new CliRefreshGate();
 
     /** Register a provider under the name specified in its options. */
     register(provider: IDataExplorerProvider, options: DataExplorerProviderOptions): void {
@@ -55,8 +57,12 @@ export class DataExplorerRegistry {
         const read = async () => filterSchema(await entry.provider.getSchemaAsync!(entry.options), entry.options);
         const cache = this.schemaCache;
         if (!cache) return read();
-        const key = `schema:${encodeURIComponent(entry.options.name)}`;
-        if (refresh) await cache.delete(key);
+        // The key has a hash of what filters the schema (allowed objects, dropped columns): hiding a table changes the key, so a kept schema of the
+        // old options is never served (and in Redis it does not survive a restart that changed them)
+        const filter = createHash('sha256').update(JSON.stringify([entry.options.allowedObjects ?? [], entry.options.dropColumns ?? []])).digest('base64url').slice(0, 16);
+        const key = `schema:${encodeURIComponent(entry.options.name)}:${filter}`;
+        // `refresh` is honoured at most once every 10 seconds for each source
+        if (refresh && this.refreshGate.allow(`schema:${entry.options.name}`)) await cache.deleteByPrefix(`schema:${encodeURIComponent(entry.options.name)}:`);
         return cache.getOrCreate(key, read, { ttl: SCHEMA_CACHE_SECONDS });
     }
 

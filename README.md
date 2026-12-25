@@ -929,7 +929,7 @@ cache.invalidateOn('rates:*', (event) => ['rates']);   // tags to delete when a 
 Options: `ttl` (seconds, default `QCLI_CACHE_DEFAULT_TTL`; 0 or less: not stored), `slidingTtl` (each read moves the expiry, never beyond `ttl`
 from the write), `tags` (at most 16), `staleWhileRevalidate`. `getOrCreate` runs the factory once for concurrent callers (single flight; a
 shared backend adds a lock of at most 10 seconds), a throwing factory caches nothing, and inside the stale window callers get the old value
-while one refresh runs. An entry over 1 MB is not stored (counter `rejected`). A failing store makes the cache answer "not there" and
+while one refresh runs. More than 16 tags makes `set` throw (nothing is cut). A factory that has not settled after `factoryTimeout` (seconds, default 30) fails its callers with a timeout error and frees the key; every caller of one flight gets its own copy of the value; a failed stale-while-revalidate refresh is not tried again for 30 seconds. An entry over 1 MB is not stored (counter `rejected`). A failing store makes the cache answer "not there" and
 reports the service `cache` failing. Counters per namespace (hits, misses, sets, evictions, rejected, factory count and time) are per process.
 
 **Stores.** The default is memory (bounded, least recently used out first). The `cache-redis` plugin
@@ -954,8 +954,8 @@ deployments share, or that someone can write to, must not be able to sign a call
 groups, effective permissions, the session's or token's id, kind and expiry and the must-change-password flag, nothing else; setting
 `principalCacheSeconds` (0 to 60, default 10, 0 turns it off; with several copies and the memory event transport another copy keeps honouring
 a kicked session, a deleted token or a removed permission for up to that long, with a shared transport until the event arrives) and writes a session's last activity once a minute at most; the Plugin store's lists
-and details (`admin:marketplace:*`, 300 seconds, `?refresh=1` asks the store again); a data source's schema (`data-explorer:schema:<source>`,
-600 seconds, `?refresh=1` on `GET /data-explorer/schema`); the weather answers (10 minutes). A change that ends or alters an access
+and details (`admin:marketplace:*`, 300 seconds, `?refresh=1` asks the store again, honoured at most once every 10 seconds for each list or detail); a data source's schema (`data-explorer:schema:<source>`,
+600 seconds, the key holds a hash of the source's allowed objects and dropped columns, `?refresh=1` on `GET /data-explorer/schema` at most once every 10 seconds per source); the weather answers (10 minutes). A change that ends or alters an access
 (a kicked or signed-out session, a deleted token, a changed user, group, password or permission) drops the cached principals at once on
 the copy that made it, through the stores themselves, and on the other copies through the `user:*`, `group:*`, `session:*` and `token:*`
 events; the cache time bounds anything an event cannot reach (a store written to behind the plugin's back).

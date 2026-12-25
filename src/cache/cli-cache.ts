@@ -54,8 +54,10 @@ export class CliCache implements ICliCache {
     private readonly health?: CliCacheInit['health'];
     private readonly lockMs: number;
     private readonly counters = new Map<string, Counters>();
-    private readonly flights = new Map<string, Promise<unknown>>();
+    private readonly flights = new Map<string, Promise<string>>();
     private readonly refreshing = new Set<string>();
+    /** Until when a failed stale-while-revalidate refresh of a key is not tried again. */
+    private readonly refreshBackoff = new Map<string, number>();
     private bus?: ICliEventBus;
     private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; off?: () => void }> = [];
     private failing = false;
@@ -165,12 +167,20 @@ export class CliCache implements ICliCache {
 
     async set(key: string, value: unknown, options: CliCacheOptions = {}): Promise<void> {
         CliCache.check(key);
-        const tags = options.tags ?? [];
+        CliCache.checkTags(options.tags ?? []);
+        await this.putJson(key, CliCache.toJson(value), options);
+    }
+
+    /** More than 16 tags, or an invalid one, throws: nothing is cut silently (contract 20.3). */
+    private static checkTags(tags: string[]): void {
         if (tags.length > CACHE_MAX_TAGS) throw new Error(`a cache entry has at most ${CACHE_MAX_TAGS} tags`);
         for (const tag of tags) {
             const problem = cacheKeyProblem(tag);
             if (problem) throw new Error(`tag: ${problem}`);
         }
+    }
+
+    private static toJson(value: unknown): string {
         let json: string | undefined;
         try {
             json = JSON.stringify(value);
@@ -178,6 +188,11 @@ export class CliCache implements ICliCache {
             throw new Error(`the value cannot be cached: ${(err as Error).message}`);
         }
         if (json === undefined) throw new Error('the value cannot be cached: it is not JSON (undefined, a function or a symbol)');
+        return json;
+    }
+
+    /** Stores a value already serialized (the options' tags are validated by the caller). */
+    private async putJson(key: string, json: string, options: CliCacheOptions): Promise<void> {
         const ttl = options.ttl ?? this.defaultTtl;
         if (!(ttl > 0)) return;
         const counters = this.count(key);
@@ -196,7 +211,7 @@ export class CliCache implements ICliCache {
             expiresAt,
             staleUntil: expiresAt + Math.max(0, options.staleWhileRevalidate ?? 0) * 1000,
             ...(sliding ? { slidingMs: sliding, maxExpiresAt: hardEnd } : {}),
-            tags: [...new Set(tags)],
+            tags: [...new Set(options.tags ?? [])],
         };
         if (await this.guard(async () => (await this.store.set(key, stored), true), false)) counters.sets++;
     }
@@ -260,23 +275,26 @@ export class CliCache implements ICliCache {
             return (await this.fresh(key, stored)) as T;
         }
         if (stored && now < stored.staleUntil) {
-            // The old value at once; one refresh in the background (a failed refresh keeps the old value until the window ends)
+            // The old value at once; one refresh in the background (a failed refresh keeps the old value until the window ends,
+            // and is not tried again for 30 seconds or the rest of the window, if shorter)
             counters.hits++;
-            if (!this.refreshing.has(key)) {
+            if (!this.refreshing.has(key) && now >= (this.refreshBackoff.get(key) ?? 0)) {
                 this.refreshing.add(key);
                 void this.flight(key, factory, options, false)
-                    .catch(() => undefined)
+                    .then(() => this.refreshBackoff.delete(key))
+                    .catch(() => this.refreshBackoff.set(key, Math.min(this.now() + 30_000, stored.staleUntil)))
                     .finally(() => this.refreshing.delete(key));
             }
             return JSON.parse(stored.value) as T;
         }
         counters.misses++;
-        return this.flight(key, factory, options, true);
+        // Every caller of one flight gets its own copy: the JSON rule holds for concurrent callers too
+        return JSON.parse(await this.flight(key, factory, options, true)) as T;
     }
 
-    /** One run of the factory per key in this process: concurrent callers share it (and its error). */
-    private flight<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<T> {
-        const existing = this.flights.get(key) as Promise<T> | undefined;
+    /** One run of the factory per key in this process: concurrent callers share it (and its error); it resolves to the value's JSON. */
+    private flight<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<string> {
+        const existing = this.flights.get(key);
         if (existing) return existing;
         const run = this.produce(key, factory, options, rereadAfterWait).finally(() => {
             if (this.flights.get(key) === run) this.flights.delete(key);
@@ -285,7 +303,7 @@ export class CliCache implements ICliCache {
         return run;
     }
 
-    private async produce<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<T> {
+    private async produce<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<string> {
         let release: (() => Promise<void>) | undefined;
         if (this.store.shared && this.store.lock) {
             release = await this.guard(() => this.store.lock!(key, this.lockMs), undefined);
@@ -295,7 +313,7 @@ export class CliCache implements ICliCache {
                 while (this.now() < end) {
                     await sleep(25);
                     const stored = await this.read(key);
-                    if (stored && this.now() < stored.expiresAt) return JSON.parse(stored.value) as T;
+                    if (stored && this.now() < stored.expiresAt) return stored.value;
                     release = await this.guard(() => this.store.lock!(key, this.lockMs), undefined);
                     if (release) break;
                 }
@@ -305,7 +323,7 @@ export class CliCache implements ICliCache {
                 const stored = await this.read(key);
                 if (stored && this.now() < stored.expiresAt && rereadAfterWait) {
                     await release().catch(() => undefined);
-                    return JSON.parse(stored.value) as T;
+                    return stored.value;
                 }
             }
         }
@@ -313,20 +331,32 @@ export class CliCache implements ICliCache {
         const started = Date.now();
         // What is read for the value happens after this: a delete in the meantime means the value may be old, so it is returned but not kept
         const generation = this.generationOf(cacheNamespaceOf(key));
+        const seconds = options.factoryTimeout ?? 30;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-            const value = await factory();
+            const value = await Promise.race([
+                factory(),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`the cache factory of ${key} did not finish in ${seconds} seconds`)), seconds * 1000);
+                    timer.unref?.();
+                }),
+            ]);
             counters.factoryCount++;
             counters.factoryMs += Date.now() - started;
+            const json = CliCache.toJson(value);
             if (this.generationOf(cacheNamespaceOf(key)) === generation) {
                 const more = options.tagsFrom ? options.tagsFrom(value) : [];
-                await this.set(key, value, more.length ? { ...options, tags: [...(options.tags ?? []), ...more] } : options);
+                const merged = more.length ? { ...options, tags: [...(options.tags ?? []), ...more] } : options;
+                CliCache.checkTags(merged.tags ?? []);
+                await this.putJson(key, json, merged);
             }
-            return value;
+            return json;
         } catch (err) {
             counters.factoryCount++;
             counters.factoryMs += Date.now() - started;
             throw err;
         } finally {
+            if (timer) clearTimeout(timer);
             await release?.().catch(() => undefined);
         }
     }

@@ -147,6 +147,9 @@ describe('Console marketplace: browsing', () => {
         expect(await names()).toEqual([JOBS]);
         expect(await names('?refresh=1')).toEqual([JOBS, TICKETS]);
         expect(await names()).toEqual([JOBS, TICKETS]);
+        // a second refresh within 10 seconds is not honoured: the kept answer is served
+        net.publish('@acme/cli-dashboard-late', { versions: [{ version: '1.0.0' }] });
+        expect((await names('?refresh=1')).length).toBe(2);
         const keys = (await h.cli.cache.keys('admin', '', 1, 20)).items;
         expect(keys.length).toBeGreaterThan(0);
         expect(keys.every((k: { key: string; tags: string[] }) => k.key.startsWith('admin:marketplace:console:') && k.tags.includes('admin:marketplace'))).toBe(true);

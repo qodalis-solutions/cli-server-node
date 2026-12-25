@@ -13,6 +13,8 @@ export interface CliCacheOptions {
     tags?: string[];
     /** Seconds after the expiry in which `getOrCreate` answers the old value and refreshes once. */
     staleWhileRevalidate?: number;
+    /** `getOrCreate` only: seconds a factory may run (default 30); after that its callers fail with a timeout error and the key is free again. */
+    factoryTimeout?: number;
     /** `getOrCreate` only: more tags, computed from the value the factory made (added to `tags`). */
     tagsFrom?: (value: any) => string[];
 }

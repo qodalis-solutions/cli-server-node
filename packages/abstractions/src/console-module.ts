@@ -165,8 +165,11 @@ export function consoleModulePage(dir: string, info: CliConsoleModuleInfo, prefi
             return;
         }
         const etag = cliWeakEtag(`${size.toString(16)}-${Math.floor(mtime).toString(16)}`);
-        // The entry is asked for with its content hash (`?v=`): that URL never changes its content, so it is immutable
-        res.setHeader('Cache-Control', new URL(req.url ?? '/', 'http://localhost').searchParams.get('v') ? CliCacheControl.immutable : 'no-cache');
+        // The file is asked for with its content hash (`?v=`): immutable only when `v` is the hash of the file this copy serves. During a rolling
+        // update one copy can get the URL of the new build and hold the old file: that answer must not be kept for a year
+        const asked = new URL(req.url ?? '/', 'http://localhost').searchParams.get('v');
+        const current = relative === '/extension.js' ? js : relative === '/extension.css' ? css : undefined;
+        res.setHeader('Cache-Control', asked && current && asked === current ? CliCacheControl.immutable : 'no-cache');
         res.setHeader('ETag', etag);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (cliNotModified(req.headers, { etag })) {

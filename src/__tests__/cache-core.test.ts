@@ -5,6 +5,8 @@ import { CliCache } from '../cache/cli-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 import { CliEventBus } from '../services/cli-event-bus';
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 function rig(options: { maxEntries?: number; maxBytes?: number; maxEntryBytes?: number; defaultTtl?: number } = {}) {
     let now = 1_000_000;
     const store = new MemoryCacheStore({ maxEntries: options.maxEntries, maxBytes: options.maxBytes, now: () => now });
@@ -374,5 +376,71 @@ describe('no namespace holds more than half of the memory store (contract 20.2)'
         expect(await cache.get('keep:a')).toBe('k'.repeat(100));
         const big = (await cache.statistics()).namespaces.find((n) => n.name === 'big')!;
         expect(big.bytes).toBeLessThanOrEqual(500);
+    });
+});
+
+describe('the core cache rules of the review (contract 20.3)', () => {
+    const make = (now?: () => number) => new CliCache({ store: new MemoryCacheStore({ now }), ...(now ? { now } : {}) });
+
+    it('more than 16 tags, or an invalid tag, makes set (and getOrCreate) throw; nothing is cut', async () => {
+        const cache = make();
+        const tags = Array.from({ length: 17 }, (_, i) => `t${i}`);
+        await expect(cache.set('a:k', 1, { tags })).rejects.toThrow(/at most 16 tags/);
+        await expect(cache.set('a:k', 1, { tags: ['bad\ntag'] })).rejects.toThrow(/tag:/);
+        await expect(cache.getOrCreate('a:k', async () => 1, { tags })).rejects.toThrow(/at most 16 tags/);
+        await expect(cache.getOrCreate('a:k2', async () => 1, { tagsFrom: () => tags })).rejects.toThrow(/at most 16 tags/);
+        expect(await cache.get('a:k')).toBeUndefined();
+        await cache.set('a:k', 1, { tags: tags.slice(0, 16) });
+        expect(await cache.get('a:k')).toBe(1);
+    });
+
+    it('a factory that never settles fails its callers with a timeout and frees the key', async () => {
+        const cache = make();
+        const never = () => new Promise<number>(() => undefined);
+        const started = Date.now();
+        const both = await Promise.allSettled([cache.getOrCreate('a:k', never, { factoryTimeout: 0.05 }), cache.getOrCreate('a:k', never, { factoryTimeout: 0.05 })]);
+        expect(both.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+        expect(String((both[0] as PromiseRejectedResult).reason)).toMatch(/did not finish in 0.05 seconds/);
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(await cache.getOrCreate('a:k', async () => 7)).toBe(7);
+    });
+
+    it('every caller of one flight gets its own copy of the value (JSON round trip, a Date is a string for all)', async () => {
+        const cache = make();
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const calls = [1, 2, 3].map(() => cache.getOrCreate('a:k', async () => (await gate, { list: [1], when: new Date(0) })));
+        await sleep(20);
+        release();
+        const [a, b, c] = await Promise.all(calls);
+        expect(a).toEqual({ list: [1], when: '1970-01-01T00:00:00.000Z' });
+        a.list.push(2);
+        expect(b.list).toEqual([1]);
+        expect(c).not.toBe(b);
+        expect(await cache.get('a:k')).toEqual({ list: [1], when: '1970-01-01T00:00:00.000Z' });
+    });
+
+    it('a failed stale-while-revalidate refresh is not tried again for 30 seconds (or the rest of the window)', async () => {
+        let t = 1_000_000;
+        const cache = make(() => t);
+        await cache.set('a:k', 'old', { ttl: 10, staleWhileRevalidate: 100 });
+        t += 11_000;
+        let runs = 0;
+        const failing = async () => {
+            runs++;
+            throw new Error('upstream down');
+        };
+        for (let i = 0; i < 5; i++) expect(await cache.getOrCreate('a:k', failing, { ttl: 10, staleWhileRevalidate: 100 })).toBe('old');
+        await sleep(20);
+        expect(runs).toBe(1);
+        t += 31_000;
+        expect(await cache.getOrCreate('a:k', failing, { ttl: 10, staleWhileRevalidate: 100 })).toBe('old');
+        await sleep(20);
+        expect(runs).toBe(2);
+        // a refresh that works replaces the entry
+        t += 31_000;
+        expect(await cache.getOrCreate('a:k', async () => 'new', { ttl: 10, staleWhileRevalidate: 100 })).toBe('old');
+        await sleep(20);
+        expect(await cache.get('a:k')).toBe('new');
     });
 });
