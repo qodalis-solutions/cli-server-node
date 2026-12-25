@@ -152,3 +152,18 @@ describe('every socket checks the origin (23)', () => {
         }
     });
 });
+
+describe('the host guard (23)', () => {
+    it('with trustProxy both the Host and the forwarded host must be allowed: a page cannot name an allowed host in a header it sets', async () => {
+        const cli = createCliServer({ allowedHosts: ['app.example'], trustProxy: true } as never);
+        const get = (host: string, forwarded?: string) => {
+            const r = request(cli.app).get('/api/v1/qcli/version').set('Host', host);
+            return (forwarded ? r.set('X-Forwarded-Host', forwarded) : r).then((res) => res.status);
+        };
+        expect(await get('app.example')).toBe(200);
+        expect(await get('app.example', 'app.example')).toBe(200);
+        expect(await get('evil.example', 'localhost')).toBe(403);
+        expect(await get('evil.example', 'app.example')).toBe(403);
+        expect(await get('app.example', 'evil.example')).toBe(403);
+    });
+});

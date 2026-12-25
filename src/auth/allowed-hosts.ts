@@ -51,6 +51,11 @@ export class HostPolicy {
     /** Whether the host this request was made to is accepted (no `Host` header: not a browser, accepted). */
     allowsRequest(req: OriginCheckRequest, trustProxy?: boolean | number): boolean {
         if (!this.enforced()) return true;
+        // The `Host` the connection carries must be allowed; with `trustProxy` the forwarded host (used to build URLs) must be too (contract 23):
+        // a page cannot name an allowed host in a header it sets itself
+        const raw = req.headers.host;
+        const rawHost = Array.isArray(raw) ? raw[0] : raw;
+        if (rawHost && !this.knows(rawHost)) return false;
         const own = requestOrigin(req, trustProxy);
         return own ? this.knows(own) : true;
     }
