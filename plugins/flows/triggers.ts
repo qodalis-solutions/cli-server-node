@@ -181,7 +181,11 @@ export class FlowTriggers {
         await this.sync();
         if (this.disposed) return;
         // One copy of the server starts the runs of each event (the runs keep their dedup key, so a repeated delivery starts nothing twice)
-        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.onEvent(event), { group: 'flows.triggers', maxAttempts: 5 });
+        // A batch group: every event passes through here, the few that match start runs; one call takes what is ready
+        const bus = this.options.eventBus;
+        this.unsubscribe = bus.subscribeBatch
+            ? bus.subscribeBatch('*', (events) => events.forEach((event) => this.onEvent(event)), { group: 'flows.triggers', maxBatch: 200, maxAttempts: 5 })
+            : bus.subscribe('*', (event) => this.onEvent(event), { group: 'flows.triggers', maxAttempts: 5 });
         this.scheduleCheck();
     }
 

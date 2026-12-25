@@ -50,6 +50,9 @@ async function eventScenario(): Promise<void> {
         rig.reset();
         const started = process.hrtime.bigint();
         let peakWait = 0;
+        // The backlog of each group of the events transport, sampled while the run goes on
+        const peakPending: Record<string, number> = {};
+        const sampler = setInterval(() => void rig.cli.eventBus.transportStats().then((st) => st.groups.forEach((g) => (peakPending[g.group] = Math.max(peakPending[g.group] ?? 0, g.pending + g.inFlight)))).catch(() => undefined), 250);
         for (let i = 0; i < EVENT_COUNT; i++) {
             // Paced: keep the start queue at half its bound, so nothing is dropped and the run rate is what the store sustains
             while (!BURST && rig.flows.triggers.queuedStarts > 5000) await new Promise((r) => setTimeout(r, 2));
@@ -60,6 +63,7 @@ async function eventScenario(): Promise<void> {
         await rig.idle(600_000);
         const totalMs = Number(process.hrtime.bigint() - started) / 1e6;
         await rig.drain();
+        clearInterval(sampler);
         const drainedMs = Number(process.hrtime.bigint() - started) / 1e6;
         const runs = (await rig.flows.store.listRuns({ paging: { page: 1, size: 1, skip: 0 }, status: ['completed'] } as never)).total;
         const after = memory();
@@ -69,6 +73,7 @@ async function eventScenario(): Promise<void> {
         console.log(`  ${BURST ? 'burst publish loop (no waiting)' : 'paced publish loop (incl. waits)'}:  ${publishMs.toFixed(0)} ms for ${EVENT_COUNT} events`);
         console.log(`  all runs completed:               ${totalMs.toFixed(0)} ms, ${runs} completed, dropped ${rig.flows.triggers.dropped}`);
         console.log(`  throughput:                       ${((runs / totalMs) * 1000).toFixed(0)} runs/s`);
+        console.log(`  peak backlog per group (pending + in flight, sampled every 250 ms): ${JSON.stringify(peakPending)}`);
         if (EVENTS_OPTION) console.log(`  events transport drained:         ${drainedMs.toFixed(0)} ms (every group delivered what it was given)`);
         console.log(`  statements:                       ${statementCount} total, ${(statementCount / Math.max(1, runs)).toFixed(2)} per run, by kind ${JSON.stringify(byKind)}`);
         const slowest = [...rig.timings.entries()].sort((a, b) => b[1].ms - a[1].ms).slice(0, 8);
