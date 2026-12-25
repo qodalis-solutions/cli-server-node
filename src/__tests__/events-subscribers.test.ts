@@ -53,7 +53,13 @@ describe('the vectors shared with the Python and .NET servers', () => {
     const file = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-subscribers-vectors.json'), 'utf8')) as {
         entries: CliEventSubscriberEntry[];
         cases: Array<{ name: string; can: string[]; query: { type?: string; kind?: string; q?: string; page: number; size: number }; expected: { items: unknown[]; total: number } }>;
+        dedupe: { entries: CliEventSubscriberEntry[]; cases: Array<{ name: string; can: string[]; query: { type?: string; kind?: string; q?: string; page: number; size: number }; expected: { items: unknown[]; total: number } }> };
     };
+    for (const c of file.dedupe.cases) {
+        it(`dedupe: ${c.name}`, () => {
+            expect(queryEventSubscribers(file.dedupe.entries, c.query, (p) => c.can.includes(p))).toEqual(c.expected);
+        });
+    }
     for (const c of file.cases) {
         it(c.name, () => {
             expect(queryEventSubscribers(file.entries, c.query, (p) => c.can.includes(p))).toEqual(c.expected);
@@ -319,6 +325,37 @@ describe('flows and jobs', () => {
         const as = async (who: string) => (await request(cli.app).get(`${E}/subscribers?kind=job`).set(bearer(tokens[who])).expect(200)).body.items as Item[];
         expect(await as('jr')).toEqual([{ kind: 'job', pattern: 'order:*', source: expect.any(String), id: 'def:nightly', title: 'Nightly', link: '/jobs/def%3Anightly', key: 'job~def%3Anightly' }]);
         expect(await as('admin')).toEqual([{ kind: 'job', pattern: 'order:*', source: expect.any(String) }]);
+    });
+
+    it('the stats (contract 27.1): a flow an event starts, a run an event resumes and a job an event starts are counted under their own keys', async () => {
+        const { cli, flows, jobs, create } = await withFlows();
+        // an undeclared type is internal and needs a permission to start or resume a flow: declare the two types
+        cli.builder.pluginServices.get<{ add(source: string, d: object[]): void }>('events.catalog')!.add('core', [
+            { type: 'acme:go', description: 'x', group: 'T', audience: 'authenticated' },
+            { type: 'acme:ping', description: 'x', group: 'T', audience: 'authenticated' },
+        ]);
+        const welcome = await create('welcome', triggered('acme:go'));
+        const waiter = await create('waiter', { schema: 1, nodes: [node('trigger', 'trigger.manual'), node('w', 'control.waitForEvent', { event: 'acme:ping', timeout: '1h' }), node('done', 'control.end')], edges: [edge('trigger', 'w'), edge('w', 'done')] });
+        await jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: { name: 'nightly', title: 'Nightly', permissions: ['commands:execute'], onEvent: 'order:*', run: { type: 'command', commands: ['echo hi'] } } });
+        await cli.startEvents();
+        await sleep(150); // the trigger index follows the enabled flows within a moment
+        await cli.eventBus.publish('acme:go', {});
+        await flows.service.startRun('waiter', {}, SYSTEM_CALLER);
+        const store = (flows as unknown as { store: { eventWaitCounts(n: number): Promise<unknown[]> } }).store;
+        for (let i = 0; i < 100 && (await store.eventWaitCounts(10)).length === 0; i++) await sleep(20);
+        await cli.eventBus.publish('acme:ping', {});
+        await cli.eventBus.publish('order:paid', {});
+        const stats = cli.eventBus.stats!;
+        const delivered = (key: string) => stats.subscriberCounter(key)?.delivered ?? 0;
+        for (let i = 0; i < 150 && !(delivered(`flow~${welcome.id}`) && delivered(`flow~${waiter.id}`) && delivered('job~def%3Anightly')); i++) await sleep(20);
+        expect(delivered(`flow~${welcome.id}`)).toBe(1); // started
+        expect(delivered(`flow~${waiter.id}`)).toBe(1); // resumed
+        expect(delivered('job~def%3Anightly')).toBe(1);
+        const rows = (await request(cli.app).get(`${E}/stats?subscribers=100`).expect(200)).body.subscribers as Array<{ key: string; title?: string; id?: string; kind: string }>;
+        expect(rows.find((r) => r.key === `flow~${welcome.id}`)).toMatchObject({ kind: 'flow', id: welcome.id, title: 'welcome' });
+        expect(rows.find((r) => r.key === 'job~def%3Anightly')).toMatchObject({ kind: 'job', title: 'Nightly' });
+        // the groups the two plugins hold are counted too
+        expect(stats.subscriberCounter('flows.triggers')!.delivered).toBeGreaterThan(0);
     });
 });
 

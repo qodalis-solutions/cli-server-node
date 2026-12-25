@@ -493,6 +493,7 @@ export class RabbitEventTransport implements ICliEventTransport {
             await this.withTimeout(() => runtime.group.handler(event));
             this.safely(() => channel.ack(msg));
             runtime.lastDeliveredAt = new Date().toISOString();
+            this.host?.observe?.(runtime.group.name, 'delivered', event);
         } catch (err) {
             await this.failed(runtime, channel, msg, event, err);
         } finally {
@@ -521,6 +522,7 @@ export class RabbitEventTransport implements ICliEventTransport {
             await this.withTimeout(() => batch.handler(taken.map((t) => t.event)));
             for (const t of taken) this.safely(() => channel.ack(t.msg));
             runtime.lastDeliveredAt = new Date().toISOString();
+            for (const t of taken) this.host?.observe?.(runtime.group.name, 'delivered', t.event);
         } catch (err) {
             // The call fails as a whole: every event of it goes to its retry queue, each counting an attempt
             await Promise.all(taken.map((t) => this.failed(runtime, channel, t.msg, t.event, err)));
@@ -537,6 +539,8 @@ export class RabbitEventTransport implements ICliEventTransport {
         const error = cut(err);
         const headers = { [ATTEMPTS_HEADER]: attempts, [ERROR_HEADER]: error, [FAILED_AT_HEADER]: new Date().toISOString() };
         const group = runtime.group;
+        this.host?.observe?.(group.name, 'failed', event, error);
+        this.host?.observe?.(group.name, attempts >= group.maxAttempts ? 'dead' : 'retried', event);
         try {
             if (attempts >= group.maxAttempts) {
                 await this.toQueue(this.deadQueue(group.name), msg, headers);

@@ -299,6 +299,8 @@ export interface CliServerOptions {
     cache?: { backend?: 'memory' | 'redis' | 'hybrid'; maxEntries?: number; maxBytes?: number; defaultTtl?: number; maxEntryBytes?: number };
     /** Events: `transport` is `memory`, `database` or `rabbitmq` (default: the mounted transport plugin, else memory; env `QCLI_EVENTS_TRANSPORT`). */
     events?: { transport?: 'memory' | 'database' | 'rabbitmq' };
+    /** Keep the event numbers behind `GET /events/stats` (per type and per subscriber, a history; default true; env `QCLI_EVENT_STATS=0` turns them off). */
+    eventStats?: boolean;
     /** The id of this server instance (default: a new UUID per start); sent in the v2 events `hello`. */
     instanceId?: string;
     /**
@@ -703,7 +705,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     );
     // The custom types an administrator declared are read once the config store is ready
     void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
-    const eventBus = new CliEventBus({ catalog: () => eventCatalog, instanceId, health: eventsHealth });
+    const eventBus = new CliEventBus({ catalog: () => eventCatalog, instanceId, health: eventsHealth, stats: options.eventStats ?? process.env.QCLI_EVENT_STATS?.trim() !== '0' });
     // A type changed on any copy is read again by every copy at once, and every copy reads them once a minute anyway
     const reloadCustomTypes = () => void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
     customEventTypes.onChanged = () => void eventBus.publish('events:types-changed', {}).catch(() => undefined);
@@ -758,6 +760,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         await cache.start({ instanceId, bus: eventBus.systemView('cache') });
     };
     eventSocketManager.setEventBus(eventBus);
+    eventSocketManager.setStats(eventBus.stats);
     eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
     eventBus.subscribeUnlisted('*', (event) => eventSocketManager.deliverEvent(event));
     // A user, group or token changed: the sockets of that user resolve their permissions again now (and every 30 s anyway)
@@ -771,6 +774,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         () => eventBus,
         () => eventSocketManager.getSubscriptionPatterns(),
         { warn: (message) => console.warn(message) },
+        undefined,
+        (source, kind, id, outcome) => eventBus.countSubscriber(source, kind, id, outcome),
     );
     builder.pluginServices.set(EVENTS_SUBSCRIBERS_SERVICE, eventSubscribers);
     // For the outbox relay of the databases plugin: publishes with the source of the row and rejects when the transport refuses (database access is trusted)

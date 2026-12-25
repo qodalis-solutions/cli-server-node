@@ -22,10 +22,12 @@ import {
     MAX_EVENT_HOPS,
     cliEventPatternMatches,
     createCliEvent,
+    eventSubscriberKey,
     resolveEventAudience,
 } from '@qodalis/cli-server-abstractions';
 import type { CliCatalogEntry } from '../events/cli-event-catalog';
 import { MemoryEventTransport } from '../events/memory-event-transport';
+import { CliEventStats, type GroupGauges, type SampleInput, type SubscriberMeta } from '../events/cli-event-stats';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('EventBus');
@@ -39,6 +41,8 @@ export interface CliEventBusOptions {
     transport?: ICliEventTransport;
     /** Reports the service `events` as ok or failing. */
     health?: { ok(): void; failing(message: string): void };
+    /** Keep the event numbers (contract 27.1; default true). `false` turns the counters and the sampler off. */
+    stats?: boolean;
 }
 
 /** Events published before the bus attached to its transport are held, up to this many. */
@@ -65,7 +69,7 @@ export class CliEventRefusedError extends Error {
 }
 
 export class CliEventBus implements ICliEventBus {
-    private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler; source: string; title?: string; system: boolean; unlisted: boolean }> = [];
+    private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler; source: string; title?: string; system: boolean; unlisted: boolean; statKey: string; statMeta: SubscriberMeta }> = [];
     private readonly _groupMeta = new Map<string, { title?: string; system: boolean }>();
     private readonly _chain = new AsyncLocalStorage<CliEvent>();
     private readonly _loggedAt = new Map<string, number>();
@@ -85,9 +89,12 @@ export class CliEventBus implements ICliEventBus {
     private readonly _groups = new Map<string, CliEventGroup>();
     private readonly _history: CliEvent[] = [];
     private _stopped = false;
+    /** The event numbers of this copy; undefined when switched off. */
+    readonly stats?: CliEventStats;
 
     constructor(private readonly _options: CliEventBusOptions = {}) {
         this.instanceId = _options.instanceId ?? randomUUID();
+        if (_options.stats !== false) this.stats = new CliEventStats();
         // The default transport is usable at once; a transport plugin replaces it before the server starts the bus
         this._transport = _options.transport ?? new MemoryEventTransport();
         if (!_options.transport) {
@@ -103,7 +110,51 @@ export class CliEventBus implements ICliEventBus {
             deliverBroadcast: (event: CliEvent) => this._deliverFromOtherCopy(event),
             log: { warn: (m: string, e?: unknown) => logger.warn('%s%s', m, e ? `: ${(e as Error)?.message ?? e}` : ''), error: (m: string, e?: unknown) => logger.error('%s%s', m, e ? `: ${(e as Error)?.message ?? e}` : '') },
             health: this._options.health ?? { ok: () => undefined, failing: () => undefined },
+            ...(this.stats ? { observe: (group: string, outcome: 'delivered' | 'failed' | 'retried' | 'dead', event: CliEvent, error?: string) => this._observe(group, outcome, event, error) } : {}),
         };
+    }
+
+    /** What a transport tells about a delivery to one of this copy's groups (contract 27.1). */
+    private _observe(group: string, outcome: 'delivered' | 'failed' | 'retried' | 'dead', event: CliEvent, error?: string): void {
+        const stats = this.stats;
+        if (!stats) return;
+        const g = this._groups.get(group);
+        const key = eventSubscriberKey({ kind: 'handler', pattern: g?.pattern ?? '', source: g?.source ?? 'core', group });
+        const counter = stats.subscriber(key!, { kind: 'handler', source: g?.source ?? 'core', pattern: g?.pattern, group });
+        const now = Date.now();
+        if (outcome === 'delivered') {
+            stats.deliveredTo(counter, now);
+            stats.typeDelivered(event.type);
+        } else if (outcome === 'failed') stats.failedFor(counter, now, error ?? 'failed');
+        else if (outcome === 'retried') stats.retriedFor(counter);
+        else stats.deadFor(counter);
+    }
+
+    /** Counts what one flow or job did with an event (the `events.subscribers` service's `count`). */
+    countSubscriber(source: string, kind: 'flow' | 'job', id: string, outcome: 'started' | 'resumed' | 'failed'): void {
+        const stats = this.stats;
+        if (!stats) return;
+        const key = eventSubscriberKey({ kind, pattern: '', source, id });
+        if (!key) return;
+        const counter = stats.subscriber(key, { kind, source, id });
+        const now = Date.now();
+        // A start and a resume are both an event handed to the flow or job
+        if (outcome === 'failed') stats.failedFor(counter, now);
+        else stats.deliveredTo(counter, now);
+    }
+
+    /** The gauges the sampler records: the transport's groups by subscriber key. */
+    async sampleInput(): Promise<SampleInput> {
+        const gauges = new Map<string, GroupGauges>();
+        try {
+            for (const g of (await this._transport.stats()).groups) {
+                const key = eventSubscriberKey({ kind: 'handler', pattern: g.pattern, source: g.source, group: g.group });
+                gauges.set(key!, { pending: g.pending, inFlight: g.inFlight, dead: g.dead });
+            }
+        } catch {
+            // The transport does not answer: the gauges are left out of this point
+        }
+        return { now: Date.now(), gauges };
     }
 
     get transportName(): string {
@@ -122,6 +173,7 @@ export class CliEventBus implements ICliEventBus {
     /** Attaches to the transport: the groups subscribed so far are added, the held events sent in order. Called by the server once mounting finished. */
     start(): Promise<void> {
         this._stopped = false;
+        this.stats?.start(() => this.sampleInput());
         return this._startTransport();
     }
 
@@ -144,6 +196,7 @@ export class CliEventBus implements ICliEventBus {
     /** Stops consuming, waits for running handlers (the transport waits up to 10 s) and stops the transport. */
     async stop(): Promise<void> {
         this._stopped = true;
+        this.stats?.stop();
         if (!this._transportStarted) return;
         this._transportStarted = false;
         this._starting = undefined;
@@ -198,6 +251,10 @@ export class CliEventBus implements ICliEventBus {
     async transportStats(): Promise<CliEventTransportStats> {
         return this._transport.stats();
     }
+    /** The events delivered to a group, when the transport records deliveries (`GET /events/history?subscriber=`); undefined when it does not. */
+    async deliveredTo(group: string, page: number, size: number): Promise<{ items: CliEvent[]; total: number } | undefined> {
+        return this._transport.deliveredTo?.(group, page, size);
+    }
     deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }> {
         return this._transport.deadLetters(group, page, size);
     }
@@ -209,11 +266,17 @@ export class CliEventBus implements ICliEventBus {
     }
 
     private async _runBroadcast(event: CliEvent): Promise<void> {
+        const stats = this.stats;
         for (const entry of [...this._handlers]) {
             if (!cliEventPatternMatches(event.type, entry.pattern)) continue;
             try {
                 await this._chain.run(event, () => entry.handler(event));
+                if (stats && !entry.unlisted) {
+                    stats.deliveredTo(stats.subscriber(entry.statKey, entry.statMeta), Date.now());
+                    stats.typeDelivered(event.type);
+                }
             } catch (err) {
+                if (stats && !entry.unlisted) stats.failedFor(stats.subscriber(entry.statKey, entry.statMeta), Date.now(), String((err as Error)?.message ?? err));
                 if (this._reporting || event.type.startsWith('log:')) continue;
                 this._reporting = true;
                 try {
@@ -269,6 +332,7 @@ export class CliEventBus implements ICliEventBus {
     async publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
         const event = this._prepare(type, data, audience, options);
         if (!event) return;
+        this.stats?.publish(type, Date.now());
         this._remember(event);
         await this._runBroadcast(event);
         // A local event never leaves this copy: no group, no transport
@@ -294,6 +358,7 @@ export class CliEventBus implements ICliEventBus {
         // ownership like any publish; an event the bus refuses for good (ownership, limits, hops) throws `CliEventRefusedError` instead of vanishing, so the relay can remove the row
         const event = this._prepare(type, data, audience, options, strict);
         if (!event) return;
+        this.stats?.publish(type, Date.now());
         if (!event.local) {
             if (this._stopped || !this._transportStarted) throw new Error('the events transport is not started');
             try {
@@ -347,7 +412,16 @@ export class CliEventBus implements ICliEventBus {
     }
 
     private _subscribePlain(pattern: string, handler: CliEventHandler, o: { source: string; title?: string; system?: boolean; unlisted?: boolean }): () => void {
-        const entry = { pattern, handler, source: o.source, ...(o.title ? { title: o.title } : {}), system: o.system === true, unlisted: o.unlisted === true };
+        const entry = {
+            pattern,
+            handler,
+            source: o.source,
+            ...(o.title ? { title: o.title } : {}),
+            system: o.system === true,
+            unlisted: o.unlisted === true,
+            statKey: eventSubscriberKey({ kind: 'handler', pattern, source: o.source })!,
+            statMeta: { kind: 'handler', source: o.source, pattern } as SubscriberMeta,
+        };
         this._handlers.push(entry);
         return () => {
             const i = this._handlers.indexOf(entry);

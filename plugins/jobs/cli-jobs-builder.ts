@@ -357,6 +357,7 @@ export class CliJobsBuilder {
             setEventSubscribers: (registrar) => {
                 unregisterSubscribers?.();
                 unregisterSubscribers = registrar.register('jobs.events', () => definitions.eventSubscribers());
+                definitions.count = (id, outcome) => registrar.count?.(id, outcome, 'job');
             },
             dispose: async () => {
                 unregisterSubscribers?.();

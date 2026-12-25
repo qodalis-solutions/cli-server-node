@@ -82,6 +82,12 @@ export interface CliEventTransportHost {
     deliverBroadcast(event: CliEvent): Promise<void>;
     log: { warn(message: string, error?: unknown): void; error(message: string, error?: unknown): void };
     health: { ok(): void; failing(message: string): void };
+    /**
+     * Tells the bus what happened to a delivery to one of this copy's groups, for the event stats (contract 27.1): `delivered`, `failed` (the handler
+     * threw or timed out; `error` is its message), `retried` (a failed one will be delivered again) or `dead` (it became a dead letter). A transport
+     * calls it once per outcome and must not wait for it or fail because of it. Absent when the server keeps no stats.
+     */
+    observe?(group: string, outcome: 'delivered' | 'failed' | 'retried' | 'dead', event: CliEvent, error?: string): void;
 }
 
 /** Moves events between copies of a server and to the groups (contract 4.4). */
@@ -100,6 +106,11 @@ export interface ICliEventTransport {
     /** Ids omitted: every dead letter of the group. Answers how many were put back. */
     replay(group: string, ids?: string[]): Promise<number>;
     discard(group: string, ids?: string[]): Promise<number>;
+    /**
+     * The events delivered to a group, newest first, for `GET /events/history?subscriber=<key>`. Only a transport that records its deliveries has it
+     * (the database transport); the others leave it out and the route answers `recorded: false`.
+     */
+    deliveredTo?(group: string, page: number, size: number): Promise<{ items: CliEvent[]; total: number }>;
     /** Resolves when no delivery of this copy is running (tests; a retry waiting for its delay does not count). */
     idle?(): Promise<void>;
 }

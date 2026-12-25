@@ -77,6 +77,7 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 | `QCLI_SHELL_TOKEN` | none | Enables the remote shell in token mode |
 | `QCLI_INSTANCE_ID` | a UUID made at start | This copy's id (option `instanceId`); in `GET /status` (`instanceId`) and the v2 events `hello`; never in an event |
 | `QCLI_EVENTS_TRANSPORT` | the mounted transport plugin, else `memory` | `memory`, `database` or `rabbitmq` (option `events: { transport }`): `memory` ignores transport plugins, the others fail the start when their plugin is not mounted |
+| `QCLI_EVENT_STATS` | on | `0` turns off the event numbers (option `eventStats: false`): the counters per type and per subscriber and the sampler stop, and the stats routes answer `{ enabled: false }` |
 | `QCLI_DEPLOYMENT_ID` | `default` | This deployment's id (option `deploymentId`; letters, digits, `-` and `_`, at most 32): part of `cache-redis`'s default key prefix and `events-rabbitmq`'s default exchange. **Every deployment that shares a Redis or a broker with another needs its own**; whoever can write to the Redis can change what the server answers from it |
 | `QCLI_CACHE_BACKEND` | the mounted store plugin, else `memory` | `memory`, `redis` or `hybrid` (option `cache: { backend }`): `memory` ignores store plugins; `redis` and `hybrid` fail the start without the `cache-redis` plugin and set its mode |
 | `QCLI_CACHE_MAX_ENTRIES` / `QCLI_CACHE_MAX_BYTES` | 10,000 / 64 MB | Bounds of the memory store (least recently used out first) |
@@ -93,6 +94,7 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 | `QCLI_DOCKER_ENDPOINT` | none | Demo: the Docker endpoint the demo's Docker plugin uses (`unix:///var/run/docker.sock`); also `QCLI_DOCKER_COMPOSE_ROOTS` (comma separated folders) and `QCLI_DOCKER_ALLOW_UNPROTECTED` (`true`) |
 | `QCLI_GITHUB_CLIENT_ID` / `QCLI_GITHUB_CLIENT_SECRET` | none | Demo: a GitHub OAuth app that turns on "Continue with GitHub"; `QCLI_PUBLIC_URL` is the address GitHub returns to and `QCLI_IDENTITY_SIGN_UP=true` lets a new person sign up |
 | `QCLI_DEMO_DB` / `QCLI_DEMO_CONFIG` | a file in the temp folder | Demo: the SQLite file (flows, jobs, events, outbox) and the JSON file of the settings |
+| `QCLI_DEMO_CONSOLE_DIST` | the embedded or sibling build | Demo: a local build of the Console (its `dist` folder, with `index.html`) for the admin plugin (`setConsoleDir`) |
 | `QCLI_DEMO_EVENTS` | `memory` | Demo: `database` runs the events over the demo database, `rabbitmq` over RabbitMQ (with `QCLI_RABBITMQ_URL` and `QCLI_EVENTS_SECRET`); see [Try the services with the demo](#try-the-services-with-the-demo) |
 | `QCLI_DEMO_EVENTS_DB` | `sqlite` | Demo: `postgres` keeps the database transport's tables in the PostgreSQL database of `QCLI_DEMO_POSTGRES` |
 | `QCLI_DEMO_POSTGRES` / `QCLI_DEMO_REDIS_URL` / `QCLI_DEMO_CHROMIUM` | none | Demo: a PostgreSQL connection string for a second database, a Redis url for the demo's settings, the path of a Chromium for the PDF reports |
@@ -876,9 +878,13 @@ The existing subscribers are groups: `flows.triggers`, `flows.waits` (waits are 
 | `GET /history?type&q&correlationId` | `events:read` | the last 1,000 events this copy saw, newest first, by the caller's audience and schema (`events:admin`: all, with all data) |
 | `GET /connections` | `events:admin` | open sockets: protocol, user, address, subscriptions, sent, dropped |
 | `GET /subscribers` | `events:admin` | who reacts to events: flows, runs waiting for an event, jobs, handlers and sockets (`type`, `kind`, `q`, `page`, `size` up to 500; `incomplete: true` when a plugin did not answer in 2 s) |
+| `GET /stats?types&subscribers` | `events:admin` | the numbers of this copy: `{ enabled, instanceId, instances, since, totals: { published, delivered, failed, pending, inFlight, dead, socketsSent, socketsDropped, connections, rates: { published, delivered, failed } }, types: [{ type, published, delivered, rate, lastPublishedAt? }], subscribers: [{ key, kind, source, group?, id?, title?, delivered, failed, retried, deadLettered, pending, inFlight, dead, rate, lastDeliveredAt?, lastFailedAt?, lastError? }] }`; `rates` are per second over the last minute; `types` and `subscribers` are the busiest first (10 by default, 100 at most; the subscribers with failures, dead letters or a backlog come first); `{ enabled: false }` when the numbers are off |
+| `GET /stats/history?from&to&step&type&subscriber` | `events:admin` | `{ enabled, step, points: [{ t, published, delivered, failed, pending, inFlight, dead }] }` for the totals, one type or one subscriber key (404 `no_history` when it was never among the 50 busiest of an interval); `from`/`to` are epoch seconds (default: the last hour); `step` 10 within the last hour, else 300; the first three values count what happened in the interval that ends at `t`, the rest are gauges |
+| `GET /types/<type>/stats`, `GET /subscribers/<key>/stats` | `events:admin` | the numbers of one, with the last hour of its history (`points` is empty when it was not among the busiest); 404 `unknown_type` / `unknown_subscriber` |
+| `GET /history?subscriber=<key>` | `events:admin` | what one subscriber received, for a transport that records its deliveries; the memory, database and RabbitMQ transports do not, and answer `{ items: [], total: 0, recorded: false }` |
 | `GET /dead-letters?group`, `POST /dead-letters/replay`, `POST /dead-letters/discard` | `events:admin` | `{ items, total }`, `{ replayed }`, `{ discarded }` |
 
-Commands: `events catalog`, `publish`, `list`, `tail [pattern...]`, `transport`, `connections`, `subscribers [--type <type>] [--kind <kind>]`, `types [add|update|remove]`,
+Commands: `events catalog`, `publish`, `list`, `tail [pattern...]`, `transport`, `connections`, `subscribers [--type <type>] [--kind <kind>]`, `stats [--type <type>] [--subscriber <key>] [--top <n>]`, `types [add|update|remove]`,
 `dead-letters --group`, `replay --group (--id|--all)`, `discard --group (--id|--all) --yes`. The permissions are `events:read`,
 `events:publish` and `events:admin`.
 

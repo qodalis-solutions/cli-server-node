@@ -17,6 +17,8 @@ import {
 import type { CliEventCatalog } from '../events/cli-event-catalog';
 import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
+import { StatsInputError } from '../events/cli-event-stats';
+import { eventStats, eventStatsHistory, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
 import type { CliEventBus } from '../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
 
@@ -147,6 +149,47 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         res.json({ name: stats.name, durable: stats.durable, instanceId: deps.bus.instanceId, ...(stats.instances !== undefined ? { instances: stats.instances } : {}), groups: stats.groups });
     });
 
+    const statsContext = (req: Request): StatsContext => ({
+        bus: deps.bus,
+        subscribers: deps.subscribers,
+        can: (permission) => deps.can(req, permission),
+        connections: () => deps.connections().length,
+        declared: (type) => deps.catalog.find(type) !== undefined,
+    });
+    const statsRoute = (handler: (req: Request) => unknown | Promise<unknown>) => async (req: Request, res: Response) => {
+        if (!need(req, res, ADMIN)) return;
+        try {
+            res.json(await handler(req));
+        } catch (err) {
+            if (err instanceof StatsInputError) return void res.status(400).json({ error: err.message, field: err.field, code: 'invalid_request' });
+            if (err instanceof StatsLookupError) return void res.status(err.status).json({ error: err.message, code: err.code });
+            throw err;
+        }
+    };
+    // Numbers per type and per subscriber (contract 27.2)
+    router.get('/stats', statsRoute((req) => eventStats(statsContext(req), req.query)));
+    router.get('/stats/history', statsRoute((req) => eventStatsHistory(statsContext(req), req.query)));
+    router.get('/types/:type/stats', statsRoute((req) => eventTypeStats(statsContext(req), req.params.type)));
+    router.get(
+        '/subscribers/:key/stats',
+        statsRoute((req) => {
+            // A key is already URL-safe (`user%3A%2A`): the raw segment is the key; a client that encoded it once more is understood too
+            const raw = (req.originalUrl.split('?')[0].match(/\/subscribers\/([^/]+)\/stats$/) ?? [])[1] ?? req.params.key;
+            return eventSubscriberStats(statsContext(req), raw).catch(async (err) => {
+                if (err instanceof StatsLookupError && err.status === 404) {
+                    let decoded = raw;
+                    try {
+                        decoded = decodeURIComponent(raw);
+                    } catch {
+                        // not encoded text
+                    }
+                    if (decoded !== raw) return eventSubscriberStats(statsContext(req), decoded);
+                }
+                throw err;
+            });
+        }),
+    );
+
     router.get('/subscribers', async (req, res) => {
         if (!need(req, res, ADMIN)) return;
         // `size` is up to 500 here (contract 26.2); the rest of the paging is the usual
@@ -169,10 +212,20 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         res.json({ ...answer, ...(incomplete ? { incomplete: true } : {}) });
     });
 
-    router.get('/history', (req, res) => {
+    router.get('/history', async (req, res) => {
         const p = paging(req, res);
         if (!p) return;
         const admin = deps.can(req, ADMIN);
+        // What one subscriber received (contract 27.2): only a transport that records its deliveries can say; the others answer `recorded: false`
+        const subscriber = typeof req.query.subscriber === 'string' && req.query.subscriber ? req.query.subscriber : undefined;
+        if (subscriber !== undefined) {
+            if (!need(req, res, ADMIN)) return;
+            const { entries } = await deps.subscribers.collect();
+            const item = queryEventSubscribers(entries, { page: 1, size: Number.MAX_SAFE_INTEGER }, (perm) => deps.can(req, perm)).items.find((i) => i.key === subscriber);
+            if (!item) return void res.status(404).json({ error: `no subscriber ${subscriber}`, code: 'unknown_subscriber' });
+            const delivered = item.group ? await deps.bus.deliveredTo(item.group, p.page, p.size) : undefined;
+            return void res.json(delivered ? { ...delivered, recorded: true } : { items: [], total: 0, recorded: false });
+        }
         const principal = deps.principal(req);
         const type = typeof req.query.type === 'string' && req.query.type ? req.query.type : undefined;
         const correlationId = typeof req.query.correlationId === 'string' ? req.query.correlationId : undefined;

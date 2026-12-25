@@ -113,6 +113,8 @@ export interface FlowTriggersOptions {
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     /** Wakes the worker after runs were inserted. */
     wake?: () => void;
+    /** Tells the events subscribers service what an event did to a flow (contract 27.1): `started` after the run is stored, `failed` when it could not be. */
+    count?: (flowId: string, outcome: 'started' | 'failed') => void;
     /** The event catalog: a type that never triggers, or whose data needs a permission the flow lacks, starts nothing (contract 3A.1). */
     events?: { find(type: string): CliNormalizedDeclaration | undefined };
     /** The permissions a published version declares (asked only for events of a type that needs one). */
@@ -267,7 +269,15 @@ export class FlowTriggers {
                 if (this.disposed) return;
                 const batch = await this.permitted(mine.slice(i, i + size), true);
                 const flowIds = [...new Set(batch.map((s) => s.flowId))];
-                if (batch.length) await this.store.insertRuns(batch.map((s) => s.run));
+                if (batch.length) {
+                    try {
+                        await this.store.insertRuns(batch.map((s) => s.run));
+                    } catch (err) {
+                        for (const s of batch) this.options.count?.(s.flowId, 'failed');
+                        throw err;
+                    }
+                    for (const s of batch) this.options.count?.(s.flowId, 'started');
+                }
                 try {
                     const fresh = await this.store.runCounts(flowIds);
                     for (const id of flowIds) this.counts.set(id, fresh.get(id) ?? { queued: 0, active: 0 });

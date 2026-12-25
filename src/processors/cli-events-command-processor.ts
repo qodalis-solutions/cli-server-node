@@ -20,6 +20,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import type { CliEventCatalog } from '../events/cli-event-catalog';
 import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
+import { eventStats, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
 import type { CliEventBus } from './../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
@@ -376,6 +377,74 @@ class EventsSubscribersProcessor extends CliCommandProcessor {
     }
 }
 
+class EventsStatsProcessor extends CliCommandProcessor {
+    command = 'stats';
+    description = 'Numbers of the events: totals, the busiest types and subscribers (events stats [--type <type>] [--subscriber <key>])';
+    requiredPermissions = [ADMIN];
+    parameters = [
+        new CliCommandParameterDescriptor('type', 'The numbers of one event type', false, 'string'),
+        new CliCommandParameterDescriptor('subscriber', 'The numbers of one subscriber (its key, from `events subscribers --json`)', false, 'string'),
+        new CliCommandParameterDescriptor('top', 'Rows of each table (1 to 100)', false, 'number', undefined, 10),
+        jsonParam,
+    ];
+
+    constructor(
+        private readonly bus: () => CliEventBus | undefined,
+        private readonly subscribers: CliEventSubscribersRegistry,
+        private readonly connections: () => CliEventConnection[],
+        private readonly declared: (type: string) => boolean,
+    ) {
+        super();
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const bus = this.bus();
+        if (!bus) return fail(out, 'the events are not running');
+        const ctx: StatsContext = { bus, subscribers: this.subscribers, can: holds, connections: () => this.connections().length, declared: this.declared };
+        const type = text(command, 'type');
+        const subscriber = text(command, 'subscriber');
+        const top = intArg(command, 'top', 10, 1, 100);
+        try {
+            const answer = type ? eventTypeStats(ctx, type) : subscriber ? await eventSubscriberStats(ctx, subscriber) : await eventStats(ctx, { types: top, subscribers: top });
+            if (command.args?.json) {
+                out.text(JSON.stringify(answer, null, 2));
+                return 0;
+            }
+            if (!answer.enabled) {
+                out.info('The event numbers are off (QCLI_EVENT_STATS=0).');
+                return 0;
+            }
+            if ('points' in answer && 'type' in answer) {
+                out.table([[answer.type, answer.published, answer.delivered, answer.rate, answer.lastPublishedAt ?? '']], [col.code('Type'), col.number('Published'), col.number('Delivered'), col.number('Per second'), col.text('Last published')]);
+            } else if ('points' in answer) {
+                out.table(
+                    [[answer.key, answer.kind, answer.delivered, answer.failed, answer.retried, answer.deadLettered, answer.pending, answer.inFlight, answer.dead, answer.rate]],
+                    [col.code('Key'), col.text('Kind'), col.number('Delivered'), col.number('Failed'), col.number('Retried'), col.number('Dead lettered'), col.number('Pending'), col.number('In flight'), col.number('Dead'), col.number('Per second')],
+                );
+                if (answer.lastError) out.warning(`Last error${answer.lastFailedAt ? ` (${answer.lastFailedAt})` : ''}: ${printable(answer.lastError)}`);
+            } else {
+                const t = answer.totals;
+                out.table(
+                    [[t.published, t.delivered, t.failed, t.pending, t.inFlight, t.dead, t.socketsSent, t.socketsDropped, t.connections, t.rates.published, t.rates.delivered, t.rates.failed]],
+                    [col.number('Published'), col.number('Delivered'), col.number('Failed'), col.number('Pending'), col.number('In flight'), col.number('Dead'), col.number('Sockets sent'), col.number('Sockets dropped'), col.number('Connections'), col.number('Pub/s'), col.number('Del/s'), col.number('Fail/s')],
+                );
+                if (answer.types.length) out.table(answer.types.map((r) => [r.type, r.published, r.delivered, r.rate]), [col.code('Type'), col.number('Published'), col.number('Delivered'), col.number('Per second')]);
+                if (answer.subscribers.length) {
+                    out.table(
+                        answer.subscribers.map((r) => [r.key, printable(r.title ?? ''), r.delivered, r.failed, r.pending, r.dead, r.rate]),
+                        [col.code('Subscriber'), col.text('Title'), col.number('Delivered'), col.number('Failed'), col.number('Pending'), col.number('Dead'), col.number('Per second')],
+                    );
+                }
+                out.info(`Counting since ${answer.since} on this copy (${answer.instances} cop${answer.instances === 1 ? 'y' : 'ies'} in all).`);
+            }
+        } catch (err) {
+            if (err instanceof StatsLookupError) return fail(out, err.message);
+            throw err;
+        }
+        return 0;
+    }
+}
+
 class EventsTypesProcessor extends CliCommandProcessor {
     command = 'types';
     description = 'Custom event types: events types [add|update|remove <type>]';
@@ -540,7 +609,7 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
             new EventsTailProcessor(catalog, bus, revalidate),
             new EventsTransportProcessor(bus),
             new EventsConnectionsProcessor(connections),
-            ...(subscribers ? [new EventsSubscribersProcessor(subscribers)] : []),
+            ...(subscribers ? [new EventsSubscribersProcessor(subscribers), new EventsStatsProcessor(bus, subscribers, connections, (type) => catalog.find(type) !== undefined)] : []),
             new EventsTypesProcessor(custom),
             new EventsDeadLettersProcessor(bus),
             new EventsDeadLetterActionProcessor('replay', 'Puts dead letters of a group back for delivery (--id <id>... or --all)', bus),

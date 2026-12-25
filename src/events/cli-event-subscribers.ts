@@ -1,4 +1,4 @@
-import type { CliEventSubscriberDraft, CliEventSubscriberEntry, CliEventSubscribersProvider, CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
+import type { CliEventSubscriberOutcome, CliEventSubscriberDraft, CliEventSubscriberEntry, CliEventSubscribersProvider, CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
 
 /** A provider that takes longer than this is left out of the answer (contract 26.1). */
 export const SUBSCRIBERS_PROVIDER_TIMEOUT_MS = 2000;
@@ -25,6 +25,8 @@ export class CliEventSubscribersRegistry {
         private readonly sockets: () => Array<{ protocol: 1 | 2; patterns: readonly string[] }>,
         private readonly log: { warn(message: string): void } = { warn: () => undefined },
         private readonly timeoutMs: () => number = () => SUBSCRIBERS_PROVIDER_TIMEOUT_MS,
+        /** Counts what a flow or job did with an event (contract 27.1): the bus's `countSubscriber`. */
+        private readonly counter: (source: string, kind: 'flow' | 'job', id: string, outcome: CliEventSubscriberOutcome) => void = () => undefined,
     ) {}
 
     forSource(source: string): CliEventSubscribersRegistrar {
@@ -33,6 +35,11 @@ export class CliEventSubscribersRegistry {
                 const registration: Registration = { source, ...(group ? { group } : {}), provider };
                 this.registrations.add(registration);
                 return () => void this.registrations.delete(registration);
+            },
+            count: (id, outcome, kind) => {
+                // The kind is the plugin's to say; the official ones are known by their id
+                const k = kind ?? (source.endsWith('flows') ? 'flow' : source.endsWith('jobs') ? 'job' : undefined);
+                if (k) this.counter(source, k, id, outcome);
             },
         };
     }

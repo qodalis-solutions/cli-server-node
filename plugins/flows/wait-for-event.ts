@@ -49,8 +49,19 @@ export class EventWaiters {
     private readonly warned = new Set<string>();
 
     constructor(
-        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; events?: { find(type: string): CliNormalizedDeclaration | undefined } },
+        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; count?: (flowId: string, outcome: 'resumed' | 'failed') => void; events?: { find(type: string): CliNormalizedDeclaration | undefined } },
     ) {}
+
+    /** Tells the subscribers service what an event did to the flow of a run (one store read, only when something listens). */
+    private async countRun(runId: string, outcome: 'resumed' | 'failed'): Promise<void> {
+        if (!this.options.count) return;
+        try {
+            const run = await this.options.store.getRun(runId);
+            if (run) this.options.count(run.flowId, outcome);
+        } catch {
+            // counting never fails a delivery
+        }
+    }
 
     step(): Pick<FlowStepType, 'execute'> {
         return {
@@ -163,7 +174,9 @@ export class EventWaiters {
                 try {
                     // `false`: the run is no longer waiting there (it timed out or ended): the row goes either way
                     await this.options.service().signal(row.runId, row.stepId, Number(row.tokenId), { port: 'out', output });
+                    void this.countRun(row.runId, 'resumed');
                 } catch (err) {
+                    void this.countRun(row.runId, 'failed');
                     // A store that failed is not a run that is gone: the row stays and the delivery fails, so the transport delivers the events again and the run is
                     // resumed (a lost resume would leave it to time out)
                     this.options.logger?.warn(`flows: delivering ${event.type} to run ${row.runId}: ${String(err)}`);

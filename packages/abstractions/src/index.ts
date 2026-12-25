@@ -211,6 +211,8 @@ export {
     type CliEventSubscriberEntry,
     type CliEventSubscribersProvider,
     type CliEventSubscribersRegistrar,
+    type CliEventSubscriberOutcome,
+    dedupeByKey,
     type CliEventSubscribersQuery,
 } from './events';
 export {

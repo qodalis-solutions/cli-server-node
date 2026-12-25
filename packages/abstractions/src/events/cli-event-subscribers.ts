@@ -49,7 +49,17 @@ export type CliEventSubscribersProvider = () => CliEventSubscriberDraft[] | Prom
  */
 export interface CliEventSubscribersRegistrar {
     register(group: string | undefined, provider: CliEventSubscribersProvider): () => void;
+    /**
+     * Reports what one flow or job did with an event (contract 27.1): `started` (an event started it), `resumed` (an event resumed a run of the
+     * flow that waited), `failed` (it could not start or resume). The server counts it under the key of that flow (`flow~<id>`) or job (`job~<id>`),
+     * stamped with the plugin's source; the kind comes from the plugin (`kind`, else `flows` -> flow and `jobs` -> job by the source's last part).
+     * Counting is cheap (an integer increment); call it without checking whether stats are on.
+     */
+    count(id: string, outcome: CliEventSubscriberOutcome, kind?: 'flow' | 'job'): void;
 }
+
+/** What a flow or job reports through `CliEventSubscribersRegistrar.count`. */
+export type CliEventSubscriberOutcome = 'started' | 'resumed' | 'failed';
 
 export interface CliEventSubscribersQuery {
     type?: string;
@@ -81,6 +91,34 @@ const keyOf = (s: Parameters<typeof eventSubscriberKey>[0]): { key?: string } =>
 };
 
 /**
+ * One entry per key (contract 26.1): subscriptions that share a key (the same source and pattern with no group, such as two `user:*` listeners of the
+ * cache) are listed once, the first one in input order, with `count` = how many share it. Entries without a key (a flow or job the caller may not read)
+ * and entries that already carry a `count` of their own (sockets, flow-wait) are left alone.
+ */
+export function dedupeByKey(items: readonly CliEventSubscriber[]): CliEventSubscriber[] {
+    const first = new Map<string, number>();
+    const shared = new Map<string, number>();
+    const out: CliEventSubscriber[] = [];
+    for (const item of items) {
+        if (item.key === undefined || item.kind !== 'handler') {
+            out.push(item);
+            continue;
+        }
+        const at = first.get(item.key);
+        if (at === undefined) {
+            first.set(item.key, out.length);
+            shared.set(item.key, 1);
+            out.push(item);
+        } else shared.set(item.key, shared.get(item.key)! + 1);
+    }
+    for (const [key, at] of first) {
+        const n = shared.get(key)!;
+        if (n > 1) out[at] = { ...out[at], count: n };
+    }
+    return out;
+}
+
+/**
  * The list of `GET /events/subscribers` over entries already collected (contract 26.2): an entry whose flow or job the caller may not read loses
  * `id`, `title` and `link` first (so nothing hidden can be searched or ordered by); then `type` (the bus's matching rule), `kind` and `q`
  * (pattern, title, id, source, group) filter; the order is kind, pattern, title; then the page.
@@ -98,9 +136,10 @@ export function queryEventSubscribers(
         const { id: _id, title: _title, link: _link, ...hidden } = rest;
         return hidden;
     });
+    const unique = dedupeByKey(visible);
     const kindRank = (kind: string) => EVENT_SUBSCRIBER_KINDS.indexOf(kind as CliEventSubscriberKind);
     const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-    const filtered = visible
+    const filtered = unique
         .filter((s) => !query.type || cliEventPatternMatches(query.type, s.pattern))
         .filter((s) => !query.kind || s.kind === query.kind)
         .filter((s) => !needle || [s.pattern, s.title, s.id, s.source, s.group].some((v) => typeof v === 'string' && v.toLowerCase().includes(needle)))

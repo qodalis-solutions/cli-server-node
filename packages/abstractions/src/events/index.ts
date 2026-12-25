@@ -66,6 +66,8 @@ export {
     EVENT_SUBSCRIBER_KINDS,
     queryEventSubscribers,
     eventSubscriberKey,
+    dedupeByKey,
+    type CliEventSubscriberOutcome,
     type CliEventSubscriberKind,
     type CliEventSubscriber,
     type CliEventSubscriberDraft,

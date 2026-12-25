@@ -741,7 +741,10 @@ export class DatabaseEventTransport implements ICliEventTransport {
 
     /** A delivery that was handled is deleted: with the others that finished within a few milliseconds, in one statement. */
     private complete(g: LocalGroup, c: Claimed): Promise<void> {
-        if (!g.instance) g.lastDeliveredAt = this.iso();
+        if (!g.instance) {
+            g.lastDeliveredAt = this.iso();
+            this.host?.observe?.(g.name, 'delivered', c.event);
+        }
         return new Promise<void>((resolve, reject) => {
             this.done.push({ id: c.deliveryId, group: g, resolve, reject });
             if (this.done.length >= DONE_BATCH) this.flushDone(0);
@@ -789,6 +792,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
             await this.complete(g, c);
             return;
         }
+        this.host?.observe?.(g.name, 'failed', c.event, message);
+        this.host?.observe?.(g.name, c.attempts >= g.group!.maxAttempts ? 'dead' : 'retried', c.event);
         await this.session(async (db, t, q) => {
             if (c.attempts >= g.group!.maxAttempts) {
                 await this.markDead(db, t, q, c, message);

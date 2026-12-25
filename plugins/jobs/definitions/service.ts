@@ -256,6 +256,9 @@ export class JobDefinitionsService {
         }
     }
 
+    /** Tells the events subscribers service what an event did to a job (contract 27.1); set by the plugin once it has the handle. */
+    count?: (jobId: string, outcome: 'started' | 'failed') => void;
+
     /** What the group `jobs.events` does, for `GET /events/subscribers`: one entry per enabled job with an event trigger (read on every request). */
     eventSubscribers(): CliEventSubscriberDraft[] {
         const out: CliEventSubscriberDraft[] = [];
@@ -335,10 +338,14 @@ export class JobDefinitionsService {
                 registered.job.lastEvent = { type: event.type, ...(event.id ? { id: event.id } : {}), data: event.data, timestamp: event.timestamp, source: event.source };
                 try {
                     await this.options.scheduler.triggerAsync(id);
+                    this.count?.(id, 'started');
                     for (let i = 0; i < 200 && registered.job.lastEvent !== undefined; i++) await new Promise((r) => setTimeout(r, 10));
                 } catch (err) {
                     if (err instanceof JobError && err.statusCode < 500) this.options.logger?.debug?.(`jobs: ${name} was not started by ${event.type}: ${err.message}`);
-                    else failure ??= err;
+                    else {
+                        failure ??= err;
+                        this.count?.(id, 'failed');
+                    }
                 } finally {
                     registered.job.lastEvent = undefined;
                 }

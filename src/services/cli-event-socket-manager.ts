@@ -153,6 +153,8 @@ export class CliEventSocketManager {
     private readonly _personalizers = new Map<string, CliEventPersonalizer>();
     private readonly _personalizerOwners = new Map<string, string>();
     private _bus?: ICliEventBus;
+    /** The event numbers, when the server keeps them (frames sent and dropped, contract 27.1). */
+    private _stats?: { socketsSent: number; socketsDropped: number };
     private readonly _warnedDrops = new Set<string>();
     private _schemaOf: (type: string) => Record<string, unknown> | undefined = () => undefined;
 
@@ -185,6 +187,10 @@ export class CliEventSocketManager {
     }
 
     /** The bus the raw `broadcastMessage` path publishes through. */
+    setStats(stats: { socketsSent: number; socketsDropped: number } | undefined): void {
+        this._stats = stats;
+    }
+
     setEventBus(bus: ICliEventBus | undefined): void {
         this._bus = bus;
     }
@@ -377,11 +383,13 @@ export class CliEventSocketManager {
         if (!control && (meta.inflight >= this._limits.queueEvents || meta.inflightBytes + bytes > this._limits.queueBytes)) {
             meta.dropped++;
             meta.droppedTotal++;
+            if (this._stats) this._stats.socketsDropped++;
             meta.lagSince ??= Date.now();
             return false;
         }
         meta.inflight++;
         meta.sent++;
+        if (this._stats && !control) this._stats.socketsSent++;
         meta.inflightBytes += bytes;
         try {
             ws.send(frame, () => {

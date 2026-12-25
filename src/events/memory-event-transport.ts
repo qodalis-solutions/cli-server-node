@@ -197,13 +197,16 @@ export class MemoryEventTransport implements ICliEventTransport {
         state.inFlight++;
         const succeeded = () => {
             state.lastDeliveredAt = new Date().toISOString();
+            this.host?.observe?.(state.name, 'delivered', entry.event);
         };
         const failed = (err: unknown) => {
             entry.attempts++;
             entry.error = String((err as Error)?.message ?? err).slice(0, MAX_ERROR_CHARS);
+            this.host?.observe?.(state.name, 'failed', entry.event, entry.error);
             if (entry.attempts >= state.maxAttempts) {
                 this.bury(state, entry);
             } else if (!this.stopped) {
+                this.host?.observe?.(state.name, 'retried', entry.event);
                 this.schedule(state, entry, (this.options.retryDelay ?? eventRetryDelay)(entry.attempts));
             }
         };
@@ -254,15 +257,18 @@ export class MemoryEventTransport implements ICliEventTransport {
         };
         const succeeded = () => {
             state.lastDeliveredAt = new Date().toISOString();
+            for (const entry of take) this.host?.observe?.(state.name, 'delivered', entry.event);
         };
         const failed = (err: unknown) => {
             // Every event of the call is delivered again by the group's rules, each counting an attempt
             for (const entry of take) {
                 entry.attempts++;
                 entry.error = String((err as Error)?.message ?? err).slice(0, MAX_ERROR_CHARS);
+                this.host?.observe?.(state.name, 'failed', entry.event, entry.error);
                 if (entry.attempts >= state.maxAttempts) {
                     this.bury(state, entry);
                 } else if (!this.stopped) {
+                    this.host?.observe?.(state.name, 'retried', entry.event);
                     this.scheduleBatchRetry(state, entry, (this.options.retryDelay ?? eventRetryDelay)(entry.attempts));
                 }
             }
@@ -301,6 +307,7 @@ export class MemoryEventTransport implements ICliEventTransport {
     private bury(state: GroupState, entry: Entry): void {
         state.dead.set(entry.event.id, { id: entry.event.id, group: state.name, event: entry.event, attempts: entry.attempts, error: entry.error, failedAt: new Date().toISOString() });
         while (state.dead.size > MAX_DEAD_LETTERS) state.dead.delete(state.dead.keys().next().value as string);
+        this.host?.observe?.(state.name, 'dead', entry.event);
         this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
     }
 
