@@ -30,8 +30,10 @@ Every `statsIntervalSeconds`, per host, one **tick** at time `t` (the service cl
    previous sample gets no point in this tick (its sample is only remembered). The remembered sample of a container
    that is not running in this tick is dropped.
 3. Record the tick's points (section 3), then compact and drop old data (section 3).
-4. Read the engine's events since the previous tick (`GET /events?since=<previous t>&until=<t>`; the first tick
-   reads `since = t - statsHistoryHours * 3600`) and count them (section 5).
+4. Read the engine's events of the seconds after the previous read up to `t - 1` (`GET /events?since=<previous until + 1>&until=<t - 1>`;
+   the first tick reads `since = t - statsHistoryHours * 3600`) and count them (section 5). The tick's own second is
+   read by the next tick, so no event is lost or counted twice. The read is skipped when `until < since`; a failed read
+   leaves `since` where it was, and does not fail the tick.
 
 A failing tick (host unreachable, timeout) records nothing and never throws out of the timer. After 3 failed ticks
 in a row the host is tried only once every `max(statsIntervalSeconds, 300)` seconds, until a tick succeeds.
@@ -65,8 +67,8 @@ Permission `docker:read`; the same host parameter, sign-in rule and error shape 
 |---|---|
 | `host` | The host, as everywhere. |
 | `ids` | Comma-separated container references (at most `MAX_STATS_IDS`, else 400 as `/stats`). A reference matches a series by exact id, by id prefix of 12 or more characters, or by exact name; a reference that matches nothing is ignored. Absent: every series. |
-| `from`, `to` | Whole epoch seconds. `to` defaults to now, `from` to `to - 3600`. 400 `from must be before to` when `from >= to`; a `from` older than the kept history is raised to `now - statsHistoryHours * 3600`. A value that is not a whole number: 400 `<name> must be a whole number of seconds`. |
-| `step` | Whole seconds, 1-86400 (else 400 `step must be a whole number of seconds from 1 to 86400`). Absent: the first of `[statsIntervalSeconds, 60, 120, 300, 600, 900, 1800, 3600]` (using 30 when the sampler is off) for which `(to - from) / step <= 240`, else 3600. |
+| `from`, `to` | Whole epoch seconds. `to` defaults to now, `from` to `to - 3600`. 400 `from must be before to` when `from >= to`; a `from` older than the kept history is raised to `now - statsHistoryHours * 3600`. A value that is not a whole number: 400 `<name> must be a whole number of seconds`. Order: parse `from`, `to`, `step` (400s), check `from >= to`, then raise `from` to the kept history (so the answer can have `from > to`, with no points, when `to` is older than the history). |
+| `step` | Whole seconds, 1-86400 (else 400 `step must be a whole number of seconds from 1 to 86400`). Absent: the first of `[effective interval, 60, 120, 300, 600, 900, 1800, 3600]` (the effective interval is 5 for 1-4, and 30 is used when the sampler is off) for which `(to - from) / step <= 240`, else 3600. |
 
 Answer:
 
@@ -135,7 +137,7 @@ Events of hidden containers and events that are not of type `container` are igno
 ## 6. Vectors
 
 `history-vectors.json`: an array of
-`{ name, intervalSeconds, historyHours, ticks: [{ t, stats: [{ id, name, cpuPercent, memoryBytes, memoryLimitBytes, netRxBytes, netTxBytes, blockReadBytes, blockWriteBytes }] }], now, query: { ids?, from?, to?, step? }, expected }`.
+`{ name, intervalSeconds, historyHours, ticks: [{ t, stats: [{ id, name, cpuPercent, memoryBytes, memoryLimitBytes, netRxBytes, netTxBytes, blockReadBytes, blockWriteBytes }] }], now, query: { ids?, from?, to?, step? }, expected }`; `ids` is an array of strings (the route splits its comma list), `from`, `to` and `step` are numbers or strings (a non-integer number gives the same 400 as a bad string).
 A port feeds the ticks in order to its buffer (recording, then compacting with `now` = the tick's `t`), then answers
 the query with the clock at `now`; `expected` is the answer without `host`. Cases to cover: the default step; an
 explicit step that folds several points; compaction past one hour (with a bucket that straddles the boundary and
