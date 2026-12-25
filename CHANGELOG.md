@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Flows: the webhook answer carries `url`**: `GET /flows/{id}/webhook` and `POST /flows/{id}/webhook/rotate` answer `{ token, path, url, signed }` (the contract and the Console read `url`; it was missing).
 - **Flows: fixes found while writing the vectors**: an issue found by two checks (the settings schema and a step's own rule: `actors.<key>`, `params` that is not a list) is reported once; a step row that waits when its run ends is closed with the run (`cancelled` for a cancelled run, `timed_out` with the run's error for a run limit; its open task is cancelled as before), so the run detail no longer shows a waiting row in an ended run (the step status has two new values); the YAML reader refuses an outcome wired both by `outcomes[].next` and by a step key (`invalid_field` at the key). New fixtures: `flows-engine-vectors-2.json`, `flows-validation-vectors-2.json`, `flows-yaml-vectors-2.json`, `parameters-vectors.json`, `jobs-definition-vectors.json` (the engine file's harness has an HTTP stub and secrets).
 - **Flows: the tasks list filters by run**: `GET /flows/tasks?run=<id>` (and the stores' `listTasks`) returned every task; it now lists only that run's tasks, `total` included.
 - **Flows: a task notification's link is `/x/flows/tasks/<id>`** (built from the Flows Console module id), so the Console opens the task.

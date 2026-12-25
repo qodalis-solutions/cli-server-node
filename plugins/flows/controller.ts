@@ -177,7 +177,9 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
             const flow = await service.get(caller, req.params.id);
             if (flow.definition.nodes.find((n) => n.id === 'trigger')?.type !== 'trigger.webhook') throw FlowsError.invalidField('trigger', 'the flow has no webhook trigger');
             const token = rotate ? await webhooks.rotate(flow.id) : await webhooks.tokenOf(flow.id);
-            return { token, path: `${HOOKS_PREFIX}/${token}`, signed: !!(flow.definition.nodes.find((n) => n.id === 'trigger')?.config as { secret?: unknown } | undefined)?.secret };
+            const path = `${HOOKS_PREFIX}/${token}`;
+            // `url` is what a caller posts to: the address this request came in on (behind a proxy, set `trust proxy` for the scheme)
+            return { token, path, url: `${req.protocol}://${req.get('host')}${path}`, signed: !!(flow.definition.nodes.find((n) => n.id === 'trigger')?.config as { secret?: unknown } | undefined)?.secret };
         };
         router.get('/:id/webhook', wrap(async (req, res) => void res.json(await hook(req, false))));
         router.post('/:id/webhook/rotate', wrap(async (req, res) => void res.json(await hook(req, true))));

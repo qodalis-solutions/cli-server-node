@@ -552,7 +552,10 @@ describe('trigger.webhook', () => {
         const r = await rig();
         const def: any = { schema: 1, limits: { overlap: 'skip', maxConcurrentRuns: 1 }, nodes: [{ id: 'trigger', type: 'trigger.webhook', config: {} }, { id: 'nap', type: 'control.wait', config: { duration: '1h' } }, { id: 'done', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 'nap', port: 'out' }, { id: 'e2', from: 'nap', to: 'done', port: 'out' }] };
         const flow = await r.publish('busy', def, true);
-        const path = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body.path;
+        const info = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        expect(info.url).toMatch(/^http:\/\/(127\.0\.0\.1|\[::1\]):\d+\/api\/qcli\/flows\/hooks\/.+/);
+        expect(info.url.endsWith(info.path)).toBe(true);
+        const path = info.path;
         expect((await request(r.cli.app).post(path).send({})).status).toBe(202);
         const second = await request(r.cli.app).post(path).send({});
         expect(second.status).toBe(429);
