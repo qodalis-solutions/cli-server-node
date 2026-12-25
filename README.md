@@ -1006,6 +1006,12 @@ varies) and never stores or serves a request with `Authorization`, `Cookie`, `X-
 The content public endpoints use it (tag `content:articles`, dropped by every change to content), and a public API route can opt in with
 `api.cached({ ttl, tags?, shared? })` placed after every guard of the route, or with `guard(permission, { cache })` on a route's last guard (a guard that runs after it stops the cache from storing; a request without a token id is never cached; options `{ ttl, tags?, shared? }`: a caller's own token is allowed there, a cookie is not; by default the entry is the token's own, `shared: true` is the host stating the answer does not depend on who asks).
 
+**Plugin identity is not a boundary against a hostile plugin.** The server stamps what a plugin publishes with the package the loader loaded, gives it its own cache namespace
+(`users` and `http` are refused to every other plugin), hands it a read-only event catalog and an outbox handle stamped with its package, and never hands it the root
+cache or `cache.local` through the `cache` service. That stops mistakes and plugins that follow the rules. It does not stop code that runs in the server's own process
+and chooses to reach for the host's objects: install only plugins you trust. Also: when several deployments share one Redis, set `deploymentId`, or the default prefix
+`qcli:cache:` also matches their `qcli:cache:<id>:` entries.
+
 **Stores.** The server holds up to three caches, and `GET /cache/stats` lists them in `stores` (a server without this field is older than this feature):
 `main` (the mounted store: memory, Redis or the two-level mode), `memory` (two-level mode only: this copy's memory in front of Redis) and `local`. Each has
 `{ id, kind: memory|redis|distributed, shared, lists, entries, bytes, maxEntries, maxBytes, hits, misses, evictions }`. `/cache/stats`, `/cache/keys`,
