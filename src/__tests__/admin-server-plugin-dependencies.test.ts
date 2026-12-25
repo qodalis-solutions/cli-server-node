@@ -269,13 +269,13 @@ describe('the dependency graph and the commands', () => {
                     .addInstalledPlugin({ id: '@acme/cli-server-plugin-contacts', name: 'Contacts', version: '1.3.0' })
                     .addPlugin(codePlugin('store', { requires: { contacts: '>=1.2' }, optional: { search: '*' } }))
                     .addPlugin(codePlugin('mailer', { requiresCapability: ['messaging.email'] }))
-                    .addPlugin(codePlugin('users', { provides: ['auth'] }))
-                    .addPlugin(codePlugin('users-postgres', { requires: { users: 'before:*' } })),
+                    .addPlugin(codePlugin('accounts', { provides: ['auth'] }))
+                    .addPlugin(codePlugin('users-postgres', { requires: { accounts: 'before:*' } })),
         });
         const graph = (await request(h.cli.app).get('/api/v1/qcli/plugins/dependencies').set(bearer(h.token))).body;
         const node = (id: string) => graph.nodes.find((n: { id: string }) => n.id === id);
         expect(node('store')).toEqual({ id: 'store', package: '@acme/cli-server-plugin-store', version: '1.0.0', status: 'loaded', source: 'code', provides: ['store'] });
-        expect(node('users')).toMatchObject({ provides: ['users', 'auth'] });
+        expect(node('accounts')).toMatchObject({ provides: ['accounts', 'auth'] });
         expect(node('contacts')).toEqual({ id: 'contacts', package: '@acme/cli-server-plugin-contacts', version: '1.3.0', status: 'loaded', source: 'host', provides: ['contacts'] });
         expect(node('mailer')).toMatchObject({ status: 'needs-dependencies' });
         expect(node('search')).toEqual({ id: 'search', status: 'missing', provides: [] });
@@ -285,12 +285,12 @@ describe('the dependency graph and the commands', () => {
                 { from: 'store', to: 'contacts', kind: 'requires', range: '>=1.2', status: 'ok', version: '1.3.0' },
                 { from: 'store', to: 'search', kind: 'optional', range: '*', status: 'missing', message: 'needs search: not installed' },
                 { from: 'mailer', to: 'messaging.email', kind: 'capability', capability: 'messaging.email', status: 'missing', message: 'needs a plugin that provides messaging.email: none is installed' },
-                { from: 'users-postgres', to: 'users', kind: 'requires', range: '*', order: 'before', status: 'ok', version: '1.0.0' },
+                { from: 'users-postgres', to: 'accounts', kind: 'requires', range: '*', order: 'before', status: 'ok', version: '1.0.0' },
             ]),
         );
         // the installed list carries the new fields
         const installed = (await request(h.cli.app).get('/api/v1/qcli/plugins/installed').set(bearer(h.token))).body;
-        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-users')).toMatchObject({ pluginId: 'users', provides: ['auth'], dependents: ['users-postgres'] });
+        expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-accounts')).toMatchObject({ pluginId: 'accounts', provides: ['auth'], dependents: ['users-postgres'] });
         expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-mailer')).toMatchObject({ status: 'needs-dependencies', requiresCapability: ['messaging.email'] });
         // every item has its pluginId; a host package its dependents
         expect(installed.find((p: { id: string }) => p.id === '@acme/cli-server-plugin-contacts')).toMatchObject({ pluginId: 'contacts', dependents: ['store'] });
@@ -311,7 +311,7 @@ describe('the dependency graph and the commands', () => {
                 'search | optional | missing | needs search: not installed',
             ].join('\n'),
         );
-        expect(await plain('admin plugins deps users')).toBe(['users 1.0.0', 'Status: loaded', 'Source: code', 'Required by: users-postgres', 'Requires nothing.'].join('\n'));
+        expect(await plain('admin plugins deps accounts')).toBe(['accounts 1.0.0', 'Status: loaded', 'Source: code', 'Required by: users-postgres', 'Requires nothing.'].join('\n'));
         const all = await plain('admin plugins deps');
         expect(all).toContain('store');
         expect(all).toContain('users-postgres');
@@ -321,7 +321,7 @@ describe('the dependency graph and the commands', () => {
         expect(unknown.exitCode).toBe(1);
         expect((await runCommand(h.cli, 'admin plugins deps a b')).exitCode).toBe(1);
         expect((await runCommand(h.cli, 'admin plugins deps store')).exitCode).toBe(0);
-        expect(JSON.parse(await run('admin plugins deps users --json'))).toMatchObject({ node: { id: 'users' }, dependents: ['users-postgres'] });
+        expect(JSON.parse(await run('admin plugins deps accounts --json'))).toMatchObject({ node: { id: 'accounts' }, dependents: ['users-postgres'] });
     });
 
     it('admin plugins install with the plugins it requires, --no-deps; remove and update refuse without --force', async () => {
