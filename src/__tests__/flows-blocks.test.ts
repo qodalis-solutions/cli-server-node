@@ -545,10 +545,21 @@ describe('trigger.webhook', () => {
         expect((await post('{"n":1}', 'text/plain')).status).toBe(202);
         expect((await post('{"n":1}', 'application/x-www-form-urlencoded')).status).toBe(202);
         expect((await post('')).status).toBe(202);
+        const runsOf = async () => (await r.flows.service.runs(SYSTEM_CALLER, { flow: 'hooked', size: 100 })).items;
+        const before = (await runsOf()).length;
+        const text = await post('{ \"who\" : \"ann\" }', 'text/plain');
+        expect(text.status).toBe(202);
+        const started = (await runsOf()).find((x) => x.id === text.body.runId)!;
+        expect((await r.flows.service.run(SYSTEM_CALLER, started.id)).trigger).toMatchObject({ kind: 'webhook', data: { who: 'ann' } });
+        const empty = await post('');
+        expect((await r.flows.service.run(SYSTEM_CALLER, empty.body.runId)).trigger).toMatchObject({ data: {} });
+        const count = (await runsOf()).length;
         const bad = await post('not json at all', 'text/plain');
         expect([bad.status, bad.body.error]).toEqual([400, 'invalid_json']);
         const badJson = await post('{"a":', 'application/json');
         expect([badJson.status, badJson.body.error]).toEqual([400, 'invalid_json']);
+        void before;
+        expect((await runsOf()).length).toBe(count);
         // a re-serialised body does not verify: 401 before anything is read as JSON
         const wrong = await request(r.cli.app).post(hook.path).set('Content-Type', 'application/json').set('X-Signature', await sign('hunter2', '{"a":1}')).send('{ "a": 1 }');
         expect(wrong.status).toBe(401);
