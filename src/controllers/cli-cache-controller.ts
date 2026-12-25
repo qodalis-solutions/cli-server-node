@@ -55,7 +55,7 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
         const cache = storeOf(req, res, req.query);
         if (!cache) return;
         const page = await cache.keys(namespace, q, paging.page, paging.size);
-        res.json(page);
+        res.json({ ...page, items: page.items.map((k) => (isPrivateCacheKey(k.key) ? { ...k, private: true } : k)) });
     });
 
     router.get('/entry', async (req, res) => {

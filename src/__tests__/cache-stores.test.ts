@@ -86,3 +86,15 @@ describe('the stores of the cache (contract 24.1)', () => {
         expect(await cli.cache.get('demo:a')).toEqual({ n: 1 });
     });
 });
+
+describe('private flag on the keys list', () => {
+    it('items of /cache/keys carry private: true for users: keys and per-token answers, and nothing for the others', async () => {
+        const { get } = await rig();
+        const main = (await get('keys?size=100').expect(200)).body.items as Array<{ key: string; private?: boolean }>;
+        expect(main.find((k) => k.key === 'users:principal:def')?.private).toBe(true);
+        expect(main.find((k) => k.key === 'http:/x|token:7')?.private).toBe(true);
+        expect(main.find((k) => k.key === 'demo:a')?.private).toBeUndefined();
+        const local = (await get('keys?store=local&size=100').expect(200)).body.items as Array<{ key: string; private?: boolean }>;
+        expect(local.find((k) => k.key === 'users:principal:abc')?.private).toBe(true);
+    });
+});
