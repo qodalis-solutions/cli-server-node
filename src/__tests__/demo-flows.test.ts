@@ -109,6 +109,7 @@ describe('the demo examples', () => {
         const d = await startDemo();
         const flows = (await d.flows.service.list(SYSTEM_CALLER, { size: 100 })).items;
         expect(flows.map((f) => [f.name, f.origin]).sort()).toEqual([
+            ['debug-me', 'code'],
             ['employee-onboarding', 'code'],
             ['failed-job-alert', 'code'],
             ['hello', 'code'],
@@ -464,6 +465,22 @@ describe('the demo examples', () => {
         const steps = (await d.flows.service.steps(SYSTEM_CALLER, bad.id, { size: 100 })).items.map((s) => s.nodeId);
         expect(steps.slice(-3)).toEqual(['each_line', 'alert', 'failed']);
         expect(d.notes.some((n) => n.title === 'Order D-1 could not be fulfilled' && n.message.startsWith('The step each_line failed'))).toBe(true);
+    });
+
+    it('debug-me can be debugged: pause first, step, trace, continue', async () => {
+        const d = await startDemo();
+        const flow = d.flows.service;
+        const { runId } = await flow.startRun('debug-me', { input: { amount: 1500 }, debug: true, pause: 'first' }, SYSTEM_CALLER);
+        const waitFor = async (kind: string, node?: string) => waitUntil(async () => { const w = (await flow.run(SYSTEM_CALLER, runId)).waitingFor; return w?.kind === kind && (!node || w.nodeId === node) ? w : undefined; });
+        expect(await waitFor('debugger', 'quote')).toMatchObject({ detail: 'paused before quote' });
+        await flow.debugAction(SYSTEM_CALLER, runId, { action: 'step' });
+        expect(await waitFor('debugger', 'big')).toBeTruthy();
+        await flow.debugAction(SYSTEM_CALLER, runId, { action: 'continue' });
+        const wait = await waitFor('timer', 'pause');
+        expect(wait.until).toBeTruthy();
+        const explained = (await flow.explainRun(SYSTEM_CALLER, runId)) as { steps: Array<{ nodeId: string; trace?: { evaluations: Array<{ value: unknown }>; decision?: { port: string } } }> };
+        expect(explained.steps.find((s) => s.nodeId === 'quote')!.trace!.evaluations.map((e) => e.value)).toEqual([30, 'Order of 1500']);
+        expect(explained.steps.find((s) => s.nodeId === 'big')!.trace!.decision!.port).toBe('true');
     });
 
     it('the demo copies equal the canonical fixtures byte for byte', () => {
