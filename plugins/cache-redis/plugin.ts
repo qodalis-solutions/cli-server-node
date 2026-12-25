@@ -23,10 +23,12 @@ export const settings: CliConfigSettingDefinition[] = [
 export const CACHE_EVENTS: CliEventDeclaration[] = [
     {
         type: CACHE_INVALIDATED_EVENT,
-        description: 'Entries of the cache were written or deleted: the other copies drop them from their memory',
+        description: 'Entries of the cache were deleted or replaced: the other copies drop them from their memory',
         group: 'Cache',
-        audience: { permission: 'cache:read' },
+        // The other copies' memory is all it is for: no socket, no flow, and not in the history ring (every write of a busy server is one)
+        audience: 'internal',
         triggers: false,
+        history: false,
         sample: { origin: 'instance-1', keys: ['users:principal:abc'] },
         schema: eventFields({ origin: 'string', keys: 'array', tags: 'array', prefixes: 'array' }),
     },

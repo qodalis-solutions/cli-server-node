@@ -145,6 +145,7 @@ export class CliEventBus implements ICliEventBus {
     }
 
     private _remember(event: CliEvent): void {
+        if (this._options.catalog?.()?.find(event.type)?.history === false) return;
         this._history.push(event);
         if (this._history.length > EVENT_HISTORY_SIZE) this._history.splice(0, this._history.length - EVENT_HISTORY_SIZE);
     }

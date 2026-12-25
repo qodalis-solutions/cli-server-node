@@ -337,3 +337,157 @@ describe('the deployment id (contract 20.1)', () => {
         expect(await a2.cache.get('shared:k')).toEqual({ from: 'a' });
     });
 });
+
+describe.skipIf(!URL)('Redis tag sets and the internal keys (contract 20.4)', () => {
+    const make = () => {
+        const store = new RedisCacheStore({ url: URL, keyPrefix: freshPrefix() });
+        cleanups.push(() => store.stop());
+        return store;
+    };
+
+    it('10,000 members in one tag: a delete by tag removes them in batches and the set is gone; expired members are pruned by the next write', async () => {
+        const store = make();
+        const raw = new Redis(URL!);
+        cleanups.push(() => void raw.disconnect());
+        for (let i = 0; i < 10_000; i += 250) await Promise.all(Array.from({ length: 250 }, (_, j) => store.set(`big:${i + j}`, entry(i + j, { tags: ['big'] }))));
+        expect(await raw.type(`${store.keyPrefix}~tag:big`)).toBe('zset');
+        expect(await raw.zcard(`${store.keyPrefix}~tag:big`)).toBe(10_000);
+        const started = Date.now();
+        expect(await store.deleteByTag('big')).toBe(10_000);
+        expect(Date.now() - started).toBeLessThan(20_000);
+        expect(await raw.exists(`${store.keyPrefix}~tag:big`)).toBe(0);
+        expect((await store.keys('', '', 1, 10)).total).toBe(0);
+        // pruning
+        for (let i = 0; i < 3; i++) await store.set(`p:${i}`, entry(i, { tags: ['p'] }, 100));
+        await sleep(250);
+        await store.set('p:live', entry(1, { tags: ['p'] }));
+        expect(await raw.zcard(`${store.keyPrefix}~tag:p`)).toBe(1);
+        // a delete by tag over dead members counts only what existed
+        for (let i = 0; i < 3; i++) await store.set(`q:${i}`, entry(i, { tags: ['q'] }, 100));
+        await sleep(250);
+        expect(await store.deleteByTag('q')).toBe(0);
+    });
+
+    it('keys starting with ~ are refused by every operation, without touching Redis (no WRONGTYPE)', async () => {
+        const store = make();
+        const raw = new Redis(URL!);
+        cleanups.push(() => void raw.disconnect());
+        await store.set('a:k', entry(1, { tags: ['t'] }));
+        const tagKey = '~tag:t';
+        expect(await store.get(tagKey)).toBeUndefined();
+        expect(await store.delete(tagKey)).toBe(false);
+        expect(await store.lock('~lock:x', 1000)).toBeUndefined();
+        expect(await store.deleteByTag('~tag:t')).toBe(0);
+        expect(await store.deleteByPrefix('~')).toBe(0);
+        expect((await store.keys('~', '', 1, 10)).total).toBe(0);
+        await expect(store.set('~x', entry(1))).rejects.toThrow(/cannot start with ~/);
+        expect(await raw.type(`${store.keyPrefix}~tag:t`)).toBe('zset');
+        expect(await store.get('a:k')).toBeDefined();
+    });
+});
+
+describe.skipIf(!URL)('hybrid announcements, failures and the history (contract 20.4)', () => {
+    async function rig(back?: RedisCacheStore, retryMs = [20, 20, 20, 20]) {
+        const redis = back ?? new RedisCacheStore({ url: URL, keyPrefix: freshPrefix() });
+        const bus = new CliEventBus({ instanceId: 'copy-0' });
+        const front = new MemoryCacheStore({ maxEntries: 2000 });
+        const store = new HybridCacheStore(redis, front, Date.now, retryMs);
+        const cache = new CliCache({ store });
+        const announced: Array<Record<string, unknown>> = [];
+        bus.subscribe('cache:invalidated', (e) => void announced.push(e.data));
+        await bus.start();
+        await cache.start({ instanceId: 'copy-0', bus });
+        cleanups.push(async () => {
+            await cache.stop();
+            await bus.stop();
+        });
+        return { cache, store, front, redis, bus, announced };
+    }
+
+    it('a new key is not announced; a replacement and every delete are; a delete that answers an event is not', async () => {
+        const { cache, bus, announced } = await rig();
+        await cache.set('app:k', 1, { tags: ['app:t'] });
+        expect(announced).toEqual([]);
+        await cache.set('app:k', 2, { tags: ['app:t'] });
+        expect(announced).toEqual([{ origin: 'copy-0', keys: ['app:k'] }]);
+        await cache.deleteByTag('app:t');
+        await cache.deleteByPrefix('app:');
+        await cache.delete('app:k');
+        expect(announced.slice(1)).toEqual([{ origin: 'copy-0', tags: ['app:t'] }, { origin: 'copy-0', prefixes: ['app:'] }, { origin: 'copy-0', keys: ['app:k'] }]);
+        const before = announced.length;
+        await cache.set('app:z', 1, { tags: ['app:z'] });
+        cache.invalidateOn('thing:*', () => ['app:z']);
+        await bus.publish('thing:changed', {});
+        await sleep(100);
+        expect(await cache.get('app:z')).toBeUndefined();
+        expect(announced.length).toBe(before);
+    });
+
+    it('a Redis delete that fails: this copy\'s memory is already dropped, reads miss, the delete is retried until it works, and it is announced', async () => {
+        const back = new RedisCacheStore({ url: URL, keyPrefix: freshPrefix() });
+        const { cache, redis, announced } = await rig(back);
+        await cache.set('app:k', { v: 1 });
+        expect(await cache.get('app:k')).toEqual({ v: 1 });
+        const real = back.delete.bind(back);
+        let failures = 2;
+        back.delete = async (key: string) => {
+            if (failures-- > 0) throw new Error('connection lost');
+            return real(key);
+        };
+        await cache.delete('app:k');
+        // the entry is still in Redis, but nothing reads it
+        expect(await redis.get('app:k')).toBeDefined();
+        expect(await cache.get('app:k')).toBeUndefined();
+        expect(announced).toEqual([{ origin: 'copy-0', keys: ['app:k'] }]);
+        await until(async () => (await redis.get('app:k')) === undefined);
+        expect(await cache.get('app:k')).toBeUndefined();
+        // a new write of the key is readable again
+        await cache.set('app:k', { v: 2 });
+        expect(await cache.get('app:k')).toEqual({ v: 2 });
+    });
+
+    it('a read in flight while a delete happens does not fill the memory', async () => {
+        const back = new RedisCacheStore({ url: URL, keyPrefix: freshPrefix() });
+        const { cache, front, store } = await rig(back);
+        await cache.set('app:k', 'old');
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const real = back.get.bind(back);
+        back.get = async (key: string) => {
+            const stored = await real(key);
+            await gate;
+            return stored;
+        };
+        const reading = store.get('app:k');
+        await sleep(30);
+        await store.delete('app:k');
+        release();
+        await reading;
+        expect(await front.get('app:k')).toBeUndefined();
+    });
+});
+
+describe.skipIf(!URL)('cache:invalidated is internal and out of the history (contract 20.4)', () => {
+    it('hybrid traffic leaves no cache:invalidated in the bus history and reaches no socket audience', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-hist-'));
+        cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+        const prefix = freshPrefix();
+        const cli = createCliServer({ dataDir: dir });
+        cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL, keyPrefix: prefix });
+        await cli.serverPlugins.ready();
+        await cli.startEvents();
+        cleanups.push(async () => {
+            await cli.cache.stop();
+            await cli.eventBus.stop();
+        });
+        let seen = 0;
+        cli.eventBus.subscribe('cache:invalidated', () => void seen++);
+        await cli.cache.set('app:k', 1);
+        await cli.cache.set('app:k', 2);
+        await cli.cache.delete('app:k');
+        expect(seen).toBe(2);
+        expect(cli.eventBus.history().some((e) => e.type === 'cache:invalidated')).toBe(false);
+        const declared = cli.builder.eventCatalog?.find?.('cache:invalidated') ?? undefined;
+        if (declared) expect(declared).toMatchObject({ audience: 'internal', triggers: false, history: false });
+    });
+});

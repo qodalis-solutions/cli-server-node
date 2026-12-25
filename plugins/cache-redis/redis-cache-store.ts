@@ -3,6 +3,8 @@ import { randomBytes } from 'crypto';
 import { cacheNamespaceOf, type CliCacheKeyInfo, type CliCacheStored, type CliCacheStoreStats, type ICliCacheStore } from '@qodalis/cli-server-abstractions';
 
 export const DEFAULT_REDIS_CACHE_KEY_PREFIX = 'qcli:cache:';
+/** Members a delete by tag removes per script run. */
+const TAG_BATCH = 500;
 
 /** The Redis commands the store uses: an ioredis client fits (`new Redis(...)`). */
 export interface CliRedisCacheClient {
@@ -27,31 +29,35 @@ export interface RedisCacheStoreOptions {
 }
 
 /**
- * Entry: `<prefix><key>` holds the stored entry as JSON with `PX`. A tag is the set `<prefix>~tag:<tag>` of keys, given the longest expiry
- * of its members. The scripts keep entry and sets in step: a write removes the key from the tags it no longer has, a delete from all of
- * them. A member whose entry expired stays in its sets until they expire (a delete by tag counts only the entries that existed).
- * Everything the store itself keeps (sets, locks) starts with `~` after the prefix, which no cache key may.
+ * Entry: `<prefix><key>` holds the stored entry as JSON with `PX`. A tag is the sorted set `<prefix>~tag:<tag>` of keys scored by the time their entry
+ * ends (given the longest expiry of its members). Every write removes the members whose time passed (`ZREMRANGEBYSCORE`); a delete by tag removes
+ * members in batches of 500 and never runs one script over a whole set. The scripts keep entry and sets in step: a write removes the key from the
+ * tags it no longer has, a delete from all of them. Everything the store itself keeps (sets, locks) starts with `~` after the prefix, which no cache
+ * key may. Standalone Redis only: the scripts touch keys beyond their arguments (no Redis Cluster).
  */
 const SET_SCRIPT = `
 local old = redis.call('GET', KEYS[1])
+local replaced = 0
 if old then
+    replaced = 1
     local ok, decoded = pcall(cjson.decode, old)
     if ok and type(decoded) == 'table' and decoded.tags then
         local keep = {}
         for i = 2, #KEYS do keep[KEYS[i]] = true end
         for _, tag in ipairs(decoded.tags) do
             local tagKey = ARGV[4] .. tag
-            if not keep[tagKey] then redis.call('SREM', tagKey, ARGV[3]) end
+            if not keep[tagKey] then redis.call('ZREM', tagKey, ARGV[3]) end
         end
     end
 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
 for i = 2, #KEYS do
-    redis.call('SADD', KEYS[i], ARGV[3])
+    redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', ARGV[5])
+    redis.call('ZADD', KEYS[i], ARGV[6], ARGV[3])
     local ttl = redis.call('PTTL', KEYS[i])
     if ttl < tonumber(ARGV[2]) then redis.call('PEXPIRE', KEYS[i], ARGV[2]) end
 end
-return 1
+return replaced
 `;
 
 const DELETE_SCRIPT = `
@@ -59,13 +65,15 @@ local old = redis.call('GET', KEYS[1])
 if not old then return 0 end
 local ok, decoded = pcall(cjson.decode, old)
 if ok and type(decoded) == 'table' and decoded.tags then
-    for _, tag in ipairs(decoded.tags) do redis.call('SREM', ARGV[2] .. tag, ARGV[1]) end
+    for _, tag in ipairs(decoded.tags) do redis.call('ZREM', ARGV[2] .. tag, ARGV[1]) end
 end
 return redis.call('DEL', KEYS[1])
 `;
 
+/** One batch of a delete by tag: returns { deleted, remaining }. */
 const DELETE_BY_TAG_SCRIPT = `
-local members = redis.call('SMEMBERS', KEYS[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[4])
+local members = redis.call('ZRANGE', KEYS[1], 0, tonumber(ARGV[3]) - 1)
 local deleted = 0
 for _, member in ipairs(members) do
     local entryKey = ARGV[1] .. member
@@ -73,13 +81,13 @@ for _, member in ipairs(members) do
     if old then
         local ok, decoded = pcall(cjson.decode, old)
         if ok and type(decoded) == 'table' and decoded.tags then
-            for _, tag in ipairs(decoded.tags) do redis.call('SREM', ARGV[2] .. tag, member) end
+            for _, tag in ipairs(decoded.tags) do redis.call('ZREM', ARGV[2] .. tag, member) end
         end
         deleted = deleted + redis.call('DEL', entryKey)
     end
+    redis.call('ZREM', KEYS[1], member)
 end
-redis.call('DEL', KEYS[1])
-return deleted
+return { deleted, redis.call('ZCARD', KEYS[1]) }
 `;
 
 const UNLOCK_SCRIPT = `
@@ -130,7 +138,13 @@ export class RedisCacheStore implements ICliCacheStore {
         if (this.ownsClient) await this.client.quit?.().catch(() => undefined);
     }
 
+    /** Keys that start with `~` are the store's own (tag sets, locks): no operation touches them. */
+    private static internal(key: string): boolean {
+        return key.startsWith('~');
+    }
+
     async get(key: string): Promise<CliCacheStored | undefined> {
+        if (RedisCacheStore.internal(key)) return undefined;
         const text = await this.client.get(this.entryKey(key));
         if (text === null) return undefined;
         const stored = JSON.parse(text) as CliCacheStored;
@@ -138,19 +152,33 @@ export class RedisCacheStore implements ICliCacheStore {
     }
 
     async set(key: string, entry: CliCacheStored): Promise<void> {
-        if (key.startsWith('~')) throw new Error('a cache key cannot start with ~ in the Redis store');
-        const px = Math.max(1, Math.ceil(entry.staleUntil - this.now()));
+        await this.write(key, entry);
+    }
+
+    /** Writes the entry; answers whether it replaced one (the two-level mode announces only those). */
+    async write(key: string, entry: CliCacheStored): Promise<boolean> {
+        if (RedisCacheStore.internal(key)) throw new Error('a cache key cannot start with ~ in the Redis store');
+        const now = this.now();
+        const px = Math.max(1, Math.ceil(entry.staleUntil - now));
         const tags = [...new Set(entry.tags)];
-        await this.client.eval(SET_SCRIPT, 1 + tags.length, this.entryKey(key), ...tags.map((t) => this.tagPrefix + t), JSON.stringify(entry), px, key, this.tagPrefix);
+        const replaced = await this.client.eval(SET_SCRIPT, 1 + tags.length, this.entryKey(key), ...tags.map((t) => this.tagPrefix + t), JSON.stringify(entry), px, key, this.tagPrefix, now, entry.staleUntil);
+        return Number(replaced) === 1;
     }
 
     async delete(key: string): Promise<boolean> {
+        if (RedisCacheStore.internal(key)) return false;
         const n = await this.client.eval(DELETE_SCRIPT, 1, this.entryKey(key), key, this.tagPrefix);
         return Number(n) > 0;
     }
 
-    async deleteByTag(tag: string): Promise<number> {
-        return Number(await this.client.eval(DELETE_BY_TAG_SCRIPT, 1, this.tagPrefix + tag, this.keyPrefix, this.tagPrefix));
+    async deleteByTag(tag: string, _quiet?: boolean): Promise<number> {
+        if (RedisCacheStore.internal(tag)) return 0;
+        let deleted = 0;
+        for (;;) {
+            const [done, remaining] = (await this.client.eval(DELETE_BY_TAG_SCRIPT, 1, this.tagPrefix + tag, this.keyPrefix, this.tagPrefix, TAG_BATCH, this.now())) as [number, number];
+            deleted += Number(done);
+            if (Number(remaining) === 0) return deleted;
+        }
     }
 
     /** The cache keys under `prefix` (SCAN; internal keys left out), in pages as the server answers them. */
@@ -166,7 +194,8 @@ export class RedisCacheStore implements ICliCacheStore {
         } while (cursor !== '0');
     }
 
-    async deleteByPrefix(prefix: string): Promise<number> {
+    async deleteByPrefix(prefix: string, _quiet?: boolean): Promise<number> {
+        if (RedisCacheStore.internal(prefix)) return 0;
         let deleted = 0;
         for await (const keys of this.scanKeys(prefix)) {
             const pipe = this.client.pipeline();
@@ -204,6 +233,7 @@ export class RedisCacheStore implements ICliCacheStore {
     }
 
     async keys(prefix: string, q: string, page: number, size: number): Promise<{ items: CliCacheKeyInfo[]; total: number }> {
+        if (RedisCacheStore.internal(prefix)) return { items: [], total: 0 };
         const needle = q.toLowerCase();
         const matching = (await this.entries(prefix))
             .filter((e) => !needle || e.key.toLowerCase().includes(needle))
@@ -234,6 +264,7 @@ export class RedisCacheStore implements ICliCacheStore {
 
     /** `SET NX PX`, released by compare-and-delete; undefined when another holder has it. */
     async lock(key: string, ms: number): Promise<(() => Promise<void>) | undefined> {
+        if (RedisCacheStore.internal(key)) return undefined;
         const lockKey = `${this.keyPrefix}~lock:${key}`;
         const token = randomBytes(16).toString('hex');
         const got = await this.client.set(lockKey, token, 'PX', Math.max(1, Math.floor(ms)), 'NX');

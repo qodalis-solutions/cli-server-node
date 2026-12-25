@@ -74,6 +74,8 @@ export interface CliEventDeclaration {
     audience?: CliEventAudienceSpec;
     /** @deprecated Write `audience: { permission }`. Accepted from plugins outside this repository. */
     permission?: string;
+    /** Whether the bus keeps the type in its history ring (default true; false for high-volume plumbing such as `cache:invalidated`). */
+    history?: boolean;
     /** Published local whatever the caller passes: it never leaves the process. */
     local?: boolean;
     /** Whether the type may start or resume automation (default true; false for local types). */

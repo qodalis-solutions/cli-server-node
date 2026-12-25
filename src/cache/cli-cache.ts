@@ -225,18 +225,27 @@ export class CliCache implements ICliCache {
         return this.invalidating(cacheNamespaceOf(key), () => this.guard(() => this.store.delete(key), false));
     }
 
-    async deleteByTag(tag: string): Promise<number> {
+    deleteByTag(tag: string): Promise<number> {
+        return this.deleteTag(tag, false);
+    }
+
+    /** `quiet`: the delete follows an event every copy received (`invalidateOn`): a store that announces its deletes does not. */
+    private async deleteTag(tag: string, quiet: boolean): Promise<number> {
         const problem = cacheKeyProblem(tag);
         if (problem) throw new Error(`tag: ${problem}`);
         // A tag is prefixed with its namespace by the views; a bare tag is in `default`
-        return this.invalidating(cacheNamespaceOf(tag), () => this.guard(() => this.store.deleteByTag(tag), 0));
+        return this.invalidating(cacheNamespaceOf(tag), () => this.guard(() => this.store.deleteByTag(tag, quiet), 0));
     }
 
-    async deleteByPrefix(prefix: string): Promise<number> {
+    deleteByPrefix(prefix: string): Promise<number> {
+        return this.deletePrefix(prefix, false);
+    }
+
+    private async deletePrefix(prefix: string, quiet: boolean): Promise<number> {
         if (typeof prefix !== 'string') throw new Error('a prefix is text');
         // A prefix inside one namespace (`ns:...`) raises that namespace; a shorter one may cover several
         const colon = prefix.indexOf(':');
-        return this.invalidating(colon > 0 ? prefix.slice(0, colon) : undefined, () => this.guard(() => this.store.deleteByPrefix(prefix), 0));
+        return this.invalidating(colon > 0 ? prefix.slice(0, colon) : undefined, () => this.guard(() => this.store.deleteByPrefix(prefix, quiet), 0));
     }
 
     // ------------------------------------------------------------------ getOrCreate
@@ -338,7 +347,7 @@ export class CliCache implements ICliCache {
             } catch {
                 return;
             }
-            for (const tag of list) void this.deleteByTag(`${prefix}${tag}`).catch(() => undefined);
+            for (const tag of list) void this.deleteTag(`${prefix}${tag}`, true).catch(() => undefined);
         };
         const sub: { pattern: string; handler: (event: CliEvent) => void; off?: () => void } = { pattern, handler };
         if (this.bus) sub.off = this.bus.subscribe(pattern, handler);
@@ -359,7 +368,7 @@ export class CliCache implements ICliCache {
             } catch {
                 return;
             }
-            for (const prefix of list) void this.deleteByPrefix(`${base}${prefix}`).catch(() => undefined);
+            for (const prefix of list) void this.deletePrefix(`${base}${prefix}`, true).catch(() => undefined);
         };
         const sub: { pattern: string; handler: (event: CliEvent) => void; off?: () => void } = { pattern, handler };
         if (this.bus) sub.off = this.bus.subscribe(pattern, handler);

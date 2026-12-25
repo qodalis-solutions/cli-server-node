@@ -4,8 +4,11 @@ The server's cache in Redis, so every copy of the server shares one cache: the e
 Two modes:
 
 - **`hybrid`** (default): Redis with a small memory in front (at most 2,000 entries, each at most 30 seconds there). Reads try memory, then
-  Redis. Every write and delete goes to Redis, drops the key from this copy's memory and publishes the broadcast event `cache:invalidated`
-  `{ origin, keys?, tags?, prefixes? }` (permission `cache:read`, never starts automation); every other copy drops those from its memory.
+  Redis. A delete drops this copy's memory first, then Redis, then publishes the broadcast event `cache:invalidated`
+  `{ origin, keys?, tags?, prefixes? }`; every other copy drops those from its memory. Announced are deletes and writes that replaced an entry, never
+  a new key, and never a delete that answers an event (`invalidateOn`: every copy received it). The event is internal (no socket), never starts
+  automation and is not kept in the events history. When Redis refuses a delete, the keys, tags or prefixes stay pending (reads of them miss) and the
+  delete is retried with backoff (1 s up to 30 s) until it succeeds; the announcement goes out all the same.
   **Use a shared event transport** (`events-database` or `events-rabbitmq`) with several copies: on the memory transport the other copies
   learn nothing and their memory is stale for up to 30 seconds.
 - **`redis`**: Redis only; every read goes to Redis.
@@ -28,12 +31,13 @@ From code, `client` (an ioredis client) replaces `url`; the plugin never closes 
 ## Layout in Redis
 
 - An entry is `<keyPrefix><key>` holding the stored entry as JSON, with `PX` = its life (with stale-while-revalidate included).
-- A tag is the set `<keyPrefix>~tag:<tag>` of keys, given the longest expiry of its members. Writes and deletes go through Lua scripts that
-  keep entry and sets in step (a rewrite with other tags removes the key from the old ones; `deleteByTag` removes members and set at once).
-  A member whose entry expired stays in its sets until they expire; a delete by tag counts only the entries that existed.
+- A tag is the sorted set `<keyPrefix>~tag:<tag>` of keys scored by the time their entry ends, given the longest expiry of its members. Writes and
+  deletes go through Lua scripts that keep entry and sets in step (a rewrite with other tags removes the key from the old ones; every write removes
+  the members whose time passed). `deleteByTag` removes members in batches of 500, never one script over a whole set, and counts only the entries
+  that existed.
 - `lock` is `SET <keyPrefix>~lock:<key> <token> NX PX`, released by a compare-and-delete script (a late release never frees another holder).
 - `deleteByPrefix`, `keys` and the sizes use `SCAN` (the Console's Cache page and `cache keys` are for people, not for hot paths). Keys
-  starting with `~` are refused: they would collide with the plugin's own keys.
+  starting with `~` are refused by every operation (a write throws, a read or delete finds nothing): they would collide with the plugin's own keys.
 
 Tests need a Redis: `docker run --rm -d -p 56379:6379 redis:7` and `QCLI_TEST_REDIS=redis://localhost:56379 npm test`.
 

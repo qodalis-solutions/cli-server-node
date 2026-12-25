@@ -83,9 +83,10 @@ export interface ICliCacheStore {
     get(key: string): Promise<CliCacheStored | undefined>;
     set(key: string, entry: CliCacheStored): Promise<void>;
     delete(key: string): Promise<boolean>;
-    deleteByTag(tag: string): Promise<number>;
+    /** `quiet`: the delete answers an event every copy received, so a store that announces its deletes does not announce this one. */
+    deleteByTag(tag: string, quiet?: boolean): Promise<number>;
     /** The empty prefix deletes everything. */
-    deleteByPrefix(prefix: string): Promise<number>;
+    deleteByPrefix(prefix: string, quiet?: boolean): Promise<number>;
     keys(prefix: string, q: string, page: number, size: number): Promise<{ items: CliCacheKeyInfo[]; total: number }>;
     stats(): Promise<CliCacheStoreStats>;
     /** Resolves to the release function, or undefined when someone else holds the lock. */

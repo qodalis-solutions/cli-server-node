@@ -5,12 +5,17 @@ import type { RedisCacheStore } from './redis-cache-store';
 export const HYBRID_FRONT_ENTRIES = 2000;
 /** Seconds an entry lives in the memory in front at most. */
 export const HYBRID_FRONT_SECONDS = 30;
+/** Waits between the retries of a delete Redis refused, in ms (the last one repeats). */
+export const HYBRID_RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
 
 /**
- * Mode `hybrid` (contract 11.1): a memory store in front (2,000 entries, each at most 30 seconds there) and Redis behind. Reads try memory,
- * then Redis (filling memory); every write and delete goes to Redis, drops the key from this copy's memory and publishes the broadcast
- * event `cache:invalidated` `{ origin, keys?, tags?, prefixes? }`, which every other copy applies to its memory. With the memory event
- * transport other copies learn nothing and their memory is stale for 30 seconds at most.
+ * Mode `hybrid` (contract 11.1 and 20.4): a memory store in front (2,000 entries, each at most 30 seconds there) and Redis behind. Reads try memory,
+ * then Redis (filling memory, unless a delete happened while the read was in flight). A delete drops this copy's memory first, then Redis, then
+ * announces: the event `cache:invalidated` `{ origin, keys?, tags?, prefixes? }` (internal, never in the history) tells every other copy to drop those
+ * from its memory. Announced are deletes and writes that replaced an entry, never a new key, and never a delete that answers an event every copy
+ * received. When Redis refuses a delete, the keys, tags or prefixes stay pending: reads of them miss, the delete is retried with backoff until it
+ * succeeds, and the announcement goes out all the same. With the memory event transport other copies learn nothing and their memory is stale for
+ * 30 seconds at most.
  */
 export class HybridCacheStore implements ICliCacheStore {
     readonly name = 'hybrid';
@@ -21,11 +26,17 @@ export class HybridCacheStore implements ICliCacheStore {
     private bus?: ICliEventBus;
     private instanceId = '';
     private off?: () => void;
+    /** Raised by every drop of this copy's memory: a read that started before cannot fill the memory after. */
+    private drops = 0;
+    private readonly pending = { keys: new Set<string>(), tags: new Set<string>(), prefixes: new Set<string>() };
+    private retryTimer?: ReturnType<typeof setTimeout>;
+    private attempts = 0;
 
     constructor(
         private readonly back: RedisCacheStore,
         private readonly front: ICliCacheStore,
         private readonly now: () => number = Date.now,
+        private readonly retryMs: number[] = HYBRID_RETRY_MS,
     ) {}
 
     async start(host: CliCacheStoreHost): Promise<void> {
@@ -35,13 +46,17 @@ export class HybridCacheStore implements ICliCacheStore {
         this.off = host.bus.subscribe(CACHE_INVALIDATED_EVENT, async (event) => {
             if (event.data.origin === this.instanceId) return;
             const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+            this.drops++;
             for (const key of list(event.data.keys)) await this.front.delete(key);
             for (const tag of list(event.data.tags)) await this.front.deleteByTag(tag);
             for (const prefix of list(event.data.prefixes)) await this.front.deleteByPrefix(prefix);
+            this.drops++;
         });
     }
 
     async stop(): Promise<void> {
+        if (this.retryTimer) clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
         this.off?.();
         this.off = undefined;
         await this.front.stop?.();
@@ -52,41 +67,82 @@ export class HybridCacheStore implements ICliCacheStore {
         await this.bus?.publish(CACHE_INVALIDATED_EVENT, { origin: this.instanceId, ...change });
     }
 
+    private isPending(key: string, tags: string[] = []): boolean {
+        if (this.pending.keys.has(key)) return true;
+        if (tags.some((t) => this.pending.tags.has(t))) return true;
+        for (const prefix of this.pending.prefixes) if (key.startsWith(prefix)) return true;
+        return false;
+    }
+
+    private scheduleRetry(): void {
+        if (this.retryTimer) return;
+        const wait = this.retryMs[Math.min(this.attempts, this.retryMs.length - 1)];
+        this.attempts++;
+        this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined;
+            void this.retry();
+        }, wait);
+        this.retryTimer.unref?.();
+    }
+
+    private async retry(): Promise<void> {
+        for (const key of [...this.pending.keys]) if (await this.back.delete(key).then(() => true, () => false)) this.pending.keys.delete(key);
+        for (const tag of [...this.pending.tags]) if (await this.back.deleteByTag(tag).then(() => true, () => false)) this.pending.tags.delete(tag);
+        for (const prefix of [...this.pending.prefixes]) if (await this.back.deleteByPrefix(prefix).then(() => true, () => false)) this.pending.prefixes.delete(prefix);
+        if (this.pending.keys.size + this.pending.tags.size + this.pending.prefixes.size > 0) this.scheduleRetry();
+        else this.attempts = 0;
+    }
+
     async get(key: string): Promise<CliCacheStored | undefined> {
+        if (this.isPending(key)) return undefined;
         const near = await this.front.get(key);
         if (near) return near;
+        const dropsBefore = this.drops;
         const stored = await this.back.get(key);
-        if (stored) {
-            // At most 30 seconds in memory, whatever the entry's own time
-            await this.front.set(key, { ...stored, staleUntil: Math.min(stored.staleUntil, this.now() + HYBRID_FRONT_SECONDS * 1000) });
-        }
+        if (!stored || this.isPending(key, stored.tags)) return undefined;
+        // At most 30 seconds in memory, whatever the entry's own time; not at all when a delete happened while Redis was being read
+        if (dropsBefore === this.drops) await this.front.set(key, { ...stored, staleUntil: Math.min(stored.staleUntil, this.now() + HYBRID_FRONT_SECONDS * 1000) });
         return stored;
     }
 
     async set(key: string, entry: CliCacheStored): Promise<void> {
-        await this.back.set(key, entry);
+        const replaced = await this.back.write(key, entry);
+        this.drops++;
         await this.front.delete(key);
-        await this.announce({ keys: [key] });
+        this.drops++;
+        // A key already in Redis can be in other copies' memory: they drop it. A new key is in nobody's
+        if (replaced) await this.announce({ keys: [key] });
+    }
+
+    /** Memory of this copy first, then Redis; a refusal keeps the target pending and retried. */
+    private async drop<T>(local: () => Promise<unknown>, remote: () => Promise<T>, fallback: T, pend: () => void): Promise<T> {
+        this.drops++;
+        await local();
+        this.drops++;
+        try {
+            return await remote();
+        } catch {
+            pend();
+            this.scheduleRetry();
+            return fallback;
+        }
     }
 
     async delete(key: string): Promise<boolean> {
-        const existed = await this.back.delete(key);
-        await this.front.delete(key);
+        const existed = await this.drop(() => this.front.delete(key), () => this.back.delete(key), false, () => this.pending.keys.add(key));
         await this.announce({ keys: [key] });
         return existed;
     }
 
-    async deleteByTag(tag: string): Promise<number> {
-        const n = await this.back.deleteByTag(tag);
-        await this.front.deleteByTag(tag);
-        await this.announce({ tags: [tag] });
+    async deleteByTag(tag: string, quiet?: boolean): Promise<number> {
+        const n = await this.drop(() => this.front.deleteByTag(tag), () => this.back.deleteByTag(tag), 0, () => this.pending.tags.add(tag));
+        if (!quiet) await this.announce({ tags: [tag] });
         return n;
     }
 
-    async deleteByPrefix(prefix: string): Promise<number> {
-        const n = await this.back.deleteByPrefix(prefix);
-        await this.front.deleteByPrefix(prefix);
-        await this.announce({ prefixes: [prefix] });
+    async deleteByPrefix(prefix: string, quiet?: boolean): Promise<number> {
+        const n = await this.drop(() => this.front.deleteByPrefix(prefix), () => this.back.deleteByPrefix(prefix), 0, () => this.pending.prefixes.add(prefix));
+        if (!quiet) await this.announce({ prefixes: [prefix] });
         return n;
     }
 
