@@ -42,8 +42,8 @@ function server(dir: string): CliServerResult {
 }
 
 describe('plugins mounted from code publish their shared services', () => {
-    it('a reports plugin installed from the store uses a database the host mounted from code', async () => {
-        const dir = dataDir();
+    /** An installed copy of the reports plugin whose `database` setting names `marketplace`. */
+    function installReports(dir: string): void {
         const pkgDir = join(ROOT, 'plugins', 'reports');
         const version = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).version;
         const target = join(dir, 'server-plugins', 'node_modules', '@qodalis', 'cli-server-plugin-reports');
@@ -53,11 +53,17 @@ describe('plugins mounted from code publish their shared services', () => {
         writeFileSync(join(dir, 'server-plugins', 'installed.json'), JSON.stringify({ plugins: [record] }));
         // the plugin's `database` setting, as the Console saves it
         writeFileSync(join(dir, 'plugin-settings.json'), JSON.stringify({ reports: { settings: { values: { database: 'marketplace' }, version: 1 } } }));
+    }
+    const databasesPlugin = (db: Database.Database) => new CliDatabasesBuilder().addDatabase('marketplace', { connection: sqliteConnection(db) }).setConsoleDir(false).build();
+    const later = () => new Promise((resolveTimer) => setTimeout(resolveTimer, 20));
 
+    it('a reports plugin installed from the store uses a database the host mounted from code', async () => {
+        const dir = dataDir();
+        installReports(dir);
         const db = new Database(':memory:');
         const cli = server(dir);
         // the host mounts right after createCliServer returns, as the Plugin store does
-        cli.mountPlugin(new CliDatabasesBuilder().addDatabase('marketplace', { connection: sqliteConnection(db) }).setConsoleDir(false).build());
+        cli.mountPlugin(databasesPlugin(db));
         await cli.serverPlugins.ready();
 
         expect(cli.serverPlugins.states().find((s) => s.name === 'reports')).toMatchObject({ status: 'loaded', source: 'marketplace' });
@@ -65,6 +71,32 @@ describe('plugins mounted from code publish their shared services', () => {
         expect(tables.length).toBeGreaterThan(0);
         const migrations = (await request(cli.app).get(`${V1}/databases/marketplace/migrations`)).body;
         expect(migrations.sources).toContain('qcli-reports');
+    });
+
+    it('a host that awaits before it mounts holds the installed plugins back with autoLoad: false', async () => {
+        const dir = dataDir();
+        installReports(dir);
+        const db = new Database(':memory:');
+        const cli = createCliServer({ dataDir: dir, allowAnonymousAdmin: true, serverPlugins: { autoLoad: false } });
+        servers.push(cli);
+        await later();
+        expect(cli.serverPlugins.states()).toEqual([]);
+        cli.mountPlugin(databasesPlugin(db));
+        await cli.serverPlugins.ready();
+
+        expect(cli.serverPlugins.states().find((s) => s.name === 'reports')).toMatchObject({ status: 'loaded' });
+        expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'QcliReport%'").all().length).toBeGreaterThan(0);
+        expect((await request(cli.app).get(`${V1}/databases/marketplace/migrations`)).body.sources).toContain('qcli-reports');
+    });
+
+    it('without autoLoad: false the installed plugins load on the next turn, before a late mount (why the option exists)', async () => {
+        const dir = dataDir();
+        installReports(dir);
+        const cli = server(dir);
+        await later();
+        cli.mountPlugin(databasesPlugin(new Database(':memory:')));
+        await cli.serverPlugins.ready();
+        expect(cli.serverPlugins.states().find((s) => s.name === 'reports')).toMatchObject({ status: 'failed' });
     });
 
     it('the databases service is published once, the first mount wins', () => {
