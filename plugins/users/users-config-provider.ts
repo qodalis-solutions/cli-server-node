@@ -70,10 +70,10 @@ export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigF
                     {
                         key: 'principalCacheSeconds',
                         label: 'Principal cache (seconds)',
-                        description: 'How long who a session or API token belongs to, and what they may do, is kept before it is read again (changes made on this server act at once; 0 turns the cache off)',
+                        description: 'How long who a session or API token belongs to, and what they may do, is kept in this server\'s memory before it is read again. A change made on this server acts at once. With several copies and the memory event transport another copy keeps honouring a kicked session, a deleted token or a removed permission for up to this long; with a shared event transport, until the event arrives. 0 turns the cache off',
                         type: 'number',
                         default: initial.principalCacheSeconds,
-                        validation: { min: 0, max: 3600 },
+                        validation: { min: 0, max: 60 },
                         validate: whole,
                         apply: (value) => (auth.principalCacheSeconds = typeof value === 'number' ? value : initial.principalCacheSeconds),
                     },

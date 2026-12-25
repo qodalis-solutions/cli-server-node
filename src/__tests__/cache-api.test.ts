@@ -32,7 +32,7 @@ describe('GET /cache/stats and /cache/keys', () => {
         const stats = (await request(cli.app).get(`${V1}/cache/stats`).set(bearer(tokens.reader)).expect(200)).body;
         expect(stats).toMatchObject({ backend: 'memory', shared: false, lists: true, defaultTtl: 300, maxEntries: 10000, maxBytes: 67108864 });
         // the users plugin keeps resolved principals in its namespace
-        expect(stats.namespaces.map((n: { name: string }) => n.name)).toEqual(['default', 'demo', 'other', 'users']);
+        expect(stats.namespaces.map((n: { name: string }) => n.name)).toEqual(['default', 'demo', 'other', 'users (local)']);
         expect(stats.namespaces.find((n: { name: string }) => n.name === 'demo')).toMatchObject({ entries: 2, hits: 1, misses: 1, sets: 2, evictions: 0, rejected: 0, factoryCount: 0, factoryMs: 0 });
         const keys = (await request(cli.app).get(`${V1}/cache/keys?namespace=demo&size=1`).set(bearer(tokens.reader)).expect(200)).body;
         expect(keys.total).toBe(2);

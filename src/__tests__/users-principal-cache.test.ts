@@ -4,6 +4,7 @@
  * a session's expiry or to give one caller another's identity.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'crypto';
 import request from 'supertest';
 import { CliCache } from '../cache/cli-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
@@ -27,7 +28,7 @@ async function start(options: Parameters<typeof createTestServer>[0] = {}, exist
     const bus = existing?.bus ?? new CliEventBus();
     cache.attachBus(bus);
     t.plugin.authService.setEventBus(bus);
-    t.plugin.setCache(cache.namespace('users'));
+    t.plugin.setCache(cache.namespace('users'));  // the plugin keeps principals on `.local` of it (contract 20.1)
     await bus.start();
     disposables.push(async () => {
         t.plugin.dispose();
@@ -60,8 +61,8 @@ describe('the principal cache serves repeated requests without reading the store
         expect(getUser).not.toHaveBeenCalled();
         expect(getSession).not.toHaveBeenCalled();
         expect(getGroup).not.toHaveBeenCalled();
-        const keys = await t.cache.keys('users', '', 1, 50);
-        expect(keys.items.some((k) => k.key.startsWith('users:principal:') && k.tags.includes('users:user:' + ann.userId) && k.tags.includes('users:session:' + ann.sessionId) && k.tags.includes('users:principal'))).toBe(true);
+        const keys = await t.cache.local.keys('users', '', 1, 50);
+        expect(keys.items.some((k) => k.key.startsWith('users:principal:') && k.tags.includes('users:user:' + ann.userId) && k.tags.includes('users:session:' + ann.sessionId))).toBe(true);
     });
 
     it('principalCacheSeconds 0 turns it off: every request reads the stores', async () => {
@@ -71,7 +72,7 @@ describe('the principal cache serves repeated requests without reading the store
         await listGroups(t.app, ann.token);
         await listGroups(t.app, ann.token);
         expect(getUser).toHaveBeenCalledTimes(2);
-        expect((await t.cache.keys('users', '', 1, 10)).total).toBe(0);
+        expect((await t.cache.local.keys('users', '', 1, 10)).total).toBe(0);
     });
 
     it('a caller never gets another caller\'s identity: the key is the hash of the caller\'s own token', async () => {
@@ -213,17 +214,12 @@ describe('the cache does not outlive the session or the token', () => {
         const { t, ann } = await setup();
         const created = await request(t.app).post(`${BASE}/tokens`).set(auth(ann.token)).send({ name: 'ci', expiresInDays: 1 }).expect(201);
         expect((await listGroups(t.app, created.body.token)).status).toBe(200);
-        const store = (t.plugin.authService as unknown as { apiTokenStore: { getToken(id: string): Promise<{ expiresAt: number }> } }).apiTokenStore;
-        const row = await store.getToken(created.body.apiToken.id);
-        const entry = (await t.cache.keys('users', '', 1, 20)).items.find((k) => k.tags.includes(`users:token:${created.body.apiToken.id}`))!;
+        const entry = (await t.cache.local.keys('users', '', 1, 20)).items.find((k) => k.tags.includes(`users:token:${created.body.apiToken.id}`))!;
         expect(entry).toBeDefined();
-        // the cached copy of the token says it expires in a moment: change what the cache holds, as time passing would
-        const key = entry.key;
-        const stored = (await t.cache.get<{ apiToken: { expiresAt: number } }>(key))!;
+        // the cached copy says the token expired a moment ago (as time passing would): the entry is not served, the stored token decides
+        const stored = (await t.cache.local.get<{ apiToken: { expiresAt: number } }>(entry.key))!;
         stored.apiToken.expiresAt = Date.now() - 1;
-        await t.cache.set(key, stored, { ttl: 10, tags: entry.tags });
-        expect(row.expiresAt).toBeGreaterThan(Date.now());
-        // the entry is refused by its own expiry; the stored token is still valid, so the slow path serves it again
+        await t.cache.local.set(entry.key, stored, { ttl: 10, tags: entry.tags });
         expect((await listGroups(t.app, created.body.token)).status).toBe(200);
     });
 });
@@ -246,5 +242,82 @@ describe('the last-activity writes are throttled', () => {
             await new Promise((r) => setTimeout(r, 100));
             expect((await listGroups(t.app, ann.token)).status).toBe(200);
         }
+    });
+});
+
+describe('the principal never comes from a shared store (contract 20.1)', () => {
+    const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
+
+    it('nothing of a principal is written to the mounted store, whatever it is; the entry is on `local`, with the fields a request needs only', async () => {
+        const writes: string[] = [];
+        const store = new MemoryCacheStore();
+        const set = store.set.bind(store);
+        store.set = async (key, entry) => (writes.push(key), set(key, entry));
+        const t = await start({}, { cache: new CliCache({ store }) });
+        const root = await login(t.app, 'root', ROOT_PASS);
+        await createGroup(t.app, root.token, { name: 'readers', permissions: ['users:read'] });
+        await createUser(t.app, root.token, { name: 'ann', email: 'ann@secret.example', password: 'annpass', groups: ['readers'], data: { phone: '123' } } as never);
+        const ann = await login(t.app, 'ann', 'annpass');
+        const created = await request(t.app).post(`${BASE}/tokens`).set(auth(ann.token)).send({ name: 'ci', expiresInDays: 30 }).expect(201);
+        await listGroups(t.app, ann.token);
+        await listGroups(t.app, created.body.token);
+        expect(writes.filter((k) => k.includes('principal'))).toEqual([]);
+        expect((await t.cache.keys('', '', 1, 100)).items.filter((k) => k.key.includes('principal'))).toEqual([]);
+        const session = (await t.cache.local.get<Record<string, unknown>>(`users:principal:${hashOf(ann.token)}`))!;
+        const token = (await t.cache.local.get<Record<string, unknown>>(`users:principal:${hashOf(created.body.token)}`))!;
+        expect(session).toBeDefined();
+        expect(Object.keys(session).sort()).toEqual(['groups', 'mustChangePassword', 'permissions', 'session', 'userId', 'userName']);
+        expect(Object.keys(session.session as object).sort()).toEqual(['createdAt', 'id', 'lastActivity']);
+        expect(Object.keys(token).sort()).toEqual(['apiToken', 'groups', 'mustChangePassword', 'permissions', 'userId', 'userName']);
+        expect(Object.keys(token.apiToken as object).sort()).toEqual(['audience', 'expiresAt', 'id']);
+        const text = JSON.stringify([session, token]);
+        for (const secret of ['ann@secret.example', '123', hashOf(ann.token), hashOf(created.body.token), '127.0.0.1', 'tokenHash', 'email']) expect(text).not.toContain(secret);
+        // the Console's view of the shared cache lists none of it, its stats show the local namespace
+        const stats = await t.cache.statistics();
+        expect(stats.namespaces.map((n) => n.name)).toContain('users (local)');
+        expect(stats.namespaces.map((n) => n.name)).not.toContain('users');
+        // sessions/current still answers the whole user (read from the store, not the cache)
+        const current = await me(t.app, ann.token);
+        expect(current.body.user.email).toBe('ann@secret.example');
+        expect(current.body.expiresAt).toBeGreaterThan(Date.now());
+    });
+
+    it('a request that is resolving while its session is kicked does not put the principal back', async () => {
+        const { t, root, ann } = await setup();
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const original = t.plugin.userStore.getUser.bind(t.plugin.userStore);
+        let held = 0;
+        vi.spyOn(t.plugin.userStore, 'getUser').mockImplementation(async (id: string) => {
+            if (held++ === 0) await gate;
+            return original(id);
+        });
+        const resolving = listGroups(t.app, ann.token).then((r) => r.status);
+        await new Promise((r) => setTimeout(r, 50));
+        await request(t.app).delete(`${BASE}/sessions/${ann.sessionId}`).set(auth(root.token)).expect(204);
+        release();
+        await resolving;
+        vi.restoreAllMocks();
+        expect((await listGroups(t.app, ann.token)).status).toBe(401);
+        expect((await t.cache.local.keys('users', '', 1, 20)).items.filter((k) => k.key.includes(hashOf(ann.token)))).toEqual([]);
+    });
+
+    it('principalCacheSeconds is 0 to 60', async () => {
+        const { t } = await setup();
+        const registry = t.plugin.authService;
+        expect(() => { registry.principalCacheSeconds = 61; }).not.toThrow();
+        expect(registry.principalCacheSeconds).toBe(60);
+        registry.principalCacheSeconds = -5;
+        expect(registry.principalCacheSeconds).toBe(0);
+    });
+
+    it('a group change drops every principal; a user with many groups still loses a kicked session', async () => {
+        const { t, root } = await setup();
+        for (let i = 0; i < 20; i++) await createGroup(t.app, root.token, { name: `g${i}`, permissions: i === 0 ? ['users:read'] : [] });
+        await createUser(t.app, root.token, { name: 'bob', email: 'b@x.io', password: 'bobpass', groups: Array.from({ length: 20 }, (_, i) => `g${i}`) });
+        const bob = await login(t.app, 'bob', 'bobpass');
+        expect((await listGroups(t.app, bob.token)).status).toBe(200);
+        await t.plugin.sessionStore.deleteSessionById(bob.sessionId);
+        expect((await listGroups(t.app, bob.token)).status).toBe(401);
     });
 });

@@ -287,3 +287,69 @@ describe('a failing store', () => {
         expect(health).toEqual([expect.stringMatching(/failed/), 'ok']);
     });
 });
+
+describe('cache.local and the invalidation counter (contract 20.1)', () => {
+    const make = () => {
+        const store = new MemoryCacheStore();
+        const sets: string[] = [];
+        const set = store.set.bind(store);
+        store.set = async (k, e) => (sets.push(k), set(k, e));
+        return { cache: new CliCache({ store }), sets };
+    };
+
+    it('local is process memory whatever the store: its entries are not in the store, not listed, shown in stats with the suffix, cleared by all and by namespace', async () => {
+        const { cache, sets } = make();
+        await cache.local.set('users:p', { a: 1 }, { ttl: 30 });
+        await cache.namespace('users').local.set('q', 2, { ttl: 30 });
+        expect(await cache.local.get('users:p')).toEqual({ a: 1 });
+        expect(await cache.get('users:p')).toBeUndefined();
+        expect(await cache.entry('users:p')).toBeUndefined();
+        expect((await cache.keys(undefined, '', 1, 10)).total).toBe(0);
+        expect(sets).toEqual([]);
+        const stats = (await cache.statistics()).namespaces;
+        expect(stats.find((n) => n.name === 'users (local)')).toMatchObject({ entries: 2 });
+        expect(stats.find((n) => n.name === 'users')).toMatchObject({ entries: 0 });
+        expect(await cache.clearNamespace('users')).toBe(2);
+        await cache.local.set('users:p', 1);
+        expect(await cache.clearAll()).toBe(1);
+        expect(await cache.local.get('users:p')).toBeUndefined();
+    });
+
+    it('a getOrCreate whose read was in flight during a delete, tag delete or prefix delete returns its value but does not keep it', async () => {
+        const { cache } = make();
+        for (const invalidate of [() => cache.delete('a:k'), () => cache.deleteByTag('a:t'), () => cache.deleteByPrefix('a:')]) {
+            let release!: () => void;
+            const gate = new Promise<void>((r) => (release = r));
+            const pending = cache.getOrCreate('a:k', async () => (await gate, 'old'), { ttl: 30, tags: ['a:t'] });
+            await new Promise((r) => setTimeout(r, 10));
+            await invalidate();
+            release();
+            expect(await pending).toBe('old');
+            expect(await cache.get('a:k')).toBeUndefined();
+        }
+        // another namespace's delete does not stop it being kept
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const pending = cache.getOrCreate('a:k', async () => (await gate, 'kept'), { ttl: 30 });
+        await new Promise((r) => setTimeout(r, 10));
+        await cache.delete('b:other');
+        release();
+        await pending;
+        expect(await cache.get('a:k')).toBe('kept');
+    });
+
+    it('tagsFrom adds tags from the value; invalidatePrefixOn deletes by prefix when an event arrives', async () => {
+        const { cache } = make();
+        await cache.getOrCreate('a:k', async () => ({ id: 7 }), { ttl: 30, tagsFrom: (v) => [`a:id:${v.id}`] });
+        expect(await cache.deleteByTag('a:id:7')).toBe(1);
+        await cache.set('a:x:1', 1);
+        await cache.set('a:y:1', 1);
+        const bus = new CliEventBus();
+        cache.attachBus(bus);
+        cache.namespace('a').invalidatePrefixOn('thing:*', () => ['x:']);
+        await bus.publish('thing:changed', {}, 'internal' as never);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(await cache.get('a:x:1')).toBeUndefined();
+        expect(await cache.get('a:y:1')).toBe(1);
+    });
+});

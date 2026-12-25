@@ -13,6 +13,8 @@ export interface CliCacheOptions {
     tags?: string[];
     /** Seconds after the expiry in which `getOrCreate` answers the old value and refreshes once. */
     staleWhileRevalidate?: number;
+    /** `getOrCreate` only: more tags, computed from the value the factory made (added to `tags`). */
+    tagsFrom?: (value: any) => string[];
 }
 
 export interface ICliCache {
@@ -27,6 +29,13 @@ export interface ICliCache {
     namespace(name: string): ICliCache;
     /** Deletes tags when an event arrives (a broadcast subscription); returns the unsubscribe function. */
     invalidateOn(pattern: string, tags: (event: CliEvent) => string[]): () => void;
+    /** Deletes the entries under these prefixes (of this view) when an event arrives; returns the unsubscribe function. */
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[]): () => void;
+    /**
+     * The same namespace in the server's process-memory cache, whatever store is mounted (contract 20.1): never shared with another copy,
+     * never listed or read through the API, the command or MCP. Used for what must not come from a shared store (who a caller is).
+     */
+    readonly local: ICliCache;
 }
 
 /** What a store keeps for a key. `value` is the JSON text. Times are epoch milliseconds. */

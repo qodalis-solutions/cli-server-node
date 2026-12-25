@@ -1,3 +1,4 @@
+import { MemoryCacheStore } from './memory-cache-store';
 import {
     CACHE_MAX_TAGS,
     DEFAULT_CACHE_MAX_ENTRY_BYTES,
@@ -25,6 +26,8 @@ export interface CliCacheInit {
     health?: { ok(): void; failing(message: string): void };
     /** How long `getOrCreate` takes a backend lock for, in ms (default 10,000). */
     lockMs?: number;
+    /** The process-memory cache `local` (default 5,000 entries, 16 MB); a cache made as a `local` has none. */
+    local?: false;
 }
 
 interface Counters {
@@ -56,8 +59,16 @@ export class CliCache implements ICliCache {
     private bus?: ICliEventBus;
     private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; off?: () => void }> = [];
     private failing = false;
+    /** Raised by every delete, tag delete, prefix delete and clear: a value read before a change is not stored after it (contract 20.1). */
+    private readonly generations = new Map<string, number>();
+    private globalGeneration = 0;
+    /** Always this process's memory, whatever the store (contract 20.1). Absent on the local cache itself. */
+    readonly local!: CliCache;
 
     constructor(init: CliCacheInit) {
+        if (init.local !== false) {
+            (this as { local: CliCache }).local = new CliCache({ store: new MemoryCacheStore({ maxEntries: 5000, maxBytes: 16 * 1024 * 1024 }), defaultTtl: init.defaultTtl, maxEntryBytes: init.maxEntryBytes, now: init.now, local: false });
+        }
         this.store = init.store;
         this.defaultTtl = init.defaultTtl ?? DEFAULT_CACHE_TTL_SECONDS;
         this.maxEntryBytes = init.maxEntryBytes ?? DEFAULT_CACHE_MAX_ENTRY_BYTES;
@@ -115,6 +126,7 @@ export class CliCache implements ICliCache {
     /** Called when the server starts: the subscriptions of `invalidateOn` made before attach now. */
     attachBus(bus: ICliEventBus): void {
         this.bus = bus;
+        this.local?.attachBus(bus);
         for (const sub of this.subscriptions) if (!sub.off) sub.off = bus.subscribe(sub.pattern, sub.handler);
     }
 
@@ -189,20 +201,42 @@ export class CliCache implements ICliCache {
         if (await this.guard(async () => (await this.store.set(key, stored), true), false)) counters.sets++;
     }
 
+    private generationOf(namespace: string): string {
+        return `${this.globalGeneration}:${this.generations.get(namespace) ?? 0}`;
+    }
+
+    /** Raises the counter of a namespace (every namespace for `undefined`), around a delete: before it starts and after it ends. */
+    private bump(namespace: string | undefined): void {
+        if (namespace === undefined) this.globalGeneration++;
+        else this.generations.set(namespace, (this.generations.get(namespace) ?? 0) + 1);
+    }
+
+    private async invalidating<T>(namespace: string | undefined, call: () => Promise<T>): Promise<T> {
+        this.bump(namespace);
+        try {
+            return await call();
+        } finally {
+            this.bump(namespace);
+        }
+    }
+
     async delete(key: string): Promise<boolean> {
         CliCache.check(key);
-        return this.guard(() => this.store.delete(key), false);
+        return this.invalidating(cacheNamespaceOf(key), () => this.guard(() => this.store.delete(key), false));
     }
 
     async deleteByTag(tag: string): Promise<number> {
         const problem = cacheKeyProblem(tag);
         if (problem) throw new Error(`tag: ${problem}`);
-        return this.guard(() => this.store.deleteByTag(tag), 0);
+        // A tag is prefixed with its namespace by the views; a bare tag is in `default`
+        return this.invalidating(cacheNamespaceOf(tag), () => this.guard(() => this.store.deleteByTag(tag), 0));
     }
 
     async deleteByPrefix(prefix: string): Promise<number> {
         if (typeof prefix !== 'string') throw new Error('a prefix is text');
-        return this.guard(() => this.store.deleteByPrefix(prefix), 0);
+        // A prefix inside one namespace (`ns:...`) raises that namespace; a shorter one may cover several
+        const colon = prefix.indexOf(':');
+        return this.invalidating(colon > 0 ? prefix.slice(0, colon) : undefined, () => this.guard(() => this.store.deleteByPrefix(prefix), 0));
     }
 
     // ------------------------------------------------------------------ getOrCreate
@@ -268,11 +302,16 @@ export class CliCache implements ICliCache {
         }
         const counters = this.count(key);
         const started = Date.now();
+        // What is read for the value happens after this: a delete in the meantime means the value may be old, so it is returned but not kept
+        const generation = this.generationOf(cacheNamespaceOf(key));
         try {
             const value = await factory();
             counters.factoryCount++;
             counters.factoryMs += Date.now() - started;
-            await this.set(key, value, options);
+            if (this.generationOf(cacheNamespaceOf(key)) === generation) {
+                const more = options.tagsFrom ? options.tagsFrom(value) : [];
+                await this.set(key, value, more.length ? { ...options, tags: [...(options.tags ?? []), ...more] } : options);
+            }
             return value;
         } catch (err) {
             counters.factoryCount++;
@@ -311,16 +350,45 @@ export class CliCache implements ICliCache {
         };
     }
 
+    /** Deletes the entries under the prefixes an event names (the views prepend their own). */
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[], base = ''): () => void {
+        const handler = (event: CliEvent): void => {
+            let list: string[];
+            try {
+                list = prefixes(event);
+            } catch {
+                return;
+            }
+            for (const prefix of list) void this.deleteByPrefix(`${base}${prefix}`).catch(() => undefined);
+        };
+        const sub: { pattern: string; handler: (event: CliEvent) => void; off?: () => void } = { pattern, handler };
+        if (this.bus) sub.off = this.bus.subscribe(pattern, handler);
+        this.subscriptions.push(sub);
+        return () => {
+            sub.off?.();
+            const i = this.subscriptions.indexOf(sub);
+            if (i >= 0) this.subscriptions.splice(i, 1);
+        };
+    }
+
     // ------------------------------------------------------------------ for the API and the commands
 
     async statistics(): Promise<CliCacheStats> {
         const stored = await this.guard(() => this.store.stats(), { entries: 0, bytes: 0, namespaces: [] });
         const names = new Set([...stored.namespaces.map((n) => n.name), ...this.counters.keys()]);
-        const namespaces: CliCacheNamespaceStats[] = [...names].sort().map((name) => {
+        const own = (cache: CliCache, suffix: string, sizes: Array<{ name: string; entries: number; bytes: number }>) => [...new Set([...sizes.map((n) => n.name), ...cache.counters.keys()])].sort().map((name): CliCacheNamespaceStats => {
+            const size = sizes.find((n) => n.name === name);
+            const c = cache.counters.get(name);
+            return {
+                name: name + suffix, entries: size?.entries ?? 0, bytes: size?.bytes ?? 0, hits: c?.hits ?? 0, misses: c?.misses ?? 0, sets: c?.sets ?? 0, evictions: c?.evictions ?? 0, rejected: c?.rejected ?? 0, factoryCount: c?.factoryCount ?? 0, factoryMs: c?.factoryMs ?? 0,
+            };
+        });
+        const localStats = this.local ? own(this.local, ' (local)', (await this.local.store.stats()).namespaces) : [];
+        const namespaces: CliCacheNamespaceStats[] = [...[...names].sort().map((name) => {
             const size = stored.namespaces.find((n) => n.name === name);
             const c = this.counters.get(name);
             return { name, entries: size?.entries ?? 0, bytes: size?.bytes ?? 0, hits: c?.hits ?? 0, misses: c?.misses ?? 0, sets: c?.sets ?? 0, evictions: c?.evictions ?? 0, rejected: c?.rejected ?? 0, factoryCount: c?.factoryCount ?? 0, factoryMs: c?.factoryMs ?? 0 };
-        });
+        }), ...localStats];
         return {
             backend: this.store.name,
             shared: this.store.shared,
@@ -356,24 +424,27 @@ export class CliCache implements ICliCache {
 
     /** Deletes a namespace; answers how many entries went. */
     async clearNamespace(namespace: string): Promise<number> {
+        const local = this.local ? await this.local.clearNamespace(namespace) : 0;
         if (namespace === 'default') {
             let n = 0;
             for (const k of (await this.keys('default', '', 1, Number.MAX_SAFE_INTEGER)).items) if (await this.delete(k.key)) n++;
-            return n;
+            return n + local;
         }
-        return this.deleteByPrefix(`${namespace}:`);
+        return (await this.deleteByPrefix(`${namespace}:`)) + local;
     }
 
-    clearAll(): Promise<number> {
-        return this.deleteByPrefix('');
+    async clearAll(): Promise<number> {
+        return (await this.deleteByPrefix('')) + (this.local ? await this.local.clearAll() : 0);
     }
 
     async start(host: { instanceId: string; bus: ICliEventBus }): Promise<void> {
         this.attachBus(host.bus);
         await this.store.start?.(host);
+        await this.local?.store.start?.(host);
     }
 
     async stop(): Promise<void> {
+        await this.local?.stop();
         for (const sub of this.subscriptions) {
             sub.off?.();
             sub.off = undefined;
@@ -421,7 +492,17 @@ class CliCacheView implements ICliCache {
         return this.root.invalidateOn(pattern, tags, this.prefix);
     }
 
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[]): () => void {
+        return this.root.invalidatePrefixOn(pattern, prefixes, this.prefix);
+    }
+
+    get local(): ICliCache {
+        return new CliCacheView(this.root.local, this.prefix);
+    }
+
     private options(options?: CliCacheOptions): CliCacheOptions | undefined {
-        return options?.tags ? { ...options, tags: options.tags.map((t) => this.prefix + t) } : options;
+        if (!options?.tags && !options?.tagsFrom) return options;
+        const from = options.tagsFrom;
+        return { ...options, ...(options.tags ? { tags: options.tags.map((t) => this.prefix + t) } : {}), ...(from ? { tagsFrom: (v: unknown) => from(v).map((t) => this.prefix + t) } : {}) };
     }
 }

@@ -944,8 +944,15 @@ varies) and never stores or serves a request with `Authorization`, `Cookie`, `X-
 The content public endpoints use it (tag `content:articles`, dropped by every change to content), and a public API route can opt in with
 `guard(permission, { cache: { ttl, tags?, shared? } })` (after the guard: a caller's own token is allowed there, a cookie is not; by default the entry is the token's own, `shared: true` is the host stating the answer does not depend on who asks).
 
-**First users.** The users plugin keeps who a session or API token is and what they may do (`users:principal:<token hash>`, setting
-`principalCacheSeconds`, default 10, 0 turns it off) and writes a session's last activity once a minute at most; the Plugin store's lists
+**`cache.local`** is a second cache every server has: always this process's memory, whatever store is mounted (5,000 entries, 16 MB), never listed or read
+through the API, the command or MCP (stats only, namespaces shown as `<name> (local)`). What must not come from a shared store lives there.
+A value read before an invalidation is not stored after it (every cache counts deletes per namespace; `getOrCreate` checks).
+
+**First users.** The users plugin keeps who a session or API token is and what they may do **on `cache.local`**, never in Redis (a Redis several
+deployments share, or that someone can write to, must not be able to sign a caller in): `users:principal:<token hash>` holds the user id and name,
+groups, effective permissions, the session's or token's id, kind and expiry and the must-change-password flag, nothing else; setting
+`principalCacheSeconds` (0 to 60, default 10, 0 turns it off; with several copies and the memory event transport another copy keeps honouring
+a kicked session, a deleted token or a removed permission for up to that long, with a shared transport until the event arrives) and writes a session's last activity once a minute at most; the Plugin store's lists
 and details (`admin:marketplace:*`, 300 seconds, `?refresh=1` asks the store again); a data source's schema (`data-explorer:schema:<source>`,
 600 seconds, `?refresh=1` on `GET /data-explorer/schema`); the weather answers (10 minutes). A change that ends or alters an access
 (a kicked or signed-out session, a deleted token, a changed user, group, password or permission) drops the cached principals at once on
