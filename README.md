@@ -790,6 +790,11 @@ throws, runs over 60 seconds or whose copy dies is tried again after 5 s, 30 s, 
 memory transport finishes a synchronous handler before `publish` resolves; an asynchronous one goes on in the background. Events
 published before the server finished mounting are held (at most 10,000) and sent in order when it starts. `publish` never rejects: when
 a transport refuses an event the service `events` is reported failing and the event still reaches this copy's broadcast subscribers.
+The **database** transport (plugin `events-database`, [`@qodalis/cli-server-plugin-events-database`](plugins/events-database/README.md), needs the
+databases plugin) keeps events, groups and deliveries in the database, so copies of the server see each other's events and a group acts
+once across copies, with retries and dead letters that survive a restart. A group's `parallel` option (1 to 100, default 10) is how many
+of its deliveries one copy runs at once on a durable transport. The **outbox** (`databases.outbox(name).enqueue(session, type, data?,
+audience?, options?)`) writes an event in the transaction of a change and relays it afterwards, in order, from one copy at a time.
 The existing subscribers are groups: `flows.triggers`, `flows.waits` (waits are rows of `QcliFlowEventWaits`), `jobs.events` and
 `identity.links`.
 

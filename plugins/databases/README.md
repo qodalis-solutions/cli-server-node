@@ -152,6 +152,29 @@ table QcliConfig", "persistent": true }`. The name comes from the driver (`pg`'s
 `connectionString`, `mysql2`'s and `mssql`'s `database`, a SQLite file's name; `connection.database`,
 `cliDatabaseName(value)`), never the user, password, host or a connection string: a name that looks like one is left out.
 
+## Event outbox
+
+For a change and its event that must not get out of step, write the event in the same transaction as the change; a relay publishes it
+afterwards. `databases.outbox('main')` adds the migration source `qcli-events-outbox` (table `QcliEventOutbox`) to the database the first
+time and starts the relay:
+
+```ts
+const outbox = databases.outbox('main');
+await connection.session(async (db) => {
+    await db.exec('BEGIN');
+    await db.query('INSERT INTO orders ...', [...]);
+    await outbox.enqueue(db, 'order:placed', { id }, { permission: 'orders:read' }, { source: 'orders' });   // the caller owns the transaction
+    await db.exec('COMMIT');   // a rollback takes the row with it
+});
+```
+
+The relay reads up to 100 rows in `CreatedAt` order every second (`relayMs`), publishes them to the events transport (not through
+`bus.publish`: a refusal must be seen) with the row's id, then delivers them to this copy's broadcast subscribers and deletes them. A row
+stays while the transport refuses. One copy relays at a time per database (the migration lock primitive, key `qcli-outbox:<database>`,
+held while relaying; SQLite needs none). The event id makes a repeat harmless on the database transport; group handlers are idempotent
+by contract. `options` are the envelope fields (`source`, `id`, `correlationId`, `causationId`, `hops`, `local`); database access is
+trusted, so a row may name any `source`. Needs the server's events relay (`events.relay`), which `createCliServer` provides.
+
 ## Helpers for store authors
 
 `tableExists`, `columnExists`, `renameTable`, `renameColumn` and `adoptLegacyTable(db, legacy, table, columns)` (renames a
