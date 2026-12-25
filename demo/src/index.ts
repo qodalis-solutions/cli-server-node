@@ -39,6 +39,8 @@ import { CliIdentityBuilder } from '@qodalis/cli-server-plugin-identity';
 import { gitHubIdentityProvider } from '@qodalis/cli-server-plugin-identity-github';
 import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import Database from 'better-sqlite3';
+import { Router } from 'express';
+import { DatabaseEventTransport } from '@qodalis/cli-server-plugin-events-database';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -539,6 +541,19 @@ if (process.env.QCLI_DEMO_POSTGRES) {
 }
 const databasesPlugin = databasesBuilder.build();
 mountPlugin(databasesPlugin);
+
+// Events over the demo database (QCLI_DEMO_EVENTS=database): broadcast between copies and delivery groups with retries, dead
+// letters and replay that survive a restart. Run two copies on one QCLI_DEMO_DB with different ports and QCLI_INSTANCE_ID to see them.
+// `demo fail-event` fills a dead letter (group demo.always-fails); `events dead-letters --group demo.always-fails`, `events replay`.
+if (process.env.QCLI_DEMO_EVENTS === 'database') {
+    const eventsTransport = new DatabaseEventTransport({ connection: demoDb, pollMs: 500 });
+    try {
+        databasesPlugin.databases.database('demo')?.addSource(eventsTransport.migrationSource);
+    } catch {
+        // already added
+    }
+    mountPlugin({ prefix: '/events-database', router: Router(), eventTransport: eventsTransport } as never);
+}
 
 // -----------------------------------------------------------
 // Content: articles, news links, feed importers and comments in the demo SQLite database (tables QcliContent*, migration
