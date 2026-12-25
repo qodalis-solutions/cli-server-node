@@ -1,0 +1,294 @@
+{
+  "description": "Engine vectors added by the code review of 2026-12-25 (contract section 22), in the format of flows-engine-vectors-2.json (read it for the harness, the `actions`, `permissions`, `settings` and `timeline` members). Cases are appended here as each rule lands.",
+  "version": 1,
+  "cases": [
+    {
+      "name": "action permissions: an action with no permission list runs nothing that needs one, even when the flow grants it",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "actions": [
+        {
+          "name": "noperm",
+          "run": {
+            "type": "command",
+            "commands": [
+              "echo x"
+            ]
+          }
+        }
+      ],
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "act",
+            "type": "custom.noperm",
+            "config": {}
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {
+              "output": "{{ steps.act.output }}"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_act_out",
+            "from": "trigger",
+            "to": "act",
+            "port": "out"
+          },
+          {
+            "id": "e_act_done_out",
+            "from": "act",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "commands:execute"
+        ]
+      },
+      "expect": {
+        "status": "failed",
+        "error": {
+          "code": "permission_denied",
+          "nodeId": "act"
+        },
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "act",
+            "status": "failed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
+    },
+    {
+      "name": "action permissions: the action holds a permission the flow does not grant, so the command is refused",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "actions": [
+        {
+          "name": "hasperm",
+          "permissions": [
+            "commands:execute"
+          ],
+          "run": {
+            "type": "command",
+            "commands": [
+              "echo x"
+            ]
+          }
+        }
+      ],
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "act",
+            "type": "custom.hasperm",
+            "config": {}
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {
+              "output": "{{ steps.act.output }}"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_act_out",
+            "from": "trigger",
+            "to": "act",
+            "port": "out"
+          },
+          {
+            "id": "e_act_done_out",
+            "from": "act",
+            "to": "done",
+            "port": "out"
+          }
+        ]
+      },
+      "expect": {
+        "status": "failed",
+        "error": {
+          "code": "permission_denied",
+          "nodeId": "act"
+        },
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "act",
+            "status": "failed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
+    },
+    {
+      "name": "action permissions: the flow and the action both hold the permission, so the command runs",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "actions": [
+        {
+          "name": "both",
+          "permissions": [
+            "commands:execute"
+          ],
+          "run": {
+            "type": "command",
+            "commands": [
+              "echo ok"
+            ]
+          }
+        }
+      ],
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "act",
+            "type": "custom.both",
+            "config": {}
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {
+              "output": "{{ steps.act.output.text }}"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_act_out",
+            "from": "trigger",
+            "to": "act",
+            "port": "out"
+          },
+          {
+            "id": "e_act_done_out",
+            "from": "act",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "commands:execute"
+        ]
+      },
+      "expect": {
+        "status": "completed",
+        "output": "ok",
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "act",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "done",
+            "status": "completed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
+    },
+    {
+      "name": "maxRunDays bounds a signal wait that has no deadline: the run ends timed_out when the days are up and its waiting row is closed with it",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "settings": {
+        "maxRunDays": 10
+      },
+      "timeline": [
+        {
+          "advance": "11d"
+        }
+      ],
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "p",
+            "type": "demo.park",
+            "config": {}
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_p_out",
+            "from": "trigger",
+            "to": "p",
+            "port": "out"
+          },
+          {
+            "id": "e_p_done_out",
+            "from": "p",
+            "to": "done",
+            "port": "out"
+          }
+        ]
+      },
+      "expect": {
+        "status": "timed_out",
+        "error": {
+          "code": "run_timeout",
+          "message": "the run is older than 10 days"
+        },
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "p",
+            "status": "timed_out",
+            "attempt": 1,
+            "error": {
+              "code": "run_timeout"
+            }
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
+    }
+  ]
+}

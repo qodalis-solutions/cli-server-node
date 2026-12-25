@@ -7,7 +7,7 @@ import { protect, runCommand } from './command-test-helpers';
 
 const V1 = '/api/v1/qcli';
 const F = `${V1}/flows`;
-const greet = { name: 'greet', title: 'Greet', inputs: [{ name: 'name', type: 'string', required: true, default: 'world' }], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } };
+const greet = { name: 'greet', title: 'Greet', permissions: ['commands:execute'], inputs: [{ name: 'name', type: 'string', required: true, default: 'world' }], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } };
 
 const running: Array<{ cli: CliServerResult; flows: CliFlowsPluginResult }> = [];
 afterEach(async () => {
@@ -139,7 +139,7 @@ describe('flows actions commands', () => {
         expect((await execute('flows actions list --json', 'reader')).text).toContain('greet');
         expect(JSON.parse((await execute('flows actions show greet --json', 'reader')).text)).toMatchObject({ revision: 1 });
         expect((await execute('flows actions list', 'reader')).text).toContain('greet');
-        const yaml = 'name: greet\ntitle: Greeter\ninputs:\n  - name: name\n    type: string\nrun:\n  type: command\n  commands: ["echo Hi {{ input.name }}"]\n';
+        const yaml = 'name: greet\ntitle: Greeter\npermissions: [commands:execute]\ninputs:\n  - name: name\n    type: string\nrun:\n  type: command\n  commands: ["echo Hi {{ input.name }}"]\n';
         const updated = await execute(`flows actions update greet --definition '${yaml}' --json`, 'editor');
         expect(JSON.parse(updated.text)).toMatchObject({ title: 'Greeter', revision: 2 });
         const tested = await execute(`flows actions test greet --input '{"name":"Ana"}' --json`, 'runner');
@@ -158,7 +158,7 @@ describe('flows action MCP tools', () => {
     it('list, get, save (create then replace), test and delete call the service with the caller permissions', async () => {
         const { mcp } = await start();
         expect((await mcp('flows_action_save', { definition: greet }, 'root')).structured).toMatchObject({ name: 'greet', revision: 1 });
-        expect((await mcp('flows_action_save', { yaml: 'name: greet\ntitle: Two\nrun:\n  type: command\n  commands: ["echo two"]\n' }, 'root')).structured).toMatchObject({ title: 'Two', revision: 2 });
+        expect((await mcp('flows_action_save', { yaml: 'name: greet\ntitle: Two\npermissions:\n  - commands:execute\nrun:\n  type: command\n  commands: ["echo two"]\n' }, 'root')).structured).toMatchObject({ title: 'Two', revision: 2 });
         expect((await mcp('flows_actions_list', {}, 'reader')).structured).toMatchObject({ total: 1 });
         expect((await mcp('flows_action_get', { name: 'greet' }, 'reader')).structured).toMatchObject({ origin: 'ui' });
         expect((await mcp('flows_action_test', { name: 'greet' }, 'runner')).structured).toMatchObject({ status: 'completed' });

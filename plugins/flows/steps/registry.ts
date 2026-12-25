@@ -19,6 +19,8 @@ export interface FlowStepCatalogEntry {
     configSchema: FlowJsonSchema;
     outputSchema?: FlowJsonSchema;
     requiredPermissions: string[];
+    /** A custom action's own permission list (absent for other types). */
+    actionPermissions?: string[];
     available: boolean;
     /** Why a type is not available, when it says. */
     unavailableReason?: string;
@@ -99,6 +101,7 @@ export class FlowStepRegistry {
                 configSchema: step.configSchema,
                 ...(step.outputSchema ? { outputSchema: step.outputSchema } : {}),
                 requiredPermissions: [...(step.requiredPermissions ?? [])],
+                ...(step.actionPermissions ? { actionPermissions: [...step.actionPermissions] } : {}),
                 available: step.available?.() ?? true,
                 ...(step.unavailableReason?.() ? { unavailableReason: step.unavailableReason() } : {}),
                 plugin,

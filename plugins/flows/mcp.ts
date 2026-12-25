@@ -271,7 +271,7 @@ export class FlowsMcpToolProvider {
                 },
                 {
                     name: 'flows_action_save',
-                    description: 'Creates a custom action, or replaces it when it exists (the name cannot change). The definition is an object { name, title, inputs, run, output } or YAML/JSON text in `yaml`; nothing is saved when it has problems',
+                    description: 'Creates a custom action, or replaces it when it exists (the name cannot change). The definition is an object { name, title, inputs, permissions, run, output } (permissions: what the action may do, default none; the saver must hold each) or YAML/JSON text in `yaml`; nothing is saved when it has problems',
                     inputSchema: schema({ definition: { type: 'object', description: 'The action definition' }, yaml: { type: 'string', description: 'The action as YAML or JSON text (instead of definition)' } }),
                     requiredPermissions: [FlowsPermissions.edit],
                     call: guarded(async (args, caller) => {

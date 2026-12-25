@@ -71,6 +71,7 @@ class ShowProcessor extends ActionProcessor {
                 { key: 'Group', value: action.group },
                 { key: 'Origin', value: action.origin },
                 { key: 'Revision', value: String(action.revision) },
+                { key: 'Permissions', value: (action.definition.permissions ?? []).join(', ') || '(none)' },
             ]);
             out.text(JSON.stringify(action.definition, null, 2));
             return 0;

@@ -8,6 +8,7 @@ import { join } from 'path';
 import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import { counting } from '../../scripts/flows-harness';
 import { CliFlowsBuilder, SYSTEM_CALLER, validateAction } from '../../plugins/flows/index';
+import { effectivePermissions } from '../../plugins/flows/actions/step';
 import { F, SECRET, flowWith, publish, run, startActionsRig, type ActionsRig } from './flows-actions-helpers';
 
 const open: ActionsRig[] = [];
@@ -21,10 +22,11 @@ const start = async (options: Parameters<typeof startActionsRig>[0] = {}) => {
 };
 const make = (rig: ActionsRig, definition: object) => rig.flows.actions.create(SYSTEM_CALLER, { definition });
 
-const greet = { name: 'greet', title: 'Greet', inputs: [{ name: 'name', type: 'string', required: true, default: 'world' }], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } };
+const greet = { name: 'greet', title: 'Greet', permissions: ['commands:execute'], inputs: [{ name: 'name', type: 'string', required: true, default: 'world' }], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } };
 const ticket = (url: string) => ({
     name: 'create_ticket',
     title: 'Create a ticket',
+    permissions: ['http:request'],
     group: 'Help desk',
     inputs: [
         { name: 'subject', title: 'Subject', type: 'string', required: true },
@@ -78,7 +80,7 @@ describe('running custom actions end to end', () => {
 
     it('a command that fails is command_failed with the output kept; a command the flow may not run is permission_denied', async () => {
         const rig = await start();
-        await make(rig, { name: 'broken', run: { type: 'command', commands: ['boom'] } });
+        await make(rig, { name: 'broken', permissions: ['commands:execute'], run: { type: 'command', commands: ['boom'] } });
         await publish(rig, 'fails', flowWith('custom.broken', {}, { permissions: ['commands:execute'] }));
         const failed = await run(rig, 'fails');
         expect(failed.status).toBe('failed');
@@ -89,6 +91,45 @@ describe('running custom actions end to end', () => {
         const denied = await run(rig, 'no-perm2');
         expect(denied.status).toBe('failed');
         expect(denied.error).toMatchObject({ code: 'permission_denied' });
+    });
+
+    it('inside an action a permission is held only when the flow and the action both list it: an action with no list runs nothing that needs one', async () => {
+        const rig = await start();
+        await make(rig, { name: 'noperm', run: { type: 'command', commands: ['echo x'] } });
+        await publish(rig, 'f-noperm', flowWith('custom.noperm', {}, { permissions: ['commands:execute'] }));
+        expect((await run(rig, 'f-noperm')).error).toMatchObject({ code: 'permission_denied' });
+        // the action holds it, the flow does not
+        await make(rig, { name: 'hasperm', permissions: ['commands:execute'], run: { type: 'command', commands: ['echo x'] } });
+        await publish(rig, 'f-hasperm', flowWith('custom.hasperm', {}));
+        expect((await run(rig, 'f-hasperm')).error).toMatchObject({ code: 'permission_denied' });
+        // an http action without http:request in its list is refused even when the flow grants it
+        await make(rig, { ...ticket(rig.baseUrl), name: 'nohttp', permissions: [] });
+        await publish(rig, 'f-nohttp', flowWith('custom.nohttp', { subject: 's' }, { permissions: ['http:request'] }));
+        expect((await run(rig, 'f-nohttp')).error).toMatchObject({ code: 'permission_denied' });
+        expect(rig.requests).toHaveLength(0);
+        // both hold it
+        await publish(rig, 'f-both', flowWith('custom.hasperm', {}, { permissions: ['commands:execute'] }));
+        expect((await run(rig, 'f-both')).status).toBe('completed');
+    });
+
+    it('a wildcard on one side is cut by the other side: effectivePermissions keeps what both grant', () => {
+        expect(effectivePermissions(['*'], ['http:request'])).toEqual(['http:request']);
+        expect(effectivePermissions(['users:*', 'http:request'], ['users:read', 'flows:run'])).toEqual(['users:read']);
+        expect(effectivePermissions(['commands:execute'], [])).toEqual([]);
+        expect(effectivePermissions(undefined, ['x:y'])).toEqual([]);
+    });
+
+    it('saving an action needs every permission it lists (403 permission_escalation), on create and update; GET and the step catalog return the list', async () => {
+        const rig = await start();
+        const editor = { userId: 'e', userName: 'eve', can: (p: string) => ['flows:edit', 'flows:read', 'http:request'].includes(p), permissions: ['flows:edit', 'flows:read', 'http:request'] };
+        await expect(rig.flows.actions.create(editor, { definition: greet })).rejects.toMatchObject({ status: 403, code: 'permission_escalation' });
+        await expect(rig.flows.actions.create(editor, { definition: { ...greet, permissions: ['commands:execute', 'users:*'] } })).rejects.toMatchObject({ code: 'permission_escalation' });
+        const made1 = await rig.flows.actions.create(editor, { definition: { name: 'web', permissions: ['http:request'], run: { type: 'http', url: 'https://example.test/x' } } });
+        expect((await rig.flows.actions.get(editor, 'web')).definition.permissions).toEqual(['http:request']);
+        expect(rig.flows.registry.catalog().find((e) => e.type === 'custom.web')).toMatchObject({ actionPermissions: ['http:request'] });
+        // rewriting a command into an action the editor could not run is refused
+        await expect(rig.flows.actions.update(editor, 'web', { definition: { name: 'web', permissions: ['http:request', 'commands:execute'], run: { type: 'command', commands: ['users delete bob'] } }, expectedRevision: made1.revision })).rejects.toMatchObject({ code: 'permission_escalation' });
+        expect(await rig.flows.actions.validate(editor, { definition: { ...greet, permissions: 'x' } })).toMatchObject({ issues: [{ field: 'permissions' }] });
     });
 
     it('an http action renders its templates, sends the secret, answers by the output expression, and the secret never reaches the stored run', async () => {
@@ -141,8 +182,8 @@ describe('running custom actions end to end', () => {
             nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'done', type: 'control.end', config: { output: { echo: '{{ trigger.input.word }}' } } }],
             edges: [{ id: 'e1', from: 'trigger', to: 'done', port: 'out' }],
         });
-        await make(rig, { name: 'call_inner', inputs: [{ name: 'word', type: 'string' }], run: { type: 'flow', flow: 'inner', input: { word: '{{ input.word }}' } } });
-        await make(rig, { name: 'fire_inner', inputs: [{ name: 'word', type: 'string' }], run: { type: 'flow', flow: 'inner', input: { word: '{{ input.word }}' }, wait: false } });
+        await make(rig, { name: 'call_inner', permissions: ['flows:run'], inputs: [{ name: 'word', type: 'string' }], run: { type: 'flow', flow: 'inner', input: { word: '{{ input.word }}' } } });
+        await make(rig, { name: 'fire_inner', permissions: ['flows:run'], inputs: [{ name: 'word', type: 'string' }], run: { type: 'flow', flow: 'inner', input: { word: '{{ input.word }}' }, wait: false } });
         await publish(rig, 'outer-wait', flowWith('custom.call_inner', { word: 'hi' }, { permissions: ['flows:run'] }));
         await publish(rig, 'outer-fire', flowWith('custom.fire_inner', { word: 'hi' }, { permissions: ['flows:run'] }));
         const waited = await run(rig, 'outer-wait');
@@ -152,7 +193,7 @@ describe('running custom actions end to end', () => {
         expect(fired.output).toMatchObject({ out: { status: 'started' } });
         // A failing inner flow fails the step with its status
         await publish(rig, 'inner-bad', { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'x', type: 'control.fail', config: { message: 'nope' } }], edges: [{ id: 'e1', from: 'trigger', to: 'x', port: 'out' }] });
-        await make(rig, { name: 'call_bad', run: { type: 'flow', flow: 'inner-bad' } });
+        await make(rig, { name: 'call_bad', permissions: ['flows:run'], run: { type: 'flow', flow: 'inner-bad' } });
         await publish(rig, 'outer-bad', flowWith('custom.call_bad', {}, { permissions: ['flows:run'] }));
         const failed = await run(rig, 'outer-bad');
         expect(failed.status).toBe('failed');
@@ -188,6 +229,7 @@ describe('inputs', () => {
                 { name: 'data', type: 'json' },
                 { name: 'note', type: 'text' },
             ],
+            permissions: ['http:request'],
             run: { type: 'http', method: 'POST', url: `${rig.baseUrl}/typed`, body: { count: '{{ input.count }}', flag: '{{ input.flag }}', data: '{{ input.data }}', note: '{{ input.note }}' } },
         });
         await publish(rig, 'typed-flow', flowWith('custom.typed', { flag: true, data: { a: [1, 2] }, note: 'line1\nline2' }, { permissions: ['http:request'] }));

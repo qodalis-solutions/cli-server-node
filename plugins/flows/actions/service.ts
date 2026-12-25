@@ -149,6 +149,12 @@ export class FlowActionsService {
         if ((await this.options.mayRun?.(caller, flow)) === false) throw FlowsError.runnerEscalation(flow);
     }
 
+    /** Whoever saves an action holds every permission it lists: editing an action never does more than its editor may. */
+    private checkPermissions(caller: ActionsCaller, def: ActionDefinition): void {
+        const lacking = (def.permissions ?? []).filter((p) => !caller.can(p));
+        if (lacking.length) throw FlowsError.permissionEscalation(lacking);
+    }
+
     private require(caller: ActionsCaller, permission: string): void {
         if (!caller.can(permission)) throw FlowsError.forbidden(permission);
     }
@@ -232,6 +238,7 @@ export class FlowActionsService {
     async create(caller: ActionsCaller, body: unknown): Promise<FlowActionView> {
         this.require(caller, 'flows:edit');
         const def = this.definitionOf(body);
+        this.checkPermissions(caller, def);
         await this.checkRunner(caller, def);
         if (this.code.has(def.name)) throw FlowsError.actionNameTaken(def.name);
         const now = this.now();
@@ -268,6 +275,7 @@ export class FlowActionsService {
         if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 1) throw FlowsError.invalidField('expectedRevision', 'expectedRevision must be the revision you loaded');
         const def = this.definitionOf(body);
         if (def.name !== current.name) throw FlowsError.invalidField('name', 'the name of an action cannot change');
+        this.checkPermissions(caller, def);
         await this.checkRunner(caller, def);
         const record: FlowActionRecord = { ...current.record!, title: def.title || def.name, group: def.group || DEFAULT_ACTION_GROUP, definition: def, updatedAt: this.now(), updatedBy: this.actor(caller) };
         if (!(await this.store.updateAction(record, expected))) {

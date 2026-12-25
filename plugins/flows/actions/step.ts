@@ -31,6 +31,16 @@ export interface ActionStepDeps {
 const MAX_MESSAGE = 2000;
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
+/**
+ * What the action holds while it runs: a permission only when the flow or job that uses it and the action's own list both hold it
+ * (each entry of either list that the other list grants; an action with no list holds nothing).
+ */
+export function effectivePermissions(using: readonly string[] | undefined, own: readonly string[] | undefined): string[] {
+    const a = [...(using ?? [])];
+    const b = [...(own ?? [])];
+    return [...new Set([...a.filter((p) => hasCliPermission(b, p)), ...b.filter((p) => hasCliPermission(a, p))])];
+}
+
 /** The inputs a run sees: the rendered settings with the defaults of the definition filled in. */
 function inputOf(def: ActionDefinition, config: Record<string, unknown>): Record<string, unknown> {
     const input: Record<string, unknown> = {};
@@ -53,6 +63,7 @@ export function createActionStep(def: ActionDefinition, deps: ActionStepDeps): F
         ports: ['out'],
         configSchema: configSchemaOf(def),
         requiredPermissions: requiredPermissionsOf(def),
+        actionPermissions: [...(def.permissions ?? [])],
         async execute(ctx: FlowStepContext): Promise<FlowStepResult> {
             const input = inputOf(def, ctx.config);
             const context = { input, secrets: ctx.secrets ?? {}, run: ctx.context.run, flow: ctx.flow };
@@ -62,7 +73,8 @@ export function createActionStep(def: ActionDefinition, deps: ActionStepDeps): F
             } catch (err) {
                 throw new FlowStepError('config_error', `the action ${def.name}: ${err instanceof Error ? err.message : String(err)}`);
             }
-            const result = await execute(def, run, ctx, deps);
+            const caller = { ...ctx.caller, permissions: effectivePermissions(ctx.caller.permissions, def.permissions) };
+            const result = await execute(def, run, { ...ctx, caller }, deps);
             let output: unknown = result;
             if (def.output && typeof def.output === 'object') {
                 try {
@@ -98,6 +110,7 @@ async function execute(def: ActionDefinition, run: Record<string, unknown>, ctx:
             return output;
         }
         case 'http': {
+            if (!hasCliPermission(ctx.caller.permissions, 'http:request')) throw new FlowStepError('permission_denied', 'the flow and the action together do not grant http:request');
             const headers: Record<string, string> = {};
             if (isObject(run.headers)) for (const [name, value] of Object.entries(run.headers)) if (value !== null && value !== undefined) headers[name] = typeof value === 'string' ? value : JSON.stringify(value);
             try {
