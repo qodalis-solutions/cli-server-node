@@ -29,10 +29,11 @@ store). Add the jobs plugin before it to run schedule triggers and the daily pru
 | Key | Default | What it does |
 |---|---|---|
 | `database` | empty | A database of the databases plugin keeping flows and runs (tables `QcliFlow*`, migration source `qcli-flows`); empty: in memory, lost on a restart (the Console shows a notice) |
-| `definitionFiles`, `definitionDirectory`, `definitionMode` | empty, empty, `code` | Flows from `*.flow.yaml` files (a later slice) |
+| `definitionFiles`, `definitionDirectory`, `definitionMode` | empty, empty, `code` | Flows from `*.flow.yaml` files and folders (see "Flows from files and code") |
 | `httpAllowedHosts` | empty | Hosts the HTTP step may call (`*.example.com` allowed); empty: any public host |
 | `maxRunSeconds` | 86400 | A run that was active (since it started or was last resumed after a wait, a task or an event wait) for longer than this ends `timed_out`; waiting does not use it up |
 | `maxRunDays` | 30 (max 365) | A run older than this, waits and tasks included, ends `timed_out`; a task `due`, a wait or an event wait longer than this is an issue when the flow is published |
+| `maxRunSteps` | 10000 (max 100000) | The steps one run may enter (each pass of a loop counts); over it the run fails with `step_limit` |
 | `runRetentionDays` | 30 | Finished runs older than this are deleted daily |
 | `workerIntervalMs` | 2000 | How often an instance looks for runs to advance |
 | `maxParallelRuns` | 10 | Runs one instance advances at a time |
@@ -254,7 +255,7 @@ export const shout: FlowStepType = {
 - **Errors**: throw `new FlowStepError(code, message, output?)`; the codes `config_error`, `permission_denied`,
   `step_unavailable` are never retried, any other exception is `step_error`.
 - **`inline: true`** marks a pure step (no side effect, may run again): the engine runs it without a database round trip of its own.
-- `ctx.signal` aborts a cancelled or timed out step; `ctx.timeoutMs` is the node's timeout.
+- `ctx.signal` aborts a step that timed out, when the server shuts down or when the run's claim is lost (a cancelled run stops between steps); `ctx.timeoutMs` is the node's timeout.
 
 Steps shipped with the plugins: `messaging.send` (config `channel`, `to`, `subject`, `body`, `template`, `data`; output
 `{ messageId }`; needs `messaging:send`) and `jobs.trigger` (config `job`, an id or a name; output `{ runId }`; needs `jobs:manage`).
@@ -362,6 +363,9 @@ flows delete <name> --yes [--force]
 flows run <name> [--input '<json>'] [--draft] [--wait]     # --wait: the final status; exit code 1 unless completed
 flows runs [--flow name] [--status s] [--skip n] [--take n] | flows runs show|cancel|retry <id>
 flows runs prune --older 30d --yes
+flows sources | flows sources reload
+flows tasks [--all] [--status s] | flows tasks show|claim|release <id> | flows tasks complete <id> --outcome <name> [--values '<json>'] [--comment text]
+flows actions list|show <name> | flows actions create|update|delete|test ...
 ```
 
 Every command has `--json` (the service's answer, as the API gives it). Each sub-command declares its
@@ -371,10 +375,12 @@ list and are checked by the service.
 
 ## MCP
 
-With MCP enabled on the server the plugin adds: `flows_list`, `flows_get`, `flows_steps`, `flows_validate`,
-`flows_save_draft` (a definition object), `flows_publish`, `flows_set_enabled`, `flows_run` (`wait: true` waits up to 60
-seconds and returns the steps' statuses), `flows_runs`, `flows_run_get` (with its first 100 steps), `flows_run_retry`,
-`flows_run_cancel`. They need the permissions of the matching API routes; there is no delete tool.
+With MCP enabled on the server the plugin adds: `flows_list`, `flows_get`, `flows_steps`, `flows_sources`, `flows_schema`,
+`flows_check_yaml`, `flows_import`, `flows_export`, `flows_validate`, `flows_save_draft` (a definition object),
+`flows_publish`, `flows_set_enabled`, `flows_run` (`wait: true` waits up to 60 seconds and returns the steps' statuses),
+`flows_runs`, `flows_run_get` (with its first 100 steps), `flows_run_retry`, `flows_run_cancel`, the custom actions
+(`flows_actions_list`, `flows_action_get`, `flows_action_save`, `flows_action_delete`, `flows_action_test`) and the tasks
+(`flows_tasks`, `flows_task_get`, `flows_task_complete`). They need the permissions of the matching API routes; there is no delete tool.
 
 ## Development
 
@@ -382,7 +388,6 @@ seconds and returns the steps' statuses), `flows_runs`, `flows_run_get` (with it
 checkout, or the folder named by `FLOWS_CONSOLE_DIST` (a build with `extension.js`, e.g. a Console worktree's
 `modules/flows/dist`).
 
-Definition files and sources (`*.flow.yaml` read from disk) are added by a later slice of this plugin.
 
 ## Performance
 
