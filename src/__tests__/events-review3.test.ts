@@ -167,3 +167,18 @@ describe('the host guard (23)', () => {
         expect(await get('app.example', 'evil.example')).toBe(403);
     });
 });
+
+describe('a store that cannot be reached (23)', () => {
+    it('a shared store whose lock fails is not a held lock: the factory runs at once and the caller is served uncached', async () => {
+        class Down extends MemoryCacheStore {
+            readonly shared = true;
+            async lock(): Promise<never> {
+                throw new Error('redis is down');
+            }
+        }
+        const cache = new CliCache({ store: new Down() as never });
+        const started = Date.now();
+        expect(await cache.getOrCreate('ns:k', async () => ({ n: 1 }), { ttl: 60 })).toEqual({ n: 1 });
+        expect(Date.now() - started).toBeLessThan(1000);
+    });
+});

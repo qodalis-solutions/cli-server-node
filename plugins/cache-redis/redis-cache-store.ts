@@ -115,7 +115,7 @@ export class RedisCacheStore implements ICliCacheStore {
             this.ownsClient = false;
         } else if (options.url) {
             // Connects on the first command; errors surface on the commands, not as unhandled events
-            const client = new Redis(options.url, { lazyConnect: true });
+            const client = new Redis(options.url, { lazyConnect: true, connectTimeout: 2000, commandTimeout: 2000 });
             client.on('error', () => undefined);
             this.client = client as unknown as CliRedisCacheClient;
             this.ownsClient = true;
