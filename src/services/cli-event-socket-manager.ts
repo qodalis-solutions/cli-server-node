@@ -107,6 +107,8 @@ export interface CliEventSocketManagerOptions {
 export type CliEventPersonalizer = (message: Record<string, unknown>, auth: CliServerAuthContext | undefined) => Record<string, unknown> | undefined;
 
 /** Events delivered only to sockets authenticated as the event's user. */
+/** How long a socket of a session that cannot be resolved waits for the session binding's `session-kicked` before it is closed anyway. */
+const SESSION_NOTICE_GRACE_MS = 400;
 const USER_SCOPED_EVENTS = new Set(['session-kicked']);
 
 /** The paths of the server's own sockets (versioned and not); a plugin cannot serve them. */
@@ -452,7 +454,13 @@ export class CliEventSocketManager {
                 const fresh = await auth.revalidate!(meta.auth, meta.request);
                 if (meta.revalidateWanted !== wanted) return;
                 if (!fresh) {
-                    ws.close(ShellCloseCodes.LoginRequired, closeReason('login required'));
+                    // A session socket is told `session-kicked` first by the session binding, which then closes it; this close is the net under it (a
+                    // change made on another copy, a disabled user): it waits a moment for that notice. Token and adapter sockets have no such notice
+                    const close = () => {
+                        if (ws.readyState === WebSocket.OPEN) ws.close(ShellCloseCodes.LoginRequired, closeReason('session ended'));
+                    };
+                    if (meta.auth.sessionId) setTimeout(close, SESSION_NOTICE_GRACE_MS).unref?.();
+                    else close();
                     return;
                 }
                 meta.auth = { ...meta.auth, permissions: fresh.permissions };
