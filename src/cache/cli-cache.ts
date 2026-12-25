@@ -56,6 +56,12 @@ export function isPrivateCacheKey(key: string): boolean {
     return key.startsWith('users:') || /^(?:[^:|]+:)?http:.*\|token:[^|]*$/.test(key);
 }
 
+/** Namespaces only the named owners may take: the users plugin keeps who a caller is under `users`; `http` is the response cache's (contract 23). */
+export const RESERVED_NAMESPACES: Record<string, string[]> = {
+    users: ['users', '@qodalis/cli-server-plugin-users', 'qodalis_cli_users'],
+    http: [],
+};
+
 export class CliCache implements ICliCache {
     store: ICliCacheStore;
     readonly defaultTtl: number;
@@ -401,6 +407,8 @@ export class CliCache implements ICliCache {
      * end up writing in another's namespace (`@anyone/cli-server-plugin-users` would otherwise share `users`).
      */
     namespaceFor(name: string, owner: string): ICliCache {
+        const allowed = RESERVED_NAMESPACES[name];
+        if (allowed !== undefined && !allowed.includes(owner)) throw new Error(`the cache namespace ${name} is reserved for the server: ${owner} cannot use it`);
         const current = this.namespaceOwners.get(name);
         if (current !== undefined && current !== owner) throw new Error(`the cache namespace ${name} is used by ${current} and ${owner}: give one of the plugins another id`);
         this.namespaceOwners.set(name, owner);
@@ -626,5 +634,66 @@ class CliCacheView implements ICliCache {
         if (!options?.tags && !options?.tagsFrom) return options;
         const from = options.tagsFrom;
         return { ...options, ...(options.tags ? { tags: options.tags.map((t) => this.prefix + t) } : {}), ...(from ? { tagsFrom: (v: unknown) => from(v).map((t) => this.prefix + t) } : {}) };
+    }
+}
+
+
+/**
+ * The cache as the plugin service `cache` shows it to plugins: the shared cache, and its `local`, without the server's own namespaces (`users`, `http`). A plugin keeps its
+ * own entries in the namespace it was given (`context.cache`); this is for what plugins share (contract 23).
+ */
+export class CliCachePluginService implements ICliCache {
+    constructor(private readonly target: ICliCache) {}
+
+    private static check(key: string): void {
+        const namespace = cacheNamespaceOf(key);
+        if (namespace in RESERVED_NAMESPACES) throw new Error(`the cache namespace ${namespace} is reserved for the server`);
+    }
+
+    get<T = unknown>(key: string): Promise<T | undefined> {
+        CliCachePluginService.check(key);
+        return this.target.get<T>(key);
+    }
+
+    set(key: string, value: unknown, options?: CliCacheOptions): Promise<void> {
+        CliCachePluginService.check(key);
+        return this.target.set(key, value, options);
+    }
+
+    delete(key: string): Promise<boolean> {
+        CliCachePluginService.check(key);
+        return this.target.delete(key);
+    }
+
+    getOrCreate<T>(key: string, factory: () => Promise<T>, options?: CliCacheOptions): Promise<T> {
+        CliCachePluginService.check(key);
+        return this.target.getOrCreate(key, factory, options);
+    }
+
+    deleteByTag(tag: string): Promise<number> {
+        CliCachePluginService.check(tag);
+        return this.target.deleteByTag(tag);
+    }
+
+    deleteByPrefix(prefix: string): Promise<number> {
+        CliCachePluginService.check(prefix.includes(':') ? prefix : `${prefix}:`);
+        return this.target.deleteByPrefix(prefix);
+    }
+
+    namespace(name: string): ICliCache {
+        if (name in RESERVED_NAMESPACES) throw new Error(`the cache namespace ${name} is reserved for the server`);
+        return this.target.namespace(name);
+    }
+
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[]): () => void {
+        return this.target.invalidateOn(pattern, tags);
+    }
+
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[]): () => void {
+        return this.target.invalidatePrefixOn(pattern, prefixes);
+    }
+
+    get local(): ICliCache {
+        return new CliCachePluginService(this.target.local);
     }
 }

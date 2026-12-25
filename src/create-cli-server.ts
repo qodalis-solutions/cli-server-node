@@ -12,7 +12,7 @@ import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
 import { createCliCacheController } from './controllers/cli-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
-import { CliCache } from './cache/cli-cache';
+import { CliCache, CliCachePluginService } from './cache/cli-cache';
 import { MemoryCacheStore } from './cache/memory-cache-store';
 import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
 import { CliEventsCommandProcessor } from './processors/cli-events-command-processor';
@@ -728,7 +728,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             },
         },
     });
-    builder.pluginServices.set(CACHE_SERVICE, cache);
+    // Plugins get the cache without the server's own namespaces; the host keeps the whole of it (`result.cache`)
+    builder.pluginServices.set(CACHE_SERVICE, new CliCachePluginService(cache));
     let cacheStoreOwner: string | undefined;
     const useCacheStore = (owner: string, store: ICliCacheStore): void => {
         if (cacheStoreOwner) throw new Error(`${owner} sets the cache store, which ${cacheStoreOwner} already set`);
