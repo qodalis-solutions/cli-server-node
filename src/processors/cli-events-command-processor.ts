@@ -3,6 +3,7 @@ import {
     CliCommandProcessor,
     CliProcessCommand,
     audienceAllows,
+    cliEventLimitProblem,
     resolveEventAudience,
     cliEventPatternMatches,
     col,
@@ -130,6 +131,8 @@ class EventsPublishProcessor extends CliCommandProcessor {
         if (declared && declared.publishable !== true) return fail(out, `the event type ${type} is reserved: only the ${declared.source} plugin publishes it`);
         const issues = declared?.schema ? validateEventData(declared.schema, data) : [];
         if (issues.length) return fail(out, `the data does not match ${type}: ${issues.map((i) => i.message).join('; ')}`);
+        const tooBig = cliEventLimitProblem(type, data);
+        if (tooBig) return fail(out, `invalid_event: ${tooBig}`);
         await bus.publish(type, data, undefined, { source: 'manual' });
         out.success(`Published ${type}.`);
         return 0;

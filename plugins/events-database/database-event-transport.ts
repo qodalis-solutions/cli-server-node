@@ -439,8 +439,36 @@ export class DatabaseEventTransport implements ICliEventTransport {
             // A publish in this process wakes the polls of the groups it matched
             this.wake(woken);
         } catch (err) {
-            this.healthy(false, `events database: ${(err as Error)?.message ?? err}`);
-            for (const q of take) q.reject(err);
+            // One bad event must not cost the others their delivery (contract 21.3): the events are written one by one and only those that fail are refused
+            const single = take.length === 1 && take[0].events.length === 1;
+            if (single) {
+                this.healthy(false, `events database: ${(err as Error)?.message ?? err}`);
+                take[0].reject(err);
+                return;
+            }
+            let wrote = false;
+            let lastError: unknown = err;
+            const woken: string[] = [];
+            for (const q of take) {
+                const failures: unknown[] = [];
+                for (const event of q.events) {
+                    try {
+                        woken.push(...(await this.writeBatch([event])));
+                        wrote = true;
+                    } catch (one) {
+                        failures.push(one);
+                        lastError = one;
+                    }
+                }
+                if (failures.length) q.reject(failures[0]);
+                else q.resolve();
+            }
+            if (wrote) {
+                this.healthy(true);
+                this.wake(woken);
+            } else {
+                this.healthy(false, `events database: ${(lastError as Error)?.message ?? lastError}`);
+            }
         }
     }
 

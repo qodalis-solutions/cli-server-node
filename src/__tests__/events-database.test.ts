@@ -382,3 +382,32 @@ function suite(name: string, backend: Backend): void {
 
 suite('SQLite', sqliteBackend);
 if (PG) suite('PostgreSQL', postgresBackend);
+
+describe('one bad event never costs a batch its delivery (contract 21.3)', () => {
+    it('a batch with one event that cannot be written: the others are written and delivered, only that publish is refused', async () => {
+        const opened = await sqliteBackend.open();
+        try {
+            const transport = new DatabaseEventTransport({ connection: opened.connections[0], tablePrefix: opened.prefix, ...FAST });
+            const received: string[] = [];
+            await transport.ready();
+            await transport.start({
+                instanceId: 'solo',
+                deliverBroadcast: async () => undefined,
+                log: { warn: () => undefined, error: () => undefined },
+                health: { ok: () => undefined, failing: () => undefined },
+            });
+            await transport.addGroup({ name: 'test.work', pattern: 't:*', maxAttempts: 3, source: 'test', handler: (e) => void received.push(e.type) });
+            const circular: Record<string, unknown> = {};
+            circular.self = circular;
+            const good = (type: string) => createCliEvent(type, { n: 1 }, {}, { source: 'test' });
+            const bad = createCliEvent('t:bad', circular, {}, { source: 'test' });
+            const results = await Promise.allSettled([transport.publish([good('t:one')]), transport.publish([bad]), transport.publish([good('t:two')])]);
+            expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+            await until(() => received.length === 2);
+            expect(received.sort()).toEqual(['t:one', 't:two']);
+            await transport.stop();
+        } finally {
+            await opened.cleanup();
+        }
+    });
+});

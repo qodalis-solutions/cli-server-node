@@ -1,4 +1,4 @@
-import type { ICliCache } from '@qodalis/cli-server-abstractions';
+import type { CliEventRelay, ICliCache } from '@qodalis/cli-server-abstractions';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { rename, rm, writeFile, mkdir } from 'fs/promises';
 import { randomBytes } from 'crypto';
@@ -168,6 +168,8 @@ export interface CliServerPluginsHost {
     };
     config: ICliConfigService;
     eventBus: ICliEventBus;
+    /** The server's relay (a durable publish that names its source): each plugin gets one stamped with its own id. */
+    eventRelay?: CliEventRelay;
     cache: ICliCache & { namespaceFor?(name: string, owner: string): ICliCache };
     restart: ICliServerRestart;
     /** The server's audit sink (a no-op without a log): what `context.audit` writes to. */
@@ -725,6 +727,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             dataDir,
             serverDataDir: this.dataDir,
             eventBus: cliEventBusWithSource(host.eventBus, candidate.package),
+            ...(host.eventRelay ? { eventRelay: { publish: (type, data, audience, options) => host.eventRelay!.publish(type, data, audience, { ...options, source: candidate.package }) } as CliEventRelay } : {}),
             cache: host.cache.namespaceFor ? host.cache.namespaceFor(candidate.name, candidate.package) : host.cache.namespace(candidate.name),
             ...(host.builder.deploymentId ? { deploymentId: host.builder.deploymentId } : {}),
             pluginSettingsStore: this.settingsFile(),

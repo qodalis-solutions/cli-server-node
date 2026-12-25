@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import {
     audienceAllows,
+    cliEventLimitProblem,
     cliEventPatternMatches,
     limitWireData,
     matchesText,
@@ -83,6 +84,8 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         if (declared && declared.publishable !== true) return void res.status(403).json({ error: `the event type ${body.type} belongs to the ${declared.source} plugin`, code: 'reserved_event_type' });
         const issues = declared?.schema ? validateEventData(declared.schema, data) : [];
         if (issues.length) return void res.status(400).json({ error: 'the data does not match the event type', code: 'invalid_data', issues });
+        const tooBig = cliEventLimitProblem(body.type, data);
+        if (tooBig) return void res.status(400).json({ error: tooBig, code: 'invalid_event' });
         const id = randomUUID();
         await deps.bus.publish(body.type, data, undefined, { source: 'manual', id });
         deps.audit?.(req, 'events.publish', `${body.type} ${id}`);

@@ -580,14 +580,14 @@ export class CliEventSocketManager {
      * an undeclared type is internal and reaches nobody. Kept for hosts that still pass this function to a plugin; publish on the bus instead.
      * @deprecated
      */
-    broadcastMessage(message: Record<string, unknown>): void {
+    broadcastMessage(message: Record<string, unknown>, source?: string): void {
         const { type, timestamp, ...data } = message;
         if (typeof type !== 'string' || !type) return;
         // Not logged: a log line is an event too (`log:entry`), so a warning from here could feed itself
         if (!this._bus) return;
         // A raw `session-kicked` names its user inside `data`
         const named = (data.data as { userId?: unknown } | undefined)?.userId;
-        void this._bus.publish(type, timestamp === undefined ? data : { ...data, timestamp }, typeof named === 'string' ? { userId: named } : undefined);
+        void this._bus.publish(type, timestamp === undefined ? data : { ...data, timestamp }, typeof named === 'string' ? { userId: named } : undefined, source ? { source } : undefined);
     }
 
     /** `session-kicked`: only the sockets of the affected user learn of it; the one of the ended session is closed. */

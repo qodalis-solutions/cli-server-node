@@ -1,4 +1,5 @@
 import type { ICliCache } from './cache/cli-cache';
+import type { CliEventRelay } from './events/cli-event-transport';
 /**
  * Server plugins installed at runtime (from the marketplace): the entry point a plugin package declares and the
  * context the server hands it. The same contract on every platform: Node (`qodalis.entry` exporting
@@ -226,6 +227,8 @@ export interface CliPluginContext {
     readonly serverDataDir: string;
     /** The server's event bus. */
     readonly eventBus: ICliEventBus;
+    /** The durable publish of the events relay (the databases plugin's outbox): it stamps this plugin's source on every event, as `eventBus` does. */
+    readonly eventRelay?: CliEventRelay;
     /** The server's cache, already the namespace of the plugin's id (the whole cache is the service `cache`). */
     readonly cache: ICliCache;
     /** The id of this deployment (`deploymentId`, `QCLI_DEPLOYMENT_ID`), when set: part of the default Redis key prefix and RabbitMQ exchange of the plugins that share a service with other deployments. */

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import {
+    cliEventLimitProblem,
     DEFAULT_EVENT_ATTEMPTS,
     DEFAULT_EVENT_PARALLEL,
     DEFAULT_EVENT_BATCH,
@@ -228,7 +229,13 @@ export class CliEventBus implements ICliEventBus {
             chained.correlationId ??= parent.correlationId ?? parent.id;
             chained.hops ??= parent.hops + 1;
         }
-        const event = createCliEvent(type, data, audience, chained);
+        // What a person or a flow hands over carries the server's time (contract 21.3)
+        const event = createCliEvent(type, data, audience, options?.source === 'manual' ? { ...chained, serverTime: true } : chained);
+        const refused = cliEventLimitProblem(type, event.data, event);
+        if (refused) {
+            this._logOnce(`limit:${type.slice(0, 60)}:${event.source}`, `refused ${type.slice(0, 60)} from ${event.source}: ${refused}`, true);
+            return undefined;
+        }
         if (event.hops > MAX_EVENT_HOPS) {
             this._logOnce(`hops:${type}`, `dropped ${type}: its chain is more than ${MAX_EVENT_HOPS} events long`);
             return undefined;

@@ -153,6 +153,8 @@ export {
     toCliEventMessage,
     isCliEventBus,
     createCliEvent,
+    cliEventLimitProblem,
+    CLI_EVENT_LIMITS,
     cliEventBusWithSource,
     MAX_EVENT_HOPS,
     MAX_WIRE_DATA_BYTES,

@@ -55,6 +55,29 @@ export interface CliEventPublishOptions {
     hops?: number;
     /** The event never leaves this process: it reaches this copy's broadcast subscribers only. */
     local?: boolean;
+    /**
+     * The time of the event is the server's: a `timestamp` inside `data` is not honoured. Set for what a person or a flow hands over
+     * (`events publish`, the HTTP route, a `publish_event` step); server code that publishes its own time leaves it out (contract 21.3).
+     */
+    serverTime?: boolean;
+}
+
+/** Limits the bus checks before a transport sees an event (contract 21.3). */
+export const CLI_EVENT_LIMITS = { type: 200, id: 64, source: 100, dataBytes: 256 * 1024 } as const;
+
+/** Why an event is beyond the limits (`undefined` when it is within them). The bus refuses such an event; the route and the command answer 400 `invalid_event`. */
+export function cliEventLimitProblem(type: string, data: Record<string, unknown> | undefined, options?: { id?: string; source?: string }): string | undefined {
+    if (type.length > CLI_EVENT_LIMITS.type) return `the event type is longer than ${CLI_EVENT_LIMITS.type} characters`;
+    if (options?.id !== undefined && options.id.length > CLI_EVENT_LIMITS.id) return `the event id is longer than ${CLI_EVENT_LIMITS.id} characters`;
+    if (options?.source !== undefined && options.source.length > CLI_EVENT_LIMITS.source) return `the event source is longer than ${CLI_EVENT_LIMITS.source} characters`;
+    let size: number;
+    try {
+        size = Buffer.byteLength(JSON.stringify(data ?? {}));
+    } catch {
+        return 'the event data cannot be written as JSON';
+    }
+    if (size > CLI_EVENT_LIMITS.dataBytes) return `the event data is larger than ${CLI_EVENT_LIMITS.dataBytes / 1024} KB`;
+    return undefined;
 }
 
 /**
@@ -144,7 +167,7 @@ export function createCliEvent(type: string, data?: Record<string, unknown>, aud
     const hops = options?.hops;
     return {
         type,
-        timestamp: toIsoTimestamp(timestamp),
+        timestamp: options?.serverTime ? new Date().toISOString() : toIsoTimestamp(timestamp),
         data: rest,
         audience: { ...(audience ?? {}) },
         id: options?.id || randomUUID(),
@@ -156,8 +179,11 @@ export function createCliEvent(type: string, data?: Record<string, unknown>, aud
     };
 }
 
+const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
 function toIsoTimestamp(value: unknown): string {
-    if (typeof value === 'string' && value) return value;
+    // Only an ISO 8601 time is a time (a longer or free-form text is not kept: it would reach every socket as the event's `time`)
+    if (typeof value === 'string' && value.length <= 30 && ISO_8601.test(value) && !Number.isNaN(Date.parse(value))) return value;
     if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
     if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
     return new Date().toISOString();

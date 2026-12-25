@@ -105,7 +105,6 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
-import { EVENTS_RELAY_SERVICE } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
@@ -762,7 +761,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
     // For the outbox relay of the databases plugin: publishes with the source of the row and rejects when the transport refuses (database access is trusted)
     const eventRelay: CliEventRelay = { publish: (type, data, audience, options) => eventBus.publishDurable(type, data, audience, options) };
-    builder.pluginServices.set(EVENTS_RELAY_SERVICE, eventRelay);
+    // Not a plugin service: the relay names a source, so each plugin gets its own, stamped with its id (context.eventRelay, setEventRelay)
     // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)
     builder.pluginServices.set(COMMANDS_EXECUTOR_SERVICE, new CliPluginCommandExecutorService(registry, executor, () => eventBus));
     const notifications = builder.notifications;
@@ -1145,7 +1144,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     logger.info('CLI server created with %d processors', registry.processors.length);
 
     const serverOptions = builder.serverOptions;
-    const setAuth = (auth: ICliServerAuth | undefined) => {
+    const setAuth = (auth: ICliServerAuth | undefined, source = 'core') => {
         // Fail closed: a guard-only provider serves no sign-in, so the CLI routes would stay open
         if (auth?.guardOnly && cliRoutes) {
             throw new Error('guard-only needs cliRoutes: false');
@@ -1157,7 +1156,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         serverOptions.externalAuthentication = false;
         auth?.attachToServer?.({
             allowedOrigins,
-            broadcast: (msg) => eventSocketManager.broadcastMessage(msg),
+            // The raw broadcast publishes as the plugin that brought the provider (the host's own provider: core), never as another
+            broadcast: (msg) => eventSocketManager.broadcastMessage(msg, source),
             eventBus,
             serverOptions,
             permissions: builder.permissions,
@@ -1295,7 +1295,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             });
         }
         if (plugin.serverAuth && plugin.serverAuth !== serverAuth) {
-            setAuth(plugin.serverAuth);
+            setAuth(plugin.serverAuth, pluginSource);
         }
         // The sections of the portal (docs, public-api), however they were added
         const section = (plugin as { portalSection?: { kind?: unknown } }).portalSection;
@@ -1340,7 +1340,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
         plugin.setCache?.(cache.namespaceFor(pluginSource.replace(/^@[^/]+\/(cli-server-plugin-)?/, '').replace(/[^a-z0-9._-]/gi, '-') || 'plugin', pluginSource));
-        plugin.setEventRelay?.(eventRelay);
+        plugin.setEventRelay?.({ publish: (type, data, audience, options) => eventRelay.publish(type, data, audience, { ...options, source: pluginSource }) });
         plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);
@@ -1414,6 +1414,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         builder,
         config: builder.config,
         eventBus,
+        eventRelay,
         cache,
         restart,
         audit: async (entry) => {

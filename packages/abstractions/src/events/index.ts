@@ -13,6 +13,8 @@ export {
     toCliEventMessage,
     isCliEventBus,
     createCliEvent,
+    cliEventLimitProblem,
+    CLI_EVENT_LIMITS,
     cliEventBusWithSource,
     cliEventBusFromBroadcast,
     resolveCliEventBus,

@@ -25,6 +25,8 @@ export function createPublishEventStep(deps: PublishEventStepDeps): (ctx: FlowSt
         const id = randomUUID();
         await deps.eventBus.publish(type, data, undefined, {
             id,
+            // The time of the event is the server's, whatever `data.timestamp` says (contract 21.3)
+            serverTime: true,
             // A job that runs the action is the source `jobs`, a flow `flows`; the run's id is the correlation id either way
             source: trigger?.kind === 'job' ? 'jobs' : 'flows',
             correlationId: ctx.context.run.correlationId,
