@@ -169,7 +169,7 @@ members of its groups, resolved when it is made; a permission actor gets a secon
 ```
 
 API (permission `flows:tasks`): `GET /flows/tasks` (yours: named by user id or name, group or permission, or claimed by you;
-`status`, `flow`, paging; `scope=all` needs `flows:admin`), `GET /flows/tasks/count` (`{ open, claimedByMe }`), `GET /tasks/{id}`,
+`status`, `flow`, `run`, paging; `scope=all` needs `flows:admin`), `GET /flows/tasks/count` (`{ open, claimedByMe }`), `GET /tasks/{id}`,
 `POST /tasks/{id}/claim|release|complete` (`{ outcome, values?, comment? }`), and for `flows:admin` `reassign` (`{ actors }`) and
 `cancel` (the step fails with `task_cancelled`). Notifications can be addressed by permission only, so a task notifies the
 holders of its `permission` (else `flows:tasks`). Terminal: `flows tasks [--all]`, `show`, `claim`, `release`,

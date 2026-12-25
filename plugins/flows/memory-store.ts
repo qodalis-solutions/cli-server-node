@@ -87,6 +87,7 @@ export class MemoryFlowsStore implements FlowsStore {
         const rows = [...this.tasks.values()]
             .filter((t) => !statuses || statuses.includes(t.status))
             .filter((t) => !query.flow || t.flowId === query.flow || t.flowName === query.flow)
+            .filter((t) => !query.run || t.runId === query.run)
             .filter((t) => !query.mine || MemoryFlowsStore.matches(t, query.mine))
             .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1));
         return page(rows.map(copy), query.paging);

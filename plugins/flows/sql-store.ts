@@ -454,11 +454,12 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     /** `Status = ...` and the "mine" test: an actor row with one of the keys (the (Kind, Value) index) or a claim by the user. */
-    private static taskWhere(q: Quote, t: Table, status: FlowTaskStatus[] | undefined, flow: string | undefined, mine: FlowTaskMine | undefined): { clause: string; params: unknown[] } {
+    private static taskWhere(q: Quote, t: Table, status: FlowTaskStatus[] | undefined, flow: string | undefined, mine: FlowTaskMine | undefined, run?: string): { clause: string; params: unknown[] } {
         const where: string[] = [];
         const params: unknown[] = [];
         if (status?.length) (where.push(`${q('Status')} IN (${marks(status.length)})`), params.push(...status));
         if (flow) (where.push(`(${q('FlowId')} = ? OR ${q('FlowName')} = ?)`), params.push(flow, flow));
+        if (run) (where.push(`${q('RunId')} = ?`), params.push(run));
         if (mine) {
             // The tasks named by the actor rows of the keys ((Kind, Value) index), or claimed by the user (ClaimedBy index)
             const keyTests = mine.keys.map(() => `(${q('Kind')} = ? AND ${q('Value')} = ?)`);
@@ -472,7 +473,7 @@ export class SqlFlowsStore implements FlowsStore {
     async listTasks(query: FlowTaskQuery): Promise<FlowPage<FlowTaskRecord>> {
         return this.session(async (db, t, q) => {
             const status = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
-            const w = SqlFlowsStore.taskWhere(q, t, status, query.flow, query.mine);
+            const w = SqlFlowsStore.taskWhere(q, t, status, query.flow, query.mine, query.run);
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowTasks')}${w.clause}`, w.params))[0]?.N);
             const p = SqlFlowsStore.paging(db.dialect, query.paging);
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')}${w.clause} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${p.sql}`, [...w.params, ...p.params]);

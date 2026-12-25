@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Flows: the tasks list filters by run**: `GET /flows/tasks?run=<id>` (and the stores' `listTasks`) returned every task; it now lists only that run's tasks, `total` included.
 - **Flows: a task notification's link is `/x/flows/tasks/<id>`** (built from the Flows Console module id), so the Console opens the task.
 - **Flows: `wait_for_event` matches by value**: `match`, a map from an event path (`data.jobId`, `type`; a leading `event.` is allowed) to a value, rendered when the wait starts and compared by equality when the event arrives, with or without `filter`; the in-memory index is unchanged (no store read per event). The YAML reader takes boolean and number keys of a switch's `cases` as their text. incident-response uses `match`.
 - **Flows: a task's outcomes carry their wiring** (YAML): `outcomes: [{ name, title, style, next }]`, always written with `next`; the reader still takes the outcome name as a step key when it does not collide with a key of the step or the task; every outcome name is allowed except `timeout` and `error`. The examples incident-response, employee-onboarding and order-fulfilment use it.

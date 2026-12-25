@@ -275,7 +275,7 @@ export class FlowTasksService {
         if (all) this.require(caller, ADMIN);
         const statuses = (typeof query.status === 'string' && query.status ? query.status : 'open').split(',').map((s) => s.trim()).filter(Boolean) as FlowTaskStatus[];
         for (const s of statuses) if (!['open', 'completed', 'cancelled', 'expired'].includes(s)) throw FlowsError.invalidField('status', 'status must be open, completed, cancelled or expired');
-        return this.store.listTasks({ status: statuses, flow: typeof query.flow === 'string' && query.flow ? query.flow : undefined, ...(all ? {} : { mine: await this.mineOf(caller) }), paging: this.paging(query) });
+        return this.store.listTasks({ status: statuses, flow: typeof query.flow === 'string' && query.flow ? query.flow : undefined, run: typeof query.run === 'string' && query.run ? query.run : undefined, ...(all ? {} : { mine: await this.mineOf(caller) }), paging: this.paging(query) });
     }
 
     async count(caller: TasksCaller): Promise<{ open: number; claimedByMe: number }> {

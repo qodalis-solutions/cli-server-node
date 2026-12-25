@@ -253,6 +253,12 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect((await store.listTasks({ paging: paging() })).total).toBe(4);
             expect((await store.listTasks({ mine, flow: 'refunds', status: 'open', paging: paging(1, 2) })).items.map((t) => t.id)).toEqual(['t3', 't2']);
             expect((await store.listTasks({ flow: 'other', paging: paging() })).total).toBe(0);
+            // by run: only that run's tasks, and the total follows
+            const byRun = await store.listTasks({ run: 'run-t2', paging: paging() });
+            expect([byRun.items.map((t) => t.id), byRun.total]).toEqual([['t2'], 1]);
+            expect((await store.listTasks({ run: 'run-t2', mine, status: 'open', paging: paging() })).total).toBe(1);
+            expect((await store.listTasks({ run: 'run-t4', mine, paging: paging() })).total).toBe(0);
+            expect((await store.listTasks({ run: 'nope', paging: paging() })).total).toBe(0);
             expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 0 });
             expect((await store.openTaskPermissions()).sort()).toEqual(['flows:admin']);
             expect(await store.claimTask('t1', ann, at(20))).toBe(true);

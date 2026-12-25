@@ -214,6 +214,8 @@ export interface FlowTaskQuery {
     status?: FlowTaskStatus | FlowTaskStatus[];
     /** A flow id or name. */
     flow?: string;
+    /** A run id: only the tasks of that run. */
+    run?: string;
     /** Undefined: every task. */
     mine?: FlowTaskMine;
     paging: PageRequest;

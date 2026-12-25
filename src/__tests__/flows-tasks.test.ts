@@ -146,6 +146,25 @@ describe('the step and the lists', () => {
         expect(t.cli.notifications.get(`flows:task:${task.id}:permission`)).toBeUndefined();
     });
 
+    it('the run filter lists the tasks of one run only, total included, with status, scope and paging', async () => {
+        const t = await start();
+        await make(t, 'refunds');
+        await make(t, 'other-refunds');
+        const first = await startRun(t, 'refunds', { amount: 1 });
+        const second = await startRun(t, 'other-refunds', { amount: 2 });
+        await startRun(t, 'refunds', { amount: 3 });
+        await waitFor(async () => (await t.api('get', '/tasks?scope=all', 'cara')).body.total >= 3);
+        const mine = (await t.api('get', `/tasks?scope=all&run=${first}&status=open`, 'cara')).body;
+        expect(mine.total).toBe(1);
+        expect(mine.items.map((x: any) => x.runId)).toEqual([first]);
+        expect((await t.api('get', `/tasks?scope=all&run=${second}`, 'cara')).body.items.map((x: any) => x.flowName)).toEqual(['other-refunds']);
+        expect((await t.api('get', '/tasks?scope=all&run=nope', 'cara')).body).toMatchObject({ total: 0, items: [] });
+        // the run filter works for an actor's own list too, and with paging
+        expect((await t.api('get', `/tasks?run=${first}&page=1&size=1`, 'ann')).body).toMatchObject({ total: 1 });
+        expect((await t.api('get', `/tasks?run=${first}&page=2&size=1`, 'ann')).body).toMatchObject({ total: 1, items: [] });
+        expect((await t.api('get', '/tasks?scope=all&status=completed', 'cara')).body.total).toBe(0);
+    });
+
     it('scope=all and the flow and status filters; scope=all needs flows:admin', async () => {
         const t = await start();
         await make(t, 'refunds');
