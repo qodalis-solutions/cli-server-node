@@ -469,10 +469,10 @@ void usersPlugin.ready.then(async () => {
 // Qodalis Console (the admin plugin) — authenticates through the users plugin
 // and requires the admin:access permission (root/admin has it via '*').
 // -----------------------------------------------------------
-const adminPlugin = new CliAdminBuilder()
-    .setAuthProvider(usersPlugin.serverAuth)
-    .setRegisteredJobs(1) // number of registered jobs above
-    .build({
+// QCLI_DEMO_CONSOLE_DIST: a local build of the Console (its dist folder, with index.html) for the admin plugin; unset: the embedded or sibling build.
+const adminBuilder = new CliAdminBuilder().setAuthProvider(usersPlugin.serverAuth).setRegisteredJobs(1); // number of registered jobs above
+if (process.env.QCLI_DEMO_CONSOLE_DIST?.trim()) adminBuilder.setConsoleDir(process.env.QCLI_DEMO_CONSOLE_DIST.trim());
+const adminPlugin = adminBuilder.build({
         registry,
         eventSocketManager,
         builder,
