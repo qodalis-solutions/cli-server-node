@@ -14,7 +14,7 @@ import { validateDefinition } from '../../plugins/flows/validate';
 import { FlowsService, SYSTEM_CALLER } from '../../plugins/flows/service';
 import { SecretMasker, createSecretResolver } from '../../plugins/flows/secrets';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
-import type { FlowRecord, FlowRunRecord, FlowRunState, FlowsStore } from '../../plugins/flows/store';
+import type { FlowDebugState, FlowRecord, FlowRunRecord, FlowRunState, FlowsStore } from '../../plugins/flows/store';
 import { FlowWorker } from '../../plugins/flows/worker';
 
 const VECTORS = JSON.parse(readFileSync(join(__dirname, '../../plugins/flows/test/fixtures/2026-12-24-flows-engine-vectors.json'), 'utf8')) as {
@@ -1236,6 +1236,196 @@ describe.each(['memory', 'sqlite'] as const)('flows engine: why a run waits (%s)
             e.time.ms += 11_000;
             expect(await waitingFor(queued, ctx(0, 5))).toMatchObject({ kind: 'worker', detail: 'no worker picked it up' });
             expect(await waitingFor({ ...queued, status: 'completed' }, ctx(0, 5))).toBeUndefined();
+        } finally {
+            close();
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tracing and debugging a run (contract 23.2, 23.3), on the memory store and on SQL
+
+describe.each(['memory', 'sqlite'] as const)('flows engine: debug runs (%s)', (kind) => {
+    const open = (): { store: FlowsStore; close: () => void } => {
+        if (kind === 'memory') return { store: new MemoryFlowsStore(), close: () => undefined };
+        const db = new Database(':memory:');
+        return { store: new SqlFlowsStore({ connection: sqliteConnection(db) }), close: () => db.close() };
+    };
+    const def = (): FlowDefinition => ({
+        schema: 1,
+        nodes: [
+            { id: 'trigger', type: 'trigger.manual', config: {} },
+            { id: 'prep', type: 'control.set', config: { values: { total: 1400, url: 'https://api/{{ trigger.data.id }}' } } },
+            { id: 'big', type: 'control.if', config: { condition: 'vars.total > 1000' } },
+            { id: 'nap', type: 'control.wait', config: { duration: '1m' } },
+            { id: 'small', type: 'control.set', config: { values: { small: true } } },
+            { id: 'done', type: 'control.end', config: {} },
+        ],
+        edges: [
+            { id: 'e1', from: 'trigger', to: 'prep', port: 'out' },
+            { id: 'e2', from: 'prep', to: 'big', port: 'out' },
+            { id: 'e3', from: 'big', to: 'nap', port: 'true' },
+            { id: 'e4', from: 'big', to: 'small', port: 'false' },
+            { id: 'e5', from: 'nap', to: 'done', port: 'out' },
+            { id: 'e6', from: 'small', to: 'done', port: 'out' },
+        ],
+    });
+    const debugState = (over: Partial<FlowDebugState> = {}): FlowDebugState => ({ breakpoints: [], mocks: {}, ...over });
+    const start = async (e: ReturnType<typeof env>, dbg: FlowDebugState | undefined, definition = def()) => {
+        const flow = await e.addFlow(definition);
+        const base = { tokens: [{ id: 't1', nodeId: 'trigger', visit: 1, attempt: 1 }], vars: {}, steps: {}, visits: {}, stepCount: 0 };
+        return e.addRun(flow, { trigger: { kind: 'manual', input: { id: 42 }, data: { id: 42 } }, input: { id: 42 }, state: { ...base, ...(dbg ? { debug: dbg } : {}) } as FlowRunState, ...(dbg ? { debug: true } : {}) });
+    };
+    const tick = async (e: ReturnType<typeof env>) => {
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+    };
+    const answer = async (e: ReturnType<typeof env>, runId: string, output: Record<string, unknown>) => {
+        const r = (await e.raw.getRun(runId))!;
+        const tok = r.state.tokens[0];
+        return e.raw.signalRun(runId, tok.nodeId, tok.visit, { port: 'out', output }, e.time.now().toISOString());
+    };
+    const steps = async (e: ReturnType<typeof env>, runId: string) => (await e.raw.listSteps(runId, { page: 1, size: 100, skip: 0 })).items;
+
+    it('records evaluations, variables, the decision and the events; an ordinary run records nothing', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            const run = await start(e, debugState());
+            const ordinary = await start(e, undefined);
+            await e.runToEnd(run.id);
+            await e.runToEnd(ordinary.id);
+            const rows = await steps(e, run.id);
+            const prep = rows.find((r) => r.nodeId === 'prep')!;
+            expect(prep.trace?.evaluations).toEqual([{ path: 'values.url', source: 'https://api/{{ trigger.data.id }}', value: 'https://api/42' }]);
+            expect(prep.trace?.events.map((x) => x.what)).toEqual(['started']);
+            const big = rows.find((r) => r.nodeId === 'big')!;
+            expect(big.trace?.decision).toEqual({ expression: 'vars.total > 1000', value: true, port: 'true' });
+            expect(big.trace?.evaluations).toEqual([{ path: 'condition', source: 'vars.total > 1000', value: true }]);
+            expect(big.trace?.vars).toMatchObject({ total: 1400 });
+            expect(rows.find((r) => r.nodeId === 'nap')!.trace?.events.map((x) => x.what)).toEqual(['started', 'parked', 'resumed']);
+            expect((await e.raw.getRun(run.id))!.debug).toBe(true);
+            for (const row of await steps(e, ordinary.id)) expect(row.trace ?? null).toBeNull();
+            expect((await e.raw.getRun(ordinary.id))!.debug ?? false).toBe(false);
+        } finally {
+            close();
+        }
+    });
+
+    it('records a retry, with the error and the time of the next attempt', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            let n = 0;
+            e.executors.flaky = async () => {
+                if (n++ === 0) throw new FlowStepError('boom', 'it broke');
+                return { port: 'out', output: {} };
+            };
+            const run = await start(e, debugState(), { ...chain([['flaky', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'] }), nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'flaky', type: 'action.command', config: { command: 'x' }, policy: { retries: 1, retryDelay: '30s' } }] });
+            await e.runToEnd(run.id);
+            const flaky = (await steps(e, run.id)).find((r) => r.nodeId === 'flaky')!;
+            expect(flaky.trace?.events.map((x) => x.what)).toEqual(['started', 'retry scheduled', 'started']);
+            expect(flaky.trace?.events[1].detail).toMatch(/^it broke; next attempt at 2026-12-24T10:00:30/);
+        } finally {
+            close();
+        }
+    });
+
+    it('pause first, step, continue and stop; the pause is a signal wait that says it is the debugger', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            const run = await start(e, debugState({ pause: 'first' }));
+            await tick(e);
+            let r = (await e.raw.getRun(run.id))!;
+            expect(r).toMatchObject({ status: 'waiting', waitKind: 'debugger', waitNodeId: 'prep' });
+            expect(await steps(e, run.id)).toEqual([]);
+            // step: runs `prep`, pauses before `big`
+            expect(await answer(e, run.id, { action: 'step' })).toBe('delivered');
+            await tick(e);
+            r = (await e.raw.getRun(run.id))!;
+            expect(r).toMatchObject({ status: 'waiting', waitKind: 'debugger', waitNodeId: 'big' });
+            expect((await steps(e, run.id)).map((x) => x.nodeId)).toEqual(['prep']);
+            // continue: to the end through the timer wait
+            await answer(e, run.id, { action: 'continue' });
+            expect((await e.runToEnd(run.id)).status).toBe('completed');
+            // stop
+            const other = await start(e, debugState({ pause: 'each' }));
+            await tick(e);
+            await answer(e, other.id, { action: 'stop' });
+            expect((await e.runToEnd(other.id)).status).toBe('cancelled');
+        } finally {
+            close();
+        }
+    });
+
+    it('pause each stops before every step; a breakpoint only before its step; breakpoints and mocks sent with an answer replace the run\'s', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            const run = await start(e, debugState({ pause: 'each' }));
+            const stops: string[] = [];
+            for (let i = 0; i < 10; i++) {
+                await tick(e);
+                const r = (await e.raw.getRun(run.id))!;
+                if (r.status !== 'waiting' || r.waitKind !== 'debugger') {
+                    if (r.status === 'waiting') e.time.ms = Date.parse(r.wakeAt!);
+                    if (r.status === 'completed') break;
+                    continue;
+                }
+                stops.push(r.waitNodeId!);
+                await answer(e, run.id, { action: 'step' });
+            }
+            expect(stops).toEqual(['prep', 'big', 'nap', 'done']);
+            const bp = await start(e, debugState({ breakpoints: ['nap'] }));
+            await tick(e);
+            expect(await e.raw.getRun(bp.id)).toMatchObject({ waitKind: 'debugger', waitNodeId: 'nap' });
+            // the answer replaces the breakpoints (none) and mocks `nap` out of the way
+            await answer(e, bp.id, { action: 'continue', breakpoints: [], mocks: { done: { port: 'out', output: { fake: 1 } } } });
+            const end = await e.runToEnd(bp.id);
+            expect(end.status).toBe('completed');
+            expect((end.state.debug as FlowDebugState).breakpoints).toEqual([]);
+        } finally {
+            close();
+        }
+    });
+
+    it('a pause survives a restart of the engine; an hour without an answer cancels the run with debug_timeout', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            const run = await start(e, debugState({ pause: 'first' }));
+            await tick(e);
+            // a second engine over the same store (a restart, or another server copy) is the one that answers
+            const again = env({ store, start: e.time.now().toISOString() });
+            await answer(again, run.id, { action: 'continue' });
+            expect((await again.runToEnd(run.id)).status).toBe('completed');
+            const late = await start(e, debugState({ pause: 'first' }));
+            await tick(e);
+            e.time.ms += 3_600_001;
+            const ended = await e.runToEnd(late.id);
+            expect(ended).toMatchObject({ status: 'cancelled', error: { code: 'debug_timeout' } });
+        } finally {
+            close();
+        }
+    });
+
+    it('a mocked step is not executed: its port and output are used and the trace says mocked', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            let ran = 0;
+            e.executors.cmd = async () => (ran++, { port: 'out', output: { real: true } });
+            const definition: FlowDefinition = { ...chain([['cmd', 'action.command', { command: 'x' }], ['after', 'control.set', { values: { got: '{{ steps.cmd.output.fake }}' } }]], { permissions: ['commands:execute'] }) };
+            const run = await start(e, debugState({ mocks: { cmd: { port: 'out', output: { fake: 7 } } } }), definition);
+            const done = await e.runToEnd(run.id);
+            expect(done.status).toBe('completed');
+            expect(ran).toBe(0);
+            expect(done.state.vars.got).toBe(7);
+            const cmd = (await steps(e, run.id)).find((r) => r.nodeId === 'cmd')!;
+            expect(cmd.trace).toMatchObject({ mocked: true });
+            expect(cmd.trace!.events.map((x) => x.what)).toEqual(['started', 'mocked']);
+            expect(cmd.output).toEqual({ fake: 7 });
         } finally {
             close();
         }

@@ -165,6 +165,7 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
     router.get('/runs/:id', wrap(async (req, res) => void res.json(await service.run(callerOf(req), req.params.id))));
     router.get('/runs/:id/steps', wrap(async (req, res) => void res.json(await service.steps(callerOf(req), req.params.id, req.query as Record<string, unknown>))));
     router.post('/runs/:id/cancel', wrap(async (req, res) => void res.json(await service.cancel(callerOf(req), req.params.id))));
+    router.post('/runs/:id/debug', wrap(async (req, res) => void res.json(await service.debugAction(callerOf(req), req.params.id, body(req)))));
     router.post('/runs/:id/retry', wrap(async (req, res) => void res.json(await service.retry(callerOf(req), req.params.id))));
 
     router.get('/', wrap(async (req, res) => void res.json(await service.list(callerOf(req), req.query as Record<string, unknown>))));
@@ -207,7 +208,26 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
             const b = body(req);
             const version = b.version === undefined || b.version === null ? undefined : b.version === 'draft' ? 'draft' : typeof b.version === 'number' ? b.version : Number.NaN;
             if (typeof version === 'number' && !Number.isInteger(version)) throw FlowsError.invalidField('version', "version must be a version number or 'draft'");
-            res.status(202).json(await service.startRun(req.params.id, { input: b.input, version }, callerOf(req)));
+            const text = (v: unknown, field: string): string | undefined => {
+                if (v === undefined || v === null) return undefined;
+                if (typeof v !== 'string') throw FlowsError.invalidField(field, `${field} must be text`);
+                return v;
+            };
+            res.status(202).json(
+                await service.startRun(
+                    req.params.id,
+                    {
+                        input: b.input,
+                        version,
+                        fromRun: text(b.fromRun, 'fromRun'),
+                        ...(b.debug === true ? { debug: true } : {}),
+                        pause: text(b.pause, 'pause') as 'first' | 'each' | undefined,
+                        breakpoints: b.breakpoints as string[] | undefined,
+                        mocks: b.mocks as Record<string, { port: string; output?: unknown }> | undefined,
+                    },
+                    callerOf(req),
+                ),
+            );
         }),
     );
 

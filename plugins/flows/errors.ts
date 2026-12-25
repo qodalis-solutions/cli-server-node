@@ -30,6 +30,15 @@ export class FlowsError extends Error {
     static invalidField(field: string, message: string): FlowsError {
         return new FlowsError(400, 'invalid_field', message, field);
     }
+    static invalidRequest(message: string): FlowsError {
+        return new FlowsError(400, 'invalid_request', message);
+    }
+    static notPaused(): FlowsError {
+        return new FlowsError(409, 'not_paused', 'the run is not paused');
+    }
+    static notDebug(): FlowsError {
+        return new FlowsError(409, 'not_debug', 'only a debug run can be stepped');
+    }
     static nameTaken(name: string): FlowsError {
         return new FlowsError(409, 'name_taken', `the flow name ${name} is taken`, 'name');
     }

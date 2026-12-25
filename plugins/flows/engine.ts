@@ -6,7 +6,8 @@ import { SecretMasker, type FlowSecretResolver } from './secrets';
 import { checkRenderedConfig } from './steps/check-config';
 import type { FlowStepRegistry } from './steps/registry';
 import { missingPermissions } from '@qodalis/cli-server-abstractions';
-import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore, FlowWaitKind } from './store';
+import { DEBUG_PAUSE_MS, evaluationsOf, newTrace, sealTrace, MAX_TRACE_VARS_BYTES } from './trace';
+import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore, FlowWaitKind, FlowDebugState, FlowStepTrace } from './store';
 
 /** Timers the engine uses (tests drive them with a fake clock). */
 export interface FlowTimer {
@@ -230,8 +231,65 @@ export class FlowEngine {
             if (!entered && state.stepCount >= maxSteps) {
                 return this.finish(w, 'failed', { error: { code: 'step_limit', message: `a run may enter at most ${maxSteps} steps`, nodeId: node.id } });
             }
+            if (w.run.debug && !entered && !(await this.debugGate(w, node, tok))) return;
             if (!(await this.runNode(w, node, tok, entered))) return;
         }
+    }
+
+    /**
+     * A debug run before a step (contract 23.3): a token that was paused here is released by the debugger's answer (`step`, `continue` or `stop`;
+     * silence for an hour cancels the run with `debug_timeout`), and a run that should pause (first, each, a breakpoint, after a `step`) parks
+     * as a signal wait with the step not yet run. False when the run stopped here.
+     */
+    private async debugGate(w: Work, node: CompiledNode, tok: FlowRunToken): Promise<boolean> {
+        const dbg = (w.state.debug ??= { breakpoints: [], mocks: {} });
+        if (tok.pause) {
+            const answer = tok.result;
+            if (!answer) {
+                await this.finish(w, 'cancelled', { error: { code: 'debug_timeout', message: 'the run stood paused for more than an hour', nodeId: node.id } });
+                return false;
+            }
+            const out = (isObject(answer.output) ? answer.output : {}) as { action?: string; breakpoints?: string[]; mocks?: FlowDebugState['mocks'] };
+            if (out.breakpoints) dbg.breakpoints = out.breakpoints;
+            if (out.mocks) dbg.mocks = out.mocks;
+            w.state.tokens = [{ id: tok.id, nodeId: tok.nodeId, visit: tok.visit, attempt: tok.attempt, ...(tok.from !== undefined ? { from: tok.from, via: tok.via } : {}) }];
+            if (out.action === 'stop') {
+                await this.finish(w, 'cancelled', {});
+                return false;
+            }
+            if (out.action === 'continue') {
+                dbg.pause = undefined;
+                dbg.stepping = false;
+            } else dbg.stepping = true;
+            dbg.released = `${node.id}:${tok.visit}`;
+            return true;
+        }
+        if (dbg.released === `${node.id}:${tok.visit}`) return true;
+        const pause = dbg.stepping === true || dbg.pause === 'each' || (dbg.pause === 'first' && w.state.stepCount === 0) || dbg.breakpoints.includes(node.id);
+        if (!pause) return true;
+        w.state.tokens = [{ id: tok.id, nodeId: tok.nodeId, visit: tok.visit, attempt: tok.attempt, wait: true, signal: true, pause: true, ...(tok.from !== undefined ? { from: tok.from, via: tok.via } : {}) }];
+        await this.park(w, this.iso(new Date(this.now().getTime() + DEBUG_PAUSE_MS)));
+        return false;
+    }
+
+    /** What a step decided (23.2): the test of an `if`, the value a `switch` read, a loop's turn. */
+    private decide(w: Work, node: CompiledNode, row: FlowRunStepRecord, port: string, output: unknown): void {
+        const source = (key: string): string => String((node.config as Record<string, unknown>)[key] ?? '');
+        const input = (row.input ?? {}) as Record<string, unknown>;
+        const trace = this.trace(w, row)!;
+        if (node.type === 'control.if') trace.decision = { expression: source('condition'), value: (output as { result?: unknown })?.result ?? null, port };
+        else if (node.type === 'control.switch') trace.decision = { expression: source('value'), value: input.value ?? null, port };
+        else if (node.type === 'control.loop') trace.decision = { expression: 'items', value: output, port };
+    }
+
+    /** The trace of a debug run's step row (created with the first thing recorded). */
+    private trace(w: Work, row: FlowRunStepRecord): FlowStepTrace | undefined {
+        return w.run.debug ? (row.trace ??= newTrace()) : undefined;
+    }
+
+    private traceEvent(w: Work, row: FlowRunStepRecord, what: string, detail?: string): void {
+        const trace = this.trace(w, row);
+        trace?.events.push({ at: this.iso(), what, ...(detail !== undefined ? { detail: w.masker.text(detail) } : {}) });
     }
 
     /** `maxRunSeconds` bounds the time since the run started or was last picked up (waits and tasks do not use it up); `maxRunDays` bounds the whole life. */
@@ -292,6 +350,22 @@ export class FlowEngine {
             row = { ...(await this.loadRow(w, seq, node, tok.attempt)), status: 'running', attempt: tok.attempt, port: null, error: null, completedAt: null };
         }
 
+        if (w.run.debug) {
+            const trace = this.trace(w, row)!;
+            if (!trace.vars) {
+                const text = JSON.stringify(w.state.vars) ?? '{}';
+                trace.vars = text.length > MAX_TRACE_VARS_BYTES ? { truncated: true } : (w.masker.value(JSON.parse(text)) as Record<string, unknown>);
+            }
+            this.traceEvent(w, row, 'started', tok.attempt > 1 ? `attempt ${tok.attempt}` : undefined);
+            const mock = w.state.debug?.mocks[node.id];
+            if (mock) {
+                trace.mocked = true;
+                this.traceEvent(w, row, 'mocked', `port ${mock.port}`);
+                row.input = null;
+                this.setRow(w, row);
+                return this.applyResult(w, node, tok, row, { port: mock.port, output: mock.output === undefined ? null : mock.output });
+            }
+        }
         const step = this.options.registry.get(node.type);
         const execute = this.options.executors?.[node.id] ?? step?.execute?.bind(step);
         let rendered: Record<string, unknown> | undefined;
@@ -314,6 +388,7 @@ export class FlowEngine {
             }
         }
         row.input = limitRow(w.masker.value(rendered ?? null));
+        if (w.run.debug && rendered && !failure) this.trace(w, row)!.evaluations = evaluationsOf(node.config, rendered, node.schema, (v) => w.masker.value(v));
         this.setRow(w, row);
 
         if (failure) return this.failStep(w, node, tok, row, failure);
@@ -330,6 +405,7 @@ export class FlowEngine {
             if (err === ABORTED || w.lost || w.signal.aborted) return false;
             if (err === CANCELLED) {
                 // The step ends cancelled; the loop then ends the run cancelled
+                this.traceEvent(w, row, 'aborted', 'the run was cancelled');
                 row.status = 'cancelled';
                 row.completedAt = this.iso();
                 row.error = null;
@@ -476,6 +552,7 @@ export class FlowEngine {
             row.completedAt = null;
             row.error = null;
             if (result.wait.note !== undefined) row.output = limitRow(w.masker.value(result.wait.note));
+            this.traceEvent(w, row, 'parked', (result.wait.note as { event?: string } | undefined)?.event ? `event ${(result.wait.note as { event: string }).event}` : result.wait.signal ? `signal${result.wait.until ? `, until ${result.wait.until}` : ''}` : `until ${wakeAt}`);
             this.setRow(w, row);
             state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt, wait: true, ...(tok.from !== undefined ? { from: tok.from, via: tok.via } : {}), ...(result.wait.signal ? { signal: true as const } : {}) }];
             return this.park(w, wakeAt);
@@ -504,6 +581,7 @@ export class FlowEngine {
         row.output = limitRow(w.masker.value(output));
         row.error = null;
         row.completedAt = this.iso();
+        if (w.run.debug) this.decide(w, node, row, result.port, output);
         this.setRow(w, row);
         state.steps[node.id] = { output };
         if (result.vars) Object.assign(state.vars, result.vars);
@@ -517,14 +595,16 @@ export class FlowEngine {
     private async failStep(w: Work, node: CompiledNode, tok: FlowRunToken, row: FlowRunStepRecord, failure: StepFailure, endRun = false): Promise<boolean> {
         const error = { code: failure.code, message: w.masker.text(failure.message) };
         row.error = error;
+        if (failure.code === 'step_timeout') this.traceEvent(w, row, 'timed out', error.message);
         if (failure.output !== undefined) row.output = limitRow(w.masker.value(failure.output));
         const policy = node.policy;
         if (!endRun && !NEVER_RETRIED.has(failure.code) && tok.attempt <= policy.retries) {
             row.status = 'waiting';
             row.completedAt = null;
+            const delay = retryDelayMs(policy.retryStrategy, policy.retryDelayMs, tok.attempt);
+            this.traceEvent(w, row, 'retry scheduled', `${error.message}; next attempt at ${this.iso(new Date(this.now().getTime() + delay))}`);
             this.setRow(w, row);
             w.state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt + 1, ...(tok.from !== undefined ? { from: tok.from, via: tok.via } : {}) }];
-            const delay = retryDelayMs(policy.retryStrategy, policy.retryDelayMs, tok.attempt);
             return this.park(w, this.iso(new Date(this.now().getTime() + delay)));
         }
         row.status = 'failed';
@@ -553,6 +633,11 @@ export class FlowEngine {
             // Woken by a signal: its result decides the port; woken by the clock: the step timed out
             const delivered = tok.result ?? { port: 'timeout', output: { timedOut: true } };
             const out = delivered.output === undefined ? null : delivered.output;
+            if (w.run.debug) {
+                this.traceEvent(w, row, 'resumed', tok.result ? `signal: ${delivered.port}` : 'timer');
+                if (!tok.result) this.traceEvent(w, row, 'timed out', 'no signal came before the deadline');
+                if (node.type === 'human.task') this.trace(w, row)!.decision = { expression: 'outcome', value: delivered.port, port: delivered.port };
+            }
             row.status = 'completed';
             row.port = delivered.port;
             row.output = limitRow(w.masker.value(out));
@@ -565,6 +650,7 @@ export class FlowEngine {
             return true;
         }
         const output = { resumedAt: this.iso() };
+        this.traceEvent(w, row, 'resumed', 'timer');
         row.status = 'completed';
         row.port = 'out';
         row.output = output;
@@ -649,6 +735,7 @@ export class FlowEngine {
         const update: FlowRunStepRecord[] = [];
         for (const seq of w.dirty) {
             const row = w.rows.get(seq)!;
+            if (row.trace) row.trace = sealTrace(row.trace, undefined);
             (w.persisted.has(seq) ? update : insert).push(row);
         }
         const status = patch.status ?? 'running';
@@ -657,6 +744,9 @@ export class FlowEngine {
             status,
             state: w.state,
             wakeAt: null,
+            waitKind: null,
+            waitNodeId: null,
+            waitSince: null,
             ...patch,
             claimToken: patch.claimToken !== undefined ? patch.claimToken : w.token,
             leaseUntil: patch.leaseUntil !== undefined ? patch.leaseUntil : status === 'running' ? this.iso(new Date(this.now().getTime() + LEASE_MS)) : null,

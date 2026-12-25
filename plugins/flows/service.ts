@@ -45,6 +45,7 @@ import {
     FINISHED_RUN_STATUSES,
     FlowNameTakenError,
     STORED_WAIT_KINDS,
+    type FlowDebugState,
     type FlowWaitKind,
     type FlowLimitColumns,
     type FlowListRow,
@@ -141,6 +142,18 @@ export interface FlowView extends FlowListRow {
     definition: FlowDefinition;
     draftRevision: number;
     issues: FlowIssue[];
+}
+
+/** What a start may carry besides `input` and `version`: `fromRun`, and the debug options (contract 23.3). */
+export interface FlowStartBody {
+    input?: unknown;
+    version?: number | 'draft';
+    /** A run whose input and trigger payload are used instead of `input`. */
+    fromRun?: string;
+    debug?: boolean;
+    pause?: 'first' | 'each';
+    breakpoints?: string[];
+    mocks?: Record<string, { port: string; output?: unknown }>;
 }
 
 export interface FlowRunView extends Omit<FlowRunRecord, 'claimToken' | 'leaseUntil' | 'draftDefinition'> {
@@ -607,7 +620,7 @@ export class FlowsService {
 
     async startRun(
         idOrName: string,
-        body: { input?: unknown; version?: number | 'draft' } = {},
+        body: FlowStartBody = {},
         caller: FlowsCaller = SYSTEM_CALLER,
         origin: FlowRunOrigin = { kind: 'manual' },
     ): Promise<{ runId: string }> {
@@ -643,6 +656,17 @@ export class FlowsService {
         if (origin.templatedName && flow.runners) throw new FlowsError(403, 'permission_denied', `${flow.name} limits who may start it; name it without a template`);
         const checkedAtSave = origin.kind === 'flow' || origin.checkedAtSave === true;
         if (!checkedAtSave && !(await this.canRun(caller, flow.runners))) throw FlowsError.notRunner();
+        // A start from another run takes its input and trigger payload; the debug options are checked against the definition that runs
+        let fromData: unknown;
+        if (body.fromRun !== undefined) {
+            if (typeof body.fromRun !== 'string' || !body.fromRun) throw FlowsError.invalidRequest('fromRun must be a run id');
+            this.require(caller, FlowsPermissions.read);
+            const from = await this.store.getRun(body.fromRun);
+            if (!from) throw FlowsError.notFound('run');
+            body = { ...body, input: from.input };
+            fromData = (from.trigger as { data?: unknown } | null)?.data;
+        }
+        const debug = await this.debugOptions(caller, body, definition);
         const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
         const manual = triggerNode?.type === 'trigger.manual' ? triggerNode.config : undefined;
         const schema = isObject(manual?.inputSchema) ? manual!.inputSchema : undefined;
@@ -688,9 +712,10 @@ export class FlowsService {
             createdAt: this.now(),
             startedAt: null,
             completedAt: null,
-            trigger: { kind: origin.kind, input, data: input, by, ...(origin.kind === 'flow' ? { parent: origin.parent, wait: origin.wait } : {}) },
+            trigger: { kind: origin.kind, input, data: fromData !== undefined ? fromData : input, by, ...(origin.kind === 'flow' ? { parent: origin.parent, wait: origin.wait } : {}) },
             input,
-            state: { tokens: [{ id: randomUUID(), nodeId: TRIGGER_NODE_ID, visit: 1, attempt: 1 }], vars: clone(definition.variables ?? {}), steps: {}, visits: {}, stepCount: 0 },
+            state: { tokens: [{ id: randomUUID(), nodeId: TRIGGER_NODE_ID, visit: 1, attempt: 1 }], vars: clone(definition.variables ?? {}), steps: {}, visits: {}, stepCount: 0, ...(debug ? { debug } : {}) },
+            ...(debug ? { debug: true } : {}),
             output: null,
             draftDefinition: draftCopy,
             dedupKey,
@@ -706,6 +731,66 @@ export class FlowsService {
         await this.audit('flows.run', caller, `flow:${flow.name}`, `Started a run of flow ${flow.name}${flowVersion === 0 ? ' (draft)' : ` (version ${flowVersion})`}`, { flowId: flow.id, runId: run.id, version: flowVersion });
         this.options.onRunQueued?.();
         return { runId: run.id };
+    }
+
+    /** Checks the debug options of a start (23.3) and builds the state of a debug run; undefined for an ordinary run. */
+    private async debugOptions(caller: FlowsCaller, body: FlowStartBody, definition: FlowDefinition): Promise<FlowDebugState | undefined> {
+        const wants = body.pause !== undefined || body.breakpoints !== undefined || body.mocks !== undefined;
+        if (!body.debug) {
+            if (wants) throw FlowsError.invalidRequest('pause, breakpoints and mocks need debug: true');
+            return undefined;
+        }
+        this.require(caller, FlowsPermissions.edit);
+        if (body.pause !== undefined && body.pause !== 'first' && body.pause !== 'each') throw FlowsError.invalidRequest("pause must be 'first' or 'each'");
+        const state: FlowDebugState = { ...(body.pause ? { pause: body.pause } : {}), breakpoints: [], mocks: {} };
+        state.breakpoints = this.checkBreakpoints(body.breakpoints, definition);
+        state.mocks = this.checkMocks(body.mocks, definition);
+        return state;
+    }
+
+    private checkBreakpoints(value: unknown, definition: FlowDefinition): string[] {
+        if (value === undefined) return [];
+        if (!Array.isArray(value) || value.some((b) => typeof b !== 'string')) throw FlowsError.invalidRequest('breakpoints must be a list of step ids');
+        const unknown = (value as string[]).filter((id) => !definition.nodes.some((n) => n.id === id));
+        if (unknown.length) throw FlowsError.invalidRequest(`no step ${unknown.join(', ')} in the flow`);
+        return [...new Set(value as string[])];
+    }
+
+    private checkMocks(value: unknown, definition: FlowDefinition): Record<string, { port: string; output?: unknown }> {
+        if (value === undefined) return {};
+        if (!isObject(value)) throw FlowsError.invalidRequest('mocks must be an object of step id to { port, output }');
+        const out: Record<string, { port: string; output?: unknown }> = {};
+        for (const [id, mock] of Object.entries(value)) {
+            const node = definition.nodes.find((n) => n.id === id);
+            if (!node) throw FlowsError.invalidRequest(`no step ${id} in the flow`);
+            if (node.type.startsWith('trigger.') || node.type === 'control.end' || node.type === 'control.fail') throw FlowsError.invalidRequest(`${id} (${node.type}) cannot be mocked`);
+            const m = isObject(mock) ? mock : undefined;
+            const port = typeof m?.port === 'string' ? m.port : 'out';
+            const ports = this.registry.nodePorts(node.type, node.config as Record<string, unknown>);
+            if (!ports.includes(port)) throw FlowsError.invalidRequest(`${id} has no port ${port} (it has ${ports.join(', ')})`);
+            out[id] = { port, ...(m && 'output' in m ? { output: m.output } : {}) };
+        }
+        return out;
+    }
+
+    /** The debugger's answer to a paused run (23.3): `step`, `continue` or `stop`, with the breakpoints and mocks that replace the run's. */
+    async debugAction(caller: FlowsCaller, id: string, body: { action?: unknown; breakpoints?: unknown; mocks?: unknown }): Promise<{ runId: string; action: string }> {
+        this.require(caller, FlowsPermissions.run);
+        this.require(caller, FlowsPermissions.edit);
+        const run = await this.loadRun(id);
+        if (run.debug !== true) throw FlowsError.notDebug();
+        const tok = run.state.tokens[0];
+        if (run.status !== 'waiting' || !tok?.pause) throw FlowsError.notPaused();
+        const action = body.action;
+        if (action !== 'step' && action !== 'continue' && action !== 'stop') throw FlowsError.invalidRequest("action must be 'step', 'continue' or 'stop'");
+        const definition = run.draftDefinition ?? (await this.store.getVersion(run.flowId, run.flowVersion))?.definition ?? { schema: 1 as const, nodes: [], edges: [] };
+        const breakpoints = body.breakpoints === undefined ? undefined : this.checkBreakpoints(body.breakpoints, definition);
+        const mocks = body.mocks === undefined ? undefined : this.checkMocks(body.mocks, definition);
+        const outcome = await this.store.signalRun(id, tok.nodeId, tok.visit, { port: 'out', output: { action, ...(breakpoints ? { breakpoints } : {}), ...(mocks ? { mocks } : {}) } }, this.now());
+        if (outcome === 'not_waiting') throw FlowsError.notPaused();
+        await this.audit('flows.run.debug', caller, `flow:${run.flowName}`, `Debugger ${action} on run ${id} of flow ${run.flowName}`, { flowId: run.flowId, runId: id, action });
+        this.options.onRunQueued?.();
+        return { runId: id, action };
     }
 
     async runs(caller: FlowsCaller, query: Record<string, unknown> = {}) {
