@@ -619,4 +619,21 @@ describe('code jobs', () => {
         };
         await expect(handler(createCliEvent('thing:happened', {}))).resolves.toBeUndefined();
     });
+
+    it('a job started by on_event keeps the event chain: two jobs that start each other stop at 16 hops', async () => {
+        const h = await start();
+        await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: cmd('ping', ['echo ping'], { onEvent: 'job:completed', permissions: ['commands:execute', 'jobs:read'] }) });
+        await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: cmd('pong', ['echo pong'], { onEvent: 'job:completed', permissions: ['commands:execute', 'jobs:read'] }) });
+        const hops: number[] = [];
+        h.cli.eventBus.subscribe('job:completed', (e) => void hops.push(e.hops));
+        await h.jobs.scheduler.triggerAsync('def:ping');
+        // the chain grows until the bus drops an event that is more than 16 hops deep, then it ends by itself
+        await waitUntil(async () => hops.length >= 16, 20_000);
+        await new Promise((r) => setTimeout(r, 800));
+        const settled = hops.length;
+        await new Promise((r) => setTimeout(r, 800));
+        expect(hops.length).toBe(settled);
+        expect(Math.max(...hops)).toBeLessThanOrEqual(16);
+        expect(hops.slice(0, 4)).toEqual([0, 1, 2, 3]);
+    }, 40_000);
 });
