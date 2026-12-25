@@ -374,6 +374,18 @@ describe('flows engine: durability', () => {
         expect(Date.parse(done.completedAt!) - Date.parse(done.startedAt!)).toBeGreaterThanOrEqual(3 * 86_400_000);
     });
 
+    it('maxRunSeconds counts the active time across claims: 70 s, a wait, then 50 s with a limit of 100 s ends timed_out; with 70 s and 20 s it completes', async () => {
+        const make = async (second: number) => {
+            const e = env({ maxRunSeconds: 100 });
+            e.executors.a = async () => (e.time.ms += 70_000, { port: 'out', output: {} });
+            e.executors.b = async () => (e.time.ms += second * 1000, { port: 'out', output: {} });
+            const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }], ['w', 'control.wait', { duration: '1h' }], ['b', 'action.command', { command: 'y' }], ['c', 'control.set', { values: { done: true } }]], { permissions: ['commands:execute'] }));
+            return e.runToEnd((await e.addRun(flow)).id);
+        };
+        expect(await make(50)).toMatchObject({ status: 'timed_out', error: { code: 'run_timeout', message: 'the run was active for more than 100 seconds' } });
+        expect((await make(20)).status).toBe('completed');
+    });
+
     it('maxRunDays bounds the whole life, waits included: a run alive 31 days ends timed_out', async () => {
         const e = env({ maxRunDays: 30 });
         const flow = await e.addFlow(chain([['w1', 'control.wait', { duration: '16d' }], ['w2', 'control.wait', { duration: '16d' }], ['s', 'control.set', { values: { a: 1 } }]]));

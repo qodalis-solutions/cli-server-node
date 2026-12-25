@@ -115,6 +115,8 @@ export interface FlowRunToken {
 }
 
 export interface FlowRunState {
+    /** The time the run has been active so far (ms), across claims: waits do not count, a crash does not give a new budget (`maxRunSeconds`). */
+    activeMs?: number;
     tokens: FlowRunToken[];
     vars: Record<string, unknown>;
     steps: Record<string, { output?: unknown; error?: { code: string; message: string } }>;

@@ -92,8 +92,10 @@ interface Work {
     lost: boolean;
     announceStart: boolean;
     trimmed: boolean;
-    /** When this server picked the run up (a start or a resume after a wait): `maxRunSeconds` counts from here. */
+    /** When this server picked the run up (a start or a resume after a wait): `maxRunSeconds` counts from here, on top of `activeBase`. */
     resumedAt: number;
+    /** The active time earlier claims used (`state.activeMs` when the run was claimed). */
+    activeBase: number;
 }
 
 const sizeOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? 'null');
@@ -170,6 +172,7 @@ export class FlowEngine {
             lost: false,
             announceStart: run.startedAt === null,
             resumedAt: this.now().getTime(),
+            activeBase: run.state.activeMs ?? 0,
             trimmed: false,
         };
         // A run created without reading the definition (event and schedule starts) begins with its initial variables
@@ -236,7 +239,7 @@ export class FlowEngine {
         const now = this.now().getTime();
         const started = Date.parse(w.run.startedAt ?? this.iso());
         if (now - started > (this.options.settings.maxRunDays ?? DEFAULT_MAX_RUN_DAYS) * 86_400_000) return 'life';
-        return now - w.resumedAt > this.options.settings.maxRunSeconds * 1000 ? 'active' : false;
+        return w.activeBase + (now - w.resumedAt) > this.options.settings.maxRunSeconds * 1000 ? 'active' : false;
     }
 
     private move(w: Work, tok: FlowRunToken, nodeId: string, port: string): void {
@@ -636,6 +639,8 @@ export class FlowEngine {
             w.state.steps = masked.steps;
             if (patch.output !== undefined) patch = { ...patch, output: w.masker.value(patch.output) };
         }
+        // The active time used so far goes into the state with every checkpoint: another claim (after a crash, or after a wait) goes on from it
+        w.state.activeMs = w.activeBase + Math.max(0, this.now().getTime() - w.resumedAt);
         const insert: FlowRunStepRecord[] = [];
         const update: FlowRunStepRecord[] = [];
         for (const seq of w.dirty) {
