@@ -100,41 +100,38 @@ export interface AuthServiceOptions {
 }
 
 /**
- * What the principal cache keeps (contract 20.1): who the caller is and what they may do, no more: no token hash, email, address, user agent
- * or profile data. Lives in process memory only.
+ * What the principal cache keeps (contract 20.1): what request handlers have always received, so a cached and an uncached request look the same to
+ * host code: the user with its public fields (never a password hash: credentials are another store), effective permissions, and the session or token
+ * row without its hash (the hash is the cache key; it is put back on the context from the request's bearer token). Lives in process memory only
+ * (`cache.local`), where nothing can read it.
  */
 export interface CachedPrincipal {
-    userId: string;
-    userName: string;
-    groups: string[];
-    mustChangePassword: boolean;
+    user: User;
     permissions: string[];
-    session?: { id: string; createdAt: number; lastActivity: number };
-    apiToken?: { id: string; expiresAt: number | null; audience: 'cli' | 'host' };
+    session?: Omit<Session, 'tokenHash'>;
+    apiToken?: Omit<ApiToken, 'tokenHash'>;
 }
 
 function principalOf(user: User, permissions: string[], source: { session?: Session; apiToken?: ApiToken }): CachedPrincipal {
+    const strip = <T extends { tokenHash: string }>(row: T): Omit<T, 'tokenHash'> => {
+        const { tokenHash: _hash, ...rest } = row;
+        return rest;
+    };
     return {
-        userId: user.id,
-        userName: user.name,
-        groups: [...(user.groups ?? [])],
-        mustChangePassword: !!user.mustChangePassword,
+        user,
         permissions: [...permissions],
-        ...(source.session ? { session: { id: source.session.id, createdAt: source.session.createdAt, lastActivity: source.session.lastActivity } } : {}),
-        ...(source.apiToken ? { apiToken: { id: source.apiToken.id, expiresAt: source.apiToken.expiresAt ?? null, audience: tokenAudience(source.apiToken) } } : {}),
+        ...(source.session ? { session: strip(source.session) } : {}),
+        ...(source.apiToken ? { apiToken: strip(source.apiToken) } : {}),
     };
 }
 
-/** The request context of a principal: the user and the session or token carry only the cached fields (`cached` is true). */
-function contextOf(principal: CachedPrincipal, extra: { tokenHash?: string }): AuthContext {
-    const user = { id: principal.userId, name: principal.userName, email: '', groups: [...principal.groups], disabled: false, mustChangePassword: principal.mustChangePassword, createdAt: 0, updatedAt: 0 } as User;
+/** The request context of a principal: what an uncached request has, the hash of the bearer token put back. */
+function contextOf(principal: CachedPrincipal, bearerHash: string): AuthContext {
     return {
-        user,
+        user: principal.user,
         permissions: [...principal.permissions],
-        cached: true,
-        ...(extra.tokenHash ? { tokenHash: extra.tokenHash } : {}),
-        ...(principal.session ? { session: { id: principal.session.id, userId: principal.userId, tokenHash: extra.tokenHash ?? '', createdAt: principal.session.createdAt, lastActivity: principal.session.lastActivity } as Session } : {}),
-        ...(principal.apiToken ? { apiToken: { id: principal.apiToken.id, userId: principal.userId, name: '', tokenHash: '', createdAt: 0, expiresAt: principal.apiToken.expiresAt, audience: principal.apiToken.audience } as ApiToken } : {}),
+        ...(principal.session ? { session: { ...principal.session, tokenHash: bearerHash } as Session, tokenHash: bearerHash } : {}),
+        ...(principal.apiToken ? { apiToken: { ...principal.apiToken, tokenHash: bearerHash } as ApiToken } : {}),
     };
 }
 
@@ -148,8 +145,6 @@ export interface AuthContext {
     tokenHash?: string;
     /** The API token, for requests authenticated by an API token (no session). */
     apiToken?: ApiToken;
-    /** The context comes from the principal cache: `user`, `session` and `apiToken` hold only the cached fields (`AuthService.fullContext` reads them again). */
-    cached?: true;
     /**
      * External-auth (adapter) identities: the request the adapter accepted. Kept on
      * WebSocket tickets so the sockets they open are re-checked by running the adapter
@@ -312,7 +307,7 @@ export class AuthService {
             },
             {
                 ttl: this.principalCacheSeconds,
-                tagsFrom: (p: CachedPrincipal) => [`user:${p.userId}`, ...(p.session ? [`session:${p.session.id}`] : []), ...(p.apiToken ? [`token:${p.apiToken.id}`] : [])],
+                tagsFrom: (p: CachedPrincipal) => [`user:${p.user.id}`, ...(p.session ? [`session:${p.session.id}`] : []), ...(p.apiToken ? [`token:${p.apiToken.id}`] : [])],
             },
         );
         return { principal, fromCache: !made };
@@ -788,8 +783,6 @@ export class AuthService {
             return this.authenticateApiToken(token);
         }
         const tokenHash = hashToken(token);
-        // A request that read the stores itself has the whole user and session; one served from the cache has the cached fields
-        let full: AuthContext | undefined;
         const resolve = async (): Promise<CachedPrincipal> => {
             const session = await this.sessionStore.getSession(tokenHash);
             if (!session) {
@@ -797,22 +790,19 @@ export class AuthService {
             }
             const { user, permissions } = await this.validateSession(session);
             await this.slideActivity(session, tokenHash);
-            full = { user, permissions, session, tokenHash };
             return principalOf(user, permissions, { session });
         };
         const { principal, fromCache } = await this.principalOf(tokenHash, resolve);
-        if (!fromCache && full) return full;
         if (fromCache) {
             const snapshot = principal.session!;
             // The idle and absolute limits are checked on every request with the live settings
             if (this.isExpired(snapshot as Session)) {
                 await this.principalCache?.delete(this.principalKey(tokenHash));
-                const again = await resolve();
-                return full ?? contextOf(again, { tokenHash });
+                return contextOf(await resolve(), tokenHash);
             }
             await this.touchSessionOnHit(snapshot, tokenHash);
         }
-        return contextOf(principal, { tokenHash });
+        return contextOf(principal, tokenHash);
     }
 
     /** A cache hit slides the session's activity at most once per interval (the interval of a quarter of a short idle timeout at most). */
@@ -839,15 +829,6 @@ export class AuthService {
         session.lastActivity = now;
         this.rememberTouch(`s:${session.id}`, now);
         return true;
-    }
-
-    /** A cached context with the user and session read from the stores again (the routes that show the whole user or the session's times). */
-    async fullContext(ctx: AuthContext): Promise<AuthContext> {
-        if (!ctx.cached) return ctx;
-        const user = await this.userStore.getUser(ctx.user.id);
-        const session = ctx.session ? await this.sessionStore.getSessionById(ctx.session.id) : undefined;
-        if (!user || (ctx.session && !session)) throw unauthorized('invalid or expired token');
-        return { ...ctx, user, ...(session ? { session } : {}), cached: undefined };
     }
 
     // ----------------------------------------------------------- api tokens
@@ -879,7 +860,6 @@ export class AuthService {
     /** Resolves an API bearer token (missing/expired/user unavailable → 401) and records its use. */
     async authenticateApiToken(token: string): Promise<AuthContext> {
         const hash = hashToken(token);
-        let full: AuthContext | undefined;
         const resolve = async (): Promise<CachedPrincipal> => {
             const stored = await this.apiTokenStore.getTokenByHash(hash);
             if (!stored) {
@@ -887,17 +867,14 @@ export class AuthService {
             }
             const ctx = await this.validateApiToken(stored);
             await this.recordUse(stored);
-            full = ctx;
             return principalOf(ctx.user, ctx.permissions, { apiToken: stored });
         };
         const { principal, fromCache } = await this.principalOf(hash, resolve);
-        if (!fromCache && full) return full;
         if (fromCache) {
             const snapshot = principal.apiToken!;
             if (snapshot.expiresAt !== null && Date.now() >= snapshot.expiresAt) {
                 await this.principalCache?.delete(this.principalKey(hash));
-                const again = await resolve();
-                return full ?? contextOf(again, {});
+                return contextOf(await resolve(), hash);
             }
             const now = Date.now();
             const key = `t:${snapshot.id}`;
@@ -906,7 +883,7 @@ export class AuthService {
                 await this.apiTokenStore.updateLastUsed(snapshot.id, now);
             }
         }
-        return contextOf(principal, {});
+        return contextOf(principal, hash);
     }
 
     /** `lastUsedAt` of a token, written at most once per interval. True when it wrote. */

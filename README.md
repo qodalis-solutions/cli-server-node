@@ -950,8 +950,7 @@ through the API, the command or MCP (stats only, namespaces shown as `<name> (lo
 A value read before an invalidation is not stored after it (every cache counts deletes per namespace; `getOrCreate` checks).
 
 **First users.** The users plugin keeps who a session or API token is and what they may do **on `cache.local`**, never in Redis (a Redis several
-deployments share, or that someone can write to, must not be able to sign a caller in): `users:principal:<token hash>` holds the user id and name,
-groups, effective permissions, the session's or token's id, kind and expiry and the must-change-password flag, nothing else; setting
+deployments share, or that someone can write to, must not be able to sign a caller in): `users:principal:<token hash>` holds what request handlers have always received (the user with its public fields, effective permissions, the session or token row), never a password hash, a token hash or a secret, so a cached request looks the same to host code; setting
 `principalCacheSeconds` (0 to 60, default 10, 0 turns it off; with several copies and the memory event transport another copy keeps honouring
 a kicked session, a deleted token or a removed permission for up to that long, with a shared transport until the event arrives) and writes a session's last activity once a minute at most; the Plugin store's lists
 and details (`admin:marketplace:*`, 300 seconds, `?refresh=1` asks the store again, honoured at most once every 10 seconds for each list or detail); a data source's schema (`data-explorer:schema:<source>`,

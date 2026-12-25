@@ -60,7 +60,7 @@ export function createSessionsController(
     router.use(authMiddleware);
 
     router.get('/current', asyncHandler(async (req: Request, res: Response) => {
-        const auth = await authService.fullContext(getAuth(req));
+        const auth = getAuth(req);
         if (auth.apiToken) {
             throw notFound('not a session');
         }

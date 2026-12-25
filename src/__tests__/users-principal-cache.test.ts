@@ -245,10 +245,11 @@ describe('the last-activity writes are throttled', () => {
     });
 });
 
-describe('the principal never comes from a shared store (contract 20.1)', () => {
-    const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
+const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
 
-    it('nothing of a principal is written to the mounted store, whatever it is; the entry is on `local`, with the fields a request needs only', async () => {
+describe('the principal never comes from a shared store (contract 20.1)', () => {
+
+    it('nothing of a principal is written to the mounted store, whatever it is; the entry is on `local` and holds no password hash or token hash', async () => {
         const writes: string[] = [];
         const store = new MemoryCacheStore();
         const set = store.set.bind(store);
@@ -266,17 +267,18 @@ describe('the principal never comes from a shared store (contract 20.1)', () => 
         const session = (await t.cache.local.get<Record<string, unknown>>(`users:principal:${hashOf(ann.token)}`))!;
         const token = (await t.cache.local.get<Record<string, unknown>>(`users:principal:${hashOf(created.body.token)}`))!;
         expect(session).toBeDefined();
-        expect(Object.keys(session).sort()).toEqual(['groups', 'mustChangePassword', 'permissions', 'session', 'userId', 'userName']);
-        expect(Object.keys(session.session as object).sort()).toEqual(['createdAt', 'id', 'lastActivity']);
-        expect(Object.keys(token).sort()).toEqual(['apiToken', 'groups', 'mustChangePassword', 'permissions', 'userId', 'userName']);
-        expect(Object.keys(token.apiToken as object).sort()).toEqual(['audience', 'expiresAt', 'id']);
+        expect(Object.keys(session).sort()).toEqual(['permissions', 'session', 'user']);
+        expect(Object.keys(token).sort()).toEqual(['apiToken', 'permissions', 'user']);
+        // what request handlers have always received, but never a password hash, a token hash or a token secret
+        expect((session.user as { email: string }).email).toBe('ann@secret.example');
         const text = JSON.stringify([session, token]);
-        for (const secret of ['ann@secret.example', '123', hashOf(ann.token), hashOf(created.body.token), '127.0.0.1', 'tokenHash', 'email']) expect(text).not.toContain(secret);
+        const credentials = await t.plugin.credentialStore.getCredentials((session.user as { id: string }).id);
+        for (const secret of [hashOf(ann.token), hashOf(created.body.token), ann.token, created.body.token, credentials?.hash, credentials?.salt, 'tokenHash']) if (secret) expect(text, String(secret)).not.toContain(secret);
         // the Console's view of the shared cache lists none of it, its stats show the local namespace
         const stats = await t.cache.statistics();
         expect(stats.namespaces.map((n) => n.name)).toContain('users (local)');
         expect(stats.namespaces.map((n) => n.name)).not.toContain('users');
-        // sessions/current still answers the whole user (read from the store, not the cache)
+        // sessions/current answers the same from the cache
         const current = await me(t.app, ann.token);
         expect(current.body.user.email).toBe('ann@secret.example');
         expect(current.body.expiresAt).toBeGreaterThan(Date.now());
@@ -319,5 +321,23 @@ describe('the principal never comes from a shared store (contract 20.1)', () => 
         expect((await listGroups(t.app, bob.token)).status).toBe(200);
         await t.plugin.sessionStore.deleteSessionById(bob.sessionId);
         expect((await listGroups(t.app, bob.token)).status).toBe(401);
+    });
+});
+
+describe('a cached request looks the same to host code (contract 20.1)', () => {
+    it('a handler sees an identical `auth` on the first (stores) and the second (cache) request, for a session and for an API token', async () => {
+        const { t, ann } = await setup();
+        t.app.get('/echo', t.plugin.serverAuth.requireAuth(), (req, res) => void res.json(req.qcliAuth));
+        const created = await request(t.app).post(`${BASE}/tokens`).set(auth(ann.token)).send({ name: 'ci', expiresInDays: 30 }).expect(201);
+        for (const token of [ann.token, created.body.token]) {
+            const first = await request(t.app).get('/echo').set(auth(token));
+            const second = await request(t.app).get('/echo').set(auth(token));
+            expect(first.status).toBe(200);
+            expect(second.body).toEqual(first.body);
+            expect(first.body.user.email).toBe('a@x.io');
+            expect(second.body.user.groups).toEqual(['readers']);
+            expect(first.body.session?.tokenHash ?? first.body.apiToken?.tokenHash).toBe(hashOf(token));
+        }
+        expect((await t.cache.local.keys('users', '', 1, 10)).total).toBeGreaterThanOrEqual(2);
     });
 });
