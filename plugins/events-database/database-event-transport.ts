@@ -329,6 +329,10 @@ export class DatabaseEventTransport implements ICliEventTransport {
         if (this.pollTimer) clearTimeout(this.pollTimer);
         if (this.refreshTimer) clearInterval(this.refreshTimer);
         if (this.flushTimer) clearTimeout(this.flushTimer);
+        this.flushTimer = undefined;
+        // What waits for its batch is never written now: its publishers fail instead of waiting for ever
+        this.queued = 0;
+        for (const q of this.queue.splice(0)) q.reject(new Error('the events database transport is stopped'));
         const wait = this.options.stopWaitMs ?? 10_000;
         await Promise.race([Promise.allSettled([...this.running]), new Promise((resolve) => setTimeout(resolve, wait).unref?.())]);
         // This copy leaves: the others write no more deliveries for it
@@ -396,7 +400,9 @@ export class DatabaseEventTransport implements ICliEventTransport {
     // ------------------------------------------------------------------ publish
 
     async publish(events: CliEvent[]): Promise<void> {
-        if (events.length === 0 || this.stopped) return;
+        if (events.length === 0) return;
+        // A publish that was not stored fails (contract 22): the outbox keeps its row and tries again
+        if (this.stopped) throw new Error('the events database transport is stopped');
         await new Promise<void>((resolve, reject) => {
             this.queue.push({ events, resolve, reject });
             this.queued += events.length;

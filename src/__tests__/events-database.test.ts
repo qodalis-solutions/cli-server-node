@@ -237,6 +237,16 @@ function suite(name: string, backend: Backend): void {
             release();
         });
 
+        it('a transport that stopped refuses a publish and a publish still waiting for its batch fails when the copy stops (contract 22)', async () => {
+            const { make } = await rig();
+            const a = await make(0, 'copy-a', { batchWindowMs: 60_000 });
+            const waiting = a.transport.publish([event('s:waiting')]).then(() => 'resolved', (err: Error) => `rejected: ${err.message}`);
+            await sleep(30);
+            await a.transport.stop();
+            expect(await waiting).toMatch(/^rejected: .*stop/);
+            await expect(a.transport.publish([event('s:late')])).rejects.toThrow(/stop/);
+        });
+
         it('a batch group gets what is claimed (at most maxBatch) in one call, one call at a time per copy; a failing call retries every event', async () => {
             const { make } = await rig();
             const a = await make(0, 'copy-a');
