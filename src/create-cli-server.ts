@@ -677,12 +677,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // Each socket gets its own unread count and read flag
     eventSocketManager.setPersonalizer(CLI_NOTIFICATION_CHANGED_EVENT, (message, auth) => {
         const viewer = notificationViewer(auth);
-        const { scope, ...rest } = message as Record<string, unknown> & { scope?: { users?: string[]; permission?: string } };
-        // Who it is for: the accounts it names, or the holders of its permission (everyone on a server without sign-in)
-        if (auth && serverAuth?.protectServer) {
-            if (scope?.users && !scope.users.includes(viewer.userId)) return undefined;
-            if (scope?.permission && !viewer.can(scope.permission)) return undefined;
-        }
+        // Who may receive it is the bus's decision (declared authenticated, narrowed by the publish); this only rewrites the message
+        const rest = message;
         const item = rest.item as Record<string, unknown> | undefined;
         return {
             ...rest,

@@ -179,7 +179,7 @@ describe('CliNotificationService', () => {
     });
 
     it('publishes notification:changed with the item, to the permission or the user', async () => {
-        const bus = new CliEventBus();
+        const bus = new CliEventBus({ catalog: () => ({ find: (type) => (type === CLI_NOTIFICATION_CHANGED_EVENT ? ({ type, source: 'core', audience: 'authenticated' } as never) : undefined) }) });
         const events: CliEvent[] = [];
         bus.subscribe(CLI_NOTIFICATION_CHANGED_EVENT, (e) => void events.push(e));
         const s = new CliNotificationService({ eventBus: () => bus });
@@ -187,11 +187,11 @@ describe('CliNotificationService', () => {
         s.markRead(alice, n.id);
         s.resolve('a');
         await new Promise((r) => setImmediate(r));
-        // the event is for every signed-in socket; `scope` tells the personalizer who a notification is for
-        expect(events.map((e) => [e.data.action, e.data.scope])).toEqual([
-            ['created', { permission: 'admin:access' }],
-            ['read', { users: ['alice'] }],
-            ['resolved', { permission: 'admin:access' }],
+        // declared authenticated, narrowed by the publish to the notification's own audience
+        expect(events.map((e) => [e.data.action, e.audience])).toEqual([
+            ['created', { authenticated: true, narrow: { permission: 'admin:access' } }],
+            ['read', { authenticated: true, narrow: { userId: 'alice' } }],
+            ['resolved', { authenticated: true, narrow: { permission: 'admin:access' } }],
         ]);
         expect(events[0].data.item).toMatchObject({ id: n.id, key: 'a', title: 'Title a' });
         expect(events[2].data.item).toBeUndefined();

@@ -33,7 +33,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         group: 'Server',
         // Each socket is told what it may see: the personalizer drops a notification the caller's permissions do not cover
         audience: 'authenticated',
-        schema: eventFields('action', 'id', 'key', 'item', 'unreadCount', 'scope'),
+        schema: eventFields('action', 'id', 'key', 'item', 'unreadCount'),
         sample: { action: 'created', id: 'n_1', key: 'restart-required' },
     },
     {

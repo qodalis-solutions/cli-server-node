@@ -14,6 +14,8 @@ export interface CliEventAudience {
     authenticated?: boolean;
     /** Nobody outside the server's own code (set by the bus: an undeclared type, or `internal`). */
     internal?: boolean;
+    /** What the publisher narrowed the declaration to (set by the bus): the person must also be this user or hold this permission (either, when both). */
+    narrow?: { userId?: string; permission?: string };
 }
 
 /** Who may receive a declared type outside the server's own code (contract 3A.1). */

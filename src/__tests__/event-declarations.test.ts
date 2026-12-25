@@ -55,9 +55,10 @@ describe('audience comes from the declaration', () => {
         await bus.publish('a:perm', {}, { userId: 'u1' });
         await bus.publish('a:user', {}, { userId: 'u1' });
         await bus.publish('a:both', {}, { userId: 'u1' });
-        await bus.publish('a:auth');
-        await bus.publish('a:int');
-        expect(events.map((e) => e.audience)).toEqual([{ permission: 'a:read' }, { userId: 'u1' }, { permission: 'a:read', userId: 'u1' }, { authenticated: true }, { internal: true }]);
+        await bus.publish('a:auth', {}, { userId: 'u1' });
+        await bus.publish('a:int', {}, { userId: 'u1' });
+        // a publisher's userId narrows a permission type (a:perm); for a `user` declaration it is the user
+        expect(events.map((e) => e.audience)).toEqual([{ permission: 'a:read', narrow: { userId: 'u1' } }, { userId: 'u1' }, { permission: 'a:read', userId: 'u1' }, { authenticated: true, narrow: { userId: 'u1' } }, { internal: true }]);
     });
 
     it('audienceAllows: internal never; authenticated needs a principal when sign-in is required', () => {
@@ -157,13 +158,13 @@ describe('data on the wire', () => {
 describe('legacy declarations', () => {
     it('permission "x" is audience {permission:"x"}, with one warning per plugin', () => {
         const warn = vi.fn();
-        const { catalog } = setup('@x/old', [decl('o:a', { permission: 'x:read' }), decl('o:b', { permission: 'x:read' })], warn);
+        const { catalog } = setup('@x/old', [decl('o:a', { permission: 'x:read', schema: eventFields('a') }), decl('o:b', { permission: 'x:read', schema: eventFields('a') })], warn);
         expect(catalog.find('o:a')!.audience).toEqual({ permission: 'x:read' });
         expect(warn).toHaveBeenCalledTimes(1);
     });
     it('no audience at all is internal', () => {
         const warn = vi.fn();
-        const { catalog } = setup('@x/old', [decl('o:c')], warn);
+        const { catalog } = setup('@x/old', [decl('o:c', { schema: eventFields('a') })], warn);
         expect(catalog.find('o:c')!.audience).toBe('internal');
         expect(warn).toHaveBeenCalledTimes(1);
     });
@@ -233,6 +234,11 @@ describe('the catalog covers every type the code publishes', () => {
             expect(entry.audience, type).toBeDefined();
             if (entry.audience !== 'internal') expect(entry.schema, `${type} has a schema`).toBeDefined();
         }
+    });
+
+    it('every declaration of this repository has a real schema (internal ones need none)', () => {
+        const without = sets.flatMap(([source, list]) => list.filter((d) => d.audience !== 'internal' && !d.schema).map((d) => `${source}: ${d.type}`));
+        expect(without).toEqual([]);
     });
 
     it('the types published through constants and computed names are declared', () => {

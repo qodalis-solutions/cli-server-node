@@ -38,6 +38,10 @@ export class CliEventCatalog {
             const { permission: _old, ...rest } = entry;
             // An internal type has no data on the wire; any other without a schema gets the fields of its sample
             const schema = rest.schema ?? (audience === 'internal' ? undefined : schemaFromSample(rest.sample));
+            if (!rest.schema && audience !== 'internal' && !this.warned.has(`schema:${source}`)) {
+                this.warned.add(`schema:${source}`);
+                this.warn(`${source} declares ${entry.type} without a schema: only the keys of its sample leave the server; write a schema`);
+            }
             fresh.push({ ...rest, audience, ...(schema ? { schema } : {}), source, ...(options.custom ? { custom: true } : {}) });
         }
         for (const entry of fresh) this.entries.set(entry.type, entry);

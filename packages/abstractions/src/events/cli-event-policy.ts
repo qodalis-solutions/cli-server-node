@@ -71,8 +71,16 @@ export function limitWireData(schema: Record<string, unknown> | undefined, data:
 /** The audience a bus puts on an event: from the declaration, with the publisher's `userId` for `{ user: true }`. */
 export function resolveEventAudience(spec: CliEventAudienceSpec | undefined, published?: CliEventAudience): CliEventAudience {
     if (spec === undefined || spec === 'internal') return { internal: true };
-    if (spec === 'authenticated') return { authenticated: true };
-    return { ...(spec.permission ? { permission: spec.permission } : {}), ...(spec.user && published?.userId ? { userId: published.userId } : {}), ...(!spec.permission && !(spec.user && published?.userId) ? { internal: true as const } : {}) };
+    // The declaration is the outer limit; the publisher's audience can only narrow it (a person must be admitted by both)
+    const narrowUser = published?.userId && !(typeof spec === 'object' && spec.user) ? published.userId : undefined;
+    // A permission the declaration already requires narrows nothing
+    const narrowPermission = published?.permission && !(typeof spec === 'object' && spec.permission === published.permission) ? published.permission : undefined;
+    const narrow = narrowUser || narrowPermission ? { narrow: { ...(narrowUser ? { userId: narrowUser } : {}), ...(narrowPermission ? { permission: narrowPermission } : {}) } } : {};
+    if (spec === 'authenticated') return { authenticated: true, ...narrow };
+    const user = spec.user && published?.userId ? published.userId : undefined;
+    // `{ user: true }` without a user (and no permission) admits nobody
+    if (!spec.permission && !user) return { internal: true };
+    return { ...(spec.permission ? { permission: spec.permission } : {}), ...(user ? { userId: user } : {}), ...narrow };
 }
 
 /** Who asks: a signed-in principal (`undefined` on a server without sign-in). */
@@ -89,6 +97,9 @@ export function audienceAllows(audience: CliEventAudience, principal: CliEventPr
     if (audience.internal) return false;
     if (!signInRequired && !principal) return true;
     if (!principal) return false;
+    const n = audience.narrow;
+    // Narrowed by the publisher: the person must also be that user or hold that permission
+    if (n && !((n.userId && principal.userId === n.userId) || (n.permission && principal.can(n.permission)))) return false;
     if (audience.authenticated) return true;
     if (audience.userId && principal.userId === audience.userId) return true;
     return !!audience.permission && principal.can(audience.permission);

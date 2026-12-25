@@ -12,5 +12,5 @@ export const USERS_EVENTS: CliEventDeclaration[] = [
     { type: 'token:revoked', description: 'An API token was revoked', group: 'Users', audience: { permission: 'tokens:read', user: true }, sample: { tokenId: 't1', name: 'ci', userId: 'u1' }, schema: eventFields('tokenId', 'name', 'userId', 'actor') },
     { type: 'session:opened', description: 'A user signed in', group: 'Users', audience: { permission: 'sessions:read' }, sample: { userId: 'u1', username: 'ann', sessionId: 's1' }, schema: eventFields('userId', 'username', 'sessionId') },
     { type: 'session:closed', description: 'A session ended (sign-out, expiry or kick)', group: 'Users', audience: { permission: 'sessions:read' }, sample: { userId: 'u1', username: 'ann', sessionId: 's1' }, schema: eventFields('userId', 'username', 'sessionId') },
-    { type: 'session-kicked', description: "A user's session was revoked: that user's sockets are told and closed", group: 'Users', audience: { user: true }, triggers: false, sample: { data: { sessionId: 's1', reason: 'revoked' } } },
+    { type: 'session-kicked', description: "A user's session was revoked: that user's sockets are told and closed", group: 'Users', audience: { user: true }, triggers: false, schema: eventFields('data'), sample: { data: { sessionId: 's1', reason: 'revoked' } } },
 ];
