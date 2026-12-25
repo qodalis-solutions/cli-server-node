@@ -75,7 +75,8 @@ export function resolveEventAudience(spec: CliEventAudienceSpec | undefined, pub
     const narrowUser = published?.userId && !(typeof spec === 'object' && spec.user) ? published.userId : undefined;
     // A permission the declaration already requires narrows nothing
     const narrowPermission = published?.permission && !(typeof spec === 'object' && spec.permission === published.permission) ? published.permission : undefined;
-    const narrow = narrowUser || narrowPermission ? { narrow: { ...(narrowUser ? { userId: narrowUser } : {}), ...(narrowPermission ? { permission: narrowPermission } : {}) } } : {};
+    const narrowUsers = published?.userIds?.length ? [...published.userIds] : undefined;
+    const narrow = narrowUser || narrowUsers || narrowPermission ? { narrow: { ...(narrowUser ? { userId: narrowUser } : {}), ...(narrowUsers ? { userIds: narrowUsers } : {}), ...(narrowPermission ? { permission: narrowPermission } : {}) } } : {};
     if (spec === 'authenticated') return { authenticated: true, ...narrow };
     const user = spec.user && published?.userId ? published.userId : undefined;
     // `{ user: true }` without a user (and no permission) admits nobody
@@ -99,7 +100,7 @@ export function audienceAllows(audience: CliEventAudience, principal: CliEventPr
     if (!principal) return false;
     const n = audience.narrow;
     // Narrowed by the publisher: the person must also be that user or hold that permission
-    if (n && !((n.userId && principal.userId === n.userId) || (n.permission && principal.can(n.permission)))) return false;
+    if (n && !((n.userId && principal.userId === n.userId) || (n.userIds && principal.userId !== undefined && n.userIds.includes(principal.userId)) || (n.permission && principal.can(n.permission)))) return false;
     if (audience.authenticated) return true;
     if (audience.userId && principal.userId === audience.userId) return true;
     return !!audience.permission && principal.can(audience.permission);

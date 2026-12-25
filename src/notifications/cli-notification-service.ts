@@ -289,10 +289,7 @@ export class CliNotificationService implements ICliNotifications {
         };
         // Declared `authenticated`; the bus narrows it to the notification's own audience (the user, the accounts it names, or the holders of its permission)
         if (userId) return void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, { userId });
-        if (n?.audienceUsers) {
-            for (const id of n.audienceUsers) void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, { userId: id });
-            return;
-        }
+        if (n?.audienceUsers) return void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, { userIds: n.audienceUsers });
         void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, n?.requiredPermission ? { permission: n.requiredPermission } : undefined);
     }
 
