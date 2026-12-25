@@ -1,14 +1,33 @@
 import { randomUUID } from 'crypto';
-import { cliEventPatternMatches, MAX_MEMORY_SCHEDULED, type CliScheduledClaim, type CliScheduledEvent, type ICliScheduledEventStore } from '@qodalis/cli-server-abstractions';
+import { cliEventPatternMatches, MAX_MEMORY_SCHEDULED, type CliScheduledAddResult, type CliScheduledClaim, type CliScheduledEvent, type CliScheduledLimits, type ICliScheduledEventStore } from '@qodalis/cli-server-abstractions';
 
 /** Delayed events in memory (contract 28.1): lost with the process, at most 10,000; for the memory transport only. */
 export class MemoryScheduledEventStore implements ICliScheduledEventStore {
     readonly durable = false;
     readonly limit = MAX_MEMORY_SCHEDULED;
-    private readonly rows = new Map<string, { event: CliScheduledEvent; token?: string; leaseUntil?: number }>();
+    private readonly rows = new Map<string, { event: CliScheduledEvent; bytes: number; token?: string; leaseUntil?: number }>();
+    private bytes = 0;
 
-    async add(event: CliScheduledEvent): Promise<void> {
-        this.rows.set(event.id, { event });
+    /** One synchronous step (no await between the checks and the insert), so concurrent callers cannot pass a cap together. */
+    async add(event: CliScheduledEvent, limits: CliScheduledLimits): Promise<CliScheduledAddResult> {
+        if (this.rows.has(event.id)) return 'exists';
+        const size = JSON.stringify(event.data ?? {}).length;
+        if (this.rows.size >= limits.maxRows || (limits.maxBytes !== undefined && this.bytes + size > limits.maxBytes)) return 'full';
+        if (event.requestedBy) {
+            let own = 0;
+            for (const r of this.rows.values()) if (r.event.requestedBy === event.requestedBy) own++;
+            if (own >= limits.maxOwnerRows) return 'owner_full';
+        }
+        this.rows.set(event.id, { event, bytes: size });
+        this.bytes += size;
+        return 'added';
+    }
+
+    private drop(id: string): void {
+        const row = this.rows.get(id);
+        if (!row) return;
+        this.bytes -= row.bytes;
+        this.rows.delete(id);
     }
 
     async count(): Promise<number> {
@@ -32,7 +51,7 @@ export class MemoryScheduledEventStore implements ICliScheduledEventStore {
     async cancel(id: string): Promise<boolean> {
         const row = this.rows.get(id);
         if (!row || (row.token && (row.leaseUntil ?? 0) > Date.now())) return false;
-        this.rows.delete(id);
+        this.drop(id);
         return true;
     }
 
@@ -49,7 +68,7 @@ export class MemoryScheduledEventStore implements ICliScheduledEventStore {
     }
 
     async complete(claim: CliScheduledClaim): Promise<void> {
-        if (this.rows.get(claim.event.id)?.token === claim.token) this.rows.delete(claim.event.id);
+        if (this.rows.get(claim.event.id)?.token === claim.token) this.drop(claim.event.id);
     }
 
     async unclaim(claim: CliScheduledClaim): Promise<void> {

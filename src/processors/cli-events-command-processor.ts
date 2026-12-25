@@ -148,7 +148,7 @@ class EventsPublishProcessor extends CliCommandProcessor {
         if (!delay.ok) return fail(out, `${delay.code}: ${delay.message}`);
         if (delay.notBefore) {
             try {
-                await bus.publishChecked(type, data, undefined, { source: 'manual', notBefore: delay.notBefore });
+                await bus.publishChecked(type, data, undefined, { source: 'manual', notBefore: delay.notBefore, ...(getCliCaller()?.userName ? { requestedBy: getCliCaller()!.userName } : {}) });
             } catch (err) {
                 if (err instanceof CliEventScheduleError) return fail(out, `${err.code}: ${err.message}`);
                 throw err;

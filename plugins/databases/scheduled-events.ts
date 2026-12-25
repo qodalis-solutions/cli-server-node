@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto';
-import { MAX_DATABASE_SCHEDULED, qcliTableName, type CliScheduledClaim, type CliScheduledEvent, type CliTableNameOptions, type ICliScheduledEventStore } from '@qodalis/cli-server-abstractions';
+import { MAX_DATABASE_SCHEDULED, qcliTableName, type CliScheduledAddResult, type CliScheduledClaim, type CliScheduledEvent, type CliScheduledLimits, type CliTableNameOptions, type ICliScheduledEventStore } from '@qodalis/cli-server-abstractions';
 import type { CliSqlConnection, CliSqlDialect, CliSqlSession } from './connection';
-import { quoteIdent, quoteTable, tableExists } from './dialects';
+import { columnExists, quoteIdent, quoteTable, tableExists } from './dialects';
+import { isUniqueViolation } from './db-errors';
 import { codeSource, type CliMigrationSource } from './sources';
 
 /** The migration source of the scheduled events table (`qcli-events-scheduled`), for a database that is not the events database (RabbitMQ with `scheduleDatabase`). */
@@ -22,12 +23,16 @@ export async function createScheduledEventsTable(db: CliSqlSession, options: Sch
     const d = db.dialect;
     const t = TYPES[d];
     const q = (name: string) => quoteIdent(d, name);
-    if (await tableExists(db, table, options.schema)) return;
+    if (await tableExists(db, table, options.schema)) {
+        // A table made before `RequestedBy` (the owner of a row, for the per-caller cap) gets the column
+        if (!(await columnExists(db, table, 'RequestedBy', options.schema))) await db.exec(`ALTER TABLE ${quoteTable(d, table, options.schema)} ADD ${d === 'mssql' || d === 'mysql' || d === 'postgres' || d === 'sqlite' ? '' : 'COLUMN '}${q('RequestedBy')} ${t.short} NULL`);
+        return;
+    }
     const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
     await db.exec(
         `CREATE TABLE ${quoteTable(d, table, options.schema)} (${[
             col('Id', t.short), col('Type', t.short), col('Source', t.short), col('DataJson', t.long), col('AudienceJson', t.long), col('CorrelationId', t.short, true), col('CausationId', t.short, true),
-            col('Hops', t.int), col('NotBefore', t.time), col('RequestedAt', t.time), col('ClaimToken', t.key, true), col('LeaseUntil', t.time, true), col('CreatedAt', t.time),
+            col('Hops', t.int), col('NotBefore', t.time), col('RequestedAt', t.time), col('RequestedBy', t.short, true), col('ClaimToken', t.key, true), col('LeaseUntil', t.time, true), col('CreatedAt', t.time),
             `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${q('Id')})`,
         ].join(', ')})`,
     );
@@ -106,18 +111,38 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
             hops: num(r.Hops),
             notBefore: String(r.NotBefore),
             requestedAt: String(r.RequestedAt),
+            ...(r.RequestedBy ? { requestedBy: String(r.RequestedBy) } : {}),
             ...(r.CorrelationId ? { correlationId: String(r.CorrelationId) } : {}),
             ...(r.CausationId ? { causationId: String(r.CausationId) } : {}),
         };
     }
 
-    async add(e: CliScheduledEvent): Promise<void> {
-        await this.session((db, t, q) =>
-            db.query(
-                `INSERT INTO ${t} (${['Id', 'Type', 'Source', 'DataJson', 'AudienceJson', 'CorrelationId', 'CausationId', 'Hops', 'NotBefore', 'RequestedAt', 'CreatedAt'].map(q).join(', ')}) VALUES (${marks(11)})`,
-                [e.id, e.type, e.source, JSON.stringify(e.data ?? {}), JSON.stringify(e.audience ?? {}), e.correlationId ?? null, e.causationId ?? null, e.hops, e.notBefore, e.requestedAt, this.clock().toISOString()],
-            ),
-        );
+    /**
+     * One conditional insert: the row goes in only while the table is under `maxRows` and the caller under `maxOwnerRows` (the counts are part of the
+     * statement, so the caps hold without a count-then-insert gap). The same id answers `exists`.
+     */
+    async add(e: CliScheduledEvent, limits: CliScheduledLimits): Promise<CliScheduledAddResult> {
+        return this.session(async (db, t, q) => {
+            const has = async () => (await db.query<Row>(`SELECT ${q('Id')} FROM ${t} WHERE ${q('Id')} = ?`, [e.id])).length > 0;
+            if (await has()) return 'exists';
+            const columns = ['Id', 'Type', 'Source', 'DataJson', 'AudienceJson', 'CorrelationId', 'CausationId', 'Hops', 'NotBefore', 'RequestedAt', 'RequestedBy', 'CreatedAt'];
+            // PostgreSQL cannot tell the type of a bare parameter in a SELECT list
+            const text = (v: string) => (db.dialect === 'postgres' ? `CAST(${v} AS text)` : v);
+            const place = columns.map((c) => (c === 'Hops' ? (db.dialect === 'postgres' ? 'CAST(? AS integer)' : '?') : text('?')));
+            const owner = e.requestedBy ? ` AND (SELECT COUNT(*) FROM ${t} WHERE ${q('RequestedBy')} = ?) < ?` : '';
+            const params: unknown[] = [e.id, e.type, e.source, JSON.stringify(e.data ?? {}), JSON.stringify(e.audience ?? {}), e.correlationId ?? null, e.causationId ?? null, e.hops, e.notBefore, e.requestedAt, e.requestedBy ?? null, this.clock().toISOString(), limits.maxRows, ...(e.requestedBy ? [e.requestedBy, limits.maxOwnerRows] : [])];
+            const from = db.dialect === 'mysql' ? ' FROM DUAL' : '';
+            try {
+                await db.query(`INSERT INTO ${t} (${columns.map(q).join(', ')}) SELECT ${place.join(', ')}${from} WHERE (SELECT COUNT(*) FROM ${t}) < ?${owner}`, params);
+            } catch (err) {
+                if (isUniqueViolation(err)) return 'exists';
+                throw err;
+            }
+            if (await has()) return 'added';
+            // Not stored: the table is full, or this caller holds too many
+            const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t}`))[0]?.N);
+            return total >= limits.maxRows ? 'full' : 'owner_full';
+        });
     }
 
     async count(): Promise<number> {

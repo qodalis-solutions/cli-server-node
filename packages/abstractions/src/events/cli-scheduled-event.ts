@@ -12,6 +12,21 @@ export interface CliScheduledEvent {
     notBefore: string;
     /** ISO 8601 UTC: when the publish was asked for; the released event carries it as `requestedAt`. */
     requestedAt: string;
+    /** Who asked: the signed-in person or token's user name; unset for code that schedules (a plugin, a flow step), which only the store's caps limit. */
+    requestedBy?: string;
+}
+
+/** What `add` answers (contract 30): the row is stored, it was stored already (the same id), or a cap stopped it. */
+export type CliScheduledAddResult = 'added' | 'exists' | 'full' | 'owner_full';
+
+/** The caps `add` enforces in the insert itself, never by counting first (contract 30). */
+export interface CliScheduledLimits {
+    /** The most rows in the store. */
+    maxRows: number;
+    /** The most rows one `requestedBy` holds; applies only to a row that has a `requestedBy`. */
+    maxOwnerRows: number;
+    /** The most bytes of event data the store holds (memory store only; a database is bounded by its rows). */
+    maxBytes?: number;
 }
 
 /** A row claimed for release; `complete` deletes it, `unclaim` puts it back (the publish failed). */
@@ -26,7 +41,11 @@ export interface ICliScheduledEventStore {
     readonly durable: boolean;
     /** The most rows the store holds (10,000 in memory, 100,000 in a database). */
     readonly limit: number;
-    add(event: CliScheduledEvent): Promise<void>;
+    /**
+     * Stores the row if the caps allow it, in one step (a conditional insert, never count-then-insert). The same id again answers `exists`
+     * (an outbox relay that ran twice is a success, not an error).
+     */
+    add(event: CliScheduledEvent, limits: CliScheduledLimits): Promise<CliScheduledAddResult>;
     count(): Promise<number>;
     /** Per exact type, for the numbers of contract 27. */
     countsByType(): Promise<Record<string, number>>;
@@ -44,9 +63,18 @@ export interface ICliScheduledEventStore {
 export const MAX_EVENT_DELAY_MS = 7 * 24 * 3_600_000;
 export const MAX_MEMORY_SCHEDULED = 10_000;
 export const MAX_DATABASE_SCHEDULED = 100_000;
+/** A delayed event's data is at most 16 KB (the immediate limit of 256 KB would let a few callers fill the memory), and one person or token holds at most 500 rows. */
+export const MAX_SCHEDULED_DATA_BYTES = 16 * 1024;
+export const MAX_SCHEDULED_PER_CALLER = 500;
+/** The memory store also holds at most this many bytes of event data. */
+export const MAX_MEMORY_SCHEDULED_BYTES = 16 * 1024 * 1024;
+/** A sweep takes pages of this size until one comes back short, and one claim covers at most this many rows (contract 30). */
+export const SCHEDULED_PAGE = 20;
 /** How often a copy looks for due scheduled events, and how long a claim on a row lasts. */
 export const SCHEDULED_SWEEP_MS = 5_000;
 export const SCHEDULED_CLAIM_MS = 60_000;
+/** A row is left to the next sweep when less than this is left of its claim. */
+export const SCHEDULED_CLAIM_MARGIN_MS = 10_000;
 
 const ISO_WITH_ZONE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
 

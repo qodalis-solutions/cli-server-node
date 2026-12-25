@@ -69,6 +69,8 @@ export interface CliEventPublishOptions {
     notBefore?: string;
     /** Set by the bus when it releases a scheduled event: the time it was asked for. */
     requestedAt?: string;
+    /** A delayed event's owner: the user name of the signed-in person or token that asked. At most 500 scheduled events per owner (contract 30); code that schedules leaves it out. */
+    requestedBy?: string;
 }
 
 /** Limits the bus checks before a transport sees an event (contract 21.3). */

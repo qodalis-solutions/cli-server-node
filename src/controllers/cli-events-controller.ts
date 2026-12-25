@@ -99,7 +99,7 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         if (!delay.ok) return void res.status(400).json({ error: delay.message, code: delay.code });
         const id = randomUUID();
         try {
-            if (delay.notBefore) await deps.bus.publishChecked(body.type, data, undefined, { source: 'manual', id, notBefore: delay.notBefore });
+            if (delay.notBefore) await deps.bus.publishChecked(body.type, data, undefined, { source: 'manual', id, notBefore: delay.notBefore, ...(req.qcliServerAuth?.userName ? { requestedBy: req.qcliServerAuth.userName } : {}) });
             else await deps.bus.publish(body.type, data, undefined, { source: 'manual', id });
         } catch (err) {
             if (err instanceof CliEventScheduleError) return void res.status(err.status).json({ error: err.message, code: err.code });

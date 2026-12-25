@@ -461,6 +461,11 @@
     "database": 100000,
     "maxDelayMs": 604800000,
     "sweepMs": 5000,
-    "claimMs": 60000
+    "claimMs": 60000,
+    "dataBytes": 16384,
+    "perCaller": 500,
+    "memoryBytes": 16777216,
+    "claimPage": 20,
+    "claimMarginMs": 10000
   }
 }

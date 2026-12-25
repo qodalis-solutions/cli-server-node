@@ -11,6 +11,9 @@ import {
     MIN_EVENT_RATE,
     MAX_EVENT_RATE,
     SCHEDULED_CLAIM_MS,
+    MAX_MEMORY_SCHEDULED_BYTES,
+    MAX_SCHEDULED_DATA_BYTES,
+    MAX_SCHEDULED_PER_CALLER,
     SCHEDULED_SWEEP_MS,
     resolveEventDelay,
     releaseScheduledEvent,
@@ -519,9 +522,11 @@ export class CliEventBus implements ICliEventBus {
         if (event.local) throw new CliEventScheduleError(400, 'invalid_event', 'a local event never leaves this process and cannot be delayed');
         const store = this._scheduledStore();
         if (!store) throw new CliEventScheduleError(409, 'delay_needs_database', `the ${this._transport.name} transport needs a database to hold delayed events (configure one for it)`);
-        if ((await store.count()) >= store.limit) throw new CliEventScheduleError(429, 'too_many_scheduled', `${store.limit.toLocaleString('en')} events are scheduled already`);
+        // A delayed event is small (contract 30): the 256 KB of an immediate one, times the cap, would be gigabytes
+        if (JSON.stringify(event.data ?? {}).length > MAX_SCHEDULED_DATA_BYTES) throw new CliEventScheduleError(400, 'invalid_event', `the data of a delayed event is at most ${MAX_SCHEDULED_DATA_BYTES / 1024} KB`);
         const asRequested = typeof rest.requestedAt === 'string' && Date.parse(rest.requestedAt) <= now ? rest.requestedAt : undefined;
-        await store.add({
+        const stored = await store.add(
+            {
             id: event.id,
             type: event.type,
             data: event.data,
@@ -532,7 +537,12 @@ export class CliEventBus implements ICliEventBus {
             hops: event.hops,
             notBefore: delay.notBefore,
             requestedAt: asRequested ?? new Date(now).toISOString(),
-        });
+            ...(typeof rest.requestedBy === 'string' && rest.requestedBy ? { requestedBy: rest.requestedBy.slice(0, 200) } : {}),
+            },
+            { maxRows: store.limit, maxOwnerRows: MAX_SCHEDULED_PER_CALLER, ...(store.durable ? {} : { maxBytes: MAX_MEMORY_SCHEDULED_BYTES }) },
+        );
+        if (stored === 'full') throw new CliEventScheduleError(429, 'too_many_scheduled', `${store.limit.toLocaleString('en')} events are scheduled already`);
+        if (stored === 'owner_full') throw new CliEventScheduleError(429, 'too_many_scheduled', `you have ${MAX_SCHEDULED_PER_CALLER} scheduled events already`);
         return { id: event.id, notBefore: delay.notBefore };
     }
 
