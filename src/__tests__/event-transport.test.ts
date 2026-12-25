@@ -1,0 +1,305 @@
+/** The bus over a transport (contract 4): groups, retries, dead letters, local events, held events, history. */
+import { describe, it, expect, vi } from 'vitest';
+import { eventRetryDelay, type CliEvent, type CliEventGroup, type CliEventTransportHost, type ICliEventTransport } from '@qodalis/cli-server-abstractions';
+import express from 'express';
+import { createCliServer } from '../create-cli-server';
+import { CliEventBus, EVENT_HISTORY_SIZE, MAX_HELD_EVENTS } from '../services/cli-event-bus';
+import { CliEventCatalog } from '../events/cli-event-catalog';
+import { MemoryEventTransport } from '../events/memory-event-transport';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (cond: () => boolean, ms = 2000) => {
+    const start = Date.now();
+    while (!cond()) {
+        if (Date.now() - start > ms) throw new Error('timeout');
+        await sleep(5);
+    }
+};
+
+function busWith(transport?: ICliEventTransport, extra: Record<string, unknown> = {}) {
+    const catalog = new CliEventCatalog();
+    catalog.add('core', [
+        { type: 'a:one', description: 'x', group: 'T', audience: 'authenticated' },
+        { type: 'a:two', description: 'x', group: 'T', audience: 'authenticated' },
+        { type: 'a:local', description: 'x', group: 'T', audience: 'authenticated', local: true },
+    ]);
+    return new CliEventBus({ catalog: () => catalog, transport, ...extra });
+}
+
+describe('retry delays', () => {
+    it('are fixed: 5 s, 30 s, 3 min, 18 min, then 18 min each', () => {
+        expect([1, 2, 3, 4, 5, 6, 9].map(eventRetryDelay)).toEqual([5000, 30000, 180000, 1080000, 1080000, 1080000, 1080000]);
+    });
+});
+
+describe('groups', () => {
+    it('one handler of the group gets each event; broadcast subscribers all get it; publish resolves after the first delivery', async () => {
+        const bus = busWith();
+        const seen: string[] = [];
+        bus.subscribe('a:*', () => void seen.push('broadcast'));
+        bus.subscribe('a:*', () => void seen.push('group'), { group: 'test.group' });
+        await bus.publish('a:one');
+        expect(seen).toEqual(['broadcast', 'group']);
+        const stats = await bus.transportStats();
+        expect(stats).toMatchObject({ name: 'memory', durable: false, groups: [{ group: 'test.group', pattern: 'a:*', pending: 0, inFlight: 0, dead: 0 }] });
+        expect(stats.groups[0].lastDeliveredAt).toBeDefined();
+    });
+
+    it('a group name is <plugin>.<purpose>; a second subscription of one name in a process throws', () => {
+        const bus = busWith();
+        expect(() => bus.subscribe('a:*', () => undefined, { group: 'nodot' })).toThrow(/invalid event group/);
+        expect(() => bus.subscribe('a:*', () => undefined, { group: 'Bad.Name' })).toThrow(/invalid event group/);
+        expect(() => bus.subscribe('a:*', () => undefined, { group: 'test.one', maxAttempts: 11 })).toThrow(/maxAttempts/);
+        bus.subscribe('a:*', () => undefined, { group: 'test.two' });
+        expect(() => bus.subscribe('a:one', () => undefined, { group: 'test.two' })).toThrow(/already subscribed/);
+    });
+
+    it('a failing handler is delivered again after the delay, with the same event id, until it succeeds', async () => {
+        const bus = busWith(new MemoryEventTransport({ retryDelay: () => 10 }));
+        await bus.start();
+        const ids: string[] = [];
+        bus.subscribe('a:one', (e) => {
+            ids.push(e.id);
+            if (ids.length < 3) throw new Error('not yet');
+        }, { group: 'test.retry' });
+        await bus.publish('a:one');
+        await waitFor(() => ids.length === 3);
+        expect(new Set(ids).size).toBe(1);
+        await sleep(20);
+        expect((await bus.transportStats()).groups[0]).toMatchObject({ pending: 0, dead: 0 });
+    });
+
+    it('after maxAttempts failures the event is a dead letter (error cut at 2,000 characters); replay delivers it again; discard removes', async () => {
+        const bus = busWith(new MemoryEventTransport({ retryDelay: () => 5 }));
+        await bus.start();
+        let fail = true;
+        const calls: string[] = [];
+        bus.subscribe('a:one', (e) => {
+            calls.push(e.id);
+            if (fail) throw new Error('x'.repeat(3000));
+        }, { group: 'test.dead', maxAttempts: 3 });
+        await bus.publish('a:one');
+        await waitFor(() => calls.length === 3);
+        await sleep(20);
+        const dead = await bus.deadLetters('test.dead', 1, 10);
+        expect(dead.total).toBe(1);
+        expect(dead.items[0]).toMatchObject({ id: calls[0], group: 'test.dead', attempts: 3 });
+        expect(dead.items[0].error).toHaveLength(2000);
+        expect(dead.items[0].event.type).toBe('a:one');
+        expect((await bus.transportStats()).groups[0].dead).toBe(1);
+
+        fail = false;
+        expect(await bus.replay('test.dead')).toBe(1);
+        await waitFor(() => calls.length === 4);
+        expect((await bus.deadLetters('test.dead', 1, 10)).total).toBe(0);
+
+        fail = true;
+        await bus.publish('a:one');
+        await sleep(60);
+        expect(await bus.discard('test.dead')).toBe(1);
+        expect((await bus.deadLetters('test.dead', 1, 10)).total).toBe(0);
+    });
+
+    it('a handler over the time limit is a failed delivery', async () => {
+        const bus = busWith(new MemoryEventTransport({ retryDelay: () => 5, handlerTimeoutMs: 20 }));
+        await bus.start();
+        let calls = 0;
+        bus.subscribe('a:one', async () => {
+            calls++;
+            if (calls === 1) await sleep(200);
+        }, { group: 'test.slow' });
+        await bus.publish('a:one');
+        await waitFor(() => calls === 2);
+    });
+
+    it('unsubscribing a group stops this copy consuming; its pending events stay and continue after a new subscription', async () => {
+        const bus = busWith(new MemoryEventTransport({ retryDelay: () => 20 }));
+        await bus.start();
+        let calls = 0;
+        const off = bus.subscribe('a:one', () => {
+            calls++;
+            if (calls === 1) throw new Error('first fails');
+        }, { group: 'test.pause' });
+        await bus.publish('a:one');
+        off();
+        await sleep(80);
+        expect(calls).toBe(1);
+        expect((await bus.transportStats()).groups[0].pending).toBe(1);
+        bus.subscribe('a:one', () => void calls++, { group: 'test.pause' });
+        await waitFor(() => calls === 2, 3000);
+    });
+});
+
+describe('local events and history', () => {
+    it('a local event (declared or by option) reaches this copy\'s broadcast subscribers and no group', async () => {
+        const bus = busWith();
+        const broadcast: string[] = [];
+        const group: string[] = [];
+        bus.subscribe('a:*', (e) => void broadcast.push(e.type));
+        bus.subscribe('a:*', (e) => void group.push(e.type), { group: 'test.local' });
+        await bus.publish('a:local');
+        await bus.publish('a:two', {}, undefined, { local: true });
+        await bus.publish('a:one');
+        expect(broadcast).toEqual(['a:local', 'a:two', 'a:one']);
+        expect(group).toEqual(['a:one']);
+    });
+
+    it('the history ring keeps the last 1,000 events', async () => {
+        const bus = busWith();
+        for (let i = 0; i < EVENT_HISTORY_SIZE + 50; i++) await bus.publish('a:one', { i });
+        const history = bus.history();
+        expect(history).toHaveLength(EVENT_HISTORY_SIZE);
+        expect(history[0].data.i).toBe(50);
+        expect(history[history.length - 1].data.i).toBe(EVENT_HISTORY_SIZE + 49);
+    });
+});
+
+/** A transport that records what it is given and can be told to refuse. */
+class FakeTransport implements ICliEventTransport {
+    readonly name = 'fake';
+    readonly durable = true;
+    published: CliEvent[][] = [];
+    groups: CliEventGroup[] = [];
+    host?: CliEventTransportHost;
+    refuse = false;
+    started = false;
+    async start(host: CliEventTransportHost) {
+        this.host = host;
+        this.started = true;
+    }
+    async stop() {
+        this.started = false;
+    }
+    async publish(events: CliEvent[]) {
+        if (this.refuse) throw new Error('broker down');
+        this.published.push(events);
+    }
+    async addGroup(group: CliEventGroup) {
+        this.groups.push(group);
+    }
+    async removeGroup(name: string) {
+        this.groups = this.groups.filter((g) => g.name !== name);
+    }
+    async stats() {
+        return { name: this.name, durable: true, groups: [] };
+    }
+    async deadLetters() {
+        return { items: [], total: 0 };
+    }
+    async replay() {
+        return 0;
+    }
+    async discard() {
+        return 0;
+    }
+}
+
+describe('start, stop and a transport that is not the memory one', () => {
+    it('events published before start are held and sent in order at start; groups subscribed earlier are added', async () => {
+        const t = new FakeTransport();
+        const bus = busWith();
+        bus.useTransport(t);
+        bus.subscribe('a:*', () => undefined, { group: 'test.early' });
+        await bus.publish('a:one', { n: 1 });
+        await bus.publish('a:two', { n: 2 });
+        expect(t.published).toEqual([]);
+        await bus.start();
+        expect(t.started).toBe(true);
+        expect(t.groups.map((g) => g.name)).toEqual(['test.early']);
+        expect(t.published.flat().map((e) => e.data.n)).toEqual([1, 2]);
+        // a group subscribed after start joins the running transport
+        bus.subscribe('a:one', () => undefined, { group: 'test.late' });
+        await sleep(5);
+        expect(t.groups.map((g) => g.name)).toEqual(['test.early', 'test.late']);
+        await bus.stop();
+        expect(t.started).toBe(false);
+    });
+
+    it('holds at most 10,000 events: the oldest are dropped', async () => {
+        const t = new FakeTransport();
+        const bus = busWith();
+        bus.useTransport(t);
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        for (let i = 0; i < MAX_HELD_EVENTS + 5; i++) await bus.publish('a:one', { i });
+        await bus.start();
+        const sent = t.published.flat();
+        expect(sent).toHaveLength(MAX_HELD_EVENTS);
+        expect(sent[0].data.i).toBe(5);
+        vi.restoreAllMocks();
+    });
+
+    it('a refusing transport never makes publish fail: this copy\'s broadcast subscribers still get the event and the service is reported failing', async () => {
+        const t = new FakeTransport();
+        const health = { ok: vi.fn(), failing: vi.fn() };
+        const bus = busWith(t, { health });
+        await bus.start();
+        t.refuse = true;
+        const seen: string[] = [];
+        bus.subscribe('a:*', (e) => void seen.push(e.type));
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        await expect(bus.publish('a:one')).resolves.toBeUndefined();
+        vi.restoreAllMocks();
+        expect(seen).toEqual(['a:one']);
+        expect(health.failing).toHaveBeenCalledWith(expect.stringContaining('broker down'));
+        t.refuse = false;
+        await bus.publish('a:two');
+        expect(health.ok).toHaveBeenCalled();
+    });
+
+    it('a transport delivers an event of another copy to this copy\'s broadcast subscribers', async () => {
+        const t = new FakeTransport();
+        const bus = busWith(t);
+        await bus.start();
+        const seen: string[] = [];
+        bus.subscribe('a:*', (e) => void seen.push(e.id));
+        await t.host!.deliverBroadcast({ id: 'remote-1', type: 'a:one', timestamp: new Date().toISOString(), data: {}, audience: { authenticated: true }, source: 'x', hops: 0 });
+        expect(seen).toEqual(['remote-1']);
+        expect(bus.history().some((e) => e.id === 'remote-1')).toBe(true);
+    });
+});
+
+describe('instance id', () => {
+    it('is the option, else a UUID, and is given to the transport', async () => {
+        const t = new FakeTransport();
+        const bus = busWith(t, { instanceId: 'copy-7' });
+        await bus.start();
+        expect(bus.instanceId).toBe('copy-7');
+        expect(t.host!.instanceId).toBe('copy-7');
+        expect(busWith().instanceId).toMatch(/^[0-9a-f-]{36}$/);
+    });
+});
+
+describe('the server: instance id and transport selection', () => {
+    const fake = (name: string) => ({ prefix: `/${name}`, router: express.Router(), eventTransport: new FakeTransport() });
+
+    it('instanceId: the option wins, then QCLI_INSTANCE_ID, else a UUID; it is the socket hello and the bus id', async () => {
+        const a = createCliServer({ instanceId: 'opt-1' });
+        expect(a.instanceId).toBe('opt-1');
+        expect(a.eventSocketManager.instanceId).toBe('opt-1');
+        process.env.QCLI_INSTANCE_ID = 'env-2';
+        try {
+            expect(createCliServer({}).instanceId).toBe('env-2');
+        } finally {
+            delete process.env.QCLI_INSTANCE_ID;
+        }
+        expect(createCliServer({}).instanceId).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it('two plugins setting the transport fail the mount, naming both; memory ignores transport plugins', () => {
+        const cli = createCliServer({});
+        cli.mountPlugin(fake('first') as never);
+        expect(() => cli.mountPlugin(fake('second') as never)).toThrow(/second.*first/);
+        const memory = createCliServer({ events: { transport: 'memory' } });
+        memory.mountPlugin(fake('first') as never);
+        expect(memory.eventBus.transportName).toBe('memory');
+    });
+
+    it('the mounted transport plugin is used; database or rabbitmq without the plugin fails the start', async () => {
+        const cli = createCliServer({});
+        cli.mountPlugin(fake('first') as never);
+        expect(cli.eventBus.transportName).toBe('fake');
+        await cli.startEvents();
+        const missing = createCliServer({ events: { transport: 'rabbitmq' } });
+        await expect(missing.startEvents()).rejects.toThrow(/rabbitmq/);
+    });
+});

@@ -17,6 +17,20 @@ export {
     resolveCliEventBus,
 } from './cli-event';
 export {
+    CliEventSubscribeOptions,
+    EVENT_GROUP_NAME,
+    EVENT_RETRY_DELAYS_MS,
+    DEFAULT_EVENT_ATTEMPTS,
+    EVENT_HANDLER_TIMEOUT_MS,
+    eventRetryDelay,
+    CliEventGroup,
+    CliEventGroupStats,
+    CliEventTransportStats,
+    CliEventDeadLetter,
+    CliEventTransportHost,
+    ICliEventTransport,
+} from './cli-event-transport';
+export {
     MAX_EVENT_HOPS,
     MAX_WIRE_DATA_BYTES,
     CliNormalizedDeclaration,

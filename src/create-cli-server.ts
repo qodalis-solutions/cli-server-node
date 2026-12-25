@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import express, { Express, NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import cors from 'cors';
 import type { CliSocketLimits } from './services/cli-event-socket-manager';
@@ -61,6 +62,7 @@ import {
     cliEventBusWithSource,
     COMMANDS_EXECUTOR_SERVICE,
     ICliEventBus,
+    ICliEventTransport,
     ICliModule,
     createCustomConfigProvider,
     installedPluginOf,
@@ -211,6 +213,8 @@ export interface MountablePlugin {
      * mounted. A type another plugin (or the core) already declares fails the mount, naming both.
      */
     events?: CliEventDeclaration[];
+    /** The transport events travel over (the events-database and events-rabbitmq plugins); two plugins setting one fail the mount. */
+    eventTransport?: ICliEventTransport;
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
     /** Receives the server's permission catalog when mounted (the reports plugin offers it as a select). */
@@ -262,6 +266,8 @@ export interface CliServerOptions {
     allowedOrigins?: string[];
     /** Limits of the events sockets: `{ perUser: 20, total: 1000, queueEvents: 1000, queueBytes: 4 MB }` by default. */
     sockets?: Partial<CliSocketLimits>;
+    /** Events: `transport` is `memory`, `database` or `rabbitmq` (default: the mounted transport plugin, else memory; env `QCLI_EVENTS_TRANSPORT`). */
+    events?: { transport?: 'memory' | 'database' | 'rabbitmq' };
     /** The id of this server instance (default: a new UUID per start); sent in the v2 events `hello`. */
     instanceId?: string;
     /**
@@ -441,6 +447,10 @@ export interface CliServerResult {
     notifications: CliNotificationService;
     /** The outside services the host depends on (same as `builder.serviceHealth`): `register`, `reportOk`, `reportFailure`. */
     serviceHealth: CliServiceHealth;
+    /** This copy's id. */
+    instanceId: string;
+    /** Attaches the event bus to its transport (the server calls it when it listens; a host without `attach` calls it once mounting finished). */
+    startEvents(): Promise<void>;
     /** The "needs attention" contributors (same as `builder.attention`): `attention.register(provider)`. */
     attention: CliAttentionService;
 }
@@ -609,10 +619,35 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         allowAnonymousAdmin || serverAuth?.protectServer || getCliCaller() ? undefined : anonymousAdminRefusal(permissions);
     const executor = new CliCommandExecutorService(registry, { maxTableRows: options.maxTableRows, refuse: anonymousRefusal });
 
-    const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, trustProxy, cliRoutes, sockets: options.sockets, instanceId: options.instanceId });
+    // This copy's id: the option, else QCLI_INSTANCE_ID, else a UUID made now. It never goes into an event.
+    const instanceId = options.instanceId ?? (process.env.QCLI_INSTANCE_ID?.trim() || randomUUID());
+    builder.instanceId = instanceId;
+    const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, trustProxy, cliRoutes, sockets: options.sockets, instanceId });
     const eventCatalog = new CliEventCatalog((message) => console.warn(`[events] ${message}`));
     eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
-    const eventBus = new CliEventBus({ catalog: () => eventCatalog });
+    // The service `events` appears in the health list only once the transport failed (and is ok again after it recovered)
+    let eventsFailing = false;
+    const eventsHealth = {
+        ok: () => {
+            if (!eventsFailing) return;
+            eventsFailing = false;
+            builder.serviceHealth.reportOk('events');
+        },
+        failing: (message: string) => {
+            eventsFailing = true;
+            builder.serviceHealth.reportFailure('events', message);
+        },
+    };
+    const eventBus = new CliEventBus({ catalog: () => eventCatalog, instanceId, health: eventsHealth });
+    // QCLI_EVENTS_TRANSPORT / events.transport: `memory` ignores transport plugins; `database` and `rabbitmq` need that plugin mounted
+    const wantedTransport = (options.events?.transport ?? process.env.QCLI_EVENTS_TRANSPORT?.trim() ?? '').toLowerCase();
+    let transportOwner: string | undefined;
+    const startEvents = async (): Promise<void> => {
+        if ((wantedTransport === 'database' || wantedTransport === 'rabbitmq') && eventBus.transportName !== wantedTransport) {
+            throw new Error(`events.transport is ${wantedTransport} but no plugin provides that transport: mount the events-${wantedTransport} plugin`);
+        }
+        await eventBus.start();
+    };
     eventSocketManager.setEventBus(eventBus);
     eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
     eventBus.subscribe('*', (event) => eventSocketManager.deliverEvent(event));
@@ -660,12 +695,15 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         isProtected: () => !!serverAuth?.protectServer,
         allowAnonymousAdmin: () => allowAnonymousAdmin,
         closeSockets: async (code, reason) => {
+            await eventBus.stop();
             await eventSocketManager.broadcastDisconnect(code, reason);
             await logSocketManager.broadcastDisconnect(code, reason);
         },
     });
     const attachSockets = eventSocketManager.attach.bind(eventSocketManager);
     eventSocketManager.attach = (server) => {
+        // The server is listening: mounting finished, so the bus attaches to its transport
+        void startEvents().catch((err) => console.error(`[events] ${(err as Error)?.message ?? err}`));
         restart.attachServer(server);
         attachSockets(server);
     };
@@ -1074,6 +1112,12 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if (plugin.events?.length) eventCatalog.add(pluginSource, plugin.events);
         // The server's own admin plugin reports the settings of Console plugins as `config:changed` (a core type)
         if (pluginSource === '@qodalis/cli-server-plugin-admin') eventBus.trust(pluginSource, ['config:changed']);
+        if (plugin.eventTransport) {
+            // One transport per server: a second plugin setting one fails the mount, naming both
+            if (transportOwner) throw new Error(`${pluginSource} sets the events transport, which ${transportOwner} already set`);
+            transportOwner = pluginSource;
+            if (wantedTransport !== 'memory') eventBus.useTransport(plugin.eventTransport);
+        }
         if (plugin.module) builder.addModule(plugin.module);
         if (typeof plugin.capabilities === 'function') pluginCapabilities.push(plugin.capabilities.bind(plugin));
         for (const provider of plugin.configProviders ?? []) {
@@ -1230,7 +1274,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         void serverPlugins.whenLoaded().then((states) => syncPluginNotifications(notifications, states));
     });
 
-    return { app, registry, builder, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
+    return { app, registry, builder, instanceId, startEvents, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
 }
 
 /** Duck-typed check (the jobs plugin may be a different package copy than the server's). */

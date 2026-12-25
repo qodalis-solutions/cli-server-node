@@ -1,0 +1,86 @@
+import type { CliEvent, CliEventHandler } from './cli-event';
+
+/** Options of `subscribe`: without `group` a handler is a broadcast subscriber of this copy; with one, one copy of the group acts on each event. */
+export interface CliEventSubscribeOptions {
+    /** `<plugin>.<purpose>` (`flows.triggers`): delivery is at least once to one handler of the group; handlers must be idempotent (`event.id` is stable). */
+    group?: string;
+    /** Failed deliveries before the event is a dead letter of the group (default 5, 1 to 10). */
+    maxAttempts?: number;
+    /** Stamped by the plugin's view of the bus (the id of the plugin that subscribes); a plugin cannot set it. */
+    source?: string;
+}
+
+/** A group name: `<plugin>.<purpose>`. */
+export const EVENT_GROUP_NAME = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+/** The fixed delays before the 2nd, 3rd, ... delivery of one event to one group; the last repeats. */
+export const EVENT_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 180_000, 1_080_000];
+export const DEFAULT_EVENT_ATTEMPTS = 5;
+/** A handler that runs longer than this is a failed delivery. */
+export const EVENT_HANDLER_TIMEOUT_MS = 60_000;
+
+/** The delay before delivery number `attempt + 1` of an event whose `attempt`-th delivery (1-based) just failed. */
+export function eventRetryDelay(attempt: number): number {
+    return EVENT_RETRY_DELAYS_MS[Math.min(Math.max(attempt, 1), EVENT_RETRY_DELAYS_MS.length) - 1];
+}
+
+export interface CliEventGroup {
+    name: string;
+    pattern: string;
+    maxAttempts: number;
+    /** The plugin that subscribed. */
+    source: string;
+    handler: CliEventHandler;
+}
+
+export interface CliEventGroupStats {
+    group: string;
+    pattern: string;
+    source: string;
+    pending: number;
+    inFlight: number;
+    dead: number;
+    lastDeliveredAt?: string;
+}
+
+export interface CliEventTransportStats {
+    name: string;
+    durable: boolean;
+    instances?: number;
+    groups: CliEventGroupStats[];
+}
+
+export interface CliEventDeadLetter {
+    id: string;
+    group: string;
+    event: CliEvent;
+    attempts: number;
+    /** The last failure's message, at most 2,000 characters. */
+    error: string;
+    failedAt: string;
+}
+
+export interface CliEventTransportHost {
+    instanceId: string;
+    /** Delivers an event another copy published to this copy's broadcast subscribers. */
+    deliverBroadcast(event: CliEvent): Promise<void>;
+    log: { warn(message: string, error?: unknown): void; error(message: string, error?: unknown): void };
+    health: { ok(): void; failing(message: string): void };
+}
+
+/** Moves events between copies of a server and to the groups (contract 4.4). */
+export interface ICliEventTransport {
+    readonly name: string;
+    /** Groups and dead letters survive a restart. */
+    readonly durable: boolean;
+    start(host: CliEventTransportHost): Promise<void>;
+    stop(): Promise<void>;
+    /** Accepts events for every group and every other copy. Rejects when it could not. */
+    publish(events: CliEvent[]): Promise<void>;
+    addGroup(group: CliEventGroup): Promise<void>;
+    removeGroup(name: string): Promise<void>;
+    stats(): Promise<CliEventTransportStats>;
+    deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }>;
+    /** Ids omitted: every dead letter of the group. Answers how many were put back. */
+    replay(group: string, ids?: string[]): Promise<number>;
+    discard(group: string, ids?: string[]): Promise<number>;
+}

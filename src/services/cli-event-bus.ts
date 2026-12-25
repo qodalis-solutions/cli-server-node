@@ -1,5 +1,13 @@
 import { AsyncLocalStorage } from 'async_hooks';
+import { randomUUID } from 'crypto';
 import {
+    DEFAULT_EVENT_ATTEMPTS,
+    EVENT_GROUP_NAME,
+    type CliEventDeadLetter,
+    type CliEventGroup,
+    type CliEventSubscribeOptions,
+    type CliEventTransportStats,
+    type ICliEventTransport,
     CliEvent,
     CliEventAudience,
     CliEventHandler,
@@ -11,6 +19,7 @@ import {
     resolveEventAudience,
 } from '@qodalis/cli-server-abstractions';
 import type { CliCatalogEntry } from '../events/cli-event-catalog';
+import { MemoryEventTransport } from '../events/memory-event-transport';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('EventBus');
@@ -18,7 +27,18 @@ const logger = createLogger('EventBus');
 export interface CliEventBusOptions {
     /** The event catalog (declarations decide audience, ownership and locality); without one every type is undeclared, so internal. */
     catalog?: () => { find(type: string): CliCatalogEntry | undefined } | undefined;
+    /** This copy's id (default: a new UUID); given to the transport. */
+    instanceId?: string;
+    /** The transport events travel over (default: memory, one process). */
+    transport?: ICliEventTransport;
+    /** Reports the service `events` as ok or failing. */
+    health?: { ok(): void; failing(message: string): void };
 }
+
+/** Events published before the bus attached to its transport are held, up to this many. */
+export const MAX_HELD_EVENTS = 10_000;
+/** The events this copy saw last (published here or delivered from another copy). */
+export const EVENT_HISTORY_SIZE = 1_000;
 
 /**
  * The server's event bus (`createCliServer` creates one: `result.eventBus`). Handlers
@@ -41,7 +61,134 @@ export class CliEventBus implements ICliEventBus {
 
     private readonly _trusted = new Map<string, Set<string>>();
 
-    constructor(private readonly _options: CliEventBusOptions = {}) {}
+    readonly instanceId: string;
+    private _transport: ICliEventTransport;
+    private _transportStarted = false;
+    private _starting?: Promise<void>;
+    private readonly _held: CliEvent[] = [];
+    private readonly _groups = new Map<string, CliEventGroup>();
+    private readonly _history: CliEvent[] = [];
+    private _stopped = false;
+
+    constructor(private readonly _options: CliEventBusOptions = {}) {
+        this.instanceId = _options.instanceId ?? randomUUID();
+        // The default transport is usable at once; a transport plugin replaces it before the server starts the bus
+        this._transport = _options.transport ?? new MemoryEventTransport();
+        if (!_options.transport) {
+            // Memory needs no waiting: it is attached now, so a publish right after construction is not held
+            this._transportStarted = true;
+            void this._transport.start(this._host());
+        }
+    }
+
+    private _host() {
+        return {
+            instanceId: this.instanceId,
+            deliverBroadcast: (event: CliEvent) => this._deliverFromOtherCopy(event),
+            log: { warn: (m: string, e?: unknown) => logger.warn('%s%s', m, e ? `: ${(e as Error)?.message ?? e}` : ''), error: (m: string, e?: unknown) => logger.error('%s%s', m, e ? `: ${(e as Error)?.message ?? e}` : '') },
+            health: this._options.health ?? { ok: () => undefined, failing: () => undefined },
+        };
+    }
+
+    get transportName(): string {
+        return this._transport.name;
+    }
+
+    /** Replaces the transport (a transport plugin, while mounting); events and groups wait for {@link start}. */
+    useTransport(transport: ICliEventTransport): void {
+        const previous = this._transport;
+        this._transport = transport;
+        this._transportStarted = false;
+        this._starting = undefined;
+        void previous.stop().catch(() => undefined);
+    }
+
+    /** Attaches to the transport: the groups subscribed so far are added, the held events sent in order. Called by the server once mounting finished. */
+    start(): Promise<void> {
+        this._stopped = false;
+        return this._startTransport();
+    }
+
+    private _startTransport(): Promise<void> {
+        if (this._transportStarted) return Promise.resolve();
+        this._starting ??= (async () => {
+            const transport = this._transport;
+            await transport.start(this._host());
+            for (const group of this._groups.values()) await transport.addGroup(group);
+            this._transportStarted = true;
+            const held = this._held.splice(0, this._held.length);
+            if (held.length) await this._send(held);
+        })().catch((err) => {
+            this._starting = undefined;
+            throw err;
+        });
+        return this._starting;
+    }
+
+    /** Stops consuming, waits for running handlers (the transport waits up to 10 s) and stops the transport. */
+    async stop(): Promise<void> {
+        this._stopped = true;
+        if (!this._transportStarted) return;
+        this._transportStarted = false;
+        this._starting = undefined;
+        await this._transport.stop();
+    }
+
+    private async _deliverFromOtherCopy(event: CliEvent): Promise<void> {
+        this._remember(event);
+        await this._runBroadcast(event);
+    }
+
+    private _remember(event: CliEvent): void {
+        this._history.push(event);
+        if (this._history.length > EVENT_HISTORY_SIZE) this._history.splice(0, this._history.length - EVENT_HISTORY_SIZE);
+    }
+
+    /** The last events this copy saw, oldest first (a copy of the ring). */
+    history(): CliEvent[] {
+        return [...this._history];
+    }
+
+    private async _send(events: CliEvent[]): Promise<void> {
+        try {
+            await this._transport.publish(events);
+            this._options.health?.ok();
+        } catch (err) {
+            // The event still reached this copy's broadcast subscribers; the rest of the copies miss it
+            this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
+            this._logOnce('transport', `the ${this._transport.name} transport refused ${events.length} event(s): ${(err as Error)?.message ?? err}`, true);
+        }
+    }
+
+    async transportStats(): Promise<CliEventTransportStats> {
+        return this._transport.stats();
+    }
+    deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }> {
+        return this._transport.deadLetters(group, page, size);
+    }
+    replay(group: string, ids?: string[]): Promise<number> {
+        return this._transport.replay(group, ids);
+    }
+    discard(group: string, ids?: string[]): Promise<number> {
+        return this._transport.discard(group, ids);
+    }
+
+    private async _runBroadcast(event: CliEvent): Promise<void> {
+        for (const entry of [...this._handlers]) {
+            if (!cliEventPatternMatches(event.type, entry.pattern)) continue;
+            try {
+                await this._chain.run(event, () => entry.handler(event));
+            } catch (err) {
+                if (this._reporting || event.type.startsWith('log:')) continue;
+                this._reporting = true;
+                try {
+                    logger.error('Handler of %s failed for %s: %s', entry.pattern, event.type, (err as Error)?.message ?? err);
+                } finally {
+                    this._reporting = false;
+                }
+            }
+        }
+    }
 
     /** Lets `source` publish these declared types of another source (the server's own admin plugin publishes `config:changed`). */
     trust(source: string, types: readonly string[]): void {
@@ -71,28 +218,51 @@ export class CliEventBus implements ICliEventBus {
         // The declaration decides who may see it; the publisher's `audience` only names the user (a permission in it is ignored)
         event.audience = resolveEventAudience(declared?.audience, audience);
         if (options?.local || declared?.local) event.local = true;
-        for (const entry of [...this._handlers]) {
-            if (!cliEventPatternMatches(type, entry.pattern)) continue;
-            try {
-                await this._chain.run(event, () => entry.handler(event));
-            } catch (err) {
-                if (this._reporting || type.startsWith('log:')) continue;
-                this._reporting = true;
-                try {
-                    logger.error('Handler of %s failed for %s: %s', entry.pattern, type, (err as Error)?.message ?? err);
-                } finally {
-                    this._reporting = false;
-                }
+        this._remember(event);
+        await this._runBroadcast(event);
+        // A local event never leaves this copy: no group, no transport
+        if (event.local || this._stopped) return;
+        if (!this._transportStarted) {
+            this._held.push(event);
+            if (this._held.length > MAX_HELD_EVENTS) {
+                this._held.splice(0, this._held.length - MAX_HELD_EVENTS);
+                this._logOnce('held', `more than ${MAX_HELD_EVENTS} events are waiting for the events transport: the oldest were dropped`);
             }
+            return;
         }
+        await this._send([event]);
     }
 
-    subscribe(pattern: string, handler: CliEventHandler): () => void {
+    subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void {
+        if (options?.group !== undefined) return this._subscribeGroup(pattern, handler, options);
         const entry = { pattern, handler };
         this._handlers.push(entry);
         return () => {
             const i = this._handlers.indexOf(entry);
             if (i >= 0) this._handlers.splice(i, 1);
+        };
+    }
+
+    private _subscribeGroup(pattern: string, handler: CliEventHandler, options: CliEventSubscribeOptions): () => void {
+        const name = options.group!;
+        if (!EVENT_GROUP_NAME.test(name)) throw new Error(`invalid event group "${name}": use <plugin>.<purpose>, such as flows.triggers`);
+        if (this._groups.has(name)) throw new Error(`the event group ${name} is already subscribed in this process`);
+        const maxAttempts = options.maxAttempts ?? DEFAULT_EVENT_ATTEMPTS;
+        if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new Error('maxAttempts is 1 to 10');
+        const group: CliEventGroup = {
+            name,
+            pattern,
+            maxAttempts,
+            source: options.source ?? 'core',
+            // The handler runs inside the event's chain, so what it publishes is caused by it
+            handler: (event) => this._chain.run(event, () => handler(event)) as Promise<void> | void,
+        };
+        this._groups.set(name, group);
+        if (this._transportStarted) void this._transport.addGroup(group).catch((err) => logger.error('adding the event group %s failed: %s', name, (err as Error)?.message ?? err));
+        return () => {
+            if (this._groups.get(name) !== group) return;
+            this._groups.delete(name);
+            if (this._transportStarted) void this._transport.removeGroup(name).catch(() => undefined);
         };
     }
 

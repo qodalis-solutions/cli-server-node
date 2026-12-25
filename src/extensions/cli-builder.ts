@@ -155,6 +155,8 @@ export class CliBuilder {
 
     /** The app's name, version and build time (`GET /status` -> `app`); `createCliServer({ app })` sets it. */
     appInfo: CliAppInfo = resolveAppInfo();
+    /** This copy's id (`instanceId` option, `QCLI_INSTANCE_ID`, else a UUID made at start). */
+    instanceId = '';
 
     /** The outside services the host depends on (`GET /status/services`): `register`, `reportOk`, `reportFailure`. */
     readonly serviceHealth = new CliServiceHealth();

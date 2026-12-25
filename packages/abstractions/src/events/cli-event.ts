@@ -1,3 +1,4 @@
+import type { CliEventSubscribeOptions } from './cli-event-transport';
 import { randomUUID } from 'crypto';
 
 /**
@@ -98,7 +99,7 @@ export interface ICliEventBus {
      */
     publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
     /** Subscribes to `*`, `ns:*` or an exact type; returns the unsubscribe function. */
-    subscribe(pattern: string, handler: CliEventHandler): () => void;
+    subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void;
 }
 
 /** A function sending one raw message to the events sockets (the pre-bus plugin parameter). */
@@ -176,6 +177,7 @@ export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEv
             }
         },
         subscribe(pattern, handler) {
+            // a bus over a raw function has one process: a group is a broadcast subscription
             const entry = { pattern, handler };
             handlers.push(entry);
             return () => {
@@ -193,7 +195,7 @@ export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEv
 export function cliEventBusWithSource(bus: ICliEventBus, source: string): ICliEventBus {
     return {
         publish: (type, data, audience, options) => bus.publish(type, data, audience, { ...options, source }),
-        subscribe: (pattern, handler) => bus.subscribe(pattern, handler),
+        subscribe: (pattern, handler, options) => bus.subscribe(pattern, handler, options?.group ? { ...options, source } : options),
     };
 }
 

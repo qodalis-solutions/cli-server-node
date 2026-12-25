@@ -12,6 +12,8 @@ export interface StatusDeps {
     getEnabledFeatures: () => string[];
     /** The app's name, version and build time (`createCliServer({ app })`); absent on a server without it. */
     getAppInfo?: () => CliAppInfo | undefined;
+    /** This copy's id. */
+    getInstanceId?: () => string | undefined;
 }
 
 const startedAt = new Date().toISOString();
@@ -37,6 +39,8 @@ export interface StatusSnapshot extends SystemMemory {
     enabledFeatures: string[];
     /** The host's app info; absent on a server that does not provide it. */
     app?: CliAppInfo;
+    /** This copy's id (never part of an event). */
+    instanceId?: string;
 }
 
 /**
@@ -60,6 +64,7 @@ export function statusSnapshot(deps: StatusDeps, sampler?: StatusSampler): Statu
         os: process.platform,
         enabledFeatures: deps.getEnabledFeatures(),
         ...(app ? { app } : {}),
+        ...(deps.getInstanceId?.() ? { instanceId: deps.getInstanceId!() } : {}),
     };
 }
 

@@ -360,6 +360,7 @@ export class CliAdminBuilder {
             getRegisteredCommands: () => registry.processors.length,
             getRegisteredJobs: () => registeredJobs,
             getAppInfo: () => builder.appInfo,
+            getInstanceId: () => builder.instanceId || undefined,
             getEnabledFeatures: () => {
                 const features: string[] = [...enabledFeatures];
                 const hasFilesystem = !!(builder.fileStorageProvider || builder.fileSystemOptions);
