@@ -37,6 +37,8 @@ export interface CliServiceHealthEntry {
     /** The last failure's error, cut to 500 characters. */
     lastError: string | null;
     failuresInRow: number;
+    /** ISO 8601: when the entry entered its current state (registered, for `unknown`). */
+    since: string;
     /** Reports in the last 24 hours (hourly buckets). */
     checks24h: number;
     failures24h: number;

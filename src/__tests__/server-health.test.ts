@@ -334,3 +334,24 @@ describe('attention command', () => {
         expect((await runCommand(cli, 'attention', tokens.admin)).status).toBe(200);
     });
 });
+
+describe('since (the Health tab)', () => {
+    it('is when the entry entered its current state: registered, then the first ok, and only a change of state moves it', async () => {
+        const { CliServiceHealth } = await import('../health/service-health');
+        let t = Date.parse('2026-12-25T10:00:00.000Z');
+        const health = new CliServiceHealth(() => t);
+        health.register('db', 'Database');
+        expect(health.get('db')?.since).toBe('2026-12-25T10:00:00.000Z');
+        t += 1000;
+        health.reportOk('db');
+        expect(health.get('db')?.since).toBe('2026-12-25T10:00:01.000Z');
+        t += 1000;
+        health.reportOk('db');
+        expect(health.get('db')?.since).toBe('2026-12-25T10:00:01.000Z');
+        t += 1000;
+        health.reportFailure('db', 'down');
+        t += 1000;
+        health.reportFailure('db', 'still down');
+        expect(health.get('db')?.since).toBe('2026-12-25T10:00:03.000Z');
+    });
+});

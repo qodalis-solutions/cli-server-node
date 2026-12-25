@@ -12,6 +12,8 @@ interface ServiceRecord {
     lastFailureAt: number | null;
     lastError: string | null;
     failuresInRow: number;
+    /** When the record entered its current state. */
+    since: number;
     /** Reports per hour (hour number since the epoch). */
     buckets: Map<number, { checks: number; failures: number }>;
 }
@@ -36,6 +38,7 @@ export class CliServiceHealth implements ICliServiceHealth {
     reportOk(id: string): void {
         const s = this.ensure(id);
         const now = this.now();
+        if (s.state !== 'ok') s.since = now;
         s.state = 'ok';
         s.lastOkAt = now;
         s.failuresInRow = 0;
@@ -45,6 +48,7 @@ export class CliServiceHealth implements ICliServiceHealth {
     reportFailure(id: string, error: unknown): void {
         const s = this.ensure(id);
         const now = this.now();
+        if (s.state !== 'failing') s.since = now;
         s.state = 'failing';
         s.lastFailureAt = now;
         s.lastError = errorText(error).slice(0, SERVICE_ERROR_MAX_LENGTH);
@@ -64,7 +68,7 @@ export class CliServiceHealth implements ICliServiceHealth {
     }
 
     private create(id: string, name: string, description?: string): ServiceRecord {
-        return { id, name, description: description ?? null, state: 'unknown', lastOkAt: null, lastFailureAt: null, lastError: null, failuresInRow: 0, buckets: new Map() };
+        return { id, name, description: description ?? null, state: 'unknown', lastOkAt: null, lastFailureAt: null, lastError: null, failuresInRow: 0, since: this.now(), buckets: new Map() };
     }
 
     private ensure(id: string): ServiceRecord {
@@ -105,6 +109,7 @@ export class CliServiceHealth implements ICliServiceHealth {
             lastFailureAt: iso(s.lastFailureAt),
             lastError: s.lastError,
             failuresInRow: s.failuresInRow,
+            since: new Date(s.since).toISOString(),
             checks24h: checks,
             failures24h: failures,
         };
