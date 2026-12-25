@@ -535,6 +535,27 @@ describe('trigger.webhook', () => {
         expect((await post(await sign('hunter2', body))).status).toBe(202);
     });
 
+    it('the signature is the HMAC of the raw bytes (spacing and key order as sent); the body is JSON whatever the content type; not JSON is 400 invalid_json; empty is no data', async () => {
+        const { r, request } = await setup({ secret: 'hunter2' });
+        const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
+        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const post = async (body: string, type = 'application/json') => request(r.cli.app).post(hook.path).set('Content-Type', type).set('X-Signature', await sign('hunter2', body)).send(body);
+        // unusual spacing and key order: the signature covers exactly these bytes
+        expect((await post('{ "b" :2,\n  "a": 1 }')).status).toBe(202);
+        expect((await post('{"n":1}', 'text/plain')).status).toBe(202);
+        expect((await post('{"n":1}', 'application/x-www-form-urlencoded')).status).toBe(202);
+        expect((await post('')).status).toBe(202);
+        const bad = await post('not json at all', 'text/plain');
+        expect([bad.status, bad.body.error]).toEqual([400, 'invalid_json']);
+        const badJson = await post('{"a":', 'application/json');
+        expect([badJson.status, badJson.body.error]).toEqual([400, 'invalid_json']);
+        // a re-serialised body does not verify: 401 before anything is read as JSON
+        const wrong = await request(r.cli.app).post(hook.path).set('Content-Type', 'application/json').set('X-Signature', await sign('hunter2', '{"a":1}')).send('{ "a": 1 }');
+        expect(wrong.status).toBe(401);
+        const garbage = await request(r.cli.app).post(hook.path).set('Content-Type', 'text/plain').set('X-Signature', 'sha256=00').send('not json');
+        expect(garbage.status).toBe(401);
+    });
+
     it('limits: 60 calls a minute per token (429) and a body over 256 KB (413)', async () => {
         const { r, request } = await setup();
         const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');

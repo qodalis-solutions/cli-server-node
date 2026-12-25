@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Flows: the webhook body is read as the raw bytes**: the `X-Signature` HMAC covers the bytes as sent (spacing and key order included) whatever the content type; the body is read as JSON whatever the content type (empty: no data; not JSON: 400 `invalid_json`, after the signature check). Before, only `application/json` bodies were read, a malformed one answered the server's generic 400, and a signed `text/plain` body could not verify.
 - **Definition sources: the first source added wins a name**, even when a watcher reload of a later source runs while the first source is still loading for the first time (before, the winner depended on timing). A watcher or manual load now waits for the first loads of `start()`.
 - **Flows: a task outcome may be styled `success` or `warning`**: the styles are `default`, `primary`, `success`, `warning` and `danger` (the Console offers all five).
 - **Flows: cancelling a running run aborts its executing step**: while a step runs, the worker looks for a cancel every 2 seconds; on one it aborts the step's `ctx.signal`, discards the step's result, ends the step row `cancelled` and the run `cancelled` (before, a cancel was seen only between steps, so a long HTTP call or a `jobs.trigger` wait ran to its end).

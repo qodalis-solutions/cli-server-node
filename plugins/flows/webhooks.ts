@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
-import { Router } from 'express';
+import express, { Router } from 'express';
 import type { CliPluginLogger } from '@qodalis/cli-server-abstractions';
 import { FlowsError } from './errors';
 import { TRIGGER_NODE_ID } from './model';
@@ -62,7 +62,8 @@ export class FlowWebhooks {
     }
 
     /** Handles one call: the HTTP status and body. */
-    async receive(token: string, headers: Record<string, string | string[] | undefined>, body: unknown, raw: Buffer | undefined): Promise<{ status: number; body: Record<string, unknown> }> {
+    /** `raw` is the request body as it came: the signature is its HMAC, and it is read as JSON (empty: no data; not JSON: 400 `invalid_json`) whatever the content type. */
+    async receive(token: string, headers: Record<string, string | string[] | undefined>, raw: Buffer | undefined): Promise<{ status: number; body: Record<string, unknown> }> {
         const notFound = { status: 404, body: { error: 'not_found', message: 'webhook not found' } };
         if (!TOKEN.test(token)) return notFound;
         if (this.limited(token)) return { status: 429, body: { error: 'rate_limited', message: `at most ${HOOK_CALLS_PER_MINUTE} calls a minute` } };
@@ -71,17 +72,27 @@ export class FlowWebhooks {
         if (!flowId) return notFound;
         const flow = await store.getFlow(flowId);
         if (!flow || !flow.enabled || flow.publishedVersion === null || flow.trigger.type !== 'trigger.webhook') return notFound;
-        if ((raw?.length ?? Buffer.byteLength(JSON.stringify(body ?? null))) > MAX_HOOK_BODY_BYTES) return { status: 413, body: { error: 'too_large', message: `the body is at most ${MAX_HOOK_BODY_BYTES / 1024} KB` } };
+        if ((raw?.length ?? 0) > MAX_HOOK_BODY_BYTES) return { status: 413, body: { error: 'too_large', message: `the body is at most ${MAX_HOOK_BODY_BYTES / 1024} KB` } };
 
         const version = await store.getVersion(flow.id, flow.publishedVersion);
         const config = version?.definition.nodes.find((n) => n.id === TRIGGER_NODE_ID)?.config ?? {};
         const secret = this.secretOf(config.secret);
         if (secret) {
             const given = String(Array.isArray(headers['x-signature']) ? headers['x-signature'][0] : headers['x-signature'] ?? '');
-            const expected = `sha256=${createHmac('sha256', secret).update(raw ?? Buffer.from(body === undefined ? '' : JSON.stringify(body))).digest('hex')}`;
+            const expected = `sha256=${createHmac('sha256', secret).update(raw ?? Buffer.alloc(0)).digest('hex')}`;
             const a = Buffer.from(given);
             const b = Buffer.from(expected);
             if (a.length !== b.length || !timingSafeEqual(a, b)) return { status: 401, body: { error: 'bad_signature', message: 'X-Signature does not match the body' } };
+        }
+
+        // The body is JSON whatever the content type; checked after the signature, so a wrong signature is 401 first
+        let body: unknown;
+        if (raw && raw.length > 0) {
+            try {
+                body = JSON.parse(raw.toString('utf8'));
+            } catch {
+                return { status: 400, body: { error: 'invalid_json', message: 'the body is not JSON' } };
+            }
         }
 
         const counts = (await store.runCounts([flow.id])).get(flow.id) ?? { queued: 0, active: 0 };
@@ -135,9 +146,10 @@ export class FlowWebhooks {
     /** The Express handler mounted (public) at {@link HOOKS_PREFIX}. */
     handler(): Router {
         const router = Router();
-        router.post('/:token', (req: Request, res: Response) => {
-            const raw = (req as { rawBody?: Buffer }).rawBody;
-            this.receive(req.params.token, req.headers, Object.keys(req.body ?? {}).length === 0 && !raw ? undefined : req.body, raw)
+        // The raw bytes, whatever the content type: the server's JSON parser leaves this path alone (see create-cli-server)
+        router.post('/:token', express.raw({ type: () => true, limit: '1mb' }), (req: Request, res: Response) => {
+            const raw = Buffer.isBuffer(req.body) ? req.body : undefined;
+            this.receive(req.params.token, req.headers, raw)
                 .then((answer) => res.status(answer.status).json(answer.body))
                 .catch((err) => {
                     this.options.logger?.warn(`flows: a webhook call failed: ${String(err)}`);
