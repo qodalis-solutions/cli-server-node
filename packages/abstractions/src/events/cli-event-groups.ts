@@ -19,8 +19,10 @@ export class EventTokenBucket {
     }
 
     private refill(nowMs: number): void {
-        if (nowMs > this.at) this.tokens = Math.min(this.capacity, this.tokens + ((nowMs - this.at) / 1000) * this.ratePerSecond);
-        this.at = Math.max(this.at, nowMs);
+        // A clock stepped back (NTP, a manual change) restarts the bucket from the new time with no tokens, instead of freezing it until the old time is reached again
+        if (nowMs < this.at) this.tokens = 0;
+        else if (nowMs > this.at) this.tokens = Math.min(this.capacity, this.tokens + ((nowMs - this.at) / 1000) * this.ratePerSecond);
+        this.at = nowMs;
     }
 
     /** Whole tokens available now. */

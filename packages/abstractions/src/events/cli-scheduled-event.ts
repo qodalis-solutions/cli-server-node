@@ -48,7 +48,17 @@ export const MAX_DATABASE_SCHEDULED = 100_000;
 export const SCHEDULED_SWEEP_MS = 5_000;
 export const SCHEDULED_CLAIM_MS = 60_000;
 
-const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_WITH_ZONE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
+
+/** True when the text is a real calendar time: month 1-12, a day that exists in that month, hour 0-23, minute and second 0-59, an offset under 24 hours. */
+function isRealIsoTime(text: string): boolean {
+    const m = ISO_WITH_ZONE.exec(text);
+    if (!m) return false;
+    const [year, month, day, hour, minute, second] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(Number);
+    if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
+    if (m[9] !== undefined && (Number(m[9]) > 23 || Number(m[10]) > 59)) return false;
+    return day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
 
 export type CliEventDelayResult = { ok: true; notBefore?: string } | { ok: false; code: 'invalid_event'; message: string };
 
@@ -70,7 +80,7 @@ export function resolveEventDelay(input: { notBefore?: unknown; delaySeconds?: u
         dueMs = nowMs + Math.round(seconds * 1000);
     } else if (hasTime) {
         const text = input.notBefore;
-        if (typeof text !== 'string' || text.length > 40 || !ISO_WITH_ZONE.test(text) || Number.isNaN(Date.parse(text))) return bad('notBefore is an ISO 8601 time with a time zone, such as 2026-12-26T18:00:00Z');
+        if (typeof text !== 'string' || text.length > 40 || !isRealIsoTime(text) || Number.isNaN(Date.parse(text))) return bad('notBefore is an ISO 8601 time with a time zone, such as 2026-12-26T18:00:00Z');
         dueMs = Date.parse(text);
         if (dueMs - nowMs > MAX_EVENT_DELAY_MS) return bad('an event can be delayed by at most 7 days');
     } else return { ok: true };
