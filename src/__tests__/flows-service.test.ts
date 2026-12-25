@@ -279,6 +279,71 @@ describe('flows service: publishing', () => {
         expect(await t.store.getRun(ids[0])).toBeUndefined();
     });
 
+    it('debug options: they need flows:edit besides flows:run, refuse bad step ids and ports, and fromRun takes the input of another run', async () => {
+        const t = await published();
+        const runner = user('flows:read', 'flows:run');
+        await fails(t.service.startRun('orders', { debug: true }, runner), 403, 'forbidden');
+        await fails(t.service.startRun('orders', { pause: 'first' }, admin), 400, 'invalid_request');
+        await fails(t.service.startRun('orders', { debug: true, pause: 'sometimes' as never }, admin), 400, 'invalid_request');
+        await fails(t.service.startRun('orders', { debug: true, breakpoints: ['nope'] }, admin), 400, 'invalid_request');
+        await fails(t.service.startRun('orders', { debug: true, mocks: { nope: { port: 'out' } } }, admin), 400, 'invalid_request');
+        await fails(t.service.startRun('orders', { debug: true, mocks: { set: { port: 'sideways' } } }, admin), 400, 'invalid_request');
+        await fails(t.service.startRun('orders', { debug: true, mocks: { trigger: { port: 'out' } } }, admin), 400, 'invalid_request');
+        await fails(t.service.startRun('orders', { debug: true, mocks: { done: { port: 'out' } } }, admin), 400, 'invalid_request');
+        const { runId } = await t.service.startRun('orders', { debug: true, pause: 'each', breakpoints: ['set'], mocks: { set: { port: 'out', output: { a: 2 } } } }, admin);
+        const made1 = await t.store.getRun(runId);
+        expect(made1).toMatchObject({ debug: true, state: { debug: { pause: 'each', breakpoints: ['set'], mocks: { set: { port: 'out', output: { a: 2 } } } } } });
+        // an ordinary run records no debug state
+        const plain = await t.service.startRun('orders', {}, admin);
+        expect((await t.store.getRun(plain.runId))!.state.debug).toBeUndefined();
+        // fromRun: input and trigger payload of the other run (also without debug); a missing run is 404
+        const first = await t.service.startRun('orders', { input: { n: 5 } }, admin);
+        const copy = await t.service.startRun('orders', { fromRun: first.runId, input: { n: 99 } }, admin);
+        expect(await t.store.getRun(copy.runId)).toMatchObject({ input: { n: 5 }, trigger: { data: { n: 5 } } });
+        await fails(t.service.startRun('orders', { fromRun: 'missing' }, admin), 404, 'not_found');
+        await fails(t.service.startRun('orders', { fromRun: first.runId }, user('flows:run')), 403, 'forbidden');
+    });
+
+    it('POST /runs/{id}/debug: 409 not_debug for an ordinary run, 409 not_paused when it is not paused, an answer wakes the paused run', async () => {
+        const t = await published();
+        const plain = await t.service.startRun('orders', {}, admin);
+        await fails(t.service.debugAction(admin, plain.runId, { action: 'step' }), 409, 'not_debug');
+        const { runId } = await t.service.startRun('orders', { debug: true, pause: 'first' }, admin);
+        await fails(t.service.debugAction(admin, runId, { action: 'step' }), 409, 'not_paused');
+        // park it as the engine would
+        const run = (await t.store.getRun(runId))!;
+        const [claimed] = await t.store.claimRuns('2999-01-01T00:00:00.000Z', 10, { token: 'k', leaseUntil: '2999-01-01T00:00:00.000Z' }, () => 10).then((all) => all.filter((r) => r.id === runId));
+        await t.store.saveRun({ ...claimed, status: 'waiting', wakeAt: '2999-01-01T00:00:00.000Z', claimToken: null, leaseUntil: null, waitKind: 'debugger', waitNodeId: 'set', waitSince: '2026-12-24T10:00:00.000Z', state: { ...run.state, tokens: [{ id: 't', nodeId: 'set', visit: 1, attempt: 1, wait: true, signal: true, pause: true }] } }, 'k');
+        await fails(t.service.debugAction(user('flows:run'), runId, { action: 'step' }), 403, 'forbidden');
+        await fails(t.service.debugAction(admin, runId, { action: 'jump' }), 400, 'invalid_request');
+        await fails(t.service.debugAction(admin, runId, { action: 'step', breakpoints: ['nope'] }), 400, 'invalid_request');
+        expect(await t.service.debugAction(admin, runId, { action: 'continue', breakpoints: ['done'] })).toEqual({ runId, action: 'continue' });
+        expect((await t.store.getRun(runId))!.state.tokens[0].result).toMatchObject({ output: { action: 'continue', breakpoints: ['done'] } });
+        // the view says why a paused run waits
+        expect((await t.service.run(admin, runId)).waitingFor).toMatchObject({ kind: 'debugger', nodeId: 'set', detail: 'paused before set' });
+    });
+
+    it('the run list carries waitingFor and filters by kind and by how long it waits; queue and worker are computed', async () => {
+        const t = await published();
+        const a = await t.service.startRun('orders', {}, admin);
+        const b = await t.service.startRun('orders', {}, admin);
+        const all = await t.store.claimRuns('2999-01-01T00:00:00.000Z', 10, { token: 'k', leaseUntil: '2999-01-01T00:00:00.000Z' }, () => 10);
+        const park = (id: string, kind: 'timer' | 'task', since: string) => t.store.saveRun({ ...all.find((r) => r.id === id)!, status: 'waiting', wakeAt: '2026-12-30T00:00:00.000Z', claimToken: null, leaseUntil: null, waitKind: kind, waitNodeId: 'set', waitSince: since }, 'k');
+        await park(a.runId, 'timer', '2026-12-20T00:00:00.000Z');
+        await park(b.runId, 'task', '2026-12-24T09:59:00.000Z');
+        const list = await t.service.runs(admin, { waitingFor: 'timer,task', sort: 'waiting' });
+        expect(list.items.map((r) => [r.id, r.waitingFor?.kind])).toEqual([[a.runId, 'timer'], [b.runId, 'task']]);
+        expect(list.items[0].waitingFor).toMatchObject({ nodeId: 'set', since: '2026-12-20T00:00:00.000Z', until: '2026-12-30T00:00:00.000Z' });
+        expect((await t.service.runs(admin, { waitingFor: 'task' })).items.map((r) => r.id)).toEqual([b.runId]);
+        expect((await t.service.runs(admin, { waitingOver: '1d' })).items.map((r) => r.id)).toEqual([a.runId]);
+        await fails(t.service.runs(admin, { waitingFor: 'sleeping' }), 400, 'invalid_field', 'waitingFor');
+        await fails(t.service.runs(admin, { waitingOver: 'soon' }), 400, 'invalid_field', 'waitingOver');
+        // a queued run over 10 seconds old with no slot problem waits for a worker
+        const q = await t.service.startRun('orders', {}, admin);
+        expect((await t.service.runs(admin, { waitingFor: 'worker' })).items.map((r) => r.id)).toEqual([]);
+        expect((await t.service.run(admin, q.runId)).waitingFor).toBeUndefined();
+    });
+
     it('delete answers has_active_runs, and with force cancels them and deletes', async () => {
         const t = await published();
         const { runId } = await t.service.startRun('orders', {}, admin);
