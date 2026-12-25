@@ -138,6 +138,17 @@ describe('definitions API', () => {
         expect((await api('get', '/x')).status).toBe(401);
     });
 
+    it('a job named test is written with jobs:edit like any other: only POST .../<name>/test is a test run', async () => {
+        const { api } = await start();
+        expect((await api('post', '', 'author', { definition: def('test') })).status).toBe(201);
+        const saved = await api('get', '/test', 'reader');
+        expect(saved.status).toBe(200);
+        expect((await api('put', '/test', 'author', { definition: def('test'), expectedRevision: saved.body.revision })).status).toBe(200);
+        expect((await api('put', '/test', 'manager', { definition: def('test'), expectedRevision: 2 })).status).toBe(403);
+        expect((await api('delete', '/test', 'manager')).status).toBe(403);
+        expect((await api('delete', '/test', 'author')).status).toBe(204);
+    });
+
     it('answers a body that is not an object, a missing field and an unknown version with the error shape', async () => {
         const { api } = await start();
         const noDefinition = await api('post', '', 'editor', {});
