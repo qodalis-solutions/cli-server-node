@@ -118,3 +118,37 @@ describe('the cache (22)', () => {
         expect(await view.local.get('../other:k')).toBeUndefined();
     });
 });
+
+// ------------------------------------------------------------------ sockets (23)
+import http from 'http';
+import { AddressInfo } from 'net';
+import { WebSocket } from 'ws';
+import { createCliServer } from '../create-cli-server';
+
+describe('every socket checks the origin (23)', () => {
+    it('a cross-site upgrade to the logs and shell sockets of a server without sign-in or allowed origins is refused (403)', async () => {
+        const cli = createCliServer({ enableShell: true, shell: { allowAnonymous: true } } as never);
+        const server = http.createServer(cli.app);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        cli.eventSocketManager.attach(server);
+        cli.logSocketManager.attach(server);
+        const port = (server.address() as AddressInfo).port;
+        const upgrade = (path: string, headers: Record<string, string>): Promise<number> =>
+            new Promise((resolve) => {
+                const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
+                ws.on('open', () => (ws.close(), resolve(101)));
+                ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+                ws.on('error', () => resolve(0));
+            });
+        try {
+            for (const path of ['/ws/v1/qcli/logs', '/ws/v1/qcli/shell']) {
+                expect(await upgrade(path, { Origin: 'https://evil.example' })).toBe(403);
+                expect(await upgrade(path, { Origin: `http://127.0.0.1:${port}` })).toBe(101);
+                expect(await upgrade(path, {})).toBe(101);
+            }
+        } finally {
+            cli.eventSocketManager.dispose();
+            await new Promise<void>((r) => server.close(() => r()));
+        }
+    });
+});
