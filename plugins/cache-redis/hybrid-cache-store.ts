@@ -28,6 +28,8 @@ export class HybridCacheStore implements ICliCacheStore {
     private off?: () => void;
     /** Raised by every drop of this copy's memory: a read that started before cannot fill the memory after. */
     private drops = 0;
+    /** Deletes in progress (memory dropped, Redis not yet answered): a read meanwhile does not fill the memory. */
+    private deleting = 0;
     private readonly pending = { keys: new Set<string>(), tags: new Set<string>(), prefixes: new Set<string>() };
     private retryTimer?: ReturnType<typeof setTimeout>;
     private attempts = 0;
@@ -101,7 +103,7 @@ export class HybridCacheStore implements ICliCacheStore {
         const stored = await this.back.get(key);
         if (!stored || this.isPending(key, stored.tags)) return undefined;
         // At most 30 seconds in memory, whatever the entry's own time; not at all when a delete happened while Redis was being read
-        if (dropsBefore === this.drops) await this.front.set(key, { ...stored, staleUntil: Math.min(stored.staleUntil, this.now() + HYBRID_FRONT_SECONDS * 1000) });
+        if (dropsBefore === this.drops && this.deleting === 0) await this.front.set(key, { ...stored, staleUntil: Math.min(stored.staleUntil, this.now() + HYBRID_FRONT_SECONDS * 1000) });
         return stored;
     }
 
@@ -117,14 +119,18 @@ export class HybridCacheStore implements ICliCacheStore {
     /** Memory of this copy first, then Redis; a refusal keeps the target pending and retried. */
     private async drop<T>(local: () => Promise<unknown>, remote: () => Promise<T>, fallback: T, pend: () => void): Promise<T> {
         this.drops++;
+        this.deleting++;
         await local();
-        this.drops++;
         try {
             return await remote();
         } catch {
             pend();
             this.scheduleRetry();
             return fallback;
+        } finally {
+            // Raised again once Redis answered: a read that started while it was still deleting cannot refill the memory with the old value
+            this.deleting--;
+            this.drops++;
         }
     }
 

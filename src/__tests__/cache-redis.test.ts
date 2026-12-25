@@ -465,6 +465,27 @@ describe.skipIf(!URL)('hybrid announcements, failures and the history (contract 
         await reading;
         expect(await front.get('app:k')).toBeUndefined();
     });
+
+    it('a read that starts while Redis is still deleting does not refill the memory with the old value', async () => {
+        const back = new RedisCacheStore({ url: URL, keyPrefix: freshPrefix() });
+        const { cache, front, store } = await rig(back);
+        await cache.set('app:k', 'old');
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const real = back.delete.bind(back);
+        let started = false;
+        back.delete = async (key: string) => {
+            started = true;
+            await gate;
+            return real(key);
+        };
+        const deleting = store.delete('app:k');
+        await until(() => started);
+        await store.get('app:k'); // Redis still has it: this read must not put it back in memory
+        release();
+        await deleting;
+        expect(await front.get('app:k')).toBeUndefined();
+    });
 });
 
 describe.skipIf(!URL)('cache:invalidated is internal and out of the history (contract 20.4)', () => {
