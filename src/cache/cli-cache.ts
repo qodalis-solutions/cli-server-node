@@ -46,6 +46,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * The cache of the server (contract section 11): serialization, namespaces, single flight, stale-while-revalidate and counters over a
  * store. A store that fails is never thrown to the caller: the cache behaves as empty and the health entry `cache` fails.
  */
+const LOCAL_SUFFIX = ' (local)';
+
 export class CliCache implements ICliCache {
     store: ICliCacheStore;
     readonly defaultTtl: number;
@@ -435,7 +437,7 @@ export class CliCache implements ICliCache {
                 name: name + suffix, entries: size?.entries ?? 0, bytes: size?.bytes ?? 0, hits: c?.hits ?? 0, misses: c?.misses ?? 0, sets: c?.sets ?? 0, evictions: c?.evictions ?? 0, rejected: c?.rejected ?? 0, factoryCount: c?.factoryCount ?? 0, factoryMs: c?.factoryMs ?? 0,
             };
         });
-        const localStats = this.local ? own(this.local, ' (local)', (await this.local.store.stats()).namespaces) : [];
+        const localStats = this.local ? own(this.local, LOCAL_SUFFIX, (await this.local.store.stats()).namespaces) : [];
         const namespaces: CliCacheNamespaceStats[] = [...[...names].sort().map((name) => {
             const size = stored.namespaces.find((n) => n.name === name);
             const c = this.counters.get(name);
@@ -476,6 +478,8 @@ export class CliCache implements ICliCache {
 
     /** Deletes a namespace; answers how many entries went. */
     async clearNamespace(namespace: string): Promise<number> {
+        // The statistics name the local cache's namespaces with ` (local)`: that name addresses the local cache only; the bare name both
+        if (namespace.endsWith(LOCAL_SUFFIX)) return this.local ? this.local.clearNamespace(namespace.slice(0, -LOCAL_SUFFIX.length)) : 0;
         const local = this.local ? await this.local.clearNamespace(namespace) : 0;
         if (namespace === 'default') {
             let n = 0;

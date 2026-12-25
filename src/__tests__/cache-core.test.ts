@@ -311,6 +311,11 @@ describe('cache.local and the invalidation counter (contract 20.1)', () => {
         const stats = (await cache.statistics()).namespaces;
         expect(stats.find((n) => n.name === 'users (local)')).toMatchObject({ entries: 2 });
         expect(stats.find((n) => n.name === 'users')).toMatchObject({ entries: 0 });
+        // a name the stats show is accepted: the suffix addresses the local cache only
+        expect(await cache.clearNamespace('users (local)')).toBe(2);
+        expect(await cache.local.get('users:p')).toBeUndefined();
+        await cache.local.set('users:p', { a: 1 }, { ttl: 30 });
+        await cache.namespace('users').local.set('q', 2, { ttl: 30 });
         expect(await cache.clearNamespace('users')).toBe(2);
         await cache.local.set('users:p', 1);
         expect(await cache.clearAll()).toBe(1);
