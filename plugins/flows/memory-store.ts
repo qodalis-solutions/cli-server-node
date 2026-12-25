@@ -465,7 +465,8 @@ export class MemoryFlowsStore implements FlowsStore {
         const rows = this.steps.get(run.id) ?? new Map<number, FlowRunStepRecord>();
         for (const step of [...(steps?.insert ?? []), ...(steps?.update ?? [])]) rows.set(step.seq, copy(step));
         if (rows.size) this.steps.set(run.id, rows);
-        this.touchLastRun(run);
+        // As in the SQL store: the flow's last-run fields are written when a run starts and when it ends, not at every checkpoint
+        if ((current.startedAt === null && run.startedAt !== null) || FINISHED_RUN_STATUSES.includes(run.status)) this.touchLastRun(run);
         this.trim();
         return true;
     }

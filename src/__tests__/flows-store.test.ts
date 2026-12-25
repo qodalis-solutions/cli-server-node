@@ -763,6 +763,26 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('the flow row is written when a run starts and when it ends, not at every checkpoint', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id, { createdAt: at(1) });
+            await store.insertRun(r);
+            const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+            expect((await store.getFlow(f.id))?.lastRun).toMatchObject({ id: r.id, status: 'queued' });
+            // the first checkpoint sets startedAt: that is the start
+            await store.saveRun({ ...mine, startedAt: at(11) }, 'mine');
+            expect((await store.getFlow(f.id))?.lastRun).toMatchObject({ id: r.id, status: 'running', startedAt: at(11) });
+            // a wait and a later checkpoint leave the row alone
+            await store.saveRun({ ...mine, startedAt: at(11), status: 'waiting', wakeAt: at(500), claimToken: null, leaseUntil: null }, 'mine');
+            expect((await store.getFlow(f.id))?.lastRun).toMatchObject({ id: r.id, status: 'running' });
+            const [again] = await store.claimRuns(at(600), 5, claim('again'), unlimited);
+            await store.saveRun({ ...again, startedAt: at(11), status: 'completed', completedAt: at(601), claimToken: null, leaseUntil: null }, 'again');
+            expect((await store.getFlow(f.id))?.lastRun).toMatchObject({ id: r.id, status: 'completed' });
+            await done();
+        });
+
         it('the last-run columns follow the newest run of a flow', async () => {
             await fresh();
             const f = flow();

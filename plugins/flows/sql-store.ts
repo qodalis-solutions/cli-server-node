@@ -1080,7 +1080,7 @@ export class SqlFlowsStore implements FlowsStore {
     async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {
         return this.tx(async (db, t, q) => {
             const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
-            const held = await db.query<Row>(`SELECT ${q('Id')}, ${q('PendingJson')}, ${q('CancelRequested')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
+            const held = await db.query<Row>(`SELECT ${q('Id')}, ${q('PendingJson')}, ${q('CancelRequested')}, ${q('StartedAt')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
             if (held.length === 0) return false;
             // A cancel asked for while the step ran: a run that parks is due at once (the epoch), whatever it waits for
             if (run.status === 'waiting' && flag(held[0].CancelRequested)) run = { ...run, wakeAt: '1970-01-01T00:00:00.000Z' };
@@ -1109,7 +1109,8 @@ export class SqlFlowsStore implements FlowsStore {
                 await SqlFlowsStore.insertSteps(db, t, q, inserts);
             }
             for (const step of steps?.update ?? []) await SqlFlowsStore.updateStep(db, t, q, step);
-            await SqlFlowsStore.touchLastRun(db, t, q, run);
+            // The flow's row is written when a run starts and when it ends, not at every checkpoint (it is one row all the runs of a flow would queue on)
+            if ((held[0].StartedAt === null || held[0].StartedAt === undefined) && run.startedAt || FINISHED_RUN_STATUSES.includes(run.status)) await SqlFlowsStore.touchLastRun(db, t, q, run);
             return true;
         });
     }
