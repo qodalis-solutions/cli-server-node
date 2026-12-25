@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { pagingOf, sendPagingError } from '@qodalis/cli-server-abstractions';
-import type { CliCache } from '../cache/cli-cache';
+import { type CliCache, isPrivateCacheKey } from '../cache/cli-cache';
 
 export interface CliCacheControllerDeps {
     cache: CliCache;
@@ -56,6 +56,8 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
             return void res.status(400).json({ error: (err as Error).message, code: 'invalid_request' });
         }
         if (!entry) return void res.status(404).json({ error: 'cache entry not found', code: 'not_found' });
+        // An answer kept for one token is private: it exists and has a size, its value stays in the cache
+        if (isPrivateCacheKey(entry.key)) return void res.json({ ...entry, value: '', private: true });
         const truncated = entry.value.length > MAX_VALUE_CHARS;
         res.json({ ...entry, value: truncated ? entry.value.slice(0, MAX_VALUE_CHARS) : entry.value, ...(truncated ? { truncated: true } : {}) });
     });

@@ -59,6 +59,18 @@ describe('GET /cache/entry and POST /cache/clear', () => {
         expect((await request(cli.app).get(`${V1}/cache/entry`).set(bearer(tokens.manager))).status).toBe(400);
     });
 
+    it('an answer kept for one token is private: the entry route and the command show that it exists and its size, never its value (contract 22)', async () => {
+        const { cli, tokens } = await rig();
+        const key = 'http:GET:h:/v1/rates?|token:tok-1';
+        await cli.cache.set(key, { status: 200, body: 'SECRET-OF-TOKEN-1' }, { tags: ['rates'] });
+        const entry = (await request(cli.app).get(`${V1}/cache/entry?key=${encodeURIComponent(key)}`).set(bearer(tokens.manager)).expect(200)).body;
+        expect(entry).toMatchObject({ key, tags: ['rates'], private: true, value: '' });
+        expect(entry.bytes).toBeGreaterThan(10);
+        expect(JSON.stringify(entry)).not.toContain('SECRET');
+        const shown = await runCommand(cli, `cache get "${key}"`, tokens.manager);
+        expect(JSON.stringify(shown)).not.toContain('SECRET');
+    });
+
     it('clear takes exactly one of key, tag, namespace and all; it needs cache:manage and is audited with what was cleared', async () => {
         const { cli, tokens, audit } = await rig();
         const clear = (token: string, body: object) => request(cli.app).post(`${V1}/cache/clear`).set(bearer(token)).send(body);

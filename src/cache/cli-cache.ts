@@ -48,6 +48,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 const LOCAL_SUFFIX = ' (local)';
 
+/** An answer kept for one caller (the public API's per-token response cache, key `http:...|token:<id>`): its value is never shown (contract 22). */
+export function isPrivateCacheKey(key: string): boolean {
+    return key.startsWith('http:') && /\|token:[^|]*$/.test(key);
+}
+
 export class CliCache implements ICliCache {
     store: ICliCacheStore;
     readonly defaultTtl: number;
