@@ -20,6 +20,8 @@ describe('engine vectors 3', () => {
         expect(actual.runs).toEqual(want.runs);
         if (want.refusals) expect(actual.refusals).toEqual(want.refusals);
         if (want.requests) expect(actual.requests).toEqual(want.requests);
+        if (want.pauses) expect(actual.pauses).toEqual(want.pauses);
+        if (want.traces) expect(actual.traces).toEqual(want.traces);
         if (want.leaked !== undefined) expect(actual.leaked).toBe(want.leaked);
     }, 60_000);
 });

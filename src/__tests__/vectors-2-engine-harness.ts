@@ -29,6 +29,8 @@ export interface VectorCase {
     /** The secrets `{{ secrets.NAME }}` reads. */
     secrets?: Record<string, string>;
     trigger?: { input?: unknown };
+    /** A debug run (contract 23.3): `pause`, `breakpoints` and `mocks` as the start takes them. A timeline step `{ debugger: 'step'|'continue'|'stop', breakpoints?, mocks? }` answers a pause. */
+    debug?: { pause?: 'first' | 'each'; breakpoints?: string[]; mocks?: Record<string, { port: string; output?: unknown }> };
     timeline?: Array<Record<string, any>>;
     expect: Record<string, any>;
 }
@@ -115,7 +117,7 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
         if (!c.draft) await service.publish(SYSTEM_CALLER, created.id, {});
         const perms = c.permissions;
         const caller = perms ? { ...SYSTEM_CALLER, userId: 'runner', userName: 'runner', permissions: perms, can: (p: string) => perms.includes(p) || p === 'flows:run' || p === 'flows:edit' } : SYSTEM_CALLER;
-        const { runId } = await service.startRun(flowName, { input: c.trigger?.input ?? {}, ...(c.draft ? { version: 'draft' as const } : {}) }, caller as never);
+        const { runId } = await service.startRun(flowName, { input: c.trigger?.input ?? {}, ...(c.draft ? { version: 'draft' as const } : {}), ...(c.debug ? { debug: true, ...c.debug } : {}) }, caller as never);
 
         const idle = async () => {
             let stable = 0;
@@ -133,7 +135,13 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
             throw new Error('the runs did not settle');
         };
         const nudge = () => (flows.service as unknown as { options: { onRunQueued?: () => void } }).options.onRunQueued?.();
+        const pauses: string[] = [];
+        const notePause = async () => {
+            const w = (await service.run(SYSTEM_CALLER, runId)).waitingFor;
+            if (w?.kind === 'debugger' && w.nodeId) pauses.push(w.nodeId);
+        };
         await idle();
+        if (c.debug) await notePause();
         const allTasks = async () => (await flows.tasks.list(SYSTEM_CALLER as never, { scope: 'all', flow: flowName, status: 'open,completed,cancelled,expired', size: 100 })).items.filter((t) => t.runId === runId);
         const taskOf = async (nodeId: string) => (await allTasks()).find((t) => t.nodeId === nodeId);
         for (const step of c.timeline ?? []) {
@@ -159,8 +167,11 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
                 await flows.tasks.cancel(SYSTEM_CALLER as never, t.id);
             } else if (step.cancelRun) {
                 await service.cancel(SYSTEM_CALLER, runId);
+            } else if (step.debugger) {
+                await service.debugAction(SYSTEM_CALLER, runId, { action: step.debugger, breakpoints: step.breakpoints, mocks: step.mocks });
             }
             if (!step.noSettle) await idle();
+            if (c.debug) await notePause();
         }
         const run = await service.run(SYSTEM_CALLER, runId);
         const rows = (await service.steps(SYSTEM_CALLER, runId, { size: 100 })).items;
@@ -176,6 +187,18 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
             tasks: tasks.map((t) => ({ nodeId: t.nodeId, status: t.status, ...((t as any).outcome ? { outcome: (t as any).outcome } : {}) })),
             requests: requests.map((r) => ({ method: r.method, url: r.url, headers: Object.fromEntries(Object.entries(r.headers).filter(([k]) => k.toLowerCase() !== 'idempotency-key')) })),
             leaked: Object.values(c.secrets ?? {}).some((secret) => JSON.stringify({ rows, run: run.state, output: run.output }).includes(secret)),
+            ...(c.debug
+                ? {
+                      pauses,
+                      traces: rows.map((r) => ({
+                          nodeId: r.nodeId,
+                          evaluations: (r.trace?.evaluations ?? []).map((e) => ({ path: e.path, value: e.value })),
+                          ...(r.trace?.decision ? { decision: r.trace.decision } : {}),
+                          ...(r.trace?.mocked ? { mocked: true } : {}),
+                          events: (r.trace?.events ?? []).map((e) => e.what),
+                      })),
+                  }
+                : {}),
             runs: all.filter((r) => r.id !== runId).map((r) => ({ flow: r.flowName, status: r.status, output: r.output ?? null })).sort((a, b) => a.flow.localeCompare(b.flow)),
         };
     } finally {

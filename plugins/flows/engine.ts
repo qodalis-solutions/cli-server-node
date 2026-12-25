@@ -277,6 +277,8 @@ export class FlowEngine {
         const source = (key: string): string => String((node.config as Record<string, unknown>)[key] ?? '');
         const input = (row.input ?? {}) as Record<string, unknown>;
         const trace = this.trace(w, row)!;
+        // A mocked step evaluated nothing: the port is the mock's
+        if (trace.mocked) return;
         if (node.type === 'control.if') trace.decision = { expression: source('condition'), value: (output as { result?: unknown })?.result ?? null, port };
         else if (node.type === 'control.switch') trace.decision = { expression: source('value'), value: input.value ?? null, port };
         else if (node.type === 'control.loop') trace.decision = { expression: 'items', value: output, port };
