@@ -905,6 +905,13 @@ export class SqlFlowsStore implements FlowsStore {
         return new Set(rows.map((r) => String(r.DedupKey)));
     }
 
+    async runIdOfDedupKey(key: string): Promise<string | undefined> {
+        return this.session(async (db, t, q) => {
+            const row = (await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('DedupKey')} = ?`, [key]))[0];
+            return row ? String(row.Id) : undefined;
+        });
+    }
+
     async insertRun(run: FlowRunRecord): Promise<boolean> {
         try {
             return await this.tx(async (db, t, q) => {

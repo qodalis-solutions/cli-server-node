@@ -312,6 +312,8 @@ export interface FlowsStore {
     // Runs
     /** False when the run's `dedupKey` exists. */
     insertRun(run: FlowRunRecord): Promise<boolean>;
+    /** The id of the run that holds this `dedupKey`, when there is one. */
+    runIdOfDedupKey(key: string): Promise<string | undefined>;
     /** One transaction; skips runs whose `dedupKey` exists (or repeats within the batch); answers how many were new. */
     insertRuns(runs: FlowRunRecord[]): Promise<number>;
     /**

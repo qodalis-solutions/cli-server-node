@@ -723,6 +723,18 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('runIdOfDedupKey answers the run that holds the key, and nothing for another', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id, { dedupKey: 'parent:step:1' });
+            expect(await store.insertRun(r)).toBe(true);
+            expect(await store.runIdOfDedupKey('parent:step:1')).toBe(r.id);
+            expect(await store.runIdOfDedupKey('parent:step:2')).toBeUndefined();
+            expect(await store.insertRun(run(f.id, { dedupKey: 'parent:step:1' }))).toBe(false);
+            await done();
+        });
+
         it('the last-run columns follow the newest run of a flow', async () => {
             await fresh();
             const f = flow();

@@ -388,6 +388,18 @@ describe('flows service: runs', () => {
         await fails(t.service.startRun('orders', {}, bob), 403, 'not_runner');
     });
 
+    it('a subflow is started once: the same parent step visit answers the child it already made', async () => {
+        const t = await published();
+        const origin = (visit: number) => ({ kind: 'flow' as const, parent: { runId: 'parent-run', nodeId: 'call', visit }, wait: true, hops: 1, correlationId: 'c1' });
+        const first = await t.service.startRun('orders', {}, admin, origin(1));
+        const again = await t.service.startRun('orders', {}, admin, origin(1));
+        expect(again.runId).toBe(first.runId);
+        expect((await t.store.listRuns({ flowId: t.flow.id, paging: { page: 1, size: 20, skip: 0 } })).total).toBe(1);
+        // another visit of the same step is another child
+        const other = await t.service.startRun('orders', {}, admin, origin(2));
+        expect(other.runId).not.toBe(first.runId);
+    });
+
     it('startRun can pin an older version, and answers not_found for one that does not exist', async () => {
         const t = await published();
         await t.service.saveDraft(admin, 'orders', { definition: simple({ variables: { v: 2 } }), expectedRevision: 1 });

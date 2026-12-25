@@ -349,6 +349,10 @@ export class MemoryFlowsStore implements FlowsStore {
         for (const run of finished.slice(0, finished.length - MEMORY_FINISHED_RUN_CAP)) this.removeRun(run.id);
     }
 
+    async runIdOfDedupKey(key: string): Promise<string | undefined> {
+        return this.dedup.get(key);
+    }
+
     private add(run: FlowRunRecord): boolean {
         if (this.runs.has(run.id)) throw new Error(`run ${run.id} exists`);
         if (run.dedupKey && this.dedup.has(run.dedupKey)) return false;

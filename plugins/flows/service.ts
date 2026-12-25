@@ -640,6 +640,13 @@ export class FlowsService {
             if (problem) throw FlowsError.invalidInput(problem.field, problem.message);
         }
 
+        // A subflow is started once: the child of a step visit has the key <parent run>:<step>:<visit>, so a step that runs again (a lost lease, a crash
+        // before it parked, a retry) finds the child it already made
+        const dedupKey = origin.kind === 'flow' ? `${origin.parent.runId}:${origin.parent.nodeId}:${origin.parent.visit}` : null;
+        if (dedupKey) {
+            const existing = await this.store.runIdOfDedupKey(dedupKey);
+            if (existing) return { runId: existing };
+        }
         // The published version's limits are columns of the flow; another version or the draft brings its own
         const limits = body.version === undefined ? flow.limits : limitsOf(definition);
         const unfinished = await this.store.unfinishedRunCount(flow.id);
@@ -666,12 +673,16 @@ export class FlowsService {
             state: { tokens: [{ id: randomUUID(), nodeId: TRIGGER_NODE_ID, visit: 1, attempt: 1 }], vars: clone(definition.variables ?? {}), steps: {}, visits: {}, stepCount: 0 },
             output: null,
             draftDefinition: draftCopy,
-            dedupKey: null,
+            dedupKey,
             wakeAt: null,
             claimToken: null,
             leaseUntil: null,
         };
-        await this.store.insertRun(run);
+        if (!(await this.store.insertRun(run))) {
+            const existing = dedupKey ? await this.store.runIdOfDedupKey(dedupKey) : undefined;
+            if (existing) return { runId: existing };
+            throw FlowsError.flowBusy('the run could not be made');
+        }
         await this.audit('flows.run', caller, `flow:${flow.name}`, `Started a run of flow ${flow.name}${flowVersion === 0 ? ' (draft)' : ` (version ${flowVersion})`}`, { flowId: flow.id, runId: run.id, version: flowVersion });
         this.options.onRunQueued?.();
         return { runId: run.id };
