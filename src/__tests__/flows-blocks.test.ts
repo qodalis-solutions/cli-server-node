@@ -579,6 +579,36 @@ describe('trigger.webhook', () => {
         expect(limited).toBeGreaterThanOrEqual(9);
     });
 
+    it('an unknown token is 404 and leaves no rate-limit entry, its body is not read; the map is swept of tokens of earlier minutes', async () => {
+        const { r, request } = await setup();
+        const hooks = r.flows.webhooks as unknown as { calls: Map<string, unknown>; sweptMinute: number };
+        const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
+        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        for (let i = 0; i < 20; i++) expect((await request(r.cli.app).post(`/api/qcli/flows/hooks/${String(i).padStart(2, '0').repeat(32)}`).send({ blob: 'x'.repeat(1000) })).status).toBe(404);
+        expect(hooks.calls.size).toBe(0);
+        expect((await request(r.cli.app).post(hook.path).send({})).status).toBe(202);
+        expect(hooks.calls.size).toBe(1);
+        // a token of an earlier minute is dropped by the sweep, which runs when a new minute begins
+        hooks.calls.set('f'.repeat(64), { minute: 1, count: 5 });
+        hooks.sweptMinute = -1;
+        expect((await request(r.cli.app).post(hook.path).send({})).status).toBe(202);
+        expect([...hooks.calls.keys()]).toEqual([hook.token]);
+    });
+
+    it('a signature secret that is missing answers 503 not_configured with no detail (the name is in the log); a literal one, from a definition older than the rule, is the same', async () => {
+        logs.length = 0;
+        const { r, request } = await setup({ secret: '{{ secrets.NOPE }}' }, true, { OTHER: 'x' });
+        const flow = await r.flows.service.get(SYSTEM_CALLER, 'hooked');
+        const hook = (await request(r.cli.app).get(`/api/v1/qcli/flows/${flow.id}/webhook`)).body;
+        const res = await request(r.cli.app).post(hook.path).send({ n: 1 });
+        expect([res.status, res.body.error]).toEqual([503, 'not_configured']);
+        expect(JSON.stringify(res.body)).not.toMatch(/NOPE|secret/i);
+        expect(logs.join('\n')).toContain('the secret NOPE is not set');
+        const hooks = r.flows.webhooks as unknown as { secretOf(value: unknown, flow: string): string | undefined };
+        expect(() => hooks.secretOf('hunter2', 'hooked')).toThrow(/not configured/);
+        expect(hooks.secretOf('', 'hooked')).toBeUndefined();
+    });
+
     it('a busy flow (overlap skip with its slot taken) answers 429 flow_busy', async () => {
         const request = (await import('supertest')).default;
         const r = await rig();

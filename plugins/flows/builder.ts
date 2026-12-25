@@ -81,6 +81,8 @@ export interface CliFlowsPluginResult {
     /** "Needs attention": the memory store notice, the triggers' drops and unusable triggers. */
     attentionProviders: Array<{ name: string; getAsync(): CliAttentionItemInput[] }>;
     service: FlowsService;
+    /** The webhook endpoint's logic (the router in `assetRoutes` calls it). */
+    webhooks: FlowWebhooks;
     /** Custom actions (contract section 7a). */
     actions: FlowActionsService;
     /** Tasks for people (contract section 7c). */
@@ -572,6 +574,7 @@ export class CliFlowsBuilder {
                 },
             ],
             service,
+            webhooks,
             actions,
             tasks,
             shared: [{ name: 'flows', value: service }],
