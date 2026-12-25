@@ -366,6 +366,28 @@ describe('flows service: runs', () => {
         expect((await t.service.run(admin, runId)).definition?.variables).toEqual({ draft: true });
     });
 
+    it('a draft run needs every permission the draft asks for (permission_escalation), as publishing does', async () => {
+        const t = await made(setup(), 'orders', command());
+        const editor = user('flows:run', 'flows:edit');
+        const err = await t.service.startRun('orders', { version: 'draft' }, editor).then(() => undefined, (e) => e as FlowsError);
+        expect(err).toMatchObject({ status: 403, code: 'permission_escalation' });
+        expect(JSON.stringify(err?.toBody())).toContain('commands:execute');
+        expect(await t.store.queuedRunCount(t.flow.id)).toBe(0);
+        await t.service.startRun('orders', { version: 'draft' }, user('flows:run', 'flows:edit', 'commands:execute'));
+        expect(await t.store.queuedRunCount(t.flow.id)).toBe(1);
+    });
+
+    it('the runners are those of the latest published version, whatever version is run, and retry checks them too', async () => {
+        const t = await published();
+        const bob = user('flows:run', 'flows:edit');
+        await t.service.startRun('orders', { version: 1 }, bob);
+        await t.service.saveDraft(admin, 'orders', { definition: simple({ runners: { users: ['carol'] } }), expectedRevision: 1 });
+        await t.service.publish(admin, 'orders');
+        await fails(t.service.startRun('orders', { version: 1 }, bob), 403, 'not_runner');
+        await fails(t.service.startRun('orders', { version: 'draft' }, bob), 403, 'not_runner');
+        await fails(t.service.startRun('orders', {}, bob), 403, 'not_runner');
+    });
+
     it('startRun can pin an older version, and answers not_found for one that does not exist', async () => {
         const t = await published();
         await t.service.saveDraft(admin, 'orders', { definition: simple({ variables: { v: 2 } }), expectedRevision: 1 });
@@ -471,6 +493,13 @@ describe('flows service: runs', () => {
         expect(run.state.vars).toEqual({ x: 1 });
         expect(run.state.stepCount).toBe(3);
         expect(t.queued()).toBe(before + 1);
+    });
+
+    it('retry checks the runners of the flow as a manual start does', async () => {
+        const t = await published(setup(), 'orders', simple({ runners: { users: ['carol'] } }));
+        const failed = await finishedRun(t, 'failed', { error: { code: 'step_error', message: 'boom', nodeId: 'set' } });
+        await fails(t.service.retry(user('flows:run'), failed.id), 403, 'not_runner');
+        expect(await t.service.retry(admin, failed.id)).toEqual({ runId: failed.id });
     });
 
     it('retry also takes a timed_out run, and answers not_retryable for completed, cancelled and running ones', async () => {

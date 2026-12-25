@@ -598,6 +598,10 @@ export class FlowsService {
             definition = flow.draft;
             flowVersion = 0;
             draftCopy = clone(flow.draft);
+            // The draft runs with the permissions it declares: the caller must hold them all, as for publishing
+            const lacking = (flow.draft.permissions ?? []).filter((p) => !caller.can(p));
+            if (lacking.length) throw FlowsError.permissionEscalation(lacking);
+            await this.checkSubflowRunners(caller, flow.draft);
         } else if (body.version !== undefined) {
             const found = Number.isInteger(body.version) ? await this.store.getVersion(flow.id, body.version) : undefined;
             if (!found) throw FlowsError.notFound('version');
@@ -611,10 +615,10 @@ export class FlowsService {
             flowVersion = found.version;
         }
 
-        // Who may start it by hand: the version's runners. Triggers start runs by themselves and are not checked; a job, a custom
+        // Who may start it by hand: the runners of the latest published version, whatever version is run. Triggers start runs by themselves and are not checked; a job, a custom
         // action or a subflow step is checked when it is saved (`mayRun`), not here.
         const checkedAtSave = origin.kind === 'flow' || origin.checkedAtSave === true;
-        if (!checkedAtSave && !(await this.canRun(caller, body.version === undefined ? flow.runners : runnersOf(definition)))) throw FlowsError.notRunner();
+        if (!checkedAtSave && !(await this.canRun(caller, flow.runners))) throw FlowsError.notRunner();
         const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
         const manual = triggerNode?.type === 'trigger.manual' ? triggerNode.config : undefined;
         const schema = isObject(manual?.inputSchema) ? manual!.inputSchema : undefined;
@@ -735,6 +739,8 @@ export class FlowsService {
         this.require(caller, FlowsPermissions.run);
         const run = await this.loadRun(id);
         if (run.status !== 'failed' && run.status !== 'timed_out') throw FlowsError.notRetryable();
+        const flow = await this.store.getFlow(run.flowId);
+        if (flow && !(await this.canRun(caller, flow.runners))) throw FlowsError.notRunner();
         const failedStep = [...(await this.store.listSteps(id, { page: 1, size: 100, skip: 0 })).items].reverse().find((s) => s.status === 'failed');
         const nodeId = run.error?.nodeId ?? run.state.tokens[0]?.nodeId ?? failedStep?.nodeId;
         if (!nodeId) throw FlowsError.notRetryable();
