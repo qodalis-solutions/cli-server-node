@@ -67,13 +67,16 @@ describe('consoleModulePage', () => {
         app.use(page.prefix, page.handler);
         app.use((_req, res) => void res.status(404).send('fallthrough'));
 
-        const js = await request(app).get('/qcli/modules/jobs/extension.js?v=abc');
+        const hash = new URL(page.extension.entry, 'http://x').searchParams.get('v');
+        const js = await request(app).get(`/qcli/modules/jobs/extension.js?v=${hash}`);
         expect(js.status).toBe(200);
         expect(js.text).toBe('export default {};');
         expect(js.headers['content-type']).toMatch(/^text\/javascript/);
         // asked for with its content hash the entry never changes under that URL; without it the browser asks every time
         expect(js.headers['cache-control']).toBe('public, max-age=31536000, immutable');
         expect((await request(app).get('/qcli/modules/jobs/extension.js')).headers['cache-control']).toBe('no-cache');
+        // a hash that is not the file's (another build's URL reaching this copy) is never immutable
+        expect((await request(app).get('/qcli/modules/jobs/extension.js?v=abc')).headers['cache-control']).toBe('no-cache');
         expect((await request(app).get('/qcli/modules/jobs/extension.css')).headers['content-type']).toMatch(/^text\/css/);
         expect((await request(app).get('/qcli/modules/jobs/assets/logo.svg')).headers['content-type']).toBe('image/svg+xml');
         const again = await request(app).get('/qcli/modules/jobs/extension.js').set('If-None-Match', js.headers.etag);
