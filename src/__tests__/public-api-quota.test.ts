@@ -64,6 +64,10 @@ async function start(configure: (b: CliPublicApiBuilder) => void = () => undefin
     cli.app.get('/v1/cached', api.guard('rates:read', { cache: { ttl: 60, tags: ['rates'] } }), (_req, res) => {
         res.json({ built: ++ratesBuilt });
     });
+    let sharedBuilt = 0;
+    cli.app.get('/v1/shared', api.guard('rates:read', { cache: { ttl: 60, tags: ['rates'], shared: true } }), (_req, res) => {
+        res.json({ built: ++sharedBuilt });
+    });
     cli.app.get('/v1/open', api.guard(), (_req, res) => {
         res.json({ ok: true });
     });
@@ -614,23 +618,40 @@ describe('InMemoryPublicApiUsageStore', () => {
 });
 
 describe('public-api guard with the response cache', () => {
-    it('after the guard (token valid, quota counted) a cached answer is served to the tokens; a missing or wrong token never gets one; the quota counts hits', async () => {
+    it('by default the entry is the token\'s own: two tokens never share one; a token\'s second request is a hit; the quota counts hits; a missing or wrong token never gets one', async () => {
         const h = await start();
         const alice = await h.hostToken('alice');
         const bob = await h.hostToken('bob');
         const first = await request(h.server).get('/v1/cached').set(auth(alice.token));
         expect(first.headers['x-cache']).toBe('MISS');
         await new Promise((r) => setTimeout(r, 30));
-        const hit = await request(h.server).get('/v1/cached').set(auth(bob.token));
-        expect(hit.status).toBe(200);
+        const other = await request(h.server).get('/v1/cached').set(auth(bob.token));
+        expect(other.headers['x-cache']).toBe('MISS');
+        expect(other.body).toEqual({ built: 2 });
+        await new Promise((r) => setTimeout(r, 30));
+        const hit = await request(h.server).get('/v1/cached').set(auth(alice.token));
         expect(hit.headers['x-cache']).toBe('HIT');
         expect(hit.body).toEqual({ built: 1 });
+        expect(await h.store.accountCount(alice.userId, day(h))).toBe(2);
         // the guard still refuses before the cache is looked at
         expect((await request(h.server).get('/v1/cached')).status).toBe(401);
         expect((await request(h.server).get('/v1/cached').set(auth('qcli_pat_wrong'))).status).toBe(401);
-        // both token owners were counted, the hit included
-        expect(await h.store.accountCount(bob.userId, day(h))).toBe(1);
-        expect(await h.cli.cache.deleteByTag('public-api:rates')).toBe(1);
+        // a cookie bypasses the cache
+        expect((await request(h.server).get('/v1/cached').set(auth(alice.token)).set('Cookie', 'a=b')).headers['x-cache']).toBeUndefined();
+        expect(await h.cli.cache.deleteByTag('public-api:rates')).toBe(2);
         expect((await request(h.server).get('/v1/cached').set(auth(alice.token))).headers['x-cache']).toBe('MISS');
+    });
+
+    it('with shared: true one entry serves every token, and each hit is still counted', async () => {
+        const h = await start();
+        const alice = await h.hostToken('alice');
+        const bob = await h.hostToken('bob');
+        expect((await request(h.server).get('/v1/shared').set(auth(alice.token))).headers['x-cache']).toBe('MISS');
+        await new Promise((r) => setTimeout(r, 30));
+        const hit = await request(h.server).get('/v1/shared').set(auth(bob.token));
+        expect(hit.headers['x-cache']).toBe('HIT');
+        expect(hit.body).toEqual({ built: 1 });
+        expect(await h.store.accountCount(bob.userId, day(h))).toBe(1);
+        expect((await request(h.server).get('/v1/shared')).status).toBe(401);
     });
 });

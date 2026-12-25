@@ -37,6 +37,8 @@ export interface CliResponseCacheOptions<Req extends CliResponseCacheRequest = C
      * `X-Api-Key` and a resolved principal no longer keep it out. `Cookie` still does. The answer must not depend on who asks.
      */
     afterGuard?: boolean;
+    /** Makes the entry one caller's own: the text (a token id) is the last part of the key (`|<scope>`). Absent: one entry for everyone. */
+    scope?(req: Req): string | undefined;
 }
 
 /** The stored response. */
@@ -64,12 +66,12 @@ export function cliResponseUncacheable(req: CliResponseCacheRequest, hasPrincipa
 }
 
 /** `http:GET:<path>?<query sorted by name then value>|<the values of the vary headers, lower case, joined with |>`. */
-export function cliResponseCacheKey(input: { path: string; query?: string; headers?: Record<string, string | undefined>; vary?: string[] }): string {
+export function cliResponseCacheKey(input: { path: string; query?: string; headers?: Record<string, string | undefined>; vary?: string[]; scope?: string }): string {
     const params = [...new URLSearchParams(input.query ?? '').entries()].sort(([an, av], [bn, bv]) => (an < bn ? -1 : an > bn ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
     const query = params.map(([k, v]) => `${k}=${v}`).join('&');
     const vary = (input.vary ?? ['accept-language']).filter((h) => h.toLowerCase() !== 'accept-encoding');
     const values = vary.map((h) => (input.headers?.[h.toLowerCase()] ?? '').toLowerCase());
-    return `http:GET:${input.path}?${query}|${values.join('|')}`;
+    return `http:GET:${input.path}?${query}|${values.join('|')}${input.scope ? `|${input.scope}` : ''}`;
 }
 
 /**
@@ -92,7 +94,7 @@ export function cliResponseCache<Req extends CliResponseCacheRequest = CliRespon
         const principal = options.hasPrincipal ? options.hasPrincipal(req) : !!(req as unknown as { qcliServerAuth?: unknown }).qcliServerAuth;
         if (cliResponseUncacheable(req, principal, options.afterGuard)) return next();
         const url = new URL(req.originalUrl ?? req.url ?? '/', 'http://localhost');
-        const key = cliResponseCacheKey({ path: url.pathname, query: url.search.slice(1), headers: Object.fromEntries(vary.map((h) => [h, single(req.headers[h])])), vary });
+        const key = cliResponseCacheKey({ path: url.pathname, query: url.search.slice(1), headers: Object.fromEntries(vary.map((h) => [h, single(req.headers[h])])), vary, scope: options.scope?.(req) });
         void options.cache
             .get<StoredResponse>(key)
             .catch(() => undefined)

@@ -942,7 +942,7 @@ several copies). One store plugin only: a second one fails the mount, and `build
 varies) and never stores or serves a request with `Authorization`, `Cookie`, `X-Api-Key` or a signed-in caller, nor an answer that is not a
 200, sets a cookie, is `private`, `no-store` or `no-cache`, or is over the size limit; it answers `X-Cache: HIT` or `MISS`, `Age` and 304s.
 The content public endpoints use it (tag `content:articles`, dropped by every change to content), and a public API route can opt in with
-`guard(permission, { cache: { ttl, tags } })` (after the guard: a caller's own token is allowed there, a cookie is not).
+`guard(permission, { cache: { ttl, tags?, shared? } })` (after the guard: a caller's own token is allowed there, a cookie is not; by default the entry is the token's own, `shared: true` is the host stating the answer does not depend on who asks).
 
 **First users.** The users plugin keeps who a session or API token is and what they may do (`users:principal:<token hash>`, setting
 `principalCacheSeconds`, default 10, 0 turns it off) and writes a session's last activity once a minute at most; the Plugin store's lists

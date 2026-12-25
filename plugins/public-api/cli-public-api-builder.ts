@@ -96,7 +96,7 @@ export interface PublicApiPluginResult {
      *
      * @example app.get('/v1/rates', publicApi.guard('rates:read'), handler)
      */
-    guard(permission?: string, options?: { cache?: { ttl: number; tags?: string[] | ((req: Request) => string[]) } }): RequestHandler[];
+    guard(permission?: string, options?: { cache?: { ttl: number; tags?: string[] | ((req: Request) => string[]); shared?: boolean } }): RequestHandler[];
     /** Receives the server's cache when mounted (the namespace `public-api`): the `cache` option of `guard` keeps answers in it. */
     setCache(cache: ICliCache): void;
     /** Usage for a host's own pages. */
@@ -385,7 +385,7 @@ export class CliPublicApiBuilder {
         };
 
         let cache: ICliCache | undefined;
-        const guard = (permission?: string, guardOptions?: { cache?: { ttl: number; tags?: string[] | ((req: Request) => string[]) } }): RequestHandler[] => {
+        const guard = (permission?: string, guardOptions?: { cache?: { ttl: number; tags?: string[] | ((req: Request) => string[]); shared?: boolean } }): RequestHandler[] => {
             // authentication, then host tokens only, then the permission (the users plugin's texts)
             const authenticate = users.requireHostToken(...(permission ? [permission] : []));
             const check: RequestHandler = (req, res, next) => {
@@ -410,12 +410,13 @@ export class CliPublicApiBuilder {
             };
             const handlers = [check, admit];
             if (guardOptions?.cache) {
-                const { ttl, tags } = guardOptions.cache;
+                const { ttl, tags, shared } = guardOptions.cache;
                 let middleware: RequestHandler | undefined;
-                // After the guard: the token is valid and counted, so a cached answer is served to it. The answer must not depend on the caller.
+                // After the guard: the token is valid and counted, so a cached answer is served to it. By default the entry is the token's own
+                // (its id is part of the key); `shared` is the host stating that the answer does not depend on who asks.
                 handlers.push((req, res, next) => {
                     if (!cache) return next();
-                    middleware ??= cliResponseCache<Request>({ cache, ttl, tags, afterGuard: true }) as unknown as RequestHandler;
+                    middleware ??= cliResponseCache<Request>({ cache, ttl, tags, afterGuard: true, ...(shared ? {} : { scope: (r) => `token:${(r as CountedRequest).qcliCaller?.tokenId ?? ''}` }) }) as unknown as RequestHandler;
                     middleware(req, res, next);
                 });
             }
