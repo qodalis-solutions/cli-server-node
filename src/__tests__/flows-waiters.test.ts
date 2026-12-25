@@ -57,6 +57,21 @@ describe('event waits are rows of the store', () => {
         expect((await store.eventWaitsOfTypes(['acme:go', 'acme:*'])).map((w) => w.id)).toEqual(['match-no']);
     });
 
+    it('a signal that fails on a store blip keeps the wait and fails the delivery so the event is delivered again', async () => {
+        const store = await seeded(3, 3);
+        const until = Date.parse(T) + 3600_000;
+        const put = (id: string, stepId: string) => store.insertEventWait({ id, runId: 'r1', stepId, tokenId: '1', type: 'acme:go', matchJson: JSON.stringify({ until }), createdAt: T });
+        await put('w1', 'a');
+        await put('w2', 'b');
+        const event = { id: 'e1', type: 'acme:go', timestamp: T, data: {}, audience: {}, source: 'x', hops: 0 };
+        const sick = new EventWaiters({ service: () => ({ signal: async (_r: string, n: string) => { if (n === 'a') throw new Error('store blip'); return true; } }) as never, store, eventBus: bus, clock: () => new Date(T) });
+        await expect((sick as unknown as { process(e: unknown[]): Promise<void> }).process([event])).rejects.toThrow('store blip');
+        expect((await store.eventWaitsOfTypes(['acme:go'])).map((w) => w.id)).toEqual(['w1']);
+        const healthy = new EventWaiters({ service: () => ({ signal: async () => true }) as never, store, eventBus: bus, clock: () => new Date(T) });
+        await (healthy as unknown as { process(e: unknown[]): Promise<void> }).process([event]);
+        expect(await store.eventWaitsOfTypes(['acme:go'])).toEqual([]);
+    });
+
     it('a row is deleted by whichever process ends the run (by run id), also one that never wrote it', async () => {
         const store = await seeded(3, 3);
         const writer = new EventWaiters({ service: () => ({}) as never, store, eventBus: bus, clock: () => new Date(T) });

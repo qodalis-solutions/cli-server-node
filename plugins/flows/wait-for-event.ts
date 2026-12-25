@@ -124,9 +124,11 @@ export class EventWaiters {
         if (rows.length === 0) return;
         const now = this.options.clock().getTime();
         const done = new Set<string>();
+        const failed = new Set<string>();
+        let failure: unknown;
         for (const event of events) {
             for (const row of rows) {
-                if (done.has(row.id) || row.type !== event.type) continue;
+                if (done.has(row.id) || failed.has(row.id) || row.type !== event.type) continue;
                 let stored: StoredMatch;
                 try {
                     stored = JSON.parse(row.matchJson) as StoredMatch;
@@ -157,16 +159,22 @@ export class EventWaiters {
                         continue;
                     }
                 }
-                done.add(row.id);
                 const output = { event: root };
                 try {
+                    // `false`: the run is no longer waiting there (it timed out or ended): the row goes either way
                     await this.options.service().signal(row.runId, row.stepId, Number(row.tokenId), { port: 'out', output });
                 } catch (err) {
-                    // The run is no longer waiting (it timed out or ended): the row goes either way
+                    // A store that failed is not a run that is gone: the row stays and the delivery fails, so the transport delivers the events again and the run is
+                    // resumed (a lost resume would leave it to time out)
                     this.options.logger?.warn(`flows: delivering ${event.type} to run ${row.runId}: ${String(err)}`);
+                    failure ??= err;
+                    failed.add(row.id);
+                    continue;
                 }
+                done.add(row.id);
             }
         }
         if (done.size) await this.options.store.deleteEventWaits({ ids: [...done] });
+        if (failure !== undefined) throw failure;
     }
 }
