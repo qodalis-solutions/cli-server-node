@@ -158,6 +158,7 @@ export interface CliServerPluginsHost {
         addConfigProvider(provider: CliStoredConfigProvider): unknown;
         readonly pluginServices: ICliPluginServices;
         readonly deploymentId?: string;
+        readonly cacheBackend?: string;
         readonly notifications?: ICliNotifications;
         readonly configRegistry: {
             readonly hasDefaultStore: boolean;
@@ -738,6 +739,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             },
             cache: host.cache.namespaceFor ? host.cache.namespaceFor(candidate.name, candidate.package) : host.cache.namespace(candidate.name),
             ...(host.builder.deploymentId ? { deploymentId: host.builder.deploymentId } : {}),
+            ...(host.builder.cacheBackend ? { cacheBackend: host.builder.cacheBackend } : {}),
             pluginSettingsStore: this.settingsFile(),
             restart: host.restart,
             ...(host.builder.notifications ? { notifications: host.builder.notifications } : {}),

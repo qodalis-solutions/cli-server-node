@@ -160,6 +160,8 @@ export class CliBuilder {
     instanceId = '';
     /** This deployment's id (`deploymentId` option, `QCLI_DEPLOYMENT_ID`), when set. */
     deploymentId?: string;
+    /** The cache backend asked for (`cache: { backend }`, `QCLI_CACHE_BACKEND`), handed to plugins as `context.cacheBackend`. */
+    cacheBackend?: string;
     /** Replaces the cache's store (`cache-redis` does it through its mount result); two callers fail with the owner named. Installed by `createCliServer`. */
     setCacheStore: (store: ICliCacheStore) => void = () => {
         throw new Error('the server is not ready for a cache store yet');

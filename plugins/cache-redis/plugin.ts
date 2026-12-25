@@ -49,7 +49,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         context.logger.warn('cache-redis: no Redis url (setting url or QCLI_CACHE_REDIS_URL): the cache stays in memory');
         return context.needsConfiguration(provider.missingRequired().length ? provider.missingRequired() : ['url']);
     }
-    const wanted = (process.env.QCLI_CACHE_BACKEND ?? '').trim().toLowerCase();
+    const wanted = (context.cacheBackend ?? process.env.QCLI_CACHE_BACKEND ?? '').trim().toLowerCase();
     const mode = wanted === 'redis' || wanted === 'hybrid' ? wanted : text('mode') === 'redis' ? 'redis' : 'hybrid';
     const redis = new RedisCacheStore({ ...(client ? { client } : { url }), keyPrefix: cacheKeyPrefix(text('keyPrefix'), context.deploymentId) });
     const store = mode === 'redis' ? redis : new HybridCacheStore(redis, new MemoryCacheStore({ maxEntries: HYBRID_FRONT_ENTRIES }));

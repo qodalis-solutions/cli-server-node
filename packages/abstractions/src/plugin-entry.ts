@@ -245,6 +245,8 @@ export interface CliPluginContext {
     readonly cache: ICliCache;
     /** The id of this deployment (`deploymentId`, `QCLI_DEPLOYMENT_ID`), when set: part of the default Redis key prefix and RabbitMQ exchange of the plugins that share a service with other deployments. */
     readonly deploymentId?: string;
+    /** The cache backend the server was asked for (`cache: { backend }` or `QCLI_CACHE_BACKEND`): `memory`, `redis`, `hybrid`, or undefined. */
+    readonly cacheBackend?: string;
     /**
      * The store of the plugins' settings file (`<serverDataDir>/plugin-settings.json`), the one instance the server
      * keeps the plugins' settings in while it keeps its own in memory. A plugin that keeps settings there on purpose

@@ -710,6 +710,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         return process.env[name]?.trim() && Number.isFinite(n) ? n : undefined;
     };
     const wantedCacheBackend = (options.cache?.backend ?? process.env.QCLI_CACHE_BACKEND?.trim() ?? '').toLowerCase();
+    builder.cacheBackend = wantedCacheBackend || undefined;
     let cacheFailing = false;
     const cache = new CliCache({
         store: new MemoryCacheStore({ maxEntries: options.cache?.maxEntries ?? envNumber('QCLI_CACHE_MAX_ENTRIES'), maxBytes: options.cache?.maxBytes ?? envNumber('QCLI_CACHE_MAX_BYTES') }),

@@ -298,6 +298,28 @@ describe('the cache-redis entry in a server', () => {
     });
 });
 
+describe.skipIf(!URL)('the backend option alone decides the mode (23 review)', () => {
+    it('cache: { backend: redis } without the environment variable runs the plain Redis store', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-redis-'));
+        cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+        const saved = process.env.QCLI_CACHE_BACKEND;
+        delete process.env.QCLI_CACHE_BACKEND;
+        try {
+            const cli = createCliServer({ dataDir: dir, cache: { backend: 'redis' } });
+            cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL, keyPrefix: freshPrefix() });
+            await cli.serverPlugins.ready();
+            await cli.startEvents();
+            cleanups.push(async () => {
+                await cli.cache.stop();
+                await cli.eventBus.stop();
+            });
+            expect(cli.cache.store.name).toBe('redis');
+        } finally {
+            if (saved !== undefined) process.env.QCLI_CACHE_BACKEND = saved;
+        }
+    });
+});
+
 describe('the deployment id (contract 20.1)', () => {
     it('is part of the default Redis key prefix and RabbitMQ exchange; an explicit setting wins; a bad id fails the start', () => {
         expect(cacheKeyPrefix('', undefined)).toBe('qcli:cache:');
