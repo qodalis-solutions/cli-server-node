@@ -146,6 +146,9 @@ const formatMessage = (label: string, source: string, detail: string, path: stri
 export class DefinitionSourceSync<TItem, T> {
     private readonly entries = new Map<string, Entry<TItem, T>>();
     private started = false;
+    /** The first loads of `start()`: a watcher-triggered or manual load waits for them, so which source owns a key is decided by the order the sources were added, not by timing. */
+    private firstLoads: Promise<void> = Promise.resolve();
+    private firstPending = false;
     private readonly loggedErrors = new Map<string, string>();
 
     constructor(private readonly options: DefinitionSourceSyncOptions<TItem, T>) {}
@@ -201,8 +204,17 @@ export class DefinitionSourceSync<TItem, T> {
         // The watchers are armed before the first load: a file edited between the load and a later arming would never be seen
         // until the next edit. A signal that arrives during the load is debounced into one more load queued after it.
         for (const entry of this.entries.values()) this.watch(entry);
+        this.firstPending = true;
+        const first = (async () => {
+            try {
+                for (const entry of [...this.entries.values()]) await this.load(entry, true);
+            } finally {
+                this.firstPending = false;
+            }
+        })();
+        this.firstLoads = first.catch(() => undefined);
         try {
-            for (const entry of [...this.entries.values()]) await this.load(entry, true);
+            await first;
         } catch (err) {
             this.dispose();
             throw err;
@@ -292,6 +304,8 @@ export class DefinitionSourceSync<TItem, T> {
     }
 
     private load(entry: Entry<TItem, T>, startup: boolean): Promise<void> {
+        // A watcher or manual load that comes while `start()` is still loading waits for it (it does not join the source's queue before)
+        if (!startup && this.firstPending) return this.firstLoads.then(() => this.load(entry, false));
         const run = entry.queue.then(() => this.loadNow(entry, startup));
         entry.queue = run.catch(() => undefined);
         return run;

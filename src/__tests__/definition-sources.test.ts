@@ -201,6 +201,32 @@ describe('DefinitionSourceSync', () => {
         lax.sync.dispose();
     });
 
+    it('two sources with one key: the first added wins even when a watcher reload of the second runs while the first is still loading its first time', async () => {
+        const { sync, errors } = harness({ debounce: 1 });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const one = listSource('one', { items: [{ key: 'same', body: '1', detail: 'one.yaml' }] }, {
+            async load() {
+                await gate;
+                return [{ key: 'same', body: '1', detail: 'one.yaml' }];
+            },
+        });
+        const two = listSource('two', { items: [{ key: 'same', body: '2', detail: 'two.yaml' }] }, { failOnError: false });
+        sync.add(one);
+        sync.add(two);
+        const started = sync.start();
+        two.emit();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        release();
+        await started;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(sync.definitionsOf('one').map((d) => d.key)).toEqual(['same']);
+        expect(sync.definitionsOf('two')).toEqual([]);
+        expect(errors.map((e) => e.source)).toEqual(['two']);
+        expect(errors[0].message).toContain('is also defined by source one');
+        sync.dispose();
+    });
+
     it('conflicts: a key owned by another code source is a fault naming it; a seed source is not a code owner; reserved and duplicate ids are refused', async () => {
         const { sync, errors } = harness();
         sync.add(listSource('one', { items: [{ key: 'a', body: '1', detail: 'one.yaml' }] }));
