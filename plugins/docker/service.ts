@@ -54,6 +54,7 @@ import {
 } from './containers';
 import { checkBuildKeys, checkNetworkEntries, checkServiceKeys, checkTopLevelKeys, checkVolumeEntries, composeTooOld, firstLine } from './compose-rules';
 import { DockerError, EngineClient, type DockerHostConfig } from './engine';
+import { effectiveInterval, EventCounter, parseSummaryHours, StatsHistory, StatsInputError, type CountedEvent, type EventsSummary, type StatsHistoryAnswer, type StatsHistoryQuery } from './stats-history';
 import {
     MAX_REGISTRIES,
     RegistryStore,
@@ -132,6 +133,10 @@ export interface DockerSettings {
     bindMounts?: string[];
     /** Allow the settings that give a container power over the host (privileged, capAdd, devices, host namespaces, ...). */
     allowPrivileged?: boolean;
+    /** Seconds between two samples of the running containers (default 30; 0 is off, 1-4 are used as 5). */
+    statsIntervalSeconds?: number;
+    /** Hours of samples and event counts kept in memory (1-168, default 24). */
+    statsHistoryHours?: number;
 }
 
 /** Who asks (the audit log and the operations say who did it). */
@@ -177,6 +182,8 @@ export interface DockerServiceOptions {
     dataDir?: string;
     /** The server's data folder: a `bindMounts` entry that covers it is ignored. */
     serverDataDir?: string;
+    /** Start the stats sampler with the service (`startSampler()`); default true. Tests turn it off and call `sampleTick`. */
+    sampler?: boolean;
 }
 
 export interface DockerHostInfo {
@@ -223,6 +230,27 @@ interface OperationRecord {
 const MAX_RUNNING_OPERATIONS = 5;
 const MAX_STATS_IDS = 100;
 const STATS_AT_A_TIME = 10;
+/** After this many failed ticks in a row a host is tried only every `max(interval, 300)` seconds. */
+const SAMPLER_FAILURES = 3;
+const SAMPLER_BACKOFF_SECONDS = 300;
+/** How often the sampler looks at the two settings (a change restarts it). */
+const SAMPLER_WATCH_MS = 5000;
+
+/** What the sampler keeps of one host. */
+interface HostSampler {
+    history: StatsHistory;
+    counter: EventCounter;
+    /** The raw engine sample of each container of the previous tick. */
+    previous: Map<string, any>;
+    running: boolean;
+    failures: number;
+    /** `t` of the last attempt and of the last tick whose events were read. */
+    lastAttempt?: number;
+    lastEvents?: number;
+    timer?: NodeJS.Timeout;
+}
+
+export type SampleResult = 'ok' | 'failed' | 'skipped' | 'off';
 
 export { readComposeFile };
 
@@ -330,6 +358,12 @@ export class DockerService {
         this.newId = options.newId ?? (() => randomUUID());
         this.registryStore = new RegistryStore(options.dataDir);
     }
+
+    // ---- the stats sampler (Overview charts) ----
+    private readonly samplers = new Map<string, HostSampler>();
+    private samplerKey = '';
+    private watcher?: NodeJS.Timeout;
+    private stopped = false;
 
     /** The service's clock (tests fix it). */
     get clock(): Date {
@@ -737,6 +771,183 @@ export class DockerService {
         const stats: DockerStats[] = [];
         for (let i = 0; i < targets.length; i += STATS_AT_A_TIME) stats.push(...(await Promise.all(targets.slice(i, i + STATS_AT_A_TIME).map(one))));
         return { host: h.name, at: this.now().toISOString().replace(/\.\d{3}Z$/, 'Z'), stats: sortBy(stats, (s) => s.name) };
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Stats history and events summary (the Overview)
+    // ---------------------------------------------------------------------------------------------------------
+
+    private get statsInterval(): number {
+        return effectiveInterval(Number(this.settings.statsIntervalSeconds ?? 30));
+    }
+
+    private get historyHours(): number {
+        const n = Math.floor(Number(this.settings.statsHistoryHours ?? 24));
+        return Number.isFinite(n) ? Math.min(168, Math.max(1, n)) : 24;
+    }
+
+    private nowSeconds(): number {
+        return Math.floor(this.now().getTime() / 1000);
+    }
+
+    /** The sampler's state of a host (created on first use). */
+    private samplerOf(name: string): HostSampler {
+        let state = this.samplers.get(name);
+        if (!state) {
+            state = { history: new StatsHistory(this.historyHours), counter: new EventCounter(this.historyHours), previous: new Map(), running: false, failures: 0 };
+            this.samplers.set(name, state);
+        }
+        return state;
+    }
+
+    /** Starts the sampler: one timer per host, restarted (with empty buffers) when a stats setting or the host list changes. */
+    startSampler(): void {
+        this.stopped = false;
+        this.syncSampler();
+        if (!this.watcher) {
+            this.watcher = setInterval(() => this.syncSampler(), SAMPLER_WATCH_MS);
+            this.watcher.unref();
+        }
+    }
+
+    stopSampler(): void {
+        this.stopped = true;
+        if (this.watcher) clearInterval(this.watcher);
+        this.watcher = undefined;
+        for (const state of this.samplers.values()) if (state.timer) clearInterval(state.timer);
+        this.samplers.clear();
+        this.samplerKey = '';
+    }
+
+    /** Whether a host has a sampler timer (tests). */
+    samplerTimers(): string[] {
+        return Array.from(this.samplers.entries()).filter(([, s]) => s.timer).map(([name]) => name);
+    }
+
+    /** Applies a change of `statsIntervalSeconds`, `statsHistoryHours` or of the hosts: empty buffers, new timers. */
+    private syncSampler(): void {
+        if (this.stopped) return;
+        const interval = this.statsInterval;
+        const hosts = Array.from(this.hostConfigs().keys());
+        const key = JSON.stringify([interval, this.historyHours, hosts]);
+        if (key === this.samplerKey) return;
+        for (const state of this.samplers.values()) if (state.timer) clearInterval(state.timer);
+        this.samplers.clear();
+        this.samplerKey = key;
+        if (!interval) return;
+        for (const name of hosts) {
+            const state = this.samplerOf(name);
+            state.timer = setInterval(() => void this.sampleTick(name).catch(() => undefined), interval * 1000);
+            state.timer.unref();
+        }
+    }
+
+    /**
+     * One tick of a host's sampler (the timer calls it; tests call it directly): one engine sample of each running, visible
+     * container, a point for those with a previous sample, then the events since the previous tick. A failing tick records
+     * nothing and never throws; after 3 failures in a row the host is tried only every max(interval, 300) seconds.
+     */
+    async sampleTick(hostName?: string): Promise<SampleResult> {
+        const interval = this.statsInterval;
+        if (!interval) return 'off';
+        const h = this.host(hostName);
+        this.syncSampler();
+        const state = this.samplerOf(h.name);
+        const t = this.nowSeconds();
+        if (state.running) return 'skipped';
+        if (state.failures >= SAMPLER_FAILURES && state.lastAttempt !== undefined && t < state.lastAttempt + Math.max(interval, SAMPLER_BACKOFF_SECONDS)) return 'skipped';
+        state.running = true;
+        state.lastAttempt = t;
+        try {
+            let running: any[];
+            try {
+                running = this.visible(await this.allRawContainers(h, false)).filter((c) => c.State === 'running');
+            } catch {
+                state.failures++;
+                return 'failed';
+            }
+            state.failures = 0;
+            const current = new Map<string, any>();
+            const samples: DockerStats[] = [];
+            const one = async (c: any) => {
+                try {
+                    const raw = await h.client.json<any>('GET', `/containers/${c.Id}/stats`, { query: { stream: 0, 'one-shot': 1 }, timeoutMs: 30_000 });
+                    current.set(c.Id, raw);
+                    const before = state.previous.get(c.Id);
+                    if (before) samples.push(mapStats(c.Id, containerName(c), before, raw));
+                } catch {
+                    // a container that stopped between the list and the sample: no point, no remembered sample
+                }
+            };
+            for (let i = 0; i < running.length; i += STATS_AT_A_TIME) await Promise.all(running.slice(i, i + STATS_AT_A_TIME).map(one));
+            state.previous = current;
+            state.history.tick(t, samples);
+            await this.countEvents(h, state, t);
+            return 'ok';
+        } finally {
+            state.running = false;
+        }
+    }
+
+    /** Reads the engine's events after the previous tick and counts them (a failure leaves them for the next tick). */
+    private async countEvents(h: HostContext, state: HostSampler, t: number): Promise<void> {
+        const since = state.lastEvents ?? t - this.historyHours * 3600;
+        try {
+            const events = await this.readCountedEvents(h, since, t);
+            // `since` is inclusive and the previous tick read up to and including its own second: that second is not counted twice
+            state.counter.add(events.events.filter((e) => state.lastEvents === undefined || e.time > state.lastEvents), events.hidden);
+            state.counter.drop(t);
+            state.lastEvents = t;
+        } catch {
+            // the next tick reads from the same `since`
+        }
+    }
+
+    /** The counted-event candidates between two instants and the ids of the hidden containers. */
+    private async readCountedEvents(h: HostContext, since: number, until: number): Promise<{ events: CountedEvent[]; hidden: string[] }> {
+        const res = await h.client.request('GET', '/events', { query: { since, until }, timeoutMs: 30_000 });
+        const hidden = await this.hiddenIds(h);
+        const events = this.parseEvents(res.body.toString('utf8'))
+            .filter((e) => e.time && !this.isHiddenEvent(e, hidden))
+            .map((e): CountedEvent => ({ time: Math.floor(Date.parse(e.time!) / 1000), type: e.type, action: e.action, id: e.id, attributes: e.attributes }));
+        return { events, hidden: Array.from(hidden) };
+    }
+
+    private inputError<T>(fn: () => T): T {
+        try {
+            return fn();
+        } catch (err) {
+            if (err instanceof StatsInputError) throw new DockerError(400, err.message);
+            throw err;
+        }
+    }
+
+    /** `GET /stats/history`: the answer of the host's history buffer (see CONTRACT.md section 4). */
+    async statsHistory(hostName: string | undefined, query: { ids?: string[]; from?: string; to?: string; step?: string } = {}): Promise<{ host: string } & StatsHistoryAnswer> {
+        if (query.ids && query.ids.length > MAX_STATS_IDS) throw new DockerError(400, `too many ids (${MAX_STATS_IDS} at most)`);
+        const h = this.host(hostName);
+        this.syncSampler();
+        const state = this.samplerOf(h.name);
+        const q: StatsHistoryQuery = { ids: query.ids, from: query.from, to: query.to, step: query.step };
+        return { host: h.name, ...this.inputError(() => state.history.answer(q, { now: this.nowSeconds(), intervalSeconds: this.statsInterval })) };
+    }
+
+    /** `GET /events/summary`: counted container events per hour (the sampler's counter, or on demand when it is off). */
+    async eventsSummary(hostName: string | undefined, hoursValue?: string): Promise<{ host: string } & EventsSummary> {
+        const h = this.host(hostName);
+        this.syncSampler();
+        const on = this.statsInterval > 0;
+        const keep = this.historyHours;
+        const limit = on ? keep : Math.min(24, keep);
+        const hours = this.inputError(() => parseSummaryHours(hoursValue, limit, 24));
+        const now = this.nowSeconds();
+        if (on) return { host: h.name, ...this.samplerOf(h.name).counter.summary(now, hours) };
+        // the sampler is off: count the engine's events of the whole hours of the window now
+        const first = Math.floor(now / 3600) * 3600 - (hours - 1) * 3600;
+        const { events, hidden } = await this.readCountedEvents(h, first, now);
+        const counter = new EventCounter(hours);
+        counter.add(events, hidden);
+        return { host: h.name, ...counter.summary(now, hours) };
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -1867,6 +2078,7 @@ export class DockerService {
      * finished, so nothing still writes to the private folders or the stack folders afterwards.
      */
     async dispose(): Promise<void> {
+        this.stopSampler();
         for (let round = 0; round < 5; round++) {
             for (const p of Array.from(this.composeProcesses)) p.kill();
             this.composeProcesses.clear();

@@ -14,6 +14,8 @@ export type { DockerRegistry, RegistryEntry } from './registries';
 export { DockerError, EngineClient, parseEndpoint } from './engine';
 export type { DockerHostConfig } from './engine';
 export { dockerSettings, readDockerSettings } from './settings';
+export { StatsHistory, EventCounter, StatsInputError, effectiveInterval, foldPoints, countedAction, parseSummaryHours, EVENT_ACTIONS } from './stats-history';
+export type { StatsPoint, StatsSeries, StatsHistoryAnswer, StatsHistoryQuery, EventsSummary, CountedEvent, StatsSampleInput } from './stats-history';
 export { DockerMcpToolProvider } from './mcp';
 export { createExecSocket, EXEC_SOCKET_PATH } from './exec-socket';
 export type * from './shapes';
