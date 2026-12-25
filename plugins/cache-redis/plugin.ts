@@ -15,7 +15,7 @@ export const order = 40;
 
 export const settings: CliConfigSettingDefinition[] = [
     { key: 'url', label: 'Redis URL', description: 'redis://[:password@]host:6379/0 (rediss:// for TLS); kept as a secret, never returned. Default: the environment variable QCLI_CACHE_REDIS_URL', type: 'secret', required: true, requiresRestart: true },
-    { key: 'keyPrefix', label: 'Key prefix', description: 'Prepended to every key: <prefix><key>. Default qcli:cache:, or qcli:cache:<id>: with a deployment id (QCLI_DEPLOYMENT_ID). Every deployment that shares this Redis needs its own', type: 'string', default: DEFAULT_REDIS_CACHE_KEY_PREFIX, requiresRestart: true, validation: { max: 200 } },
+    { key: 'keyPrefix', label: 'Key prefix', description: 'Prepended to every key: <prefix><key>. Default qcli:cache:<id>: (the deployment id, QCLI_DEPLOYMENT_ID, is `default` when not set). Every deployment that shares this Redis needs its own', type: 'string', default: DEFAULT_REDIS_CACHE_KEY_PREFIX, requiresRestart: true, validation: { max: 200 } },
     { key: 'mode', label: 'Mode', description: "`hybrid`: Redis with a small memory in front (other copies empty it through the event cache:invalidated); `redis`: Redis only. QCLI_CACHE_BACKEND overrides it", type: 'enum', default: 'hybrid', requiresRestart: true, validation: { options: ['hybrid', 'redis'] } },
 ];
 
@@ -34,10 +34,10 @@ export const CACHE_EVENTS: CliEventDeclaration[] = [
     },
 ];
 
-/** The key prefix: the setting when given, else `qcli:cache:` with the deployment id (`qcli:cache:<id>:`) when there is one. */
+/** The key prefix: the setting when given, else `qcli:cache:<id>:` (the deployment id is `default` without the option, contract 25). */
 export function cacheKeyPrefix(setting: string, deploymentId?: string): string {
     if (setting && setting !== DEFAULT_REDIS_CACHE_KEY_PREFIX) return setting;
-    return deploymentId ? `${DEFAULT_REDIS_CACHE_KEY_PREFIX}${deploymentId}:` : DEFAULT_REDIS_CACHE_KEY_PREFIX;
+    return `${DEFAULT_REDIS_CACHE_KEY_PREFIX}${deploymentId || 'default'}:`;
 }
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {

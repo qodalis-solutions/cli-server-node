@@ -370,11 +370,11 @@ describe.skipIf(!URL)('the backend option alone decides the mode (23 review)', (
 
 describe('the deployment id (contract 20.1)', () => {
     it('is part of the default Redis key prefix and RabbitMQ exchange; an explicit setting wins; a bad id fails the start', () => {
-        expect(cacheKeyPrefix('', undefined)).toBe('qcli:cache:');
+        expect(cacheKeyPrefix('', undefined)).toBe('qcli:cache:default:');
         expect(cacheKeyPrefix('', 'prod')).toBe('qcli:cache:prod:');
         expect(cacheKeyPrefix('qcli:cache:', 'prod')).toBe('qcli:cache:prod:');
         expect(cacheKeyPrefix('mine:', 'prod')).toBe('mine:');
-        expect(eventsExchange('', undefined)).toBe('qcli.events');
+        expect(eventsExchange('', undefined)).toBe('qcli.events.default');
         expect(eventsExchange('qcli.events', 'prod')).toBe('qcli.events.prod');
         expect(eventsExchange('custom', 'prod')).toBe('custom');
         for (const bad of ['has space', 'a'.repeat(33), 'x:y', 'ü']) expect(() => createCliServer({ deploymentId: bad })).toThrow(/deploymentId/);

@@ -15,14 +15,14 @@ export const order = 40;
 export const settings: CliConfigSettingDefinition[] = [
     { key: 'url', label: 'Broker URL', description: 'amqp://user:password@host:5672 (amqps:// for TLS); kept as a secret, never returned. Default: the environment variable QCLI_RABBITMQ_URL', type: 'secret', required: true, requiresRestart: true },
     { key: 'secret', label: 'Signing secret', description: 'Signs every event message (HMAC-SHA256) so a copy never acts on a message it did not get from a copy of this server; at least 32 characters, the same on every copy. Default: the environment variable QCLI_EVENTS_SECRET', type: 'secret', required: true, requiresRestart: true },
-    { key: 'exchange', label: 'Exchange', description: 'The topic exchange (and the prefix of the queues). Default qcli.events, or qcli.events.<id> with a deployment id (QCLI_DEPLOYMENT_ID). Every deployment that shares this broker needs its own', type: 'string', default: 'qcli.events', requiresRestart: true, validation: { max: 100 } },
+    { key: 'exchange', label: 'Exchange', description: 'The topic exchange (and the prefix of the queues). Default qcli.events.<id> (the deployment id, QCLI_DEPLOYMENT_ID, is `default` when not set). Every deployment that shares this broker needs its own', type: 'string', default: 'qcli.events', requiresRestart: true, validation: { max: 100 } },
     { key: 'prefetch', label: 'Prefetch', description: "Deliveries of a group one copy handles at the same time when the group sets no limit of its own", type: 'number', default: 10, requiresRestart: true, validation: { min: 1, max: 200 } },
 ];
 
-/** The exchange: the setting when given, else `qcli.events` with the deployment id (`qcli.events.<id>`) when there is one. */
+/** The exchange: the setting when given, else `qcli.events.<id>` (the deployment id is `default` without the option, contract 25). */
 export function eventsExchange(setting: string, deploymentId?: string): string {
     if (setting && setting !== 'qcli.events') return setting;
-    return deploymentId ? `qcli.events.${deploymentId}` : 'qcli.events';
+    return `qcli.events.${deploymentId || 'default'}`;
 }
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {

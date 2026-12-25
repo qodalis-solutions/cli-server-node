@@ -674,7 +674,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     builder.instanceId = instanceId;
     const deploymentId = (options.deploymentId ?? process.env.QCLI_DEPLOYMENT_ID ?? '').trim();
     if (deploymentId && !DEPLOYMENT_ID.test(deploymentId)) throw new Error('deploymentId is letters, digits, - and _, at most 32 characters');
-    builder.deploymentId = deploymentId || undefined;
+    // The deployment id always exists (`default` without the option): the Redis key prefix and the RabbitMQ exchange always carry it (contract 25)
+    builder.deploymentId = deploymentId || 'default';
     const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, hostPolicy, trustProxy, cliRoutes, sockets: options.sockets, instanceId });
     const eventCatalog = new CliEventCatalog((message) => console.warn(`[events] ${message}`));
     eventCatalog.add('core', CORE_EVENT_DECLARATIONS);

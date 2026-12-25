@@ -108,7 +108,7 @@ export class RabbitEventTransport implements ICliEventTransport {
     constructor(private readonly options: RabbitEventTransportOptions) {
         if (!options.url) throw new Error('events-rabbitmq: the broker url is required');
         if (!options.secret || options.secret.length < 32) throw new Error('events-rabbitmq: the secret must be at least 32 characters');
-        this.exchange = options.exchange || 'qcli.events';
+        this.exchange = options.exchange || 'qcli.events.default';
         this.retryDelays = options.retryDelaysMs ?? EVENT_RETRY_DELAYS_MS;
         this.backoff = options.reconnectMinMs ?? 1000;
     }

@@ -23,7 +23,7 @@ export interface RedisCacheStoreOptions {
     client?: CliRedisCacheClient;
     /** A Redis URL (`redis://[:password@]host:6379/0`, `rediss://` for TLS): the store creates its client and `stop()` ends it. */
     url?: string;
-    /** Prepended to every key (default `qcli:cache:`). */
+    /** Prepended to every key (default `qcli:cache:default:`; the plugin builds `qcli:cache:<deployment id>:`). */
     keyPrefix?: string;
     now?(): number;
 }
@@ -122,7 +122,7 @@ export class RedisCacheStore implements ICliCacheStore {
         } else {
             throw new Error('RedisCacheStore needs a client or a url');
         }
-        this.keyPrefix = options.keyPrefix ?? DEFAULT_REDIS_CACHE_KEY_PREFIX;
+        this.keyPrefix = options.keyPrefix ?? `${DEFAULT_REDIS_CACHE_KEY_PREFIX}default:`;
         this.now = options.now ?? Date.now;
     }
 

@@ -77,7 +77,7 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 | `QCLI_SHELL_TOKEN` | none | Enables the remote shell in token mode |
 | `QCLI_INSTANCE_ID` | a UUID made at start | This copy's id (option `instanceId`); in `GET /status` (`instanceId`) and the v2 events `hello`; never in an event |
 | `QCLI_EVENTS_TRANSPORT` | the mounted transport plugin, else `memory` | `memory`, `database` or `rabbitmq` (option `events: { transport }`): `memory` ignores transport plugins, the others fail the start when their plugin is not mounted |
-| `QCLI_DEPLOYMENT_ID` | none | This deployment's id (option `deploymentId`; letters, digits, `-` and `_`, at most 32): part of `cache-redis`'s default key prefix and `events-rabbitmq`'s default exchange. **Every deployment that shares a Redis or a broker with another needs its own**; whoever can write to the Redis can change what the server answers from it |
+| `QCLI_DEPLOYMENT_ID` | `default` | This deployment's id (option `deploymentId`; letters, digits, `-` and `_`, at most 32): part of `cache-redis`'s default key prefix and `events-rabbitmq`'s default exchange. **Every deployment that shares a Redis or a broker with another needs its own**; whoever can write to the Redis can change what the server answers from it |
 | `QCLI_CACHE_BACKEND` | the mounted store plugin, else `memory` | `memory`, `redis` or `hybrid` (option `cache: { backend }`): `memory` ignores store plugins; `redis` and `hybrid` fail the start without the `cache-redis` plugin and set its mode |
 | `QCLI_CACHE_MAX_ENTRIES` / `QCLI_CACHE_MAX_BYTES` | 10,000 / 64 MB | Bounds of the memory store (least recently used out first) |
 | `QCLI_CACHE_DEFAULT_TTL` | 300 | Seconds an entry lives when the caller gives no `ttl` |
@@ -1009,8 +1009,8 @@ The content public endpoints use it (tag `content:articles`, dropped by every ch
 **Plugin identity is not a boundary against a hostile plugin.** The server stamps what a plugin publishes with the package the loader loaded, gives it its own cache namespace
 (`users` and `http` are refused to every other plugin), hands it a read-only event catalog and an outbox handle stamped with its package, and never hands it the root
 cache or `cache.local` through the `cache` service. That stops mistakes and plugins that follow the rules. It does not stop code that runs in the server's own process
-and chooses to reach for the host's objects: install only plugins you trust. Also: when several deployments share one Redis, set `deploymentId`, or the default prefix
-`qcli:cache:` also matches their `qcli:cache:<id>:` entries.
+and chooses to reach for the host's objects: install only plugins you trust. Also: every deployment has an id (`default` without the option), so the Redis prefix is always `qcli:cache:<id>:` and
+the RabbitMQ exchange `qcli.events.<id>`: one deployment's prefix is never the start of another's.
 
 **Stores.** The server holds up to three caches, and `GET /cache/stats` lists them in `stores` (a server without this field is older than this feature):
 `main` (the mounted store: memory, Redis or the two-level mode), `memory` (two-level mode only: this copy's memory in front of Redis) and `local`. Each has
