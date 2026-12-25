@@ -41,6 +41,30 @@ function audienceOf(value: unknown): CliEventAudienceSpec | undefined {
     return undefined;
 }
 
+export function customTypeDeclaration(input: unknown, issues: CustomTypeIssue[]): CliEventDeclaration | undefined {
+    const body = isObject(input) ? (input as CustomEventTypeInput) : {};
+    const before = issues.length;
+    const type = body.type;
+    if (typeof type !== 'string' || !CUSTOM_TYPE_PATTERN.test(type) || type.length > 100) issues.push({ field: 'type', message: 'type is app:name, lower-case letters, digits, "-" and dots (app:order.paid)' });
+    const description = body.description;
+    if (typeof description !== 'string' || !description.trim() || description.length > 300) issues.push({ field: 'description', message: 'description is 1 to 300 characters' });
+    const audience = audienceOf(body.audience);
+    if (!audience) issues.push({ field: 'audience', message: 'audience is internal, authenticated, or a permission such as orders:read' });
+    let schema: Record<string, unknown> | undefined;
+    if (body.schema !== undefined) {
+        const s = body.schema;
+        if (!isObject(s) || !isObject(s.properties) || Object.keys(s.properties).length > 50) issues.push({ field: 'schema', message: 'schema is { type: "object", properties: { name: { type, description } } } with at most 50 fields' });
+        else schema = s;
+    }
+    let sample: Record<string, unknown> | undefined;
+    if (body.sample !== undefined) {
+        if (!isObject(body.sample)) issues.push({ field: 'sample', message: 'sample is an object' });
+        else sample = body.sample;
+    }
+    if (issues.length > before) return undefined;
+    return { type: type as string, description: (description as string).trim(), group: 'Custom', audience: audience!, publishable: true, ...(schema ? { schema } : {}), ...(sample ? { sample } : {}) };
+}
+
 export class CustomEventTypes {
     private loaded = false;
 
@@ -65,27 +89,7 @@ export class CustomEventTypes {
     }
 
     private declarationOf(input: unknown, issues: CustomTypeIssue[]): CliEventDeclaration | undefined {
-        const body = isObject(input) ? (input as CustomEventTypeInput) : {};
-        const before = issues.length;
-        const type = body.type;
-        if (typeof type !== 'string' || !CUSTOM_TYPE_PATTERN.test(type) || type.length > 100) issues.push({ field: 'type', message: 'type is app:name, lower-case letters, digits, "-" and dots (app:order.paid)' });
-        const description = body.description;
-        if (typeof description !== 'string' || !description.trim() || description.length > 300) issues.push({ field: 'description', message: 'description is 1 to 300 characters' });
-        const audience = audienceOf(body.audience);
-        if (!audience) issues.push({ field: 'audience', message: 'audience is internal, authenticated, or a permission such as orders:read' });
-        let schema: Record<string, unknown> | undefined;
-        if (body.schema !== undefined) {
-            const s = body.schema;
-            if (!isObject(s) || !isObject(s.properties) || Object.keys(s.properties).length > 50) issues.push({ field: 'schema', message: 'schema is { type: "object", properties: { name: { type, description } } } with at most 50 fields' });
-            else schema = s;
-        }
-        let sample: Record<string, unknown> | undefined;
-        if (body.sample !== undefined) {
-            if (!isObject(body.sample)) issues.push({ field: 'sample', message: 'sample is an object' });
-            else sample = body.sample;
-        }
-        if (issues.length > before) return undefined;
-        return { type: type as string, description: (description as string).trim(), group: 'Custom', audience: audience!, publishable: true, ...(schema ? { schema } : {}), ...(sample ? { sample } : {}) };
+        return customTypeDeclaration(input, issues);
     }
 
     async create(input: unknown, actor: string): Promise<CliEventDeclaration> {

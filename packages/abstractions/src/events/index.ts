@@ -30,6 +30,7 @@ export {
     CliEventTransportHost,
     ICliEventTransport,
 } from './cli-event-transport';
+export { eventRoutingKey, eventBindingKey, eventToCloudEvent, cloudEventToEvent, NOT_A_CLOUD_EVENT } from './cli-event-wire';
 export {
     MAX_EVENT_HOPS,
     MAX_WIRE_DATA_BYTES,

@@ -12,7 +12,8 @@ import { authorizeWsUpgrade, hostTokenRefusal, rejectUpgrade } from '../auth/ws-
 import { ShellCloseCodes, effectiveSessionCheckIntervalMs } from './cli-shell-options';
 import { closeReason } from './cli-shell-session-manager';
 import { SessionBoundSockets } from './session-bound-sockets';
-import { CliEvent, CliEventAudience, CliPluginSocket, ICliEventBus, audienceAllows, cliEventPatternMatches, limitWireData, toCliEventMessage } from '@qodalis/cli-server-abstractions';
+import { EventSocketProtocol, MAX_PATTERNS, MAX_SUBSCRIPTIONS } from './event-socket-protocol';
+import { CliEvent, CliEventAudience, CliPluginSocket, ICliEventBus, audienceAllows, limitWireData, toCliEventMessage } from '@qodalis/cli-server-abstractions';
 
 const logger = createLogger('EventSocket');
 
@@ -46,6 +47,8 @@ interface ClientEntry {
     request: IncomingMessage;
     /** Protocol v2 (`/ws/v2/qcli/events`): nothing arrives before a subscribe. v1 has the implicit subscription `*`. */
     v2: boolean;
+    protocol: EventSocketProtocol;
+    /** Its subscriptions (the protocol's). */
     subs: Map<string, string[]>;
     /** Frames written and not yet flushed by the socket (count, bytes). */
     inflight: number;
@@ -73,9 +76,6 @@ const MAX_INBOUND_FRAMES = 20;
 const INBOUND_WINDOW_MS = 10_000;
 const SLOW_SOCKET_MS = 30_000;
 const PRINCIPAL_REFRESH_MS = 30_000;
-const MAX_SUBSCRIPTIONS = 32;
-const MAX_PATTERNS = 16;
-const PATTERN = /^(\*|[A-Za-z][\w.-]*:\*|[A-Za-z][\w.:-]*)$/;
 
 export interface CliEventSocketManagerOptions {
     /** Accept interactive shell sessions on `/ws/v1/qcli/shell` (default false). */
@@ -312,6 +312,7 @@ export class CliEventSocketManager {
         (this._eventsWss as { on(event: string, listener: (ws: WebSocket, request: IncomingMessage, auth: CliServerAuthContext | undefined, v2: boolean) => void): void }).on('connection', (ws, request, auth, v2) => {
             this._clients.add(ws);
             const id = `evt-${this._nextClientId++}`;
+            const protocol = new EventSocketProtocol();
             const meta: ClientEntry = {
                 id,
                 connectedAt: new Date(),
@@ -319,7 +320,8 @@ export class CliEventSocketManager {
                 auth,
                 request,
                 v2,
-                subs: new Map(),
+                protocol,
+                subs: protocol.subs,
                 inflight: 0,
                 inflightBytes: 0,
                 dropped: 0,
@@ -397,38 +399,7 @@ export class CliEventSocketManager {
             return;
         }
         if (!meta.v2) return;
-        const error = (code: string, message: string, id?: string) => this._write(ws, meta, JSON.stringify({ op: 'error', code, message, ...(id !== undefined ? { id } : {}) }), true);
-        let frame: { op?: unknown; id?: unknown; patterns?: unknown };
-        try {
-            frame = JSON.parse(text);
-        } catch {
-            return void error('bad_frame', 'a frame is a JSON object');
-        }
-        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return void error('bad_frame', 'a frame is a JSON object');
-        const id = typeof frame.id === 'string' && frame.id.length >= 1 && frame.id.length <= 64 ? frame.id : undefined;
-        switch (frame.op) {
-            case 'ping':
-                this._write(ws, meta, JSON.stringify({ op: 'pong' }), true);
-                return;
-            case 'subscribe': {
-                if (id === undefined) return void error('bad_frame', 'id is 1 to 64 characters');
-                const patterns = frame.patterns;
-                if (!Array.isArray(patterns) || patterns.length === 0 || patterns.length > MAX_PATTERNS) return void error('bad_pattern', `patterns is a list of 1 to ${MAX_PATTERNS}`, id);
-                if (patterns.some((p) => typeof p !== 'string' || p.length > 100 || !PATTERN.test(p))) return void error('bad_pattern', 'a pattern is an event type, `namespace:*` or `*`', id);
-                if (!meta.subs.has(id) && meta.subs.size >= MAX_SUBSCRIPTIONS) return void error('too_many_subscriptions', `at most ${MAX_SUBSCRIPTIONS} subscriptions`, id);
-                const kept = [...new Set(patterns as string[])];
-                meta.subs.set(id, kept);
-                this._write(ws, meta, JSON.stringify({ op: 'subscribed', id, patterns: kept }), true);
-                return;
-            }
-            case 'unsubscribe':
-                if (id === undefined) return void error('bad_frame', 'id is 1 to 64 characters');
-                meta.subs.delete(id);
-                this._write(ws, meta, JSON.stringify({ op: 'unsubscribed', id }), true);
-                return;
-            default:
-                return void error('bad_frame', 'unknown op');
-        }
+        for (const reply of meta.protocol.handle(text)) this._write(ws, meta, JSON.stringify(reply), true);
     }
 
     /** Housekeeping: slow sockets are closed; principals are resolved again. */
@@ -654,7 +625,7 @@ export class CliEventSocketManager {
             // v2 receives only what it subscribed to
             let subs: string[] | undefined;
             if (meta.v2) {
-                subs = [...meta.subs].filter(([, patterns]) => patterns.some((p) => cliEventPatternMatches(event.type, p))).map(([id]) => id);
+                subs = meta.protocol.matching(event.type);
                 if (subs.length === 0) continue;
             }
             if (!this._allows(auth, audience)) continue;
