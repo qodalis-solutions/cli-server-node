@@ -59,6 +59,15 @@ async function runOnce(r: FlowsRig, flowId: string) {
     return [...r.statements];
 }
 
+/** Polls until `done` is true. */
+async function until(done: () => Promise<boolean>, ms = 10_000): Promise<void> {
+    const stop = Date.now() + ms;
+    while (!(await done())) {
+        if (Date.now() > stop) throw new Error('timed out');
+        await new Promise((r) => setTimeout(r, 25));
+    }
+}
+
 describe('flows performance (contract section 9a)', () => {
     it('statements per run: 50 inline steps are one checkpoint transaction, 10 steps with side effects a checkpoint before and after each', async () => {
         const r = await rig({ configure: (b) => b.addStep(touch).addStep(inlineTouch) });
@@ -91,29 +100,43 @@ describe('flows performance (contract section 9a)', () => {
     });
 
     it('the trigger path reads no document: matching events cost one dedup read, one insert and one counter update per batch', async () => {
-        const r = await rig();
+        // The worker polls every 200 ms by default and the test now waits for the deliveries: keep it out of the statements
+        const r = await rig({ workerIntervalMs: 3_600_000, maxParallelRuns: 0 });
         await r.flows.worker.drain();
         for (let i = 0; i < 5; i++) {
             await r.publish(`on-ping-${i}`, chain('control.set', 0, { id: 'trigger', type: 'trigger.event', config: { event: 'perf:ping' } }));
         }
         r.reset();
         for (let i = 0; i < 100; i++) await r.cli.eventBus.publish('perf:ping', { i });
+        // The runs are stored inside the group's deliveries (contract 21.4): wait for them, not for a background writer
+        await until(async () => (await r.flows.store.listRuns({ paging: { page: 1, size: 1, skip: 0 } } as never)).total === 500);
         await r.flows.triggers.flush();
         expect(r.flows.triggers.dropped).toBe(0);
-        const statements = [...r.statements];
+        // (without the test's own polling of the run count)
+        const statements = [...r.statements].filter((s) => !/^SELECT COUNT\(\*\) AS "N" FROM "QcliFlowRuns"/.test(s) && !/ORDER BY "CreatedAt" DESC, "Id" DESC LIMIT/.test(s));
         expect((await r.flows.store.listRuns({ paging: { page: 1, size: 1, skip: 0 } } as never)).total).toBe(500);
         // Reads: the dedup keys of a batch, and the grouped counters of the flows it touched; never a flow, version or run row
         // (the waits group reads its own table once per call of its batch handler: not the trigger path)
         const reads = statements.filter((s) => kind(s) === 'SELECT' && !/QcliFlowEventWaits/.test(s));
         for (const sql of reads) expect(sql).toMatch(/^SELECT ("DedupKey" FROM "QcliFlowRuns"|"FlowId", "Status", COUNT)/);
-        expect(reads.length).toBeLessThanOrEqual(10);
-        expect(statements.filter((s) => /^INSERT INTO "QcliFlowRuns"/.test(s)).length).toBeLessThanOrEqual(10);
+        // The runs are written inside the deliveries (contract 21.4): each delivered batch costs one dedup read, one insert and one counter read,
+        // and the memory transport hands the events over in batches, not one by one
+        const inserts = statements.filter((s) => /^INSERT INTO "QcliFlowRuns"/.test(s)).length;
+        const dedupReads = reads.filter((s) => /^SELECT "DedupKey"/.test(s)).length;
+        const counterReads = reads.length - dedupReads;
+        const batches = dedupReads;
+        expect(batches).toBeGreaterThan(0);
+        expect(batches).toBeLessThan(100);
+        // a batch of runs is one multi-row insert, or two when the driver's parameter limit splits it
+        expect(inserts).toBeGreaterThanOrEqual(batches);
+        expect(inserts).toBeLessThanOrEqual(batches * 2);
+        expect(counterReads).toBe(batches);
         expect(statements.join('\n')).not.toMatch(/QcliFlowVersions/);
-        // 500 starts in batches of at most 100: a handful of transactions, never one per event
-        expect(statements.filter((s) => kind(s) === 'BEGIN').length).toBeLessThanOrEqual(10);
+        // one transaction per delivered batch
+        expect(statements.filter((s) => kind(s) === 'BEGIN').length).toBeLessThanOrEqual(batches + 2);
     });
 
-    it('the start queue holds 10,000 starts and the writer inserts at most 100 at a time', async () => {
+    it('a burst of 10,500 events is stored in batches of at most 100, inside the deliveries, without a start dropped', async () => {
         expect(MAX_PENDING_STARTS).toBe(10_000);
         expect(INSERT_BATCH_SIZE).toBe(100);
         const r = await rig();
@@ -123,11 +146,11 @@ describe('flows performance (contract section 9a)', () => {
         const insert = r.flows.store.insertRuns.bind(r.flows.store);
         r.flows.store.insertRuns = async (runs) => (sizes.push(runs.length), insert(runs));
         for (let i = 0; i < 10_500; i++) await r.cli.eventBus.publish('perf:burst', { i });
-        expect(r.flows.triggers.peakPending).toBe(10_000);
-        expect(r.flows.triggers.dropped).toBe(500);
-        await r.flows.triggers.flush();
+        await until(async () => sizes.reduce((a, b) => a + b, 0) === 10_500, 50_000);
+        // the deliveries wait for their inserts, so the start queue never fills (it protects the schedule writer)
+        expect(r.flows.triggers.dropped).toBe(0);
+        expect(r.flows.triggers.peakPending).toBeLessThanOrEqual(200);
         expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
-        expect(sizes.reduce((a, b) => a + b, 0)).toBe(10_000);
     }, 60_000);
 
     it('a backlog is drained without waiting for the poll: 200 queued runs finish while the poll interval is a minute', async () => {

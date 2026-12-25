@@ -8,6 +8,8 @@ import { dirname, join } from 'path';
 import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
 import { SYSTEM_JOBS_CALLER, type JobsCaller } from '../../plugins/jobs/index';
+import { JobError } from '../../plugins/jobs/cli-job-scheduler';
+import { createCliEvent, type CliEvent } from '@qodalis/cli-server-abstractions';
 import { D, startJobs, waitUntil, type Harness, type StartOptions } from './jobs-test-helpers';
 
 const open: Harness[] = [];
@@ -593,5 +595,28 @@ describe('code jobs', () => {
         await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: cmd('code-job', ['echo']) });
         expect(h.jobs.scheduler.get('def:code-job')).toBeDefined();
         expect(h.jobs.scheduler.get('code-job')).toBeDefined();
+    });
+
+    it('the group handler returns when the job was handed to the scheduler, throws when the scheduler fails (the event is delivered again), and ignores a job that cannot start for what it is (21.4)', async () => {
+        const h = await start();
+        await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: cmd('slow', ['echo slow'], { onEvent: 'thing:happened' }) });
+        const handler = (event: CliEvent) => (h.jobs.definitions as unknown as { onEvent(e: CliEvent): Promise<void> }).onEvent(event);
+        const real = h.jobs.scheduler.triggerAsync.bind(h.jobs.scheduler);
+        let handedOver = false;
+        h.jobs.scheduler.triggerAsync = async (id, options) => {
+            await new Promise((r) => setTimeout(r, 60));
+            handedOver = true;
+            return real(id, options);
+        };
+        await handler(createCliEvent('thing:happened', {}));
+        expect(handedOver).toBe(true);
+        h.jobs.scheduler.triggerAsync = async () => {
+            throw new Error('scheduler away');
+        };
+        await expect(handler(createCliEvent('thing:happened', {}))).rejects.toThrow('scheduler away');
+        h.jobs.scheduler.triggerAsync = async () => {
+            throw new JobError('Job is already running', 'JOB_ALREADY_RUNNING', 409);
+        };
+        await expect(handler(createCliEvent('thing:happened', {}))).resolves.toBeUndefined();
     });
 });

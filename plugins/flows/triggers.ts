@@ -184,8 +184,8 @@ export class FlowTriggers {
         // A batch group: every event passes through here, the few that match start runs; one call takes what is ready
         const bus = this.options.eventBus;
         this.unsubscribe = bus.subscribeBatch
-            ? bus.subscribeBatch('*', (events) => events.forEach((event) => this.onEvent(event)), { group: 'flows.triggers', maxBatch: 200, maxAttempts: 5 })
-            : bus.subscribe('*', (event) => this.onEvent(event), { group: 'flows.triggers', maxAttempts: 5 });
+            ? bus.subscribeBatch('*', (events) => this.startFromEvents(events), { group: 'flows.triggers', maxBatch: 200, maxAttempts: 5 })
+            : bus.subscribe('*', (event) => this.startFromEvents([event]), { group: 'flows.triggers', maxAttempts: 5 });
         this.scheduleCheck();
     }
 
@@ -251,15 +251,49 @@ export class FlowTriggers {
 
     // ------------------------------------------------------------------ events
 
-    /** The handler of every event: no store call, no await. */
-    private onEvent(event: CliEvent): void {
+    /**
+     * The handler of the group `flows.triggers` (contract 21.4): returns when the runs its events start are stored, and throws when the store fails, so
+     * the transport delivers the events again (the runs keep their dedup key: a repeat starts nothing twice). Most events match no trigger and cost no
+     * store call; the rest are written in one insert per batch, inside the delivery.
+     */
+    private async startFromEvents(events: CliEvent[]): Promise<void> {
+        if (this.disposed) return;
+        const mine: PendingStart[] = [];
+        for (const event of events) this.onEvent(event, mine);
+        if (mine.length === 0) return;
+        const size = this.options.batchSize ?? INSERT_BATCH_SIZE;
+        try {
+            for (let i = 0; i < mine.length; i += size) {
+                if (this.disposed) return;
+                const batch = await this.permitted(mine.slice(i, i + size), true);
+                const flowIds = [...new Set(batch.map((s) => s.flowId))];
+                if (batch.length) await this.store.insertRuns(batch.map((s) => s.run));
+                try {
+                    const fresh = await this.store.runCounts(flowIds);
+                    for (const id of flowIds) this.counts.set(id, fresh.get(id) ?? { queued: 0, active: 0 });
+                } catch (err) {
+                    this.warn('refreshing the run counters', err);
+                }
+                this.options.wake?.();
+            }
+        } finally {
+            for (const start of mine) {
+                const left = (this.pending.get(start.flowId) ?? 1) - 1;
+                if (left > 0) this.pending.set(start.flowId, left);
+                else this.pending.delete(start.flowId);
+            }
+        }
+    }
+
+    /** What the handler does for one event: no store call, no await. `sink` takes the starts (the batch handler writes them); without one they are queued for the writer. */
+    private onEvent(event: CliEvent, sink?: PendingStart[]): void {
         if (this.disposed) return;
         const type = event.type;
         // `flow:*` types belong to the flows plugin (the bus refuses another source), so no source check is needed
         if (LOCAL_CHANGE_EVENTS.has(type)) this.scheduleSync();
         const matches = this.index.match(type);
         if (matches.length === 0) return;
-        for (const trigger of matches) this.consider(trigger, event);
+        for (const trigger of matches) this.consider(trigger, event, sink);
     }
 
     private scheduleCountRefresh(flowId: string): void {
@@ -291,7 +325,7 @@ export class FlowTriggers {
         }, 0);
     }
 
-    private consider(trigger: EventTriggerEntry, event: CliEvent): void {
+    private consider(trigger: EventTriggerEntry, event: CliEvent, sink?: PendingStart[]): void {
         // A flow never starts from its own run events
         if (event.type.startsWith('flow:run-') && event.data.flowId === trigger.id) return;
         if (trigger.filter) {
@@ -313,16 +347,18 @@ export class FlowTriggers {
         const hops = event.hops ?? 0;
         if (hops >= MAX_TRIGGER_HOPS) return this.refuse(trigger, event);
         if (!this.admit(trigger)) return;
-        if (this.queue.length >= (this.options.maxPending ?? MAX_PENDING_STARTS)) {
+        if (this.queue.length + (sink?.length ?? 0) >= (this.options.maxPending ?? MAX_PENDING_STARTS)) {
             this.drop(trigger);
             return;
         }
         const now = this.options.clock().toISOString();
         const run = this.newRun(trigger, now, `event:${trigger.id}:${event.id}`, { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }, event.data, event.correlationId ?? randomUUID(), hops);
-        this.queue.push({ flowId: trigger.id, run, ...(needs ? { needs } : {}) });
-        if (this.queue.length > this.peakPending) this.peakPending = this.queue.length;
+        const start: PendingStart = { flowId: trigger.id, run, ...(needs ? { needs } : {}) };
+        if (sink) sink.push(start);
+        else this.queue.push(start);
+        if (this.queue.length + (sink?.length ?? 0) > this.peakPending) this.peakPending = this.queue.length + (sink?.length ?? 0);
         this.pending.set(trigger.id, (this.pending.get(trigger.id) ?? 0) + 1);
-        this.scheduleDrain();
+        if (!sink) this.scheduleDrain();
     }
 
     /** `overlap: skip` and `maxQueued` against the counters (the store's counts as of the last batch plus the starts still queued here). */
@@ -456,7 +492,8 @@ export class FlowTriggers {
                 } catch (err) {
                     this.warn('refreshing the run counters', err);
                 }
-                for (const start of batch) {
+                // Every start taken is released, also the ones that were not started (a flow without the permission, a failed read)
+                for (const start of taken) {
                     const left = (this.pending.get(start.flowId) ?? 1) - 1;
                     if (left > 0) this.pending.set(start.flowId, left);
                     else this.pending.delete(start.flowId);
@@ -472,7 +509,7 @@ export class FlowTriggers {
     private readonly permissionCache = new Map<string, string[]>();
 
     /** The starts whose flow holds the permission their event's data needs (a start without such a need is kept as is). */
-    private async permitted(starts: PendingStart[]): Promise<PendingStart[]> {
+    private async permitted(starts: PendingStart[], strict = false): Promise<PendingStart[]> {
         if (!starts.some((s) => s.needs)) return starts;
         const kept: PendingStart[] = [];
         for (const start of starts) {
@@ -483,7 +520,20 @@ export class FlowTriggers {
             const key = `${start.run.flowId}:${start.run.flowVersion}`;
             let held = this.permissionCache.get(key);
             if (!held) {
-                held = (await this.options.permissionsOf?.(start.run.flowId, start.run.flowVersion).catch(() => undefined)) ?? [];
+                // A failed read is not remembered (contract 21.4): the batch handler throws (the event is delivered again), the writer asks again next time
+                let read: string[] | undefined;
+                let failed: unknown;
+                try {
+                    read = await this.options.permissionsOf?.(start.run.flowId, start.run.flowVersion);
+                } catch (err) {
+                    failed = err;
+                }
+                if (failed !== undefined) {
+                    if (strict) throw failed;
+                    this.warn(`reading the permissions of ${start.run.flowName}`, failed);
+                    continue;
+                }
+                held = read ?? [];
                 if (this.permissionCache.size > 1000) this.permissionCache.clear();
                 this.permissionCache.set(key, held);
             }

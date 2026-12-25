@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cliEventBusFromBroadcast, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { cliEventBusFromBroadcast, createCliEvent, type CliEvent, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { FlowEngine, type FlowTimer } from '../../plugins/flows/engine';
 import { CompiledCache } from '../../plugins/flows/compile';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
@@ -91,6 +91,8 @@ interface EnvOptions {
     store?: MemoryFlowsStore;
     maxPending?: number;
     scheduleAvailable?: boolean;
+    permissionsOf?: (flowId: string, version: number) => Promise<string[]>;
+    events?: { find(type: string): unknown };
 }
 
 async function env(options: EnvOptions = {}) {
@@ -99,7 +101,19 @@ async function env(options: EnvOptions = {}) {
     const { store, calls } = counting(raw);
     const registry = new FlowStepRegistry();
     registerBuiltInSteps(registry, { scheduleAvailable: () => options.scheduleAvailable ?? options.scheduler !== false });
-    const bus: ICliEventBus = cliEventBusFromBroadcast(() => undefined);
+    const plain: ICliEventBus = cliEventBusFromBroadcast(() => undefined);
+    // The group `flows.triggers` is a batch group on a real bus: the handler it registers is kept to be called with a list of events, as a transport does
+    let batchHandler: ((events: CliEvent[]) => unknown) | undefined;
+    const bus: ICliEventBus = {
+        ...plain,
+        // A publish reaches the group as a one-event delivery that the publisher waits for (a test bus: no transport between them)
+        publish: async (type, data, audience, options) => {
+            await plain.publish(type, data, audience, options);
+            await batchHandler?.([createCliEvent(type, data, audience, options)]);
+        },
+        subscribeBatch: (_pattern, handler) => ((batchHandler = handler), () => undefined),
+    };
+    const eventOf = (type: string, data: Record<string, unknown> = {}, id?: string): CliEvent => createCliEvent(type, data, undefined, id ? { id } : undefined);
     const scheduler = options.scheduler === false ? undefined : new FakeScheduler();
     const audits: Array<Record<string, any>> = [];
     let wakes = 0;
@@ -112,6 +126,8 @@ async function env(options: EnvOptions = {}) {
         wake: () => void wakes++,
         timer: time.timer,
         maxPending: options.maxPending,
+        permissionsOf: options.permissionsOf as never,
+        ...(options.events ? { events: options.events as never } : {}),
     });
     const service = new FlowsService({ store: raw, registry, eventBus: bus, permissions: { has: () => true }, clock: time.now });
     let seq = 0;
@@ -141,11 +157,15 @@ async function env(options: EnvOptions = {}) {
     const emit = async (type: string, data: Record<string, unknown> = {}, opts: Record<string, unknown> = {}) => {
         await bus.publish(type, data, undefined, opts as never);
     };
+    /** One delivery of a batch to the group (rejects when the handler throws, as the transport sees it). */
+    const deliver = async (events: CliEvent[]) => {
+        await batchHandler?.(events);
+    };
     const settle = async () => {
         await time.advance(0);
         await triggers.flush();
     };
-    return { time, raw, store, calls, registry, bus, scheduler, audits, triggers, service, eventFlow, scheduleFlow, runs, emit, settle, wakes: () => wakes };
+    return { time, raw, store, calls, registry, bus, deliver, eventOf, scheduler, audits, triggers, service, eventFlow, scheduleFlow, runs, emit, settle, wakes: () => wakes };
 }
 
 describe('flows triggers: events', () => {
@@ -358,50 +378,35 @@ describe('flows triggers: the hot path (contract section 9a)', () => {
         e.triggers.dispose();
     });
 
-    it('1,000 matching events make at most 10 insert batches and never delay publish', async () => {
+    it('1,000 matching events in one delivery make at most 10 insert batches, and the handler returns when they are stored (contract 21.4)', async () => {
         const e = await env();
         const flow = await e.eventFlow('a:b', { limits: { maxQueued: 100_000 } });
         await e.triggers.start();
-        let release!: () => void;
-        const held = new Promise<void>((resolve) => (release = resolve));
         const realInsert = e.raw.insertRuns.bind(e.raw);
-        let batches = 0;
         const sizes: number[] = [];
         e.raw.insertRuns = async (runs) => {
-            batches++;
             sizes.push(runs.length);
-            await held;
             return realInsert(runs);
         };
         e.calls.length = 0;
-        // All 1,000 publishes resolve while the first insert is still held
-        for (let i = 0; i < 1000; i++) await e.emit('a:b', { i });
-        expect(e.calls.filter((c) => c === 'insertRuns')).toEqual([]);
-        expect(batches).toBe(0);
-        await e.time.advance(0);
-        await flush();
-        expect(batches).toBe(1);
-        expect(await e.runs(flow.id)).toHaveLength(0);
-        release();
-        await e.triggers.flush();
-        expect(batches).toBeLessThanOrEqual(10);
+        await e.deliver(Array.from({ length: 1000 }, (_, i) => e.eventOf('a:b', { i })));
+        // stored when the handler returned: nothing is left to a background writer
+        expect((await e.raw.listRuns({ flowId: flow.id, paging: { page: 1, size: 1, skip: 0 } })).total).toBe(1000);
+        expect(sizes.length).toBeLessThanOrEqual(10);
         expect(sizes.every((n) => n <= 100)).toBe(true);
         expect(sizes.reduce((a, b) => a + b, 0)).toBe(1000);
-        expect(await e.runs(flow.id)).toHaveLength(100);
-        expect((await e.raw.listRuns({ flowId: flow.id, paging: { page: 1, size: 1, skip: 0 } })).total).toBe(1000);
         e.triggers.dispose();
     });
 
-    it('a full start queue drops and counts, and raises one attention item', async () => {
+    it('a delivery that overflows the start limit drops and counts the rest, and raises one attention item', async () => {
         const e = await env({ maxPending: 50 });
         const flow = await e.eventFlow('a:b', { name: 'big-orders', limits: { maxQueued: 100_000 } });
         await e.triggers.start();
-        for (let i = 0; i < 1240; i++) await e.emit('a:b', { i });
+        await e.deliver(Array.from({ length: 1240 }, (_, i) => e.eventOf('a:b', { i })));
         expect(e.triggers.dropped).toBe(1190);
         const items = e.triggers.attentionItems();
         expect(items).toHaveLength(1);
         expect(items[0]).toMatchObject({ id: `flows.dropped:${flow.id}`, level: 'warning', count: 1190, title: 'big-orders dropped 1,190 starts in the last hour' });
-        await e.settle();
         expect((await e.raw.listRuns({ flowId: flow.id, paging: { page: 1, size: 1, skip: 0 } })).total).toBe(50);
         // The item fades after an hour
         await e.time.advance(61 * 60_000);
@@ -409,17 +414,41 @@ describe('flows triggers: the hot path (contract section 9a)', () => {
         e.triggers.dispose();
     });
 
-    it('a failing insert drops its batch and counts it instead of throwing into the bus', async () => {
+    it('a failing insert makes the handler throw (the event is delivered again), counts no drop, and the repeat starts the run once', async () => {
         const e = await env();
         const flow = await e.eventFlow('a:b');
         await e.triggers.start();
+        const realInsert = e.raw.insertRuns.bind(e.raw);
         e.raw.insertRuns = async () => {
             throw new Error('database away');
         };
-        await e.emit('a:b');
-        await e.settle();
+        const event = e.eventOf('a:b', {}, 'delivered-twice');
+        await expect(e.deliver([event])).rejects.toThrow('database away');
         expect(await e.runs(flow.id)).toHaveLength(0);
-        expect(e.triggers.dropped).toBe(1);
+        expect(e.triggers.dropped).toBe(0);
+        // The store is back: the transport delivers it again, and once more after a crash between the write and the acknowledgement
+        e.raw.insertRuns = realInsert;
+        await e.deliver([event]);
+        await e.deliver([event]);
+        expect(await e.runs(flow.id)).toHaveLength(1);
+        e.triggers.dispose();
+    });
+
+    it('a failed read of a flow\'s permissions is not remembered: the handler throws, and the next delivery asks again', async () => {
+        let reads = 0;
+        let failing = true;
+        const e = await env({
+            permissionsOf: async () => (reads++, failing ? Promise.reject(new Error('read failed')) : ['jobs:read']),
+            events: { find: (type: string) => (type === 'job:failed' ? { type, source: 'jobs', audience: { permission: 'jobs:read' } } : undefined) },
+        });
+        const flow = await e.eventFlow('job:failed');
+        await e.triggers.start();
+        const event = e.eventOf('job:failed', { jobId: 'j' }, 'job-1');
+        await expect(e.deliver([event])).rejects.toThrow('read failed');
+        failing = false;
+        await e.deliver([event]);
+        expect(reads).toBe(2);
+        expect(await e.runs(flow.id)).toHaveLength(1);
         e.triggers.dispose();
     });
 
@@ -515,7 +544,8 @@ describe('flows triggers: keeping the index current', () => {
         expect(e.time.pending).toBe(0);
         await e.emit('a:b');
         await e.time.advance(60_000);
-        expect(await e.runs(flow.id)).toHaveLength(0);
+        // the first was stored with its delivery; nothing starts after dispose
+        expect(await e.runs(flow.id)).toHaveLength(1);
         expect(e.time.pending).toBe(0);
         expect(e.scheduler!.jobs.size).toBe(0);
     });

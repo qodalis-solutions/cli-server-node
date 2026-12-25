@@ -20,7 +20,7 @@ import {
     type PageRequest,
 } from '@qodalis/cli-server-abstractions';
 import { CliJobExecutionContext } from '../cli-job-execution-context';
-import type { CliJobScheduler, JobDto } from '../cli-job-scheduler';
+import { JobError, type CliJobScheduler, type JobDto } from '../cli-job-scheduler';
 import { parseInterval } from '../interval-parser';
 import { JobDefinitionError } from './errors';
 import {
@@ -248,7 +248,7 @@ export class JobDefinitionsService {
         this.stopListening();
         this.subscribedTo = bus;
         try {
-            this.unsubscribe = bus.subscribe('*', (event) => void this.onEvent(event), { group: 'jobs.events', maxAttempts: 5 });
+            this.unsubscribe = bus.subscribe('*', (event) => this.onEvent(event), { group: 'jobs.events', maxAttempts: 5 });
         } catch (err) {
             // A second jobs plugin on one bus: the first one acts for the group
             this.options.logger?.warn(`jobs: on_event jobs are not subscribed: ${err instanceof Error ? err.message : String(err)}`);
@@ -269,7 +269,13 @@ export class JobDefinitionsService {
     skipped = 0;
     private readonly warnedSkips = new Set<string>();
 
+    /**
+     * The handler of the group `jobs.events` (contract 21.4): returns when the jobs the event starts were handed to the scheduler, and throws when the
+     * scheduler fails, so the event is delivered again. A job that cannot start for what it is (already running, gone, bad input) is not a failure.
+     * After a crash between a job's start and the acknowledgement the job may start twice.
+     */
     private async onEvent(event: CliEvent): Promise<void> {
+        let failure: unknown;
         const data = event.data;
         if (event.type === 'job:timed_out' && typeof data.jobId === 'string' && data.jobId.startsWith('def:')) {
             const def = this.runtimes.get(nameOfJobId(data.jobId))?.job.definition;
@@ -310,8 +316,14 @@ export class JobDefinitionsService {
                 }
             }
             registered.job.lastEvent = { type: event.type, ...(event.id ? { id: event.id } : {}), data: event.data, timestamp: event.timestamp, source: event.source };
-            this.options.scheduler.triggerAsync(id).catch((err) => this.options.logger?.debug?.(`jobs: ${name} was not started by ${event.type}: ${err instanceof Error ? err.message : String(err)}`));
+            try {
+                await this.options.scheduler.triggerAsync(id);
+            } catch (err) {
+                if (err instanceof JobError && err.statusCode < 500) this.options.logger?.debug?.(`jobs: ${name} was not started by ${event.type}: ${err.message}`);
+                else failure ??= err;
+            }
         }
+        if (failure !== undefined) throw failure;
     }
 
     // ------------------------------------------------------------------ views
