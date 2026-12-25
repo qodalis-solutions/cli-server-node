@@ -1,10 +1,12 @@
 import {
     createCliServer,
+    CliEventCatalog,
     CliHttpCommandProcessor,
     CliStoredConfigProvider,
     JsonFileConfigStore,
 } from '@qodalis/cli-server-node';
 import { DemoModule } from './demo-module';
+import { registerDemoEvents } from './demo-events';
 import { weatherPluginEntry } from '@qodalis/cli-server-plugin-weather';
 import { dockerPluginEntry } from '@qodalis/cli-server-plugin-docker';
 import { SqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-sql';
@@ -397,6 +399,8 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // );
     },
 });
+// The demo's own events, each with its audience and schema, and the group that always fails
+registerDemoEvents(builder.pluginServices.get<CliEventCatalog>('events.catalog')!, eventBus);
 
 // The demo folder (next to `src` when run with tsx, two levels up from the compiled `dist`): reports, flows and jobs files
 const demoDir = [path.resolve(__dirname, '..'), path.resolve(__dirname, '..', '..')].find((d) => fs.existsSync(path.join(d, 'reports'))) ?? path.resolve(__dirname, '..');
@@ -645,7 +649,7 @@ const flowsPlugin = new CliFlowsBuilder()
     .setScheduler(jobsPlugin.scheduler)
     .setExecutor(() => builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
     .setNotifications(() => builder.notifications)
-    .setEventCatalog(() => builder.pluginServices.get<{ find(type: string): { permission?: string } | undefined }>('events.catalog'))
+    .setEventCatalog(() => builder.pluginServices.get<CliEventCatalog>('events.catalog'))
     .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
     .build();
 mountPlugin(flowsPlugin);

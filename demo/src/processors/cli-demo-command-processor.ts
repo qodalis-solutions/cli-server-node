@@ -1,3 +1,4 @@
+import { demoEventBus } from '../demo-events';
 import { CliCommandProcessor, CliCommandParameterDescriptor, CliProcessCommand, ICliCommandProcessor, ICliOutput, col, span } from '@qodalis/cli-server-node';
 
 /**
@@ -80,13 +81,45 @@ export class CliDemoOutputCommandProcessor extends CliCommandProcessor {
     }
 }
 
-/** `demo`: examples of what a server command can write (`demo output`). */
+/** `demo fail-event`: publishes `demo:fail`, which the group `demo.always-fails` never handles: after its retries it is a dead letter. */
+export class CliDemoFailEventProcessor extends CliCommandProcessor {
+    command = 'fail-event';
+    description = 'Publishes an event a demo group always fails on, so dead letters and replay can be tried';
+    examples = [{ command: 'demo fail-event', description: 'Then: events dead-letters --group demo.always-fails' }];
+
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const bus = demoEventBus.current;
+        if (!bus) {
+            out.error('The demo events are not set up.');
+            return 1;
+        }
+        await bus.publish('demo:fail', { n: Date.now() % 1000 });
+        out.success('Published demo:fail. The group demo.always-fails fails on it three times (5 s and 30 s apart), then it is a dead letter: events dead-letters --group demo.always-fails');
+        return 0;
+    }
+}
+
+/** `demo order`: publishes `demo:order-placed`, which only holders of `demo:read` receive. */
+export class CliDemoOrderProcessor extends CliCommandProcessor {
+    command = 'order';
+    description = 'Publishes demo:order-placed (only holders of demo:read receive it)';
+
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const bus = demoEventBus.current;
+        if (!bus) return 1;
+        await bus.publish('demo:order-placed', { orderId: `o-${Date.now() % 10000}`, total: 42 });
+        out.success('Published demo:order-placed.');
+        return 0;
+    }
+}
+
+/** `demo`: examples of what a server command can write (`demo output`), and of events (`demo fail-event`, `demo order`). */
 export class CliDemoCommandProcessor extends CliCommandProcessor {
     command = 'demo';
     description = 'Examples of server command output: demo output writes one of every output v2 block';
-    processors: ICliCommandProcessor[] = [new CliDemoOutputCommandProcessor()];
+    processors: ICliCommandProcessor[] = [new CliDemoOutputCommandProcessor(), new CliDemoFailEventProcessor(), new CliDemoOrderProcessor()];
 
     async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<void> {
-        out.text('Usage: demo output [--prompt]');
+        out.text('Usage: demo output [--prompt] | demo fail-event | demo order');
     }
 }

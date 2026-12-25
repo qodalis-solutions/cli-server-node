@@ -65,6 +65,8 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 | `PORT` | `8047` | Listening port |
 | `QCLI_ALLOWED_ORIGINS` | none | Comma-separated origins allowed for CORS and WebSockets |
 | `QCLI_SHELL_TOKEN` | none | Enables the remote shell in token mode |
+| `QCLI_INSTANCE_ID` | a UUID made at start | This copy's id (option `instanceId`); in `GET /status` (`instanceId`) and the v2 events `hello`; never in an event |
+| `QCLI_EVENTS_TRANSPORT` | the mounted transport plugin, else `memory` | `memory`, `database` or `rabbitmq` (option `events: { transport }`): `memory` ignores transport plugins, the others fail the start when their plugin is not mounted |
 | `QCLI_DATA_DIR` | `./qcli-data` | The server's data directory when `createCliServer` gets no `dataDir`: runtime-installed server plugins, Console plugins, plugin data and settings. Must be writable |
 
 Plugin authors who only need the base types can depend on [`@qodalis/cli-server-abstractions`](packages/abstractions/README.md) (zero dependencies).
@@ -716,62 +718,96 @@ The wire compatibility (routes, permission, events, provider, data folder, packa
 ## Server events
 
 `createCliServer` creates one event bus (`eventBus`). Everything that changes something publishes on it, and the
-events WebSocket (`/ws/v1/qcli/events`) is one subscriber of `*` that sends each event to the sockets its audience
-allows. The .NET and Python servers publish the same events.
+events WebSocket is one subscriber of `*` that sends each event to the sockets its **declaration** allows. The .NET and
+Python servers publish the same events.
 
 ```typescript
-import { createCliServer } from '@qodalis/cli-server-node';
+import { createCliServer, eventFields } from '@qodalis/cli-server-node';
 
-const { eventBus } = createCliServer({ /* ... */ });
+const { eventBus, builder } = createCliServer({ /* ... */ });
 
-// React in code: '*', 'job:*' or an exact type
-const unsubscribe = eventBus.subscribe('job:failed', async (event) => {
-    await alerts.send(`Job ${event.data.jobId} failed: ${event.data.error}`);
-});
+// 1. Declare the type: who may receive it, and which fields of its data leave the server
+builder.pluginServices.get('events.catalog').add('billing', [
+    { type: 'invoice:paid', description: 'An invoice was paid', group: 'Billing', audience: { permission: 'billing:read' }, schema: eventFields('invoiceId', 'actor') },
+]);
 
-// Publish your own: data is merged into the message, the audience is never sent
-await eventBus.publish('invoice:paid', { invoiceId: 'inv-42', actor: 'alice' }, { permission: 'billing:read' });
+// 2. React in code: '*', 'job:*' or an exact type (a broadcast subscriber of this copy) ...
+eventBus.subscribe('job:failed', async (event) => alerts.send(`Job ${event.data.jobId} failed`));
+
+// ... or as one handler of a group: of all copies that subscribe with the group, one gets each event (at least once)
+eventBus.subscribe('invoice:paid', async (event) => ledger.record(event.id, event.data), { group: 'billing.ledger', maxAttempts: 5 });
+
+// 3. Publish
+await eventBus.publish('invoice:paid', { invoiceId: 'inv-42', actor: 'alice' });
 ```
 
-Each WebSocket message is one flat JSON object: `type`, `timestamp` (ISO 8601 UTC, added unless the publisher set
-one) and the publisher's fields (`type` and `timestamp` are reserved). `actor` is the user who caused the change,
-when known.
+### Who receives an event: declarations decide
 
-```json
-{ "type": "job:completed", "timestamp": "2026-11-06T10:15:00.000Z", "jobId": "cleanup", "executionId": "…", "duration": 1520 }
-```
+The bus decides once, from the type's **declaration** (the publisher's `audience` argument only names the user, `{ userId }`).
+A type nobody declared is `internal`: in-process subscribers get it, no socket does.
 
-| Audience | Delivered to |
+| `audience` in the declaration | Delivered to |
 |---|---|
-| none (default) | every connected event socket |
+| `'internal'` (or no declaration) | in-process subscribers only |
+| `'authenticated'` | every signed-in socket (every socket on a server without sign-in) |
 | `{ permission: 'jobs:read' }` | sockets whose user has the permission |
-| `{ userId: 'u1' }` | sockets of that user |
-| both | the user **or** anyone with the permission |
+| `{ user: true }` | the user the publish names (`{ userId }`) |
+| `{ permission, user: true }` | the user **or** anyone with the permission |
 
-On a server without the users plugin (sockets have no user) every event reaches every socket. In-process
-subscribers receive every event. Handlers run in subscription order and `publish` resolves once they all finished;
-a handler that throws is logged and never fails the action that published.
+The declaration also has `schema` (a JSON Schema of `data`: **only the top-level properties it names leave the server**, and a
+result over 16 KB is `{ "truncated": true }`; a declaration without one gets the fields of its `sample`), `local: true` (the event
+never leaves this process: no group, no other copy), `triggers: false` (a flow or job never starts from it; a type whose audience is
+one user never triggers either) and `publishable: true` (a person or a flow may publish it). Old declarations with `permission: 'x'`
+still work as `audience: { permission: 'x' }`, and one with neither is `internal`; each plugin gets one deprecation warning.
 
-| Type | Fields | Audience | Published by |
-|---|---|---|---|
-| `job:started` | jobId, executionId | `jobs:read` | scheduler |
-| `job:completed` | jobId, executionId, duration | `jobs:read` | scheduler |
-| `job:failed` | jobId, executionId, error | `jobs:read` | scheduler |
-| `job:cancelled`, `job:timed_out` | jobId, executionId | `jobs:read` | scheduler |
-| `job:retrying` | jobId, executionId, attempt, maxRetries, delayMs | `jobs:read` | scheduler |
-| `job:paused`, `job:resumed`, `job:stopped` | jobId, status (`paused`, `active`, `stopped`) | `jobs:read` | scheduler |
-| `job:triggered` | jobId | `jobs:read` | jobs API, MCP `jobs_trigger` |
-| `job:updated` | jobId | `jobs:read` | jobs API (`PUT /jobs/{id}`, `maxConcurrentRuns` included) |
-| `job:runs-deleted` | jobId, executionId (one run) or count (bulk) | `jobs:read` | jobs API, MCP `jobs_delete_runs` |
-| `user:created`, `user:updated`, `user:deleted` | userId, username | `users:read` | users plugin |
-| `group:created`, `group:updated`, `group:deleted` | group (its name) | `groups:read` | users plugin |
-| `token:created`, `token:revoked` | tokenId, name, userId | `tokens:read` or the owner | users plugin |
-| `session:opened`, `session:closed` | userId, username, sessionId | `sessions:read` | users plugin |
-| `fs:changed` | action (`upload`, `mkdir`, `delete`, `write`, `move`, `copy`), path, newPath (move/copy) | `files:read` | file storage provider (filesystem API and MCP `fs_*`) |
-| `command:executed` | command (the processor name only), success, durationMs, userId | `audit:read` | `/execute`, `/execute/stream`, MCP command tools |
-| `audit:recorded` | the audit entry as `GET /audit` returns it | `audit:read` | audit plugin store |
-| `log:entry` | the log entry | `logs:read` | admin plugin (with `eventBus`) |
-| `config:changed` | provider, section, keys, version, requiresRestart, user | `config:read` | config service (API, `config` command, MCP `config_set`) |
+**Ownership and chains.** The bus stamps `source` (a plugin's view always uses its own id and cannot name another); a declared type
+belongs to the plugin that declares it, so another source's publish is refused unless the type is `publishable`. An event published
+while a handler runs takes that event as its cause (`causationId`, `correlationId`, `hops + 1`); a chain over 16 hops is dropped
+(logged once per type per minute).
+
+### Sockets
+
+| Path | Protocol |
+|---|---|
+| `/ws/v2/qcli/events` | **v2**: JSON frames. The server says `hello` (`{ op, v: 2, instanceId, limits }`); a socket receives nothing until it sends `{ op: 'subscribe', id, patterns: ['job:*', 'flow:run-failed'] }` (answers `subscribed`; at most 32 subscriptions of 16 patterns; `unsubscribe`, `ping`/`pong`); events arrive as `{ op: 'event', subs: [ids], event: { id, type, time, source, correlationId?, causationId?, data } }`; `{ op: 'lagged', dropped }` after drops; `{ op: 'error', code: 'bad_frame' \| 'bad_pattern' \| 'too_many_subscriptions' }` |
+| `/ws/v1/qcli/events`, `/ws/qcli/events` | **v1** (deprecated, kept for the web CLI's packages): the flat message `{ ...data, type, timestamp }`, an implicit subscription to `*`, the same audiences, schemas and limits |
+
+Rules for every socket of the server: an upgrade with an `Origin` that is neither the server's own nor in `allowedOrigins` is refused
+with 403, with or without sign-in; with an auth provider an events socket needs a `?ticket=` (401 without); what a socket receives is
+checked against its user's permissions **now** (resolved again when a user, group or token changes and every 30 seconds), so
+removing a permission stops the events at once. Limits (option `sockets: { perUser: 20, total: 1000, queueEvents: 1000, queueBytes: 4 MB }`):
+HTTP 429 beyond the number of sockets, inbound frames at most 8 KB (close 1009) and 20 per 10 seconds (close 4408), a socket whose
+queue is full drops events (counted, v2 is told with `lagged`) and one that stays full for 30 seconds is closed with 4409. Sends never
+block the publisher or other sockets.
+
+### Transports, groups and dead letters
+
+The bus runs over a transport (`ICliEventTransport`, `builder.setEventTransport` in a plugin as `MountablePlugin.eventTransport`); the
+default is **memory** (one process). A broadcast subscriber receives every matching event published by this copy; a **group**
+subscriber (`<plugin>.<purpose>`, one handler per process) receives each matching event on one copy, at least once: a handler that
+throws, runs over 60 seconds or whose copy dies is tried again after 5 s, 30 s, 3 min, 18 min and 18 min again, and after
+`maxAttempts` (default 5) the event is a **dead letter** of the group (`events dead-letters --group <g>`, replay or discard). The
+memory transport finishes a synchronous handler before `publish` resolves; an asynchronous one goes on in the background. Events
+published before the server finished mounting are held (at most 10,000) and sent in order when it starts. `publish` never rejects: when
+a transport refuses an event the service `events` is reported failing and the event still reaches this copy's broadcast subscribers.
+The existing subscribers are groups: `flows.triggers`, `flows.waits` (waits are rows of `QcliFlowEventWaits`), `jobs.events` and
+`identity.links`.
+
+### API, commands and permissions
+
+| Route (`/api/v1/qcli/events`) | Permission | Answer |
+|---|---|---|
+| `GET /catalog?q&source&page&size` | `events:read` | the declarations (a type whose audience the caller is not in has no `schema` or `sample`) |
+| `POST /publish` `{ type, data? }` | `events:publish` | 201 `{ id, type }`; 403 `reserved_event_type`, 400 `invalid_data` |
+| `GET/POST /types`, `PUT/DELETE /types/{type}` | `events:read` to list, `events:admin` to change | custom `app:…` types (at most 200), kept in the config store |
+| `GET /transport` | `events:read` | `{ name, durable, instanceId, groups }` |
+| `GET /history?type&q&correlationId` | `events:read` | the last 1,000 events this copy saw, newest first, by the caller's audience and schema (`events:admin`: all, with all data) |
+| `GET /connections` | `events:admin` | open sockets: protocol, user, address, subscriptions, sent, dropped |
+| `GET /dead-letters?group`, `POST /dead-letters/replay`, `POST /dead-letters/discard` | `events:admin` | `{ items, total }`, `{ replayed }`, `{ discarded }` |
+
+Commands: `events catalog`, `publish`, `list`, `tail [pattern...]`, `transport`, `connections`, `types [add|update|remove]`,
+`dead-letters --group`, `replay --group (--id|--all)`, `discard --group (--id|--all) --yes`. The permissions are `events:read`,
+`events:publish` and `events:admin`.
 
 ### Event envelope and catalog
 
@@ -780,28 +816,27 @@ In-process subscribers receive each event with an envelope: `id` (UUID v4), `sou
 0 for a first event; a consumer that republishes passes `hops + 1`). Publishers set them in the fourth argument:
 
 ```typescript
-await eventBus.publish('invoice:paid', { invoiceId: 'inv-42' }, { permission: 'billing:read' }, { source: 'billing', correlationId: 'order-7', hops: 1 });
+await eventBus.publish('invoice:paid', { invoiceId: 'inv-42' }, undefined, { correlationId: 'order-7', hops: 1 });
 ```
 
 The envelope is **not** part of the WebSocket message (a `data` field such as `id` would collide); the flat message
 above does not change.
 
 Plugins and the core declare the event types they publish; the catalog lists them. A plugin result's `events` is
-`[{ type, description, group, permission?, schema?, sample? }]` (`permission` is the audience's permission, `schema` a
+`[{ type, description, group, audience, schema?, sample?, local?, triggers?, publishable? }]` (`audience` is `'internal'`, `'authenticated'`, `{ permission?, user? }`; `schema` a
 JSON Schema of `data`, `sample` an example), added when the plugin is mounted. Declaring one type from two sources fails the mount,
 naming both. The catalog is the plugin service `events.catalog` (`add(source, entries)`, `all()`, `find(type)`).
 
-- `GET /api/v1/qcli/events/catalog?q=&page=&size=` (permission `events:read`) answers `{ items: [{ type, description, group, source, permission?, schema?, sample? }], total }`, sorted by type; `q` matches the type and the description, case-insensitively.
+- `GET /api/v1/qcli/events/catalog?q=&page=&size=` (permission `events:read`) answers `{ items: [{ type, description, group, source, audience, schema?, sample?, local?, triggers?, publishable?, custom? }], total }`, sorted by type; `q` matches the type and the description, case-insensitively.
 - `events catalog [--q text] [--page n] [--size n] [--json]` lists it in the terminal (`events:read`).
-- `events publish <type> [--data <json>]` publishes an event with source `manual`, so it can be told from a real one (`events:publish`): the audience is the catalog entry's `permission` when the type declares one, else everyone.
+- `events publish <type> [--data <json>]` publishes an event with source `manual`, so it can be told from a real one (`events:publish`); who receives it is the declaration's audience.
 
 The core and the jobs, users, audit, admin, messaging, reports, flows (`flow:created`, `flow:updated`, `flow:deleted`, `flow:published`, `flow:enabled`, `flow:disabled`, `flow:run-started`, `flow:run-waiting`, `flow:run-completed`, `flow:run-failed`, `flow:run-cancelled`, `flow:source-error`), docker and databases plugins declare their events;
 `reports.schedules.changed` and `session-kicked` are internal and stay undeclared.
 
 `user:updated` covers profile, password, enabled/disabled and group membership changes; `session:closed` covers
 sign-out, expiry and kicks. The control messages `connected`, `disconnect` and `session-kicked` are unchanged.
-`eventSocketManager.broadcastMessage(msg)` still sends a raw message; on a protected server a namespaced message
-reaches the holders of its namespace's read permission (`job:*` → `jobs:read`, `user:*` → `users:read`, ...).
+`eventSocketManager.broadcastMessage(msg)` (deprecated) publishes the raw message through the bus: its type must be declared, else it is internal and reaches no socket.
 
 ### Run commands and HTTP calls from a plugin
 

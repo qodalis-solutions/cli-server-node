@@ -51,6 +51,8 @@ export interface IBuilderLike {
      */
     /** The app's info (`CliBuilder.appInfo`), the outside services (`serviceHealth`) and the contributors of "needs attention" (`attention`). */
     readonly appInfo?: import('@qodalis/cli-server-abstractions').CliAppInfo;
+    /** This copy's id (`CliBuilder.instanceId`). */
+    readonly instanceId?: string;
     readonly serviceHealth?: import('@qodalis/cli-server-abstractions').ICliServiceHealth;
     readonly attention?: import('@qodalis/cli-server-abstractions').ICliAttentionService;
     readonly serverOptions?: { readonly externalAuthentication?: boolean; readonly jobsEnabled?: boolean };
