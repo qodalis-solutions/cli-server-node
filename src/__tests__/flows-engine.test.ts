@@ -622,10 +622,11 @@ describe('flows engine: timing, retries and leases', () => {
         await flush();
         expect(e.calls.filter((c) => c === 'renewLease')).toHaveLength(0);
         const startedAt = e.time.ms;
-        e.time.fireNext();
-        await flush();
-        e.time.fireNext();
-        await flush();
+        // The cancel look-out (every 2 seconds) ticks in between: fire timers until the lease was renewed twice
+        for (let i = 0; i < 100 && e.calls.filter((c) => c === 'renewLease').length < 2; i++) {
+            e.time.fireNext();
+            await flush();
+        }
         await flush();
         expect(e.calls.filter((c) => c === 'renewLease')).toHaveLength(2);
         expect((await e.raw.getRun(run.id))?.leaseUntil).toBe(new Date(startedAt + 40_000 + 60_000).toISOString());
