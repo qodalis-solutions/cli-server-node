@@ -382,6 +382,25 @@ describe('flows engine: durability', () => {
         expect((await ok.runToEnd((await ok.addRun(fine)).id)).status).toBe('completed');
     });
 
+    it('a step waiting for its next attempt is closed with its run: cancelled for a cancel, timed_out for a limit', async () => {
+        const e = env({ maxRunDays: 30 });
+        e.executors.a = async () => {
+            throw new FlowStepError('http_status', 'no');
+        };
+        const def = chain([['a', 'action.command', { command: 'x' }], ['s', 'control.set', { values: { a: 1 } }]], { permissions: ['commands:execute'] });
+        def.nodes[1].policy = { retries: 2, retryDelay: '10m' };
+        const flow = await e.addFlow(def);
+        const run = await e.addRun(flow);
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        expect(((await e.raw.getRun(run.id))!).status).toBe('waiting');
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items.map((r) => r.status)).toEqual(['waiting']);
+        await e.raw.requestCancel(run.id);
+        const done = await e.runToEnd(run.id);
+        expect(done.status).toBe('cancelled');
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items.map((r) => r.status)).toEqual(['cancelled']);
+    });
+
     it('maxRunDays bounds a signal wait with no deadline: the run ends timed_out when the days are up, and closes its waiting row', async () => {
         const e = env({
             maxRunDays: 30,

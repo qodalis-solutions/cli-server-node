@@ -596,10 +596,11 @@ export class FlowEngine {
     /** A run that ends while a step waits closes that step with it: `cancelled` for a cancelled run, `timed_out` (with the run's error) for a run limit. */
     private async closeWaitingRow(w: Work, status: 'cancelled' | 'timed_out', error: FlowRunError | null): Promise<void> {
         const tok = w.state.tokens[0];
-        const node = tok?.wait ? w.graph.nodes.get(tok.nodeId) : undefined;
+        const node = tok ? w.graph.nodes.get(tok.nodeId) : undefined;
         if (!tok || !node) return;
+        // A step waits for a signal or a time (`wait`), or for its next attempt after a failure: either way its row is the latest one, still `waiting`
         const row = { ...(await this.loadRow(w, w.state.stepCount, node, tok.attempt)) };
-        if (row.status !== 'waiting' || row.nodeId !== node.id) return;
+        if (row.status !== 'waiting' || row.nodeId !== node.id || row.visit !== tok.visit) return;
         row.status = status;
         row.completedAt = this.iso();
         if (status === 'timed_out' && error) row.error = { code: error.code, message: error.message };
