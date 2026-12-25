@@ -257,6 +257,38 @@ describe('the review rules (contract 20.2)', () => {
         expect(calls.n).toBe(2);
     });
 
+    it('without trustProxy an X-Forwarded-Host selects and poisons nothing: the key host is the Host header', async () => {
+        const { app, cache, calls } = app2();
+        const good = await request(app).get('/api/echo').set('Host', 'good.example');
+        await settle();
+        const forged = await request(app).get('/api/echo').set('Host', 'good.example').set('X-Forwarded-Host', 'evil.example');
+        expect(forged.headers['x-cache']).toBe('HIT');
+        expect(forged.body.host).toBe('good.example');
+        expect(forged.body.n).toBe(good.body.n);
+        const other = await request(app).get('/api/echo').set('Host', 'other.example').set('X-Forwarded-Host', 'good.example');
+        expect(other.headers['x-cache']).toBe('MISS');
+        expect(other.body.host).toBe('other.example');
+        await settle();
+        expect(await cache.get(cliResponseCacheKey({ host: 'evil.example', path: '/api/echo', query: '' }))).toBeUndefined();
+        expect(calls.n).toBe(2);
+    });
+
+    it('with trustProxy the forwarded host is the key host, the same host the answer carries', async () => {
+        const { app, calls } = app2();
+        app.set('trust proxy', 1);
+        const a = await request(app).get('/api/echo').set('Host', 'proxy.internal').set('X-Forwarded-Host', 'good.example');
+        await settle();
+        expect(a.body.host).toBe('good.example');
+        const b = await request(app).get('/api/echo').set('Host', 'proxy.internal').set('X-Forwarded-Host', 'other.example');
+        expect(b.headers['x-cache']).toBe('MISS');
+        expect(b.body.host).toBe('other.example');
+        await settle();
+        const c = await request(app).get('/api/echo').set('Host', 'elsewhere').set('X-Forwarded-Host', 'good.example');
+        expect(c.headers['x-cache']).toBe('HIT');
+        expect(c.body.host).toBe('good.example');
+        expect(calls.n).toBe(2);
+    });
+
     it('the query list: a request with another parameter passes through uncached', async () => {
         const { app, calls } = app2({ query: ['page', 'language'] });
         await request(app).get('/api/echo?page=1');
