@@ -140,6 +140,17 @@ export class CliEventBus implements ICliEventBus {
     }
 
     private async _deliverFromOtherCopy(event: CliEvent): Promise<void> {
+        // The copy that delivers decides who may receive, from its own catalog; only the publisher's narrowing travelled (contract 21.1), so a type
+        // changed or deleted here takes effect here whatever the publishing copy still believed
+        const declared = this._options.catalog?.()?.find(event.type);
+        const spec = declared?.audience;
+        const narrow = event.audience?.narrow;
+        const userOfSpec = typeof spec === 'object' && spec.user ? event.audience?.userId : undefined;
+        event.audience = resolveEventAudience(spec, {
+            ...((userOfSpec ?? narrow?.userId) !== undefined ? { userId: userOfSpec ?? narrow?.userId } : {}),
+            ...(narrow?.userIds ? { userIds: narrow.userIds } : {}),
+            ...(narrow?.permission ? { permission: narrow.permission } : {}),
+        });
         this._remember(event);
         await this._runBroadcast(event);
     }

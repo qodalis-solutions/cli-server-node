@@ -677,6 +677,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // The custom types an administrator declared are read once the config store is ready
     void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
     const eventBus = new CliEventBus({ catalog: () => eventCatalog, instanceId, health: eventsHealth });
+    // A type changed on any copy is read again by every copy at once, and every copy reads them once a minute anyway
+    const reloadCustomTypes = () => void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
+    customEventTypes.onChanged = () => void eventBus.publish('events:types-changed', {}).catch(() => undefined);
+    eventBus.subscribe('events:types-changed', () => reloadCustomTypes());
+    setInterval(reloadCustomTypes, 60_000).unref?.();
     // The cache: memory by default; a store plugin (cache-redis) replaces the store while mounting
     const envNumber = (name: string): number | undefined => {
         const n = Number(process.env[name]);

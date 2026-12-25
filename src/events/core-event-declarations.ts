@@ -20,6 +20,14 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         sample: { action: 'upload', path: '/docs/a.txt' },
     },
     {
+        type: 'events:types-changed',
+        description: 'A custom event type was created, changed or deleted: every copy reads the types again',
+        group: 'Events',
+        audience: 'internal',
+        triggers: false,
+        history: false,
+    },
+    {
         type: 'config:changed',
         description: 'A setting changed (API, config command or MCP)',
         group: 'Config',

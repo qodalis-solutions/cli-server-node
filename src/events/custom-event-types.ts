@@ -31,6 +31,10 @@ export class CustomTypeError extends Error {
     }
 }
 
+/** Whether the catalog's entry is the stored declaration (the audience, description and fields decide). */
+const same = (known: CliEventDeclaration, decl: CliEventDeclaration): boolean =>
+    JSON.stringify([known.description, known.audience, known.schema, known.sample]) === JSON.stringify([decl.description, decl.audience, decl.schema, decl.sample]);
+
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** `internal`, `authenticated`, or any other string as a permission (`{ permission }`). */
@@ -74,12 +78,27 @@ export class CustomEventTypes {
         private readonly audit?: (event: string, details: string) => void,
     ) {}
 
-    /** Reads the stored declarations into the catalog (the store may not be ready at construction). */
+    /** Called after this copy created, changed or deleted a type: the server publishes `events:types-changed` so the other copies read the store again. */
+    onChanged?: () => void;
+
+    /**
+     * Reads the stored declarations into the catalog (the store may not be ready at construction) and makes the catalog's custom types equal to
+     * them: types added, changed or deleted by another copy take effect here (contract 21.1). Run at start, on `events:types-changed` and once a minute.
+     */
     async load(): Promise<void> {
         const stored = await this.store().read(PROVIDER, SECTION);
+        const wanted = new Map<string, CliEventDeclaration>();
         for (const value of Object.values(stored.values)) {
             const decl = this.declarationOf(value, []);
-            if (decl && !this.catalog.find(decl.type)) this.catalog.add('custom', [decl], { custom: true });
+            if (decl) wanted.set(decl.type, decl);
+        }
+        for (const known of this.list()) if (!wanted.has(known.type)) this.catalog.remove(known.type);
+        for (const decl of wanted.values()) {
+            const known = this.catalog.find(decl.type);
+            if (known && !known.custom) continue;
+            if (known && same(known, decl)) continue;
+            if (known) this.catalog.remove(decl.type);
+            this.catalog.add('custom', [decl], { custom: true });
         }
         this.loaded = true;
     }
@@ -101,6 +120,7 @@ export class CustomEventTypes {
         await this.store().write(PROVIDER, SECTION, { [decl.type]: decl as unknown as CliConfigValue });
         this.catalog.add('custom', [decl], { custom: true });
         this.audit?.('events.type.created', `${actor}: ${decl.type}`);
+        this.onChanged?.();
         return this.catalog.find(decl.type)!;
     }
 
@@ -114,6 +134,7 @@ export class CustomEventTypes {
         this.catalog.remove(type);
         this.catalog.add('custom', [decl], { custom: true });
         this.audit?.('events.type.updated', `${actor}: ${type}`);
+        this.onChanged?.();
         return this.catalog.find(type)!;
     }
 
@@ -123,6 +144,7 @@ export class CustomEventTypes {
         await this.store().write(PROVIDER, SECTION, { [type]: null });
         this.catalog.remove(type);
         this.audit?.('events.type.deleted', `${actor}: ${type}`);
+        this.onChanged?.();
     }
 
     get isLoaded(): boolean {
