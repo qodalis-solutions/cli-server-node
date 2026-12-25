@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import express from 'express';
 import request from 'supertest';
 import {
@@ -94,6 +97,24 @@ describe('GET /qcli/admin/theme.json', () => {
         plugin.dispose();
         expect(res.status).toBe(200);
         expect(res.body.light).toEqual({ field: '#ffffff', fieldBorder: '#7f8794' });
+    });
+
+    it('the Console files: hashed assets are immutable, index.html (also the fallback) is no-cache', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qcli-console-'));
+        mkdirSync(join(dir, 'assets'));
+        writeFileSync(join(dir, 'index.html'), '<html></html>');
+        writeFileSync(join(dir, 'assets', 'app-4f3a2b.js'), 'export {};');
+        writeFileSync(join(dir, 'favicon.svg'), '<svg/>');
+        const { app, plugin } = mount(new CliAdminBuilder().setConsoleDir(dir));
+        try {
+            expect((await request(app).get('/qcli/admin/assets/app-4f3a2b.js')).headers['cache-control']).toBe('public, max-age=31536000, immutable');
+            expect((await request(app).get('/qcli/admin/index.html')).headers['cache-control']).toBe('no-cache');
+            expect((await request(app).get('/qcli/admin/some/page')).headers['cache-control']).toBe('no-cache');
+            expect((await request(app).get('/qcli/admin/favicon.svg')).headers['cache-control']).not.toMatch(/immutable/);
+        } finally {
+            plugin.dispose();
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     it('serves the defaults when no theme is set', async () => {
