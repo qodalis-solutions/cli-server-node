@@ -150,6 +150,55 @@ function suite(name: string, backend: Backend): void {
             expect(rows).toHaveLength(48);
             expect(await a.transport.stats().then((s) => s.groups[0].dead)).toBe(0);
         });
+
+        it('pause: the other copy stops within a poll, the pause is in the table, resume delivers; other groups are not affected', async () => {
+            const { make, query } = await rig();
+            const a = await make(0, 'copy-a');
+            const b = await make(1, 'copy-b');
+            const handled: string[] = [];
+            const other: string[] = [];
+            await a.transport.addGroup(group('test.work', 't:*', () => void handled.push('a')));
+            await b.transport.addGroup(group('test.work', 't:*', () => void handled.push('b')));
+            await b.transport.addGroup(group('test.other', 't:*', () => void other.push('b')));
+            expect(await a.transport.setGroupState('test.work', 'paused')).toEqual({ durable: true });
+            expect((await query<{ State: string }>('EventGroups', '"State"', ` WHERE "Name" = 'test.work'`))[0].State).toBe('paused');
+            await a.transport.publish(Array.from({ length: 5 }, (_, i) => event('t:job', i)));
+            await until(() => other.length === 5);
+            await sleep(200);
+            expect(handled).toEqual([]);
+            expect((await b.transport.stats()).groups.find((g) => g.group === 'test.work')).toMatchObject({ state: 'paused', pauseDurable: true, pending: 5, dead: 0 });
+            await b.transport.setGroupState('test.work', 'running');
+            await until(() => handled.length === 5);
+            expect((await a.transport.stats()).groups.find((g) => g.group === 'test.work')).not.toHaveProperty('state');
+        });
+
+        it('pause after a claim: the claimed deliveries that did not start are released and no attempt is counted', async () => {
+            const { make, query } = await rig();
+            const a = await make(0, 'copy-a');
+            const handled: string[] = [];
+            await a.transport.addGroup(group('test.work', 't:*', () => void handled.push('a'), 2));
+            // The group is paused in the moment between the claim and the start of the handlers
+            const inner = a.transport as unknown as { claim(g: unknown, limit: number): Promise<unknown[]> };
+            const claim = inner.claim.bind(a.transport);
+            let paused = false;
+            inner.claim = async (g, limit) => {
+                const claimed = await claim(g, limit);
+                if (!paused && claimed.length) {
+                    paused = true;
+                    await a.transport.setGroupState('test.work', 'paused');
+                }
+                return claimed;
+            };
+            await a.transport.publish(Array.from({ length: 4 }, (_, i) => event('t:job', i)));
+            await until(() => paused);
+            await sleep(300);
+            expect(handled).toEqual([]);
+            const rows = await query<{ Attempts: unknown; ClaimToken: unknown; LeaseUntil: unknown; Status: string }>('EventDeliveries', '"Attempts", "ClaimToken", "LeaseUntil", "Status"', ` WHERE "GroupName" = 'test.work'`);
+            expect(rows).toHaveLength(4);
+            expect(rows.every((r) => Number(r.Attempts) === 0 && r.ClaimToken === null && r.LeaseUntil === null && r.Status === 'pending')).toBe(true);
+            await a.transport.setGroupState('test.work', 'running');
+            await until(() => handled.length === 4);
+        });
     });
 }
 

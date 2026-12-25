@@ -5,8 +5,8 @@
  * `needs-configuration` and the server stays on the memory transport.
  */
 import { Router } from 'express';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
-import { RabbitEventTransport, type AmqpDriver } from './rabbit-event-transport';
+import type { ICliConfigStore, CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { RabbitEventTransport, type AmqpDriver, type GroupStateStore } from './rabbit-event-transport';
 
 export const plugin: CliPluginEntryInfo = { id: 'events-rabbitmq', package: '@qodalis/cli-server-plugin-events-rabbitmq', title: 'Events on RabbitMQ', icon: '🐇' };
 
@@ -25,6 +25,21 @@ export function eventsExchange(setting: string, deploymentId?: string): string {
     return `qcli.events.${deploymentId || 'default'}`;
 }
 
+/**
+ * The paused groups kept in the plugins' config store (contract 28.2): read at start and every 60 s, written on a pause or resume. `durable` is
+ * false when that store is in memory, so the answer of a pause tells the person it does not survive a restart.
+ */
+export function groupStateStore(store: ICliConfigStore, id: string): GroupStateStore {
+    return {
+        durable: store.source !== 'runtime',
+        read: async () => {
+            const stored = (await store.read(id, 'groups')).values.paused;
+            return typeof stored === 'string' && stored ? stored.split(',') : [];
+        },
+        write: async (paused) => void (await store.write(id, 'groups', { paused: paused.length ? paused.join(',') : null })),
+    };
+}
+
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
     const provider = await context.settings({ title: 'Events on RabbitMQ', description: "The broker the server's events travel over", settings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
@@ -41,6 +56,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         secret,
         exchange: eventsExchange(text('exchange'), context.deploymentId),
         ...(Number.isFinite(prefetch) && prefetch > 0 ? { prefetch } : {}),
+        ...(context.pluginSettingsStore ? { groupStates: groupStateStore(context.pluginSettingsStore, plugin.id) } : {}),
         ...(context.options.driver ? { driver: context.options.driver as AmqpDriver } : {}),
     });
     // A result without routes: the server takes the transport from it (`MountablePlugin.eventTransport`)

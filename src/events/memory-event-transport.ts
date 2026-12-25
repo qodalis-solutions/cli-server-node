@@ -53,6 +53,8 @@ interface GroupState {
     /** `ratePerSecond` of the group this copy consumes: a delivery starts only with a token. */
     bucket?: EventTokenBucket;
     rateTimer?: ReturnType<typeof setTimeout>;
+    /** Paused: nothing new starts; what is running finishes, the rest waits (lost with a restart: memory). */
+    paused?: boolean;
 }
 
 const MAX_ERROR_CHARS = 2000;
@@ -167,10 +169,22 @@ export class MemoryEventTransport implements ICliEventTransport {
         if (state.held.length > MAX_HELD_EVENTS) state.held.splice(0, state.held.length - MAX_HELD_EVENTS);
     }
 
+    /** Pauses or resumes a group of this copy (contract 28.2); the state is lost with the process. */
+    async setGroupState(name: string, state: 'running' | 'paused'): Promise<{ durable: boolean }> {
+        const group = this.groups.get(name);
+        if (!group) return { durable: false };
+        group.paused = state === 'paused';
+        if (!group.paused) {
+            this.pump(group);
+            void this.drainBatch(group);
+        }
+        return { durable: false };
+    }
+
     async stats(): Promise<CliEventTransportStats> {
         const groups: CliEventGroupStats[] = [...this.groups.values()]
             .sort((a, b) => a.name.localeCompare(b.name))
-            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length + s.waiting.length + s.held.length, inFlight: s.inFlight, dead: s.dead.size, maxAttempts: s.maxAttempts, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
+            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length + s.waiting.length + s.held.length, inFlight: s.inFlight, dead: s.dead.size, maxAttempts: s.maxAttempts, ...(s.paused ? { state: 'paused' as const } : {}), pauseDurable: false, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
         return { name: this.name, durable: this.durable, instances: 1, groups };
     }
 
@@ -216,6 +230,12 @@ export class MemoryEventTransport implements ICliEventTransport {
         }
         // `parallel` deliveries of the group at once; the rest wait their turn
         if (state.inFlight >= (group.parallel ?? DEFAULT_EVENT_PARALLEL)) {
+            state.waiting.push(entry);
+            this.limitPending(state, state.waiting);
+            return;
+        }
+        // A paused group starts nothing new; the delivery waits for the resume (a held one waits for a subscriber, above)
+        if (state.paused) {
             state.waiting.push(entry);
             this.limitPending(state, state.waiting);
             return;
@@ -279,7 +299,7 @@ export class MemoryEventTransport implements ICliEventTransport {
     /** One call of a batch group's handler with what is queued (at most `maxBatch`); one at a time, the next starts when it ends. */
     private drainBatch(state: GroupState): Promise<void> | void {
         const group = state.group;
-        if (!group?.batch || state.batchRunning || state.queue.length === 0 || this.stopped) return;
+        if (!group?.batch || state.batchRunning || state.queue.length === 0 || this.stopped || state.paused) return;
         // A rate-limited batch group takes only as many events as it has tokens (a token is one event)
         const allowed = state.bucket ? state.bucket.take(Math.min(group.batch.maxBatch, state.queue.length), Date.now()) : group.batch.maxBatch;
         if (allowed === 0) {
@@ -359,7 +379,7 @@ export class MemoryEventTransport implements ICliEventTransport {
         state.pumping = true;
         try {
             const limit = state.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
-            while (!this.stopped && state.group && !state.group.batch && state.waiting.length && state.inFlight < limit) {
+            while (!this.stopped && state.group && !state.group.batch && !state.paused && state.waiting.length && state.inFlight < limit) {
                 // Without a token the entry stays where it is; the timer comes back for it
                 if (state.bucket && state.bucket.available(Date.now()) < 1) {
                     this.armRate(state);

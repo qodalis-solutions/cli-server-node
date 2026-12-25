@@ -92,6 +92,18 @@ export interface CliEventGroupInfo {
     consumers: number;
 }
 
+/** A refused action on a group (`GET`/`POST /events/groups/...`): the route and the command answer with `status` and `code`. */
+export class CliEventGroupError extends Error {
+    constructor(
+        readonly status: number,
+        readonly code: string,
+        message: string,
+    ) {
+        super(message);
+        this.name = 'CliEventGroupError';
+    }
+}
+
 /** A copy's own broadcast group (`instance.<id>`) is not a queue (contract 28.2). */
 export const isInstanceGroup = (name: string): boolean => name.startsWith('instance.');
 
@@ -312,6 +324,21 @@ export class CliEventBus implements ICliEventBus {
                     consumers: local && local.consume !== false ? 1 : 0,
                 };
             });
+    }
+
+    /** The listed group, or a 404 `unknown_group` (a broadcast group is unknown to every action). */
+    async requireGroup(name: string): Promise<CliEventGroupInfo> {
+        const info = await this.findGroup(name);
+        if (!info) throw new CliEventGroupError(404, 'unknown_group', `unknown group ${name}`);
+        return info;
+    }
+
+    /** Pauses or resumes a group (contract 28.2); answers the previous state and whether the new one survives a restart. */
+    async setGroupState(name: string, state: 'running' | 'paused'): Promise<{ state: 'running' | 'paused'; previous: 'running' | 'paused'; durable: boolean }> {
+        const info = await this.requireGroup(name);
+        if (!this._transport.setGroupState) throw new CliEventGroupError(409, 'not_supported_by_transport', `the ${this._transport.name} transport cannot pause a group`);
+        const { durable } = await this._transport.setGroupState(name, state);
+        return { state, previous: info.state, durable };
     }
 
     /** One listed group; undefined for an unknown one and for a broadcast (instance) group, which every action treats as unknown. */

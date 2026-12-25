@@ -53,4 +53,54 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
         expect(at[11] - start).toBeGreaterThan(1000);
         expect((await transport.stats()).groups[0]).toMatchObject({ dead: 0 });
     });
+
+    it('pause: the consumer is cancelled, the events wait in the queue, resume delivers them; another copy follows through the store and the announcement', async () => {
+        const exchange = exchangeOf();
+        let stored: string[] = [];
+        const groupStates = { durable: true, read: async () => [...stored], write: async (names: string[]) => void (stored = names) };
+        const a = await copy('a', exchange, { groupStates, stateRefreshMs: 60_000 });
+        const b = await copy('b', exchange, { groupStates, stateRefreshMs: 60_000 });
+        const handled: string[] = [];
+        await a.transport.addGroup(group('test.work', 't:*', () => void handled.push('a')));
+        await b.transport.addGroup(group('test.work', 't:*', () => void handled.push('b')));
+        expect(await a.transport.setGroupState('test.work', 'paused')).toEqual({ durable: true });
+        expect(stored).toEqual(['test.work']);
+        await sleep(300); // the announcement reaches b
+        await a.transport.publish(Array.from({ length: 4 }, (_, i) => event('t:job', i)));
+        await sleep(500);
+        expect(handled).toEqual([]);
+        expect((await b.transport.stats()).groups[0]).toMatchObject({ state: 'paused', pauseDurable: true, pending: 4, dead: 0 });
+        await b.transport.setGroupState('test.work', 'running');
+        await until(() => handled.length === 4);
+        expect((await a.transport.stats()).groups[0]).not.toHaveProperty('state');
+    });
+
+    it('without a shared store the pause is in this process and the answer says durable: false', async () => {
+        const { transport } = await copy('a', exchangeOf());
+        await transport.addGroup(group('test.work', 't:*', () => undefined));
+        expect(await transport.setGroupState('test.work', 'paused')).toEqual({ durable: false });
+        expect((await transport.stats()).groups[0]).toMatchObject({ state: 'paused', pauseDurable: false });
+    });
+
+    it('pause with deliveries the broker already pushed: they go back to the queue and no attempt is counted', async () => {
+        const { transport } = await copy('a', exchangeOf());
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const handled: number[] = [];
+        // prefetch 4 (parallel): one running, three held unstarted by the rate limit's buffer
+        await transport.addGroup(group('test.work', 't:*', async (e) => { await gate; handled.push(e.data.n as number); }, { parallel: 4, ratePerSecond: 1 }));
+        await transport.publish(Array.from({ length: 4 }, (_, i) => event('t:job', i)));
+        await until(async () => (await transport.stats()).groups[0].inFlight === 1);
+        await sleep(100);
+        await transport.setGroupState('test.work', 'paused');
+        release();
+        await until(() => handled.length === 1);
+        await sleep(300);
+        // three are in the queue again, not retried, not dead
+        const g = (await transport.stats()).groups[0];
+        expect(g).toMatchObject({ state: 'paused', pending: 3, dead: 0, inFlight: 0 });
+        await transport.setGroupState('test.work', 'running');
+        await until(() => handled.length === 4, 15_000);
+        expect((await transport.stats()).groups[0].dead).toBe(0);
+    });
 });

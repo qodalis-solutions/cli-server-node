@@ -6,6 +6,7 @@
 import { randomUUID } from 'crypto';
 import type { Channel, ChannelModel, ConfirmChannel, ConsumeMessage, GetMessage, Options } from 'amqplib';
 import {
+    createCliEvent,
     DEFAULT_EVENT_PARALLEL,
     EVENT_HANDLER_TIMEOUT_MS,
     EVENT_RETRY_DELAYS_MS,
@@ -31,6 +32,16 @@ export interface AmqpDriver {
     connect(url: string): Promise<ChannelModel>;
 }
 
+/** The paused groups, as the config store keeps them. `durable` is false when that store is in memory (the answer of a pause then says so). */
+export interface GroupStateStore {
+    readonly durable: boolean;
+    read(): Promise<string[]>;
+    write(paused: string[]): Promise<void>;
+}
+
+/** The internal broadcast announcing a pause or resume (contract 28.2): the other copies read the states again at once. */
+export const GROUP_CHANGED_EVENT = 'events:group-changed';
+
 export interface RabbitEventTransportOptions {
     url: string;
     /** At least 32 characters (contract 3A.5). */
@@ -48,6 +59,10 @@ export interface RabbitEventTransportOptions {
     stopWaitMs?: number;
     /** A broadcast message older than this (by its signed `time`) is dropped (default 5 minutes): a replayed old message does nothing. */
     maxBroadcastAgeMs?: number;
+    /** Where the paused groups are kept so they survive a restart and reach every copy (the config store); without one the pause lives in this process. Contract 28.2. */
+    groupStates?: GroupStateStore;
+    /** How often a copy reads the paused groups again, for the copy that missed `events:group-changed` (default 60 s). */
+    stateRefreshMs?: number;
     /** How long a failed republish waits before its message is requeued (default 1 s): a broker that is down must not make a hot redelivery loop. */
     requeueDelayMs?: number;
     driver?: AmqpDriver;
@@ -109,6 +124,8 @@ export class RabbitEventTransport implements ICliEventTransport {
     private connecting?: Promise<void>;
     /** Broadcast messages dropped for a bad signature (counted, never delivered). */
     droppedBroadcasts = 0;
+    private readonly paused = new Set<string>();
+    private stateTimer?: ReturnType<typeof setInterval>;
 
     constructor(private readonly options: RabbitEventTransportOptions) {
         if (!options.url) throw new Error('events-rabbitmq: the broker url is required');
@@ -130,6 +147,9 @@ export class RabbitEventTransport implements ICliEventTransport {
     async start(host: CliEventTransportHost): Promise<void> {
         this.host = host;
         this.stopped = false;
+        await this.refreshStates();
+        this.stateTimer = setInterval(() => void this.refreshStates(), this.options.stateRefreshMs ?? 60_000);
+        this.stateTimer.unref?.();
         await this.connectOnce();
     }
 
@@ -231,6 +251,8 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     async stop(): Promise<void> {
         this.stopped = true;
+        if (this.stateTimer) clearInterval(this.stateTimer);
+        this.stateTimer = undefined;
         if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
         this.reconnectTimer = undefined;
         for (const runtime of this.groups.values()) {
@@ -328,6 +350,8 @@ export class RabbitEventTransport implements ICliEventTransport {
                 }
                 const event = decodeEvent(msg.content);
                 if (!event) return;
+                // A pause or resume by another copy: read the states now instead of at the next refresh
+                if (event.type === GROUP_CHANGED_EVENT) void this.refreshStates();
                 // The signature covers the body, including its `time`, and nothing else is fresh: a signed message older than 5 minutes is a replay
                 const problem = broadcastAgeProblem(Date.now() - Date.parse(event.timestamp), this.options.maxBroadcastAgeMs ?? 5 * 60_000);
                 if (problem) {
@@ -443,8 +467,60 @@ export class RabbitEventTransport implements ICliEventTransport {
         });
         runtime.channel = channel;
         await channel.prefetch(RabbitEventTransport.prefetchOf(group, this.options.prefetch));
+        if (!this.paused.has(group.name)) await this.startConsumer(runtime, channel);
+    }
+
+    private async startConsumer(runtime: Runtime, channel: Channel): Promise<void> {
+        const queue = this.groupQueue(runtime.group.name);
         const consumer = await channel.consume(queue, (msg) => (msg ? this.onGroupMessage(runtime, channel, msg) : this.onConsumerCancelled(runtime)), { noAck: false });
         runtime.consumerTag = consumer.consumerTag;
+    }
+
+    /** Reads the paused groups from the store and applies what changed to the groups this copy consumes. */
+    private async refreshStates(): Promise<void> {
+        const store = this.options.groupStates;
+        if (!store) return;
+        try {
+            const names = new Set(await store.read());
+            for (const name of [...this.paused]) if (!names.has(name)) this.paused.delete(name);
+            for (const name of names) this.paused.add(name);
+        } catch (err) {
+            this.host?.log.warn('reading the paused event groups failed', err);
+            return;
+        }
+        for (const runtime of this.groups.values()) await this.applyState(runtime).catch((err) => this.host?.log.warn(`applying the state of ${runtime.group.name} failed`, err));
+    }
+
+    /** Cancels the consumer of a paused group (what it holds unstarted goes back to the queue, no attempt counted) and starts it again on resume. */
+    private async applyState(runtime: Runtime): Promise<void> {
+        const channel = runtime.channel;
+        if (!channel || runtime.group.consume === false) return;
+        const paused = this.paused.has(runtime.group.name);
+        if (paused && runtime.consumerTag) {
+            const tag = runtime.consumerTag;
+            runtime.consumerTag = undefined;
+            await channel.cancel(tag).catch(() => undefined);
+            if (runtime.rateTimer) clearTimeout(runtime.rateTimer);
+            runtime.rateTimer = undefined;
+            // Delivered to this copy but not started: back to the queue, the header with the attempts is untouched
+            for (const held of [...runtime.buffer.splice(0), ...runtime.rated.splice(0)]) this.safely(() => channel.nack(held.msg, false, true));
+        } else if (!paused && !runtime.consumerTag) {
+            await this.startConsumer(runtime, channel);
+        }
+    }
+
+    /** Pauses or resumes a group (contract 28.2); the other copies follow the announcement, or their next refresh. */
+    async setGroupState(name: string, state: 'running' | 'paused'): Promise<{ durable: boolean }> {
+        const store = this.options.groupStates;
+        if (state === 'paused') this.paused.add(name);
+        else this.paused.delete(name);
+        if (store) await store.write([...this.paused]);
+        const runtime = this.groups.get(name);
+        if (runtime) await this.applyState(runtime);
+        // Best effort: a copy that misses it follows within a refresh
+        const announcement = createCliEvent(GROUP_CHANGED_EVENT, { group: name, state }, { internal: true }, { source: 'core', serverTime: true });
+        await this.publish([announcement]).catch((err) => this.host?.log.warn('announcing the group change failed', err));
+        return { durable: store?.durable ?? false };
     }
 
     /**
@@ -463,6 +539,11 @@ export class RabbitEventTransport implements ICliEventTransport {
     }
 
     private onGroupMessage(runtime: Runtime, channel: Channel, msg: ConsumeMessage): void {
+        // A message the broker pushed before the cancel of a paused group took effect: back to the queue
+        if (this.paused.has(runtime.group.name)) {
+            this.safely(() => channel.nack(msg, false, true));
+            return;
+        }
         if (!validSignature(this.options.secret, msg.content, msg.properties.headers?.[SIGNATURE_HEADER])) {
             this.track(this.deadRaw(runtime, channel, msg, 'bad signature'));
             return;
@@ -645,7 +726,7 @@ export class RabbitEventTransport implements ICliEventTransport {
                     this.host?.log.warn(`reading the queues of ${group.name} failed`, err);
                 }
             }
-            groups.push({ group: group.name, pattern: group.pattern, source: group.source, pending, inFlight: runtime.inFlight, dead, maxAttempts: group.maxAttempts, ...(runtime.lastDeliveredAt ? { lastDeliveredAt: runtime.lastDeliveredAt } : {}) });
+            groups.push({ group: group.name, pattern: group.pattern, source: group.source, pending, inFlight: runtime.inFlight, dead, maxAttempts: group.maxAttempts, ...(this.paused.has(group.name) ? { state: 'paused' as const } : {}), pauseDurable: this.options.groupStates?.durable ?? false, ...(runtime.lastDeliveredAt ? { lastDeliveredAt: runtime.lastDeliveredAt } : {}) });
         }
         return { name: this.name, durable: true, groups };
     }

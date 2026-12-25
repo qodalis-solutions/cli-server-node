@@ -171,3 +171,80 @@ describe('rate limit on the memory transport', () => {
         await bus.stop();
     });
 });
+
+describe('pause and resume', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('memory: a paused group starts nothing new, what runs finishes, resume delivers the rest in order; other groups still get the events', async () => {
+        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const handled: number[] = [];
+        const other: number[] = [];
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        bus.subscribe('w:*', async (e) => {
+            if (e.data.n === 0) await gate;
+            handled.push(e.data.n as number);
+        }, { group: 'w.work', parallel: 5 });
+        bus.subscribe('w:*', (e) => void other.push(e.data.n as number), { group: 'w.other' });
+        await bus.start();
+        await bus.publish('w:job', { n: 0 });
+        expect(await bus.setGroupState('w.work', 'paused')).toEqual({ state: 'paused', previous: 'running', durable: false });
+        for (let i = 1; i <= 3; i++) await bus.publish('w:job', { n: i });
+        expect(other).toEqual([0, 1, 2, 3]);
+        expect(handled).toEqual([]);
+        let info = (await bus.listGroups()).find((g) => g.group === 'w.work')!;
+        expect(info).toMatchObject({ state: 'paused', pending: 3, inFlight: 1, durable: false });
+        release();
+        await bus.idle();
+        expect(handled).toEqual([0]); // what was running finished
+        await bus.setGroupState('w.work', 'running');
+        await bus.idle();
+        expect(handled).toEqual([0, 1, 2, 3]);
+        info = (await bus.listGroups()).find((g) => g.group === 'w.work')!;
+        expect(info).toMatchObject({ state: 'running', pending: 0, dead: 0 });
+        await bus.stop();
+    });
+
+    it('memory: a paused batch group is not drained; a retry that comes due while paused waits for the resume', async () => {
+        vi.useFakeTimers();
+        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const sizes: number[] = [];
+        bus.subscribeBatch('b:*', (events) => void sizes.push(events.length), { group: 'b.batch' });
+        let attempts = 0;
+        bus.subscribe('r:*', () => {
+            if (++attempts === 1) throw new Error('boom');
+        }, { group: 'r.retry' });
+        await bus.start();
+        await bus.setGroupState('b.batch', 'paused');
+        await bus.publish('b:one');
+        await bus.publish('b:two');
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(sizes).toEqual([]);
+        await bus.setGroupState('b.batch', 'running');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sizes).toEqual([2]);
+        // the failed delivery is retried after 5 s; paused then, it waits and is not dead-lettered
+        await bus.publish('r:one');
+        expect(attempts).toBe(1);
+        await bus.setGroupState('r.retry', 'paused');
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(attempts).toBe(1);
+        await bus.setGroupState('r.retry', 'running');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toBe(2);
+        await bus.stop();
+    });
+
+    it('an instance group cannot be paused (404) and neither can an unknown one; a transport without pause answers 409', async () => {
+        class NoPause extends MemoryEventTransport {
+            setGroupState = undefined as never;
+        }
+        const bus = new CliEventBus({ transport: new NoPause() });
+        bus.subscribe('a:*', () => undefined, { group: 'a.b' });
+        await bus.start();
+        await expect(bus.setGroupState('instance.abc', 'paused')).rejects.toMatchObject({ status: 404, code: 'unknown_group' });
+        await expect(bus.setGroupState('no.such', 'paused')).rejects.toMatchObject({ status: 404, code: 'unknown_group' });
+        await expect(bus.setGroupState('a.b', 'paused')).rejects.toMatchObject({ status: 409, code: 'not_supported_by_transport' });
+        await bus.stop();
+    });
+});
