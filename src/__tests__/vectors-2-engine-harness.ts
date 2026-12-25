@@ -1,0 +1,145 @@
+/**
+ * Runs one case of flows-engine-vectors-2.json against this server: the real flows plugin (memory store, a clock the case
+ * moves, tasks, subflows, event waits) and the answers the case expects, as a plain summary.
+ */
+import { createCliServer } from '../create-cli-server';
+import { CliFlowsBuilder, SYSTEM_CALLER } from '../../plugins/flows/index';
+import { COMMANDS_EXECUTOR_SERVICE, type CliPluginCommandExecutor, type FlowStepType } from '@qodalis/cli-server-abstractions';
+
+/** `30s`, `5m`, `2h`, `3d` in milliseconds. */
+const ms = (text: string): number => {
+    const m = /^(\d+(?:\.\d+)?)([smhd])$/.exec(text);
+    if (!m) throw new Error(`not a duration: ${text}`);
+    return Number(m[1]) * { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] as 's' | 'm' | 'h' | 'd'];
+};
+
+export interface VectorCase {
+    name: string;
+    definition: unknown;
+    flowName?: string;
+    clock: string;
+    settings?: { maxRunSeconds?: number; maxRunDays?: number; maxRunSteps?: number };
+    permissions?: string[];
+    draft?: boolean;
+    otherFlows?: Array<{ name: string; definition: unknown }>;
+    actions?: unknown[];
+    people?: Record<string, string[]>;
+    trigger?: { input?: unknown };
+    timeline?: Array<Record<string, any>>;
+    expect: Record<string, any>;
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The step the vectors use for the signal primitive: it parks the run until a signal arrives (no deadline). */
+const parkStep: FlowStepType = {
+    type: 'demo.park',
+    title: 'Park',
+    group: 'demo',
+    ports: ['out'],
+    configSchema: { type: 'object', properties: {} },
+    async execute() {
+        return { wait: { signal: true, note: { parked: true } } };
+    },
+};
+
+export async function runVectorCase(c: VectorCase): Promise<Record<string, any>> {
+    let skew = 0;
+    const base = Date.parse(c.clock);
+    const now = () => new Date(base + skew);
+    const cli = createCliServer({
+        allowAnonymousAdmin: true,
+        configure: (b) =>
+            b.addProcessor({
+                command: 'echo',
+                description: 'echo',
+                version: '1.0.0',
+                acceptsValue: true,
+                handleAsync: async (cmd: any) => String(cmd.value ?? ''),
+            } as never),
+    });
+    const flows = new CliFlowsBuilder()
+        .useMemory()
+        .setConsoleDir(false)
+        .setTaskSweep(0)
+        .setClock(now)
+        .setSettings(() => ({ maxRunSeconds: 86_400, maxRunDays: 30, maxRunSteps: 10_000, ...(c.settings ?? {}) }))
+        .setTaskDirectory(() => ({ groupsOf: async (id) => c.people?.[id] ?? [] }))
+        .setExecutor(() => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
+        .addStep(parkStep)
+        .build();
+    cli.mountPlugin(flows);
+    await flows.ready;
+    const service = flows.service;
+    const flowName = c.flowName ?? 'subject';
+    try {
+        for (const a of c.actions ?? []) await flows.actions.create(SYSTEM_CALLER, { definition: a });
+        for (const other of c.otherFlows ?? []) {
+            const f = await service.create(SYSTEM_CALLER, { name: other.name, definition: other.definition as never });
+            await service.publish(SYSTEM_CALLER, f.id, {});
+        }
+        const created = await service.create(SYSTEM_CALLER, { name: flowName, definition: c.definition as never });
+        if (!c.draft) await service.publish(SYSTEM_CALLER, created.id, {});
+        const perms = c.permissions;
+        const caller = perms ? { ...SYSTEM_CALLER, userId: 'runner', userName: 'runner', permissions: perms, can: (p: string) => perms.includes(p) || p === 'flows:run' || p === 'flows:edit' } : SYSTEM_CALLER;
+        const { runId } = await service.startRun(flowName, { input: c.trigger?.input ?? {}, ...(c.draft ? { version: 'draft' as const } : {}) }, caller as never);
+
+        const idle = async () => {
+            let stable = 0;
+            let last = '';
+            for (let i = 0; i < 600; i++) {
+                await flows.tasks.sweep();
+                const all = (await service.runs(SYSTEM_CALLER, { size: 100 })).items;
+                const state = all.map((r) => `${r.id}:${r.status}`).sort().join(',');
+                const busy = all.some((r) => r.status === 'queued' || r.status === 'running');
+                stable = state === last && !busy ? stable + 1 : 0;
+                last = state;
+                if (stable >= 8) return;
+                await wait(15);
+            }
+            throw new Error('the runs did not settle');
+        };
+        const nudge = () => (flows.service as unknown as { options: { onRunQueued?: () => void } }).options.onRunQueued?.();
+        await idle();
+        const allTasks = async () => (await flows.tasks.list(SYSTEM_CALLER as never, { scope: 'all', flow: flowName, status: 'open,completed,cancelled,expired', size: 100 })).items.filter((t) => t.runId === runId);
+        const taskOf = async (nodeId: string) => (await allTasks()).find((t) => t.nodeId === nodeId);
+        for (const step of c.timeline ?? []) {
+            if (step.advance !== undefined) {
+                skew += ms(step.advance);
+                nudge();
+            } else if (step.event) {
+                await cli.eventBus.publish(step.event.type, step.event.data ?? {});
+            } else if (step.signal) {
+                const row = (await service.steps(SYSTEM_CALLER, runId, { size: 100 })).items.filter((r) => r.nodeId === step.signal.nodeId && r.status === 'waiting').pop();
+                await service.signal(runId, step.signal.nodeId, row?.visit ?? 1, step.signal.result);
+            } else if (step.completeTask) {
+                const t = (await taskOf(step.completeTask.nodeId))!;
+                const by = step.completeTask.by ?? 'ann';
+                await flows.tasks.complete({ userId: by, userName: by, can: () => true, permissions: ['flows:tasks'] } as never, t.id, { outcome: step.completeTask.outcome, values: step.completeTask.values });
+            } else if (step.cancelTask) {
+                const t = (await taskOf(step.cancelTask.nodeId))!;
+                await flows.tasks.cancel(SYSTEM_CALLER as never, t.id);
+            } else if (step.cancelRun) {
+                await service.cancel(SYSTEM_CALLER, runId);
+            }
+            await idle();
+        }
+        const run = await service.run(SYSTEM_CALLER, runId);
+        const rows = (await service.steps(SYSTEM_CALLER, runId, { size: 100 })).items;
+        const tasks = await allTasks();
+        const all = (await service.runs(SYSTEM_CALLER, { size: 100 })).items;
+        return {
+            status: run.status,
+            ...(run.error ? { error: { code: run.error.code, message: run.error.message, ...(run.error.nodeId ? { nodeId: run.error.nodeId } : {}) } } : {}),
+            output: run.output ?? null,
+            vars: run.state?.vars ?? {},
+            steps: rows.map((r) => ({ nodeId: r.nodeId, status: r.status, attempt: r.attempt, ...(r.port ? { port: r.port } : {}) })),
+            tasks: tasks.map((t) => ({ nodeId: t.nodeId, status: t.status, ...((t as any).outcome ? { outcome: (t as any).outcome } : {}) })),
+            runs: all.filter((r) => r.id !== runId).map((r) => ({ flow: r.flowName, status: r.status, output: r.output ?? null })).sort((a, b) => a.flow.localeCompare(b.flow)),
+        };
+    } finally {
+        await flows.dispose();
+        cli.eventSocketManager.dispose();
+        cli.logSocketManager.dispose();
+    }
+}
