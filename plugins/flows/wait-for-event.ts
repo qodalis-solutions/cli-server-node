@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { checkEventTrigger, hasCliPermission, eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { eventGroupDeclaration, checkEventTrigger, hasCliPermission, eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { isTruthy, evaluate, parseExpression } from './expression';
 import { MAX_WAIT_MS } from './steps/control';
 import { parseDuration } from './model';
@@ -89,7 +89,7 @@ export class EventWaiters {
         // A batch group: one call at a time per copy with what is ready, no timer (a host bus without batches gets the events one by one)
         const bus = this.options.eventBus;
         this.unsubscribe = bus.subscribeBatch
-            ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, maxBatch: 200, maxAttempts: 5 })
+            ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) })
             : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, maxAttempts: 5 });
         this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
         this.timer.unref?.();

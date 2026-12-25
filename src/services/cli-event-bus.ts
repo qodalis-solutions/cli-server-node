@@ -8,6 +8,9 @@ import {
     MAX_EVENT_BATCH,
     MAX_EVENT_PARALLEL,
     EVENT_GROUP_NAME,
+    MIN_EVENT_RATE,
+    MAX_EVENT_RATE,
+    type CliEventGroupDeclaration,
     type CliEventDeadLetter,
     type CliEventGroup,
     type CliEventSubscribeOptions,
@@ -68,9 +71,33 @@ export class CliEventRefusedError extends Error {
     }
 }
 
+/** What `GET /events/groups` lists for a group (contract 28.3). */
+export interface CliEventGroupInfo {
+    group: string;
+    pattern: string;
+    source: string;
+    title?: string;
+    system?: true;
+    purge: boolean;
+    pauseEffect?: string;
+    state: 'running' | 'paused';
+    /** The pause survives a restart. */
+    durable: boolean;
+    parallel: number;
+    ratePerSecond?: number;
+    maxAttempts: number;
+    pending: number;
+    inFlight: number;
+    dead: number;
+    consumers: number;
+}
+
+/** A copy's own broadcast group (`instance.<id>`) is not a queue (contract 28.2). */
+export const isInstanceGroup = (name: string): boolean => name.startsWith('instance.');
+
 export class CliEventBus implements ICliEventBus {
     private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler; source: string; title?: string; system: boolean; unlisted: boolean; statKey: string; statMeta: SubscriberMeta }> = [];
-    private readonly _groupMeta = new Map<string, { title?: string; system: boolean }>();
+    private readonly _groupMeta = new Map<string, { title?: string; system: boolean; purge: boolean; pauseEffect?: string }>();
     private readonly _chain = new AsyncLocalStorage<CliEvent>();
     private readonly _loggedAt = new Map<string, number>();
     /**
@@ -255,6 +282,44 @@ export class CliEventBus implements ICliEventBus {
     async deliveredTo(group: string, page: number, size: number): Promise<{ items: CliEvent[]; total: number } | undefined> {
         return this._transport.deliveredTo?.(group, page, size);
     }
+    /**
+     * The groups of the transport as `GET /events/groups` shows them (contract 28.3). A copy's own broadcast group (`instance.*`) is not a queue and is never listed.
+     * `consumers` is this copy when it consumes the group (0 otherwise): the other copies are not counted in this version (contract 29 is not built).
+     */
+    async listGroups(): Promise<CliEventGroupInfo[]> {
+        const stats = await this._transport.stats();
+        return stats.groups
+            .filter((g) => !isInstanceGroup(g.group))
+            .map((g) => {
+                const local = this._groups.get(g.group);
+                const meta = this._groupMeta.get(g.group);
+                return {
+                    group: g.group,
+                    pattern: g.pattern,
+                    source: g.source,
+                    ...(meta?.title ? { title: meta.title } : {}),
+                    ...(meta?.system ? { system: true } : {}),
+                    purge: meta ? meta.purge : true,
+                    ...(meta?.pauseEffect ? { pauseEffect: meta.pauseEffect } : {}),
+                    state: g.state ?? 'running',
+                    durable: g.pauseDurable ?? false,
+                    parallel: local ? (local.batch ? 1 : local.parallel ?? DEFAULT_EVENT_PARALLEL) : DEFAULT_EVENT_PARALLEL,
+                    ...(local?.ratePerSecond !== undefined ? { ratePerSecond: local.ratePerSecond } : {}),
+                    maxAttempts: local?.maxAttempts ?? g.maxAttempts ?? DEFAULT_EVENT_ATTEMPTS,
+                    pending: g.pending,
+                    inFlight: g.inFlight,
+                    dead: g.dead,
+                    consumers: local && local.consume !== false ? 1 : 0,
+                };
+            });
+    }
+
+    /** One listed group; undefined for an unknown one and for a broadcast (instance) group, which every action treats as unknown. */
+    async findGroup(name: string): Promise<CliEventGroupInfo | undefined> {
+        if (isInstanceGroup(name)) return undefined;
+        return (await this.listGroups()).find((g) => g.group === name);
+    }
+
     deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }> {
         return this._transport.deadLetters(group, page, size);
     }
@@ -445,11 +510,22 @@ export class CliEventBus implements ICliEventBus {
         if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new Error('maxAttempts is 1 to 10');
         const parallel = options.parallel ?? DEFAULT_EVENT_PARALLEL;
         if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_EVENT_PARALLEL) throw new Error(`parallel is 1 to ${MAX_EVENT_PARALLEL}`);
+        const rate = options.ratePerSecond;
+        if (rate !== undefined && !(typeof rate === 'number' && Number.isFinite(rate) && rate >= MIN_EVENT_RATE && rate <= MAX_EVENT_RATE)) throw new Error(`ratePerSecond is ${MIN_EVENT_RATE} to ${MAX_EVENT_RATE.toLocaleString('en')}`);
+        const pauseEffect = typeof options.pauseEffect === 'string' && options.pauseEffect.trim() ? options.pauseEffect.trim().slice(0, 300) : undefined;
+        const declaration: CliEventGroupDeclaration = {
+            ...(options.title ? { title: options.title } : {}),
+            ...(options.system === true && this._mayBeSystem(options.source ?? 'core') ? { system: true } : {}),
+            purge: options.purge !== false,
+            ...(pauseEffect ? { pauseEffect } : {}),
+        };
         const group: CliEventGroup = {
             name,
             pattern,
             maxAttempts,
             parallel,
+            ...(rate !== undefined ? { ratePerSecond: rate } : {}),
+            declaration,
             source: options.source ?? 'core',
             // The handler runs inside the event's chain, so what it publishes is caused by it
             handler: (event) => this._chain.run(event, () => handler(event)) as Promise<void> | void,
@@ -457,7 +533,7 @@ export class CliEventBus implements ICliEventBus {
             ...(batch ? { batch: { maxBatch: options.maxBatch!, handler: (events: CliEvent[]) => this._chain.run(events[0], () => batch(events)) as Promise<void> | void } } : {}),
         };
         this._groups.set(name, group);
-        this._groupMeta.set(name, { ...(options.title ? { title: options.title } : {}), system: options.system === true && this._mayBeSystem(options.source ?? 'core') });
+        this._groupMeta.set(name, { ...(options.title ? { title: options.title } : {}), system: declaration.system === true, purge: declaration.purge !== false, ...(pauseEffect ? { pauseEffect } : {}) });
         if (this._transportStarted) void this._transport.addGroup(group).catch((err) => logger.error('adding the event group %s failed: %s', name, (err as Error)?.message ?? err));
         return () => {
             if (this._groups.get(name) !== group) return;

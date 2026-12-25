@@ -51,6 +51,7 @@ export const CORE_PERMISSIONS: readonly CliPermissionInput[] = [
     { name: 'cache:read', description: 'See the cache: its size, counters and keys', group: 'Cache' },
     { name: 'cache:manage', description: 'See cache values and clear cache entries', group: 'Cache' },
     { name: 'events:admin', description: 'Dead letters, replay and discard, connections, custom event types and internal events in the history', group: 'Events' },
+    { name: 'events:operate', description: 'Pause, resume and purge event groups, replay or discard all dead letters and cancel scheduled events (these can stop every flow and job)', group: 'Events' },
 ];
 
 function isValidEntry(entry: CliPermissionInput, surface: CliPermissionSurface): boolean {

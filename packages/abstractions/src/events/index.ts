@@ -19,7 +19,12 @@ export {
     cliEventBusFromBroadcast,
     resolveCliEventBus,
 } from './cli-event';
+export { EventTokenBucket, EVENT_GROUP_DECLARATIONS, eventGroupDeclaration } from './cli-event-groups';
+export * from './cli-scheduled-event';
 export {
+    CliEventGroupDeclaration,
+    MIN_EVENT_RATE,
+    MAX_EVENT_RATE,
     CliEventSubscribeOptions,
     EVENT_GROUP_NAME,
     EVENT_RETRY_DELAYS_MS,

@@ -418,6 +418,8 @@ export class RabbitEventTransport implements ICliEventTransport {
             });
         }
         await admin.assertQueue(this.deadQueue(group.name), { durable: true });
+        // Registered without consuming (contract 28.2): the queues exist and are listed, another copy takes the deliveries
+        if (group.consume === false) return;
         const channel = await this.connection!.createChannel();
         this.watch(channel, () => {
             // Still this runtime's channel (not replaced or detached): the consumer is gone with it
@@ -591,7 +593,7 @@ export class RabbitEventTransport implements ICliEventTransport {
                     this.host?.log.warn(`reading the queues of ${group.name} failed`, err);
                 }
             }
-            groups.push({ group: group.name, pattern: group.pattern, source: group.source, pending, inFlight: runtime.inFlight, dead, ...(runtime.lastDeliveredAt ? { lastDeliveredAt: runtime.lastDeliveredAt } : {}) });
+            groups.push({ group: group.name, pattern: group.pattern, source: group.source, pending, inFlight: runtime.inFlight, dead, maxAttempts: group.maxAttempts, ...(runtime.lastDeliveredAt ? { lastDeliveredAt: runtime.lastDeliveredAt } : {}) });
         }
         return { name: this.name, durable: true, groups };
     }

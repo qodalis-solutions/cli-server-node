@@ -44,6 +44,8 @@ export interface CliEvent {
     hops: number;
     /** Never leaves this process. */
     local?: boolean;
+    /** Set on a delayed event when it is released: the time the publish was asked for (`timestamp` is then the release time). Contract 28.1. */
+    requestedAt?: string;
 }
 
 /** What a publisher may set on the envelope of an event; everything is optional. */
@@ -60,6 +62,13 @@ export interface CliEventPublishOptions {
      * (`events publish`, the HTTP route, a `publish_event` step); server code that publishes its own time leaves it out (contract 21.3).
      */
     serverTime?: boolean;
+    /**
+     * Deliver the event at this time, an ISO 8601 time with a zone at most 7 days ahead (earlier than now: at once). The event waits in the scheduled
+     * events store and is published as an ordinary event when due (contract 28.1). Not with `local`.
+     */
+    notBefore?: string;
+    /** Set by the bus when it releases a scheduled event: the time it was asked for. */
+    requestedAt?: string;
 }
 
 /** Limits the bus checks before a transport sees an event (contract 21.3). */
@@ -176,6 +185,7 @@ export function createCliEvent(type: string, data?: Record<string, unknown>, aud
         ...(options?.causationId ? { causationId: options.causationId } : {}),
         hops: typeof hops === 'number' && Number.isInteger(hops) && hops > 0 ? hops : 0,
         ...(options?.local ? { local: true as const } : {}),
+        ...(options?.requestedAt ? { requestedAt: options.requestedAt } : {}),
     };
 }
 

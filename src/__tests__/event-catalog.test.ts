@@ -80,7 +80,7 @@ describe('GET /events/catalog', () => {
     it('the two permissions are in the permission catalog (group Events)', async () => {
         const cli = createCliServer({});
         const names = cli.builder.permissions.all().filter((p) => p.group === 'Events').map((p) => p.name);
-        expect(names).toEqual(['events:read', 'events:publish', 'events:admin']);
+        expect(names).toEqual(['events:read', 'events:publish', 'events:admin', 'events:operate']);
     });
 });
 

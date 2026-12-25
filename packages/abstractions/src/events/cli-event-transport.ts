@@ -1,3 +1,4 @@
+import type { ICliScheduledEventStore } from './cli-scheduled-event';
 import type { CliEvent, CliEventAudience, CliEventBatchHandler, CliEventHandler, CliEventPublishOptions } from './cli-event';
 
 /** Options of `subscribe`: without `group` a handler is a broadcast subscriber of this copy; with one, one copy of the group acts on each event. */
@@ -16,7 +17,17 @@ export interface CliEventSubscribeOptions {
     system?: boolean;
     /** Stamped by the plugin's view of the bus (the id of the plugin that subscribes); a plugin cannot set it. */
     source?: string;
+    /** `false` when dropping the group's pending events loses something that cannot be recomputed: a purge is then refused (409 `not_purgeable`). Default true (contract 28.2). */
+    purge?: boolean;
+    /** What pausing the group does to the rest of the server, in a sentence; the API returns it for the Console to show (contract 28.2). */
+    pauseEffect?: string;
+    /** A copy starts at most this many deliveries of the group per second (0.1 to 1,000; default none). Per copy, like `parallel`: N copies give N times the rate. In code only. */
+    ratePerSecond?: number;
 }
+
+/** The lowest and highest `ratePerSecond` of a group. */
+export const MIN_EVENT_RATE = 0.1;
+export const MAX_EVENT_RATE = 1000;
 
 /** A group name: `<plugin>.<purpose>`. */
 export const EVENT_GROUP_NAME = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
@@ -47,6 +58,20 @@ export interface CliEventGroup {
     /** The plugin that subscribed. */
     source: string;
     handler: CliEventHandler;
+    /** `false`: this copy only registers the group (its pattern, limits and declaration) and does not consume it, so every copy can list and operate it (contract 28.2). Default true. */
+    consume?: boolean;
+    /** Deliveries one copy starts per second (a token bucket of `max(1, ratePerSecond)`); unset: unlimited. */
+    ratePerSecond?: number;
+    /** The group's declaration (contract 28.2); a transport may keep it, the bus is where it is read. */
+    declaration?: CliEventGroupDeclaration;
+}
+
+/** What a subscription says about its group: shown by `GET /events/groups`. */
+export interface CliEventGroupDeclaration {
+    title?: string;
+    system?: boolean;
+    purge?: boolean;
+    pauseEffect?: string;
 }
 
 export interface CliEventGroupStats {
@@ -57,6 +82,11 @@ export interface CliEventGroupStats {
     inFlight: number;
     dead: number;
     lastDeliveredAt?: string;
+    /** `paused` while the group starts no new deliveries (default running). */
+    state?: 'running' | 'paused';
+    maxAttempts?: number;
+    /** The pause survives a restart (the database column; a RabbitMQ pause kept in a shared config store). */
+    pauseDurable?: boolean;
 }
 
 export interface CliEventTransportStats {
@@ -104,8 +134,17 @@ export interface ICliEventTransport {
     stats(): Promise<CliEventTransportStats>;
     deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }>;
     /** Ids omitted: every dead letter of the group. Answers how many were put back. */
-    replay(group: string, ids?: string[]): Promise<number>;
-    discard(group: string, ids?: string[]): Promise<number>;
+    replay(group: string, ids?: string[], limit?: number): Promise<number>;
+    discard(group: string, ids?: string[], limit?: number): Promise<number>;
+    /**
+     * Pauses or resumes a group (contract 28.2): a paused group starts no new deliveries, what runs finishes, claimed but unstarted deliveries are
+     * released without counting an attempt. Answers whether the state survives a restart. A transport without it leaves it out (409 `not_supported_by_transport`).
+     */
+    setGroupState?(group: string, state: 'running' | 'paused'): Promise<{ durable: boolean }>;
+    /** Drops the group's pending deliveries, never the ones in flight or the dead letters; answers how many (contract 28.2). */
+    purgeGroup?(group: string): Promise<number>;
+    /** The store of delayed events this transport brings (the database transport's own tables); the bus keeps them in memory otherwise, on a transport that is not durable (contract 28.1). */
+    readonly scheduledEvents?: ICliScheduledEventStore;
     /**
      * The events delivered to a group, newest first, for `GET /events/history?subscriber=<key>`. Only a transport that records its deliveries has it
      * (the database transport); the others leave it out and the route answers `recorded: false`.

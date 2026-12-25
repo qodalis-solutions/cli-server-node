@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import type { CliInstalledPlugin, ICliConfigProvider, ICliEventBus, ICliModule } from '@qodalis/cli-server-abstractions';
+import { eventGroupDeclaration, type CliInstalledPlugin, type ICliConfigProvider, type ICliEventBus, type ICliModule } from '@qodalis/cli-server-abstractions';
 import type { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
 import type { UsersPluginResult } from '@qodalis/cli-server-plugin-users';
 import { CliIdentityCommandProcessor } from './commands';
@@ -195,7 +195,7 @@ export class CliIdentityBuilder {
         const unsubscribe = this.eventBus?.subscribe('user:deleted', async (event) => {
             const userId = event.data?.userId;
             if (typeof userId === 'string' && store.removeAllForUser) await store.removeAllForUser(userId);
-        }, { group: 'identity.links', maxAttempts: 5, title: 'Unlinks the sign-in accounts of a deleted user', system: true });
+        }, { group: 'identity.links', maxAttempts: 5, title: 'Unlinks the sign-in accounts of a deleted user', ...eventGroupDeclaration('identity.links') });
         const sweep = setInterval(() => service.sweep(), 60_000);
         sweep.unref?.();
         return {

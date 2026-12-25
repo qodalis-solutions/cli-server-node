@@ -181,6 +181,12 @@ export {
     EVENT_HANDLER_TIMEOUT_MS,
     eventRetryDelay,
     CliEventGroup,
+    CliEventGroupDeclaration,
+    MIN_EVENT_RATE,
+    MAX_EVENT_RATE,
+    EventTokenBucket,
+    EVENT_GROUP_DECLARATIONS,
+    eventGroupDeclaration,
     CliEventGroupStats,
     CliEventTransportStats,
     CliEventDeadLetter,
@@ -442,3 +448,4 @@ export type { RunKindIssue } from './definitions/run-kinds';
 // Actors: who may act (flow tasks, who may start a flow)
 export { actorsEmpty, actorsMatch, actorKeys, validateActors } from './definitions/actors';
 export type { FlowActors, FlowActorCandidate, ActorIssue } from './definitions/actors';
+export * from './events/cli-scheduled-event';

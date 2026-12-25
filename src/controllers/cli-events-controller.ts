@@ -190,6 +190,15 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         }),
     );
 
+    // The groups, which are the queues (contract 28.3)
+    router.get('/groups', async (req, res) => {
+        if (!need(req, res, ADMIN)) return;
+        const p = paging(req, res);
+        if (!p) return;
+        const items = (await deps.bus.listGroups()).filter((g) => matchesText(req.query.q, g.group, g.pattern, g.title ?? '', g.source)).sort((a, b) => a.group.localeCompare(b.group));
+        res.json(pageOf(items, p));
+    });
+
     router.get('/subscribers', async (req, res) => {
         if (!need(req, res, ADMIN)) return;
         // `size` is up to 500 here (contract 26.2); the rest of the paging is the usual

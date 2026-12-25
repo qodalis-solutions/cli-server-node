@@ -1,0 +1,41 @@
+{
+  "about": "Pure parts of groups as queues (contract 28): the token bucket over a timeline, the system groups with their purge and pauseEffect, scheduled-event validation and release. Times are milliseconds from 0 unless ISO.",
+  "tokenBucket": [
+    {
+      "name": "a bucket of 2 starts full and refills 2 per second",
+      "ratePerSecond": 2,
+      "steps": [
+        { "at": 0, "take": 5, "expect": 2 },
+        { "at": 250, "take": 1, "expect": 0 },
+        { "at": 500, "take": 1, "expect": 1 },
+        { "at": 500, "take": 1, "expect": 0 },
+        { "at": 10000, "take": 9, "expect": 2 }
+      ]
+    },
+    {
+      "name": "0.1 per second holds one token: one delivery now, the next after ten seconds",
+      "ratePerSecond": 0.1,
+      "steps": [
+        { "at": 0, "take": 50, "expect": 1, "msUntilToken": 10000 },
+        { "at": 9999, "take": 1, "expect": 0, "msUntilToken": 1 },
+        { "at": 10000, "take": 1, "expect": 1 },
+        { "at": 10001, "take": 1, "expect": 0 }
+      ]
+    },
+    {
+      "name": "1000 per second holds 1000 tokens",
+      "ratePerSecond": 1000,
+      "steps": [
+        { "at": 0, "take": 5000, "expect": 1000 },
+        { "at": 10, "take": 5000, "expect": 10 }
+      ]
+    }
+  ],
+  "systemGroups": [
+    { "group": "flows.triggers", "system": true, "purge": true, "pauseEffect": "No flow is started by an event while this is paused" },
+    { "group": "flows.waits", "system": true, "purge": true, "pauseEffect": "Waiting runs still reach their timeouts while this is paused, and the events they missed are not delivered again after the timeout" },
+    { "group": "jobs.events", "system": true, "purge": true, "pauseEffect": "No job set to start on an event is started while this is paused" },
+    { "group": "jobs.run-requests", "system": true, "purge": true, "pauseEffect": "No job that was asked to run now is started while this is paused" },
+    { "group": "identity.links", "system": true, "purge": false, "pauseEffect": "The linked sign-in accounts of a deleted user are not removed while this is paused" }
+  ]
+}

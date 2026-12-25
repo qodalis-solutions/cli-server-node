@@ -118,8 +118,11 @@ export class MemoryEventTransport implements ICliEventTransport {
 
     async addGroup(group: CliEventGroup): Promise<void> {
         const known = this.groups.get(group.name);
+        // Registered without consuming (contract 28.2): the group is known and listed, its events wait for a copy that consumes it
+        const consume = group.consume !== false;
         if (known) {
             if (known.pattern !== group.pattern) this.host?.log.warn(`event group ${group.name} is subscribed with the pattern ${group.pattern} here and ${known.pattern} before`);
+            if (!consume) return;
             known.group = group;
             this.release(known);
             this.pump(known);
@@ -129,7 +132,7 @@ export class MemoryEventTransport implements ICliEventTransport {
             known.maxAttempts = group.maxAttempts;
             return;
         }
-        this.groups.set(group.name, { name: group.name, group, pattern: group.pattern, source: group.source, maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS, pending: new Set(), queue: [], batchRunning: false, waiting: [], held: [], inFlight: 0, dead: new Map() });
+        this.groups.set(group.name, { name: group.name, group: consume ? group : undefined, pattern: group.pattern, source: group.source, maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS, pending: new Set(), queue: [], batchRunning: false, waiting: [], held: [], inFlight: 0, dead: new Map() });
     }
 
     async removeGroup(name: string): Promise<void> {
@@ -144,7 +147,7 @@ export class MemoryEventTransport implements ICliEventTransport {
     async stats(): Promise<CliEventTransportStats> {
         const groups: CliEventGroupStats[] = [...this.groups.values()]
             .sort((a, b) => a.name.localeCompare(b.name))
-            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length + s.waiting.length + s.held.length, inFlight: s.inFlight, dead: s.dead.size, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
+            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length + s.waiting.length + s.held.length, inFlight: s.inFlight, dead: s.dead.size, maxAttempts: s.maxAttempts, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
         return { name: this.name, durable: this.durable, instances: 1, groups };
     }
 
