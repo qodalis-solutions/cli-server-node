@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import {
     audienceAllows,
+    queryEventSubscribers,
     cliEventLimitProblem,
     cliEventPatternMatches,
     limitWireData,
@@ -14,6 +15,7 @@ import {
     type CliEventPrincipal,
 } from '@qodalis/cli-server-abstractions';
 import type { CliEventCatalog } from '../events/cli-event-catalog';
+import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
 import type { CliEventBus } from '../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
@@ -29,6 +31,8 @@ export interface CliEventsControllerDeps {
     /** True when the server has an auth provider (audiences that need a person then need a signed-in one). */
     signInRequired(): boolean;
     connections(): CliEventConnection[];
+    /** Who reacts to events (contract 26). */
+    subscribers: CliEventSubscribersRegistry;
     audit?(req: Request, event: string, details: string): void;
 }
 
@@ -141,6 +145,28 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
     router.get('/transport', async (_req, res) => {
         const stats = await deps.bus.transportStats();
         res.json({ name: stats.name, durable: stats.durable, instanceId: deps.bus.instanceId, ...(stats.instances !== undefined ? { instances: stats.instances } : {}), groups: stats.groups });
+    });
+
+    router.get('/subscribers', async (req, res) => {
+        if (!need(req, res, ADMIN)) return;
+        // `size` is up to 500 here (contract 26.2); the rest of the paging is the usual
+        const whole = (raw: unknown, name: string, fallback: number, max: number): number | undefined => {
+            if (raw === undefined || raw === '') return fallback;
+            const n = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+            if (!Number.isInteger(n) || n < 1 || n > max) {
+                res.status(400).json({ error: `${name} must be a whole number from 1 to ${max}`, field: name });
+                return undefined;
+            }
+            return n;
+        };
+        const page = whole(req.query.page, 'page', 1, 1_000_000);
+        if (page === undefined) return;
+        const size = whole(req.query.size, 'size', 20, 500);
+        if (size === undefined) return;
+        const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+        const { entries, incomplete } = await deps.subscribers.collect();
+        const answer = queryEventSubscribers(entries, { type: text(req.query.type), kind: text(req.query.kind), q: text(req.query.q), page, size }, (permission) => deps.can(req, permission));
+        res.json({ ...answer, ...(incomplete ? { incomplete: true } : {}) });
     });
 
     router.get('/history', (req, res) => {

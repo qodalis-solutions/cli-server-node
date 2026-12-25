@@ -38,6 +38,7 @@ import {
     type CliServerPluginState,
     type ICliConfigService,
     type ICliEventBus,
+    type CliEventSubscribersRegistrar,
     type ICliModule,
     type ICliServerPlugins,
     type ICliServerRestart,
@@ -169,6 +170,8 @@ export interface CliServerPluginsHost {
     };
     config: ICliConfigService;
     eventBus: ICliEventBus;
+    /** The subscribers registry (`events.subscribers`): each plugin gets a handle stamped with its own id. */
+    eventSubscribers?: { forSource(source: string): CliEventSubscribersRegistrar };
     /** The server's relay (a durable publish that names its source): each plugin gets one stamped with its own id. */
     eventRelay?: CliEventRelay;
     /** The relay of the databases plugin only: publishes an outbox row as its stamped source. */
@@ -730,6 +733,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             dataDir,
             serverDataDir: this.dataDir,
             eventBus: cliEventBusWithSource(host.eventBus, candidate.package),
+            ...(host.eventSubscribers ? { eventSubscribers: host.eventSubscribers.forSource(candidate.package) } : {}),
             ...(host.eventRelay ? { eventRelay: candidate.package === '@qodalis/cli-server-plugin-databases' && host.outboxRelay ? host.outboxRelay : ({ publish: (type, data, audience, options) => host.eventRelay!.publish(type, data, audience, { ...options, source: candidate.package }) } as CliEventRelay) } : {}),
             // The outbox of a database, stamping this plugin's source on every row it enqueues (needs the databases plugin)
             outbox: (database: string) => {

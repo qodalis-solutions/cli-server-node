@@ -748,6 +748,17 @@ export class CliEventSocketManager {
         this._unsubscribeSessions = undefined;
     }
 
+    /** The patterns each open events socket holds, for `GET /events/subscribers`: counts per pattern, never who. A version-1 socket holds none of its own (it gets everything it may see). */
+    getSubscriptionPatterns(): Array<{ protocol: 1 | 2; patterns: string[] }> {
+        const out: Array<{ protocol: 1 | 2; patterns: string[] }> = [];
+        for (const ws of this._clients) {
+            const meta = this._clientMeta.get(ws);
+            if (!meta || ws.readyState !== WebSocket.OPEN) continue;
+            out.push({ protocol: meta.v2 ? 2 : 1, patterns: meta.v2 ? [...meta.subs.values()].flat() : [] });
+        }
+        return out;
+    }
+
     /** The open events sockets (`GET /events/connections`): protocol, who, where from (`X-Forwarded-For` only with `trustProxy`), subscriptions, frames sent and events dropped. */
     getConnections(): CliEventConnection[] {
         const out: CliEventConnection[] = [];

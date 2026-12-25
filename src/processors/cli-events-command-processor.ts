@@ -10,6 +10,7 @@ import {
     getPositionals,
     hasCliPermission,
     limitWireData,
+    queryEventSubscribers,
     validateEventData,
     type CliEvent,
     type CliStructuredOutput,
@@ -18,6 +19,7 @@ import {
     type ICliStreamCommandProcessor,
 } from '@qodalis/cli-server-abstractions';
 import type { CliEventCatalog } from '../events/cli-event-catalog';
+import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
 import type { CliEventBus } from './../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
@@ -234,7 +236,7 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
         let tailer = getCliCaller();
         let admin = holds(ADMIN);
         const offs = patterns.map((pattern) =>
-            bus.subscribe(pattern, (event) => {
+            bus.subscribeInternal(pattern, (event) => {
                 if (!visibleTo(event, tailer)) return;
                 emit({ type: 'text', value: line(event, admin ? event.data : limitWireData(this.catalog.find(event.type)?.schema, event.data)) });
             }),
@@ -265,7 +267,7 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
         };
         const timer = revalidate && tailer ? setInterval(() => void refresh(), this.refreshMs) : undefined;
         timer?.unref?.();
-        const changes = revalidate ? ['user:*', 'group:*', 'token:*', 'session:*'].map((pattern) => bus.subscribe(pattern, () => void refresh())) : [];
+        const changes = revalidate ? ['user:*', 'group:*', 'token:*', 'session:*'].map((pattern) => bus.subscribeInternal(pattern, () => void refresh())) : [];
         await ended;
         if (timer) clearInterval(timer);
         for (const off of [...offs, ...changes]) off();
@@ -330,6 +332,46 @@ class EventsConnectionsProcessor extends CliCommandProcessor {
             [col.code('Id'), col.text('Connected'), col.text('Protocol'), col.text('User'), col.text('Address'), col.number('Subs'), col.number('Sent'), col.number('Dropped')],
             { page: { skip: (page - 1) * size, take: size }, total: all.length },
         );
+        return 0;
+    }
+}
+
+class EventsSubscribersProcessor extends CliCommandProcessor {
+    command = 'subscribers';
+    description = 'Who reacts to events: flows, jobs, handlers and sockets (events subscribers [--type <type>] [--kind <kind>])';
+    requiredPermissions = [ADMIN];
+    parameters = [
+        new CliCommandParameterDescriptor('type', 'Only what reacts to this event type', false, 'string'),
+        new CliCommandParameterDescriptor('kind', 'flow, flow-wait, job, handler or socket', false, 'string'),
+        new CliCommandParameterDescriptor('q', 'Text in the pattern, title, id, source or group', false, 'string'),
+        new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1),
+        new CliCommandParameterDescriptor('size', 'Rows per page (1 to 500)', false, 'number', undefined, 20),
+        jsonParam,
+    ];
+
+    constructor(private readonly subscribers: CliEventSubscribersRegistry) {
+        super();
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const page = intArg(command, 'page', 1, 1, 1_000_000);
+        const size = intArg(command, 'size', 20, 1, 500);
+        const { entries, incomplete } = await this.subscribers.collect();
+        const result = queryEventSubscribers(entries, { type: text(command, 'type'), kind: text(command, 'kind'), q: text(command, 'q'), page, size }, holds);
+        if (command.args?.json) {
+            out.text(JSON.stringify({ ...result, ...(incomplete ? { incomplete: true } : {}) }, null, 2));
+            return 0;
+        }
+        if (!result.items.length) {
+            out.info('No subscribers.');
+        } else {
+            out.table(
+                result.items.map((s) => [s.kind, s.pattern, printable(s.title ?? s.id ?? s.group ?? ''), s.source, s.count ?? '']),
+                [col.text('Kind'), col.code('Pattern'), col.text('Title'), col.text('Source'), col.number('Count')],
+                { page: { skip: (page - 1) * size, take: size }, total: result.total },
+            );
+        }
+        if (incomplete) out.warning('Incomplete: a plugin did not answer in time or failed.');
         return 0;
     }
 }
@@ -487,6 +529,7 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
         custom: CustomEventTypes,
         connections: () => CliEventConnection[],
         revalidate?: () => ((ctx: CliServerAuthContext) => Promise<CliServerAuthContext | undefined>) | undefined,
+        subscribers?: CliEventSubscribersRegistry,
     ) {
         super();
         this.list = new EventsCatalogProcessor(catalog);
@@ -497,6 +540,7 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
             new EventsTailProcessor(catalog, bus, revalidate),
             new EventsTransportProcessor(bus),
             new EventsConnectionsProcessor(connections),
+            ...(subscribers ? [new EventsSubscribersProcessor(subscribers)] : []),
             new EventsTypesProcessor(custom),
             new EventsDeadLettersProcessor(bus),
             new EventsDeadLetterActionProcessor('replay', 'Puts dead letters of a group back for delivery (--id <id>... or --all)', bus),

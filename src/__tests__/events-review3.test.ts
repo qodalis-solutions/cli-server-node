@@ -230,7 +230,7 @@ describe('events tail follows its principal (contract 25)', () => {
         const { runAsCliCaller } = await import('@qodalis/cli-server-abstractions');
         const lines: string[] = [];
         const answers: Array<unknown> = [undefined];
-        const tail = new EventsTailProcessor({ find: () => undefined } as never, () => ({ subscribe: () => () => undefined }) as never, () => async () => answers.shift() as never);
+        const tail = new EventsTailProcessor({ find: () => undefined } as never, () => ({ subscribeInternal: () => () => undefined }) as never, () => async () => answers.shift() as never);
         (tail as unknown as { refreshMs: number }).refreshMs = 20;
         const ctrl = new AbortController();
         const ctx = { userId: 'u1', userName: 'ann', permissions: ['events:read'] } as never;

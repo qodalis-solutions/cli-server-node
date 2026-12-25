@@ -61,6 +61,7 @@ export {
 export { CliEventBus, publishCommandExecuted } from './services';
 export { CliPluginCommandExecutorService, parseRawCommand } from './services/cli-plugin-command-executor';
 export { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
+export { CliEventSubscribersRegistry } from './events/cli-event-subscribers';
 export { MemoryEventTransport } from './events/memory-event-transport';
 export { CustomEventTypes } from './events/custom-event-types';
 export { withFileStorageEvents } from './filesystem/file-storage-events';

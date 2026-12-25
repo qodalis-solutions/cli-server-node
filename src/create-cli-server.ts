@@ -15,6 +15,7 @@ import { CliCacheCommandProcessor } from './processors/cli-cache-command-process
 import { CliCache, CliCachePluginService } from './cache/cli-cache';
 import { MemoryCacheStore } from './cache/memory-cache-store';
 import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
+import { CliEventSubscribersRegistry } from './events/cli-event-subscribers';
 import { CliEventsCommandProcessor } from './processors/cli-events-command-processor';
 import { CORE_EVENT_DECLARATIONS } from './events/core-event-declarations';
 import { CliPluginCommandExecutorService } from './services/cli-plugin-command-executor';
@@ -69,6 +70,7 @@ import {
     ICliConfigStore,
     CliEventDeclaration,
     cliEventBusWithSource,
+    EVENTS_SUBSCRIBERS_SERVICE,
     COMMANDS_EXECUTOR_SERVICE,
     ICliEventBus,
     ICliEventTransport,
@@ -105,7 +107,7 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
-import type { CliAppOptions, CliEventRelay, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
 import type { CliAttentionService } from './health/attention-service';
@@ -230,6 +232,8 @@ export interface MountablePlugin {
     setCache?(cache: ICliCache): void;
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
+    /** Hands the plugin its handle on the subscribers registry (`GET /events/subscribers`); the server stamps the plugin's source. */
+    setEventSubscribers?(registrar: CliEventSubscribersRegistrar): void;
     /** Hands the plugin the relay for callers that must see a transport refusal (the databases plugin's outbox). */
     setEventRelay?(relay: CliEventRelay): void;
     /** Receives the server's permission catalog when mounted (the reports plugin offers it as a select). */
@@ -703,7 +707,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // A type changed on any copy is read again by every copy at once, and every copy reads them once a minute anyway
     const reloadCustomTypes = () => void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
     customEventTypes.onChanged = () => void eventBus.publish('events:types-changed', {}).catch(() => undefined);
-    eventBus.subscribe('events:types-changed', () => reloadCustomTypes());
+    eventBus.subscribeInternal('events:types-changed', () => reloadCustomTypes());
     setInterval(reloadCustomTypes, 60_000).unref?.();
     // The cache: memory by default; a store plugin (cache-redis) replaces the store while mounting
     const envNumber = (name: string): number | undefined => {
@@ -751,17 +755,24 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if ((wantedCacheBackend === 'redis' || wantedCacheBackend === 'hybrid') && cache.store.name !== wantedCacheBackend) {
             throw new Error(`cache.backend is ${wantedCacheBackend} but no plugin provides that store: mount the cache-redis plugin`);
         }
-        await cache.start({ instanceId, bus: eventBus });
+        await cache.start({ instanceId, bus: eventBus.internalView() });
     };
     eventSocketManager.setEventBus(eventBus);
     eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
-    eventBus.subscribe('*', (event) => eventSocketManager.deliverEvent(event));
+    eventBus.subscribeInternal('*', (event) => eventSocketManager.deliverEvent(event));
     // A user, group or token changed: the sockets of that user resolve their permissions again now (and every 30 s anyway)
     for (const pattern of ['user:*', 'group:*', 'token:*', 'session:*']) {
-        eventBus.subscribe(pattern, (event) => void eventSocketManager.principalChanged(typeof event.data.userId === 'string' ? event.data.userId : undefined));
+        eventBus.subscribeInternal(pattern, (event) => void eventSocketManager.principalChanged(typeof event.data.userId === 'string' ? event.data.userId : undefined));
     }
     notificationBus = eventBus;
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
+    // Who reacts to events (contract 26): plugins register what their catch-all groups do; the bus and the sockets give the rest
+    const eventSubscribers = new CliEventSubscribersRegistry(
+        () => eventBus,
+        () => eventSocketManager.getSubscriptionPatterns(),
+        { warn: (message) => console.warn(message) },
+    );
+    builder.pluginServices.set(EVENTS_SUBSCRIBERS_SERVICE, eventSubscribers);
     // For the outbox relay of the databases plugin: publishes with the source of the row and rejects when the transport refuses (database access is trusted)
     const eventRelay: CliEventRelay = { publish: (type, data, audience, options) => eventBus.publishDurable(type, data, audience, options) };
     // The databases plugin's own relay: a row is published as the source stamped when it was enqueued and is bound by ownership like any publish; a row the bus refuses for good throws, and the outbox removes it
@@ -1025,6 +1036,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 principal: (req) => (req.qcliServerAuth && serverAuth ? { userId: req.qcliServerAuth.userId, can: (p) => authHasPermission(serverAuth!, req.qcliServerAuth!, p) } : undefined),
                 signInRequired: () => !!serverAuth,
                 connections: () => eventSocketManager.getConnections(),
+                subscribers: eventSubscribers,
                 audit: (req, event, details) => {
                     const actor = req.qcliServerAuth?.userName ?? 'anonymous';
                     void builder.auditSink?.({ timestamp: Date.now(), event, username: actor, actor, details });
@@ -1135,12 +1147,12 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         );
     }
     if (cliRoutes && !registry.findProcessor('events')) {
-        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections(), () => eventSocketManager.revalidateCaller()));
+        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections(), () => eventSocketManager.revalidateCaller(), eventSubscribers));
     }
     // The server's own sources: the security warning, restart required (now and on every change)
     syncAnonymousAdminNotification(notifications, allowAnonymousAdmin);
     syncRestartNotification(notifications, restart.pending());
-    eventBus.subscribe(CLI_SERVER_RESTART_REQUIRED_EVENT, () => syncRestartNotification(notifications, restart.pending()));
+    eventBus.subscribeInternal(CLI_SERVER_RESTART_REQUIRED_EVENT, () => syncRestartNotification(notifications, restart.pending()));
     if (mcpOptions) {
         mcpFeatureProviders.push(new ConfigMcpToolProvider(builder.config, () => serverAuth, anonymousRefusal));
         mcpFeatures.add('config');
@@ -1344,6 +1356,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
+        plugin.setEventSubscribers?.(eventSubscribers.forSource(pluginSource));
         plugin.setCache?.(cache.namespaceFor(pluginSource.replace(/^@[^/]+\/(cli-server-plugin-)?/, '').replace(/[^a-z0-9._-]/gi, '-') || 'plugin', pluginSource));
         plugin.setEventRelay?.(pluginSource === '@qodalis/cli-server-plugin-databases' ? outboxRelay : { publish: (type, data, audience, options) => eventRelay.publish(type, data, audience, { ...options, source: pluginSource }) });
         plugin.setPermissionCatalog?.(builder.permissions);
@@ -1419,6 +1432,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         builder,
         config: builder.config,
         eventBus,
+        eventSubscribers,
         eventRelay,
         outboxRelay,
         cache,

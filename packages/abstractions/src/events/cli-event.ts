@@ -233,7 +233,7 @@ export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEv
 export function cliEventBusWithSource(bus: ICliEventBus, source: string): ICliEventBus {
     return {
         publish: (type, data, audience, options) => bus.publish(type, data, audience, { ...options, source }),
-        subscribe: (pattern, handler, options) => bus.subscribe(pattern, handler, options?.group ? { ...options, source } : options),
+        subscribe: (pattern, handler, options) => bus.subscribe(pattern, handler, { ...options, source }),
         subscribeBatch: bus.subscribeBatch ? (pattern, handler, options) => bus.subscribeBatch!(pattern, handler, { ...options, source }) : undefined,
     };
 }

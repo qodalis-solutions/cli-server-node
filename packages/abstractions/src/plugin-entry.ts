@@ -52,7 +52,7 @@ import type { CliInstalledPlugin } from './installed-plugin';
 import type { ICliConfigProvider, ICliConfigService } from './config/config-types';
 import type { CliConfigSectionDefinition, CliConfigSettingDefinition, CliStoredConfigProvider } from './config/stored-config-provider';
 import type { ICliConfigStore } from './config/config-store';
-import type { ICliEventBus } from './events';
+import type { CliEventSubscribersRegistrar, ICliEventBus } from './events';
 import type { CliConfigEntryType, CliConfigValidation, CliConfigValue } from './config/config-types';
 import type { ICliServerRestart } from './restart';
 import type { ICliNotifications } from './notifications';
@@ -234,6 +234,8 @@ export interface CliPluginContext {
     readonly serverDataDir: string;
     /** The server's event bus. */
     readonly eventBus: ICliEventBus;
+    /** Tells the server what this plugin's catch-all event groups do (`GET /events/subscribers`); the source is this plugin's, set by the server. Undefined on servers before it. */
+    readonly eventSubscribers?: CliEventSubscribersRegistrar;
     /**
      * The event outbox of a database of the databases plugin, as this plugin's handle: every event it enqueues (in the caller's transaction) is
      * stamped with this plugin's source and published as that source, so a plugin cannot enqueue as another. Throws without the databases plugin.

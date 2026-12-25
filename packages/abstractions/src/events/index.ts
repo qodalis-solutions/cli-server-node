@@ -61,3 +61,15 @@ export {
     validateEventData,
     CliEventDataIssue,
 } from './cli-event-policy';
+export {
+    EVENTS_SUBSCRIBERS_SERVICE,
+    EVENT_SUBSCRIBER_KINDS,
+    queryEventSubscribers,
+    type CliEventSubscriberKind,
+    type CliEventSubscriber,
+    type CliEventSubscriberDraft,
+    type CliEventSubscriberEntry,
+    type CliEventSubscribersProvider,
+    type CliEventSubscribersRegistrar,
+    type CliEventSubscribersQuery,
+} from './cli-event-subscribers';

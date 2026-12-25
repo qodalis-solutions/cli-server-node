@@ -65,7 +65,7 @@ export class CliEventRefusedError extends Error {
 }
 
 export class CliEventBus implements ICliEventBus {
-    private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler }> = [];
+    private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler; source: string; internal: boolean }> = [];
     private readonly _chain = new AsyncLocalStorage<CliEvent>();
     private readonly _loggedAt = new Map<string, number>();
     /**
@@ -309,7 +309,35 @@ export class CliEventBus implements ICliEventBus {
 
     subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void {
         if (options?.group !== undefined) return this._subscribeGroup(pattern, handler, options);
-        const entry = { pattern, handler };
+        return this._subscribePlain(pattern, handler, options?.source ?? 'core', false);
+    }
+
+    /**
+     * A subscription of the server's own plumbing (the fan-out to sockets, cache invalidation, reloads of its own tables, event tails):
+     * it works like any other but is not listed by {@link subscriptions}. Only the host's reference of the bus has it, not a plugin's view.
+     */
+    subscribeInternal(pattern: string, handler: CliEventHandler): () => void {
+        return this._subscribePlain(pattern, handler, 'core', true);
+    }
+
+    /** This bus as an `ICliEventBus` whose plain subscriptions are plumbing (not listed): for the cache, which subscribes through the bus it is given. */
+    internalView(): ICliEventBus {
+        return {
+            publish: (type, data, audience, options) => this.publish(type, data, audience, options),
+            subscribe: (pattern, handler, options) => (options?.group !== undefined ? this.subscribe(pattern, handler, options) : this.subscribeInternal(pattern, handler)),
+        };
+    }
+
+    /** What is subscribed through this bus, for `GET /events/subscribers`: plain handlers and groups (the plumbing is left out), with their source and group. */
+    subscriptions(): Array<{ pattern: string; source: string; group?: string }> {
+        return [
+            ...this._handlers.filter((h) => !h.internal).map((h) => ({ pattern: h.pattern, source: h.source })),
+            ...[...this._groups.values()].map((g) => ({ pattern: g.pattern, source: g.source, group: g.name })),
+        ];
+    }
+
+    private _subscribePlain(pattern: string, handler: CliEventHandler, source: string, internal: boolean): () => void {
+        const entry = { pattern, handler, source, internal };
         this._handlers.push(entry);
         return () => {
             const i = this._handlers.indexOf(entry);
