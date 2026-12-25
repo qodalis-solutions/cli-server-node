@@ -396,7 +396,10 @@ export interface CliServerResult {
     restart: CliServerRestart;
     /**
      * Server plugins installed at runtime (same as `builder.serverPlugins`): loaded on the next turn of the event loop,
-     * after the host's own mounts; `await serverPlugins.ready()` before listening to have them all.
+     * after the host's own mounts; `await serverPlugins.ready()` before listening to have them all. A host that awaits
+     * anything between `createCliServer` and its last `mountPlugin` sets `serverPlugins: { autoLoad: false }` and calls
+     * `await cli.serverPlugins.ready()` after its mounts and before listening: the installed plugins then load only
+     * there, and see the services its mounts publish (the `databases` service).
      */
     serverPlugins: CliServerPlugins;
     /**
@@ -1119,7 +1122,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     });
     // Plugins that failed to load or need configuration, once this start loaded them (after the host's mounts)
     setImmediate(() => {
-        void serverPlugins.ready().then((states) => syncPluginNotifications(notifications, states));
+        void serverPlugins.whenLoaded().then((states) => syncPluginNotifications(notifications, states));
     });
 
     return { app, registry, builder, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };

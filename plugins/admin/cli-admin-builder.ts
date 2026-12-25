@@ -469,7 +469,7 @@ export class CliAdminBuilder {
                 // After the host's own mounts (the jobs plugin may come later) and the runtime plugins
                 const checker = updates;
                 setImmediate(() => {
-                    void Promise.resolve(builder.serverPlugins?.ready?.()).then(() => checker.start(), () => checker.start());
+                    void Promise.resolve((() => { const plugins = builder.serverPlugins as { whenLoaded?(): Promise<unknown>; ready?(): Promise<unknown> } | undefined; return plugins?.whenLoaded?.() ?? plugins?.ready?.(); })()).then(() => checker.start(), () => checker.start());
                 });
             }
         }

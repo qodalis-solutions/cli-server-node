@@ -133,6 +133,15 @@ function shareHostPackages(root: string): void {
 export interface CliServerPluginsOptions {
     /** `<dataDir>/server-plugins` by default. */
     dir?: string;
+    /**
+     * Whether loading starts by itself on the next turn of the event loop after `createCliServer` (default `true`).
+     * A host that awaits anything between `createCliServer` and its last `mountPlugin` (its stores' start-up, for
+     * example) sets `false`: the plugins then load only when the host calls `await cli.serverPlugins.ready()`, after
+     * its own plugins are mounted and before it listens; an installed plugin that needs a service a mount publishes
+     * (the `databases` service) would otherwise load before it. Until that call, requests wait for the sign-in
+     * plugins like they do while loading, so call it before listening.
+     */
+    autoLoad?: boolean;
 }
 
 /** The settings file of the plugins while the server keeps its settings in memory (no default store set). */
@@ -317,6 +326,8 @@ interface Candidate {
  */
 export class CliServerPlugins implements ICliServerPlugins {
     readonly enabled: boolean;
+    private readonly autoLoad: boolean;
+    private readonly loadedWaiters: Array<(states: CliServerPluginState[]) => void> = [];
     readonly dir: string;
     readonly dataDir: string;
     private _states: CliServerPluginState[] = [];
@@ -338,13 +349,17 @@ export class CliServerPlugins implements ICliServerPlugins {
     constructor(dataDir: string, options: CliServerPluginsOptions | false = {}) {
         this.dataDir = resolve(dataDir);
         this.enabled = options !== false;
+        this.autoLoad = options === false || options.autoLoad !== false;
         this.dir = resolve(options !== false && options.dir ? options.dir : join(this.dataDir, CLI_SERVER_PLUGINS_DIR));
     }
 
-    /** Set by the server: loading starts on the next turn of the event loop (after the host's own mounts), or on {@link ready}. */
+    /**
+     * Set by the server: loading starts on the next turn of the event loop (after the host's own synchronous mounts),
+     * or on {@link ready}; with `autoLoad: false` only on {@link ready}.
+     */
     attach(host: CliServerPluginsHost): void {
         this.host = host;
-        setImmediate(() => void this.ready());
+        if (this.autoLoad) setImmediate(() => void this.ready());
     }
 
     /** A plugin the host adds in code (`builder.addPlugin`): loaded with the installed ones, in order. */
@@ -391,6 +406,7 @@ export class CliServerPlugins implements ICliServerPlugins {
         return this._states.map((s) => ({ ...s, ...(s.missing ? { missing: [...s.missing] } : {}) }));
     }
 
+    /** Loads the plugins (once) and resolves when they are all loaded. With `autoLoad: false` this call starts the loading: the host makes it after its mounts. */
     ready(): Promise<CliServerPluginState[]> {
         if (!this.host) return Promise.resolve(this.states());
         this.loading ??= this.loadAll(this.host).then(
@@ -401,6 +417,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             },
         );
         void this.loading.finally(() => this.releaseAuth());
+        if (this.loadedWaiters.length) void this.loading.then((states) => this.loadedWaiters.splice(0).forEach((w) => w(states)));
         return this.loading;
     }
 
@@ -410,9 +427,19 @@ export class CliServerPlugins implements ICliServerPlugins {
      */
     authReady(): Promise<void> | undefined {
         if (this.authLoaded || !this.host) return undefined;
-        void this.ready();
+        // With `autoLoad: false` the host's own `ready()` call starts the loading, never a request
+        if (this.autoLoad) void this.ready();
         if (this.authLoaded) return undefined;
         return new Promise((resolve) => this.authWaiters.push(resolve));
+    }
+
+    /**
+     * Resolves when the plugins are loaded, without starting the loading when the host holds it back (`autoLoad: false`):
+     * for the server's own follow-ups (notifications, the update check), which run after the host's `ready()` call.
+     */
+    whenLoaded(): Promise<CliServerPluginState[]> {
+        if (this.autoLoad || this.loading || !this.host) return this.ready();
+        return new Promise((resolve) => this.loadedWaiters.push(resolve));
     }
 
     private releaseAuth(): void {

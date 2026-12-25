@@ -382,6 +382,14 @@ const server = createCliServer({
 await server.serverPlugins.ready(); // the runtime plugins are loaded after the host's mounts; await before listening
 ```
 
+The runtime plugins load on the next turn of the event loop after `createCliServer`, so the host's mounts must be
+synchronous. A host that awaits anything between `createCliServer` and its last `mountPlugin` (its stores' start-up, for
+example) sets `serverPlugins: { autoLoad: false }` and calls `await server.serverPlugins.ready()` after its mounts and
+before listening: the installed plugins then load only there, and see the services the host's mounts publish (a
+databases plugin mounted with `mountPlugin(new CliDatabasesBuilder()...build())` shares the `databases` service, so an
+installed reports plugin can keep its tables in that database). Until that call, requests wait like they do while the
+plugins load.
+
 The data directory holds everything the server writes at runtime: `server-plugins/`, the admin plugin's
 `console-plugins/`, `plugin-data/<id>/` and `plugin-settings.json`, so it must be writable. In a container that runs
 as a non-root user, point it at a volume (`dataDir`, or the `QCLI_DATA_DIR` environment variable when the host sets
