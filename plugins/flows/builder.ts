@@ -426,6 +426,7 @@ export class CliFlowsBuilder {
             logger: this.loggerRef,
             permissions: { has: (name) => (permissionCatalog ? permissionCatalog.all().some((p) => p.name === name) : true) },
             commandPermissions: (command) => this.executorFn()?.requiredPermissions(command) ?? [],
+            closeRunTasks: (runId) => holder.tasks?.cancelForRun(runId) ?? Promise.resolve(),
             reservedEventType: (type) => {
                 const declared = this.catalogFn()?.find(type);
                 return !!declared && declared.publishable !== true;

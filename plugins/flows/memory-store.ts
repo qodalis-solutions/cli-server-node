@@ -70,7 +70,9 @@ export class MemoryFlowsStore implements FlowsStore {
 
     async insertTask(task: FlowTaskRecord): Promise<boolean> {
         if ([...this.tasks.values()].some((t) => t.runId === task.runId && t.nodeId === task.nodeId && t.visit === task.visit)) return false;
-        this.tasks.set(task.id, copy(task));
+        // A task made for a run that ended meanwhile is closed at once
+        const ended = FINISHED_RUN_STATUSES.includes(this.runs.get(task.runId)?.status as never);
+        this.tasks.set(task.id, ended ? { ...copy(task), status: 'cancelled', completedAt: task.createdAt, remindAt: null } : copy(task));
         return true;
     }
 
@@ -339,6 +341,8 @@ export class MemoryFlowsStore implements FlowsStore {
         if (run?.dedupKey) this.dedup.delete(run.dedupKey);
         this.runs.delete(id);
         this.steps.delete(id);
+        // The tasks go with their run
+        for (const [taskId, task] of [...this.tasks]) if (task.runId === id) this.tasks.delete(taskId);
     }
 
     /** Keeps the newest 1,000 finished runs (by completion). */

@@ -9,8 +9,7 @@ import type { FlowRunRecord } from '../../plugins/flows/store';
 
 const PAGING = { page: 1, size: 100, skip: 0 };
 
-function setup(over: { limits?: boolean } = {}) {
-    void over;
+function setup(over: { limits?: boolean; closeRunTasks?: (runId: string) => Promise<unknown> } = {}) {
     const store = new MemoryFlowsStore();
     const registry = new FlowStepRegistry();
     registerBuiltInSteps(registry);
@@ -32,6 +31,7 @@ function setup(over: { limits?: boolean } = {}) {
         clock: () => new Date(Date.UTC(2026, 11, 24, 10, 0, tick++)),
         permissions: { has: (n) => ['commands:execute', 'http:request', 'events:publish', 'users:read'].includes(n) },
         onRunQueued: () => void queued++,
+        closeRunTasks: over.closeRunTasks,
     });
     return { store, registry, service, events, audits, queued: () => queued };
 }
@@ -267,6 +267,16 @@ describe('flows service: publishing', () => {
         expect((await t.store.getFlow(t.flow.id))?.enabled).toBe(true);
         expect((await t.service.setEnabled(admin, 'orders', false)).enabled).toBe(false);
         expect((await t.store.getFlow(t.flow.id))?.enabled).toBe(false);
+    });
+
+    it('delete with force closes the open tasks of every active run, past the first hundred, before the runs are deleted', async () => {
+        const closed: string[] = [];
+        const t = await published(setup({ closeRunTasks: async (id) => void closed.push(id) }), 'orders', simple({ limits: { maxConcurrentRuns: 10, maxQueued: 500 } }));
+        const ids: string[] = [];
+        for (let i = 0; i < 130; i++) ids.push((await t.service.startRun('orders', {}, admin)).runId);
+        await t.service.remove(admin, 'orders', { force: true });
+        expect([...closed].sort()).toEqual([...ids].sort());
+        expect(await t.store.getRun(ids[0])).toBeUndefined();
     });
 
     it('delete answers has_active_runs, and with force cancels them and deletes', async () => {

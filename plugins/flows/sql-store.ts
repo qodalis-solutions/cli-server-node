@@ -449,10 +449,15 @@ export class SqlFlowsStore implements FlowsStore {
             return await this.tx(async (db, t, q) => {
                 const existing = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowTasks')} WHERE ${q('RunId')} = ? AND ${q('NodeId')} = ? AND ${q('Visit')} = ?`, [task.runId, task.nodeId, task.visit]);
                 if (existing.length) return false;
+                // A task made for a run that ended meanwhile is closed at once (the run is read under its lock, so the end cannot slip between)
+                const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+                const owner = (await db.query<Row>(`SELECT ${q('Status')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ?${suffix}`, [task.runId]))[0];
+                if (owner && FINISHED_RUN_STATUSES.includes(String(owner.Status) as never)) task = { ...task, status: 'cancelled', completedAt: task.createdAt, remindAt: null };
                 const cols = ['Id', 'RunId', 'FlowId', 'FlowName', 'NodeId', 'Visit', 'Title', 'Description', 'FormJson', 'OutcomesJson', 'ActorsJson', 'Status', 'DueAt', 'RemindAt', 'CreatedAt'];
                 await db.query(`INSERT INTO ${t('FlowTasks')} (${SqlFlowsStore.cols(q, cols)}) VALUES (${marks(cols.length)})`, [
                     task.id, task.runId, task.flowId, task.flowName, task.nodeId, task.visit, task.title, task.description, JSON.stringify(task.form), JSON.stringify(task.outcomes), JSON.stringify(task.actors), task.status, task.dueAt, task.remindAt, task.createdAt,
                 ]);
+                if (task.status !== 'open') await db.query(`UPDATE ${t('FlowTasks')} SET ${q('CompletedAt')} = ? WHERE ${q('Id')} = ?`, [task.completedAt, task.id]);
                 await SqlFlowsStore.writeActors(db, t, q, task.id, task.actors);
                 return true;
             });
@@ -566,7 +571,9 @@ export class SqlFlowsStore implements FlowsStore {
 
     async closeTasksOfRun(runId: string, at: string): Promise<FlowTaskRecord[]> {
         return this.tx(async (db, t, q) => {
-            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')} WHERE ${q('RunId')} = ? AND ${q('Status')} = 'open'`, [runId]);
+            // Read under a lock, so a task answered meanwhile is not reported as closed by the run's end
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')}${hint} WHERE ${q('RunId')} = ? AND ${q('Status')} = 'open'${suffix}`, [runId]);
             if (rows.length === 0) return [];
             await db.query(`UPDATE ${t('FlowTasks')} SET ${q('Status')} = 'cancelled', ${q('CompletedAt')} = ?, ${q('RemindAt')} = NULL WHERE ${q('RunId')} = ? AND ${q('Status')} = 'open'`, [at, runId]);
             return rows.map((r) => ({ ...SqlFlowsStore.task(r), status: 'cancelled' as const, completedAt: at, remindAt: null }));
@@ -765,9 +772,17 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
+    /** Deletes the tasks (and their actors) of the runs a sub-select or a list of marks names. */
+    private static async deleteTasksOf(db: CliSqlSession, t: Table, q: Quote, runIds: string, params: unknown[]): Promise<void> {
+        const runs = `(${runIds})`;
+        await db.query(`DELETE FROM ${t('FlowTaskActors')} WHERE ${q('TaskId')} IN (SELECT ${q('Id')} FROM ${t('FlowTasks')} WHERE ${q('RunId')} IN ${runs})`, params);
+        await db.query(`DELETE FROM ${t('FlowTasks')} WHERE ${q('RunId')} IN ${runs}`, params);
+    }
+
     async deleteFlow(id: string): Promise<void> {
         await this.tx(async (db, t, q) => {
             await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} IN (SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?)`, [id]);
+            await SqlFlowsStore.deleteTasksOf(db, t, q, `SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('FlowVersions')} WHERE ${q('FlowId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('FlowHooks')} WHERE ${q('FlowId')} = ?`, [id]);
@@ -1281,6 +1296,7 @@ export class SqlFlowsStore implements FlowsStore {
                 if (rows.length === 0) return 0;
                 const ids = rows.map((r) => String(r.Id));
                 await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} IN (${marks(ids.length)})`, ids);
+                await SqlFlowsStore.deleteTasksOf(db, t, q, marks(ids.length), ids);
                 await db.query(`DELETE FROM ${t('FlowRuns')} WHERE ${q('Id')} IN (${marks(ids.length)})`, ids);
                 return ids.length;
             });

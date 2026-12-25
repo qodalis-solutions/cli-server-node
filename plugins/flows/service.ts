@@ -93,6 +93,8 @@ export interface FlowsServiceOptions {
     commandPermissions?(command: string): string[];
     /** True for an event type another plugin declares and does not let flows publish (`publishable` unset): a literal one in `publish_event` is `reserved_event_type`. */
     reservedEventType?(type: string): boolean;
+    /** Closes the open tasks of a run (their notifications too): deleting a flow with `force` does it for every run it cancels, before the runs are deleted. */
+    closeRunTasks?(runId: string): Promise<unknown>;
     settings?: FlowsServiceSettings;
     /** Called after a run is queued, so the worker looks for it now instead of at its next tick. */
     onRunQueued?(): void;
@@ -458,8 +460,15 @@ export class FlowsService {
         const unfinished = await this.store.unfinishedRunCount(flow.id);
         if (unfinished > 0) {
             if (!options.force) throw FlowsError.hasActiveRuns(unfinished);
-            const active = await this.store.listRuns({ flowId: flow.id, status: [...ACTIVE_RUN_STATUSES], paging: { page: 1, size: 100, skip: 0 } });
-            for (const run of active.items) await this.store.requestCancel(run.id);
+            // Every active run, not the first page: each is cancelled and its open tasks closed (with their notifications) before the runs are deleted
+            for (let page = 1; ; page++) {
+                const active = await this.store.listRuns({ flowId: flow.id, status: [...ACTIVE_RUN_STATUSES], paging: { page, size: 100, skip: (page - 1) * 100 } });
+                for (const run of active.items) {
+                    await this.store.requestCancel(run.id);
+                    await this.options.closeRunTasks?.(run.id);
+                }
+                if (page * 100 >= active.total) break;
+            }
         }
         await this.store.deleteFlow(flow.id);
         await this.audit('flows.delete', caller, `flow:${flow.name}`, `Deleted flow ${flow.name}`, { flowId: flow.id, force: options.force === true });

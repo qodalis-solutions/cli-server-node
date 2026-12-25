@@ -349,6 +349,34 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('tasks go with their runs: pruning runs and deleting a flow delete them; a task made for a run that ended is closed at once', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const task = (id: string, runId: string): FlowTaskRecord => ({
+                id, runId, flowId: f.id, flowName: f.name, nodeId: 'approve', visit: 1, title: id, description: null, form: [], outcomes: [{ name: 'approve' }],
+                actors: { users: ['ann'] }, status: 'open', claimedBy: null, claimedAt: null, completedBy: null, completedAt: null, outcome: null, values: null, comment: null, dueAt: null, remindAt: null, createdAt: at(1),
+            } as FlowTaskRecord);
+            const old = run(f.id, { status: 'completed', completedAt: at(2), createdAt: at(1) });
+            const live = run(f.id, { createdAt: at(3) });
+            await store.insertRuns([old, live]);
+            // the run `old` ended: a task made for it afterwards is closed on arrival
+            expect(await store.insertTask(task('late', old.id))).toBe(true);
+            expect(await store.getTask('late')).toMatchObject({ status: 'cancelled', completedAt: at(1) });
+            await store.insertTask(task('mine', live.id));
+            expect(await store.getTask('mine')).toMatchObject({ status: 'open' });
+            // pruning the finished run takes its tasks
+            expect(await store.pruneRuns(at(100))).toBe(1);
+            expect(await store.getTask('late')).toBeUndefined();
+            expect(await store.getTask('mine')).toBeDefined();
+            expect((await store.listTasks({ mine: { userId: 'u', keys: [{ kind: 'user', value: 'ann' }] }, paging: paging() })).total).toBe(1);
+            // deleting the flow takes the rest
+            await store.deleteFlow(f.id);
+            expect(await store.getTask('mine')).toBeUndefined();
+            expect((await store.listTasks({ paging: paging() })).total).toBe(0);
+            await done();
+        });
+
         it('searching with q treats % _ ! and a backslash as plain characters, for flows and actions', async () => {
             await fresh();
             const specials = ['50%off', 'a_b', 'wow!', 'back\\slash'];
