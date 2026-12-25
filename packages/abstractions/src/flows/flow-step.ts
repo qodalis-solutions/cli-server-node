@@ -72,6 +72,8 @@ export interface FlowStepContext {
     nodeId: string;
     /** The visit of the node this run is on (`idempotencyKey` ends with it). */
     visit?: number;
+    /** For `control.loop`: the token came from a node of the loop's own body (it goes on with its list), not from outside (it starts over). */
+    fromBody?: boolean;
     /**
      * `secrets.<NAME>` for a step that renders templates of its own (a custom action): reading a name resolves it and the
      * engine masks its value in everything the run stores (rows, errors, logs). Undefined when the host has no secrets.

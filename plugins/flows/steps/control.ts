@@ -66,14 +66,15 @@ export const CONTROL_EXECUTORS: Record<string, Executor> = {
         return { port: 'out', output: { level, message, ...(data ? { data } : {}) } };
     },
 
-    'control.loop': async ({ config, context, nodeId }) => {
+    'control.loop': async ({ config, context, nodeId, fromBody }) => {
         // The cursor lives in `vars` (saved with every checkpoint): present while the body runs, gone when the loop is done
         const key = `_loop_${nodeId}`;
         const as = typeof config.as === 'string' && config.as ? config.as : 'item';
         const kept = context.vars[key];
         let items: unknown[];
         let index: number;
-        if (isObject(kept) && Array.isArray(kept.items) && typeof kept.index === 'number') {
+        // The cursor is followed only when the token comes back from the loop's own body; entered from anywhere else the loop starts over with the items rendered now
+        if (fromBody !== false && isObject(kept) && Array.isArray(kept.items) && typeof kept.index === 'number') {
             items = kept.items;
             index = kept.index + 1;
         } else {

@@ -1493,6 +1493,255 @@
           }
         ]
       }
+    },
+    {
+      "name": "loops: a loop entered from outside starts over with its items, also when an earlier pass left its body by a branch (no stale cursor)",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "o",
+            "type": "control.loop",
+            "config": {
+              "items": "['x', 'y']",
+              "as": "outer"
+            }
+          },
+          {
+            "id": "i",
+            "type": "control.loop",
+            "config": {
+              "items": "[1, 2, 3]"
+            }
+          },
+          {
+            "id": "cnt",
+            "type": "control.set",
+            "config": {
+              "values": {
+                "sum": "{{ coalesce(vars.sum, 0) * 10 + vars.item }}"
+              }
+            }
+          },
+          {
+            "id": "chk",
+            "type": "control.if",
+            "config": {
+              "condition": "vars.item == 2"
+            }
+          },
+          {
+            "id": "after",
+            "type": "control.set",
+            "config": {
+              "values": {
+                "left": true
+              }
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {
+              "output": "{{ vars.sum }}"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_o_out",
+            "from": "trigger",
+            "to": "o",
+            "port": "out"
+          },
+          {
+            "id": "e_o_i_each",
+            "from": "o",
+            "to": "i",
+            "port": "each"
+          },
+          {
+            "id": "e_o_done_done",
+            "from": "o",
+            "to": "done",
+            "port": "done"
+          },
+          {
+            "id": "e_i_cnt_each",
+            "from": "i",
+            "to": "cnt",
+            "port": "each"
+          },
+          {
+            "id": "e_i_after_done",
+            "from": "i",
+            "to": "after",
+            "port": "done"
+          },
+          {
+            "id": "e_cnt_chk_out",
+            "from": "cnt",
+            "to": "chk",
+            "port": "out"
+          },
+          {
+            "id": "e_chk_after_true",
+            "from": "chk",
+            "to": "after",
+            "port": "true"
+          },
+          {
+            "id": "e_chk_i_false",
+            "from": "chk",
+            "to": "i",
+            "port": "false"
+          },
+          {
+            "id": "e_after_o_out",
+            "from": "after",
+            "to": "o",
+            "port": "out"
+          }
+        ]
+      },
+      "expect": {
+        "status": "completed",
+        "output": 1212,
+        "vars": {
+          "_loop_o": null,
+          "outer": "y",
+          "outer_index": 1,
+          "_loop_i": {
+            "items": [
+              1,
+              2,
+              3
+            ],
+            "index": 1
+          },
+          "item": 2,
+          "item_index": 1,
+          "sum": 1212,
+          "left": true
+        },
+        "steps": [
+          {
+            "nodeId": "o",
+            "status": "completed",
+            "attempt": 1,
+            "port": "each"
+          },
+          {
+            "nodeId": "i",
+            "status": "completed",
+            "attempt": 1,
+            "port": "each"
+          },
+          {
+            "nodeId": "cnt",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "chk",
+            "status": "completed",
+            "attempt": 1,
+            "port": "false"
+          },
+          {
+            "nodeId": "i",
+            "status": "completed",
+            "attempt": 1,
+            "port": "each"
+          },
+          {
+            "nodeId": "cnt",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "chk",
+            "status": "completed",
+            "attempt": 1,
+            "port": "true"
+          },
+          {
+            "nodeId": "after",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "o",
+            "status": "completed",
+            "attempt": 1,
+            "port": "each"
+          },
+          {
+            "nodeId": "i",
+            "status": "completed",
+            "attempt": 1,
+            "port": "each"
+          },
+          {
+            "nodeId": "cnt",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "chk",
+            "status": "completed",
+            "attempt": 1,
+            "port": "false"
+          },
+          {
+            "nodeId": "i",
+            "status": "completed",
+            "attempt": 1,
+            "port": "each"
+          },
+          {
+            "nodeId": "cnt",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "chk",
+            "status": "completed",
+            "attempt": 1,
+            "port": "true"
+          },
+          {
+            "nodeId": "after",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "o",
+            "status": "completed",
+            "attempt": 1,
+            "port": "done"
+          },
+          {
+            "nodeId": "done",
+            "status": "completed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
     }
   ]
 }

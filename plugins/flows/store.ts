@@ -109,6 +109,9 @@ export interface FlowRunToken {
     signal?: true;
     /** What `signalRun` delivered: the node completes with it when the run resumes. */
     result?: FlowSignalResult;
+    /** The node the token came from and the port it left by (a loop tells its own body from the outside by them). */
+    from?: string;
+    via?: string;
 }
 
 export interface FlowRunState {

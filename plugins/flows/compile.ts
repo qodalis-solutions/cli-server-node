@@ -38,6 +38,8 @@ export interface CompiledNode {
     policy: CompiledPolicy;
     /** Renders the config (templates and expressions parsed once); throws the text of a problem a parse found. */
     render: ConfigRenderer;
+    /** For a `control.loop`: the nodes of its body (reachable from its `each` port without passing through the loop). */
+    body?: ReadonlySet<string>;
 }
 
 export interface CompiledGraph {
@@ -128,6 +130,35 @@ function compileNode(node: FlowDefinition['nodes'][number], hasErrorEdge: boolea
     };
 }
 
+/**
+ * The body of a loop: the nodes on a path that leaves its `each` port and comes back to the loop without passing through it (the nodes
+ * reachable from `each` that can reach the loop). A token coming back from one of them continues the loop; from anywhere else it starts it over.
+ */
+function bodyOf(loopId: string, edges: ReadonlyMap<string, string>): ReadonlySet<string> {
+    const forward = new Map<string, string[]>();
+    const backward = new Map<string, string[]>();
+    for (const [key, to] of edges) {
+        const from = key.split('\u0000')[0];
+        forward.set(from, [...(forward.get(from) ?? []), to]);
+        backward.set(to, [...(backward.get(to) ?? []), from]);
+    }
+    const reach = (starts: string[], next: Map<string, string[]>): Set<string> => {
+        const seen = new Set<string>();
+        const queue = [...starts];
+        while (queue.length) {
+            const id = queue.shift()!;
+            if (id === loopId || seen.has(id)) continue;
+            seen.add(id);
+            queue.push(...(next.get(id) ?? []));
+        }
+        return seen;
+    };
+    const each = edges.get(`${loopId}\u0000each`);
+    const out = each ? reach([each], forward) : new Set<string>();
+    const back = reach(backward.get(loopId) ?? [], backward);
+    return new Set([...out].filter((id) => back.has(id)));
+}
+
 /** An immutable graph of a definition: adjacency by port, resolved step types, parsed templates and expressions, policy with defaults. */
 export function compileDefinition(definition: FlowDefinition, registry: FlowStepRegistry): CompiledGraph {
     const edges = new Map<string, string>();
@@ -137,7 +168,11 @@ export function compileDefinition(definition: FlowDefinition, registry: FlowStep
         if (edge.port === 'error') errorFrom.add(edge.from);
     }
     const nodes = new Map<string, CompiledNode>();
-    for (const node of definition.nodes) nodes.set(node.id, compileNode(node, errorFrom.has(node.id), registry));
+    for (const node of definition.nodes) {
+        const compiled = compileNode(node, errorFrom.has(node.id), registry);
+        if (node.type === 'control.loop') compiled.body = bodyOf(node.id, edges);
+        nodes.set(node.id, compiled);
+    }
     return Object.freeze({
         definition,
         nodes,

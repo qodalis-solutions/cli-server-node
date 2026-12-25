@@ -237,7 +237,7 @@ export class FlowEngine {
 
     private move(w: Work, tok: FlowRunToken, nodeId: string, port: string): void {
         const next = w.graph.next(nodeId, port);
-        w.state.tokens = next ? [{ id: tok.id, nodeId: next, visit: (w.state.visits[next] ?? 0) + 1, attempt: 1 }] : [];
+        w.state.tokens = next ? [{ id: tok.id, nodeId: next, visit: (w.state.visits[next] ?? 0) + 1, attempt: 1, from: nodeId, via: port }] : [];
     }
 
     // ------------------------------------------------------------------ rows
@@ -336,6 +336,16 @@ export class FlowEngine {
         return { code: 'step_error', message: err instanceof Error ? err.message : String(err) };
     }
 
+    /**
+     * Whether the token of a loop comes back from the loop's own body. Not when it comes from outside it, nor over the `each` port of another
+     * loop (the loop is then inside that one, and starts over with each of its iterations).
+     */
+    private fromBody(w: Work, node: CompiledNode): boolean {
+        const tok = w.state.tokens[0];
+        if (!tok?.from || !node.body?.has(tok.from)) return false;
+        return !(tok.via === 'each' && tok.from !== node.id && w.graph.nodes.get(tok.from)?.type === 'control.loop');
+    }
+
     private stepContext(w: Work, node: CompiledNode, config: Record<string, unknown>, signal: AbortSignal): FlowStepContext {
         const name = `flow:${w.run.flowName}`;
         const mask = (text: unknown) => (typeof text === 'string' ? w.masker.text(text) : text);
@@ -359,6 +369,7 @@ export class FlowEngine {
             runId: w.run.id,
             nodeId: node.id,
             visit: w.state.visits[node.id],
+            ...(node.body ? { fromBody: this.fromBody(w, node) } : {}),
             secrets: w.masker.reader(this.options.secrets),
         };
     }
@@ -456,7 +467,7 @@ export class FlowEngine {
             row.error = null;
             if (result.wait.note !== undefined) row.output = limitRow(w.masker.value(result.wait.note));
             this.setRow(w, row);
-            state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt, wait: true, ...(result.wait.signal ? { signal: true as const } : {}) }];
+            state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt, wait: true, ...(tok.from !== undefined ? { from: tok.from, via: tok.via } : {}), ...(result.wait.signal ? { signal: true as const } : {}) }];
             return this.park(w, wakeAt);
         }
 
@@ -502,7 +513,7 @@ export class FlowEngine {
             row.status = 'waiting';
             row.completedAt = null;
             this.setRow(w, row);
-            w.state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt + 1 }];
+            w.state.tokens = [{ id: tok.id, nodeId: node.id, visit: tok.visit, attempt: tok.attempt + 1, ...(tok.from !== undefined ? { from: tok.from, via: tok.via } : {}) }];
             const delay = retryDelayMs(policy.retryStrategy, policy.retryDelayMs, tok.attempt);
             return this.park(w, this.iso(new Date(this.now().getTime() + delay)));
         }
