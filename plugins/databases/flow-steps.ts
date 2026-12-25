@@ -203,7 +203,7 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
                 type: 'object',
                 properties: {
                     connection: { type: 'string', title: 'Database', description: 'The database (its name)', format: 'database-connection' },
-                    sql: { type: 'string', title: 'SQL', format: 'multiline', description: 'One statement; @name marks a parameter' },
+                    sql: { type: 'string', title: 'SQL', format: 'multiline', verbatim: true, description: 'One statement; @name marks a parameter. Not a template: values go in `parameters`, never into the text' },
                     parameters: { type: 'object', title: 'Parameters', description: 'Values by name, bound to @name (templates are rendered first)' },
                     maxRows: { type: 'integer', title: 'Most rows', description: `Rows kept (default ${DEFAULT_MAX_ROWS}, at most ${MAX_ROWS})`, default: DEFAULT_MAX_ROWS },
                     write: { type: 'boolean', title: 'Allow writing', description: 'Run a statement that changes data; needs databases:migrate', default: false },

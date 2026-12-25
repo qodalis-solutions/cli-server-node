@@ -7,6 +7,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 
 /** The expressions of a string setting: the whole text for a `format: expression` field, else one per `{{ }}`. Unparseable text has none (another check reports it). */
 function expressionsOf(value: string, schema: Schema): FlowExpressionNode[] {
+    if (schema?.verbatim === true) return [];
     try {
         if (schema?.format === 'expression') return value.trim() === '' ? [] : [parseExpression(value)];
         return parseTemplate(value).parts.flatMap((part) => ('node' in part ? [part.node] : []));

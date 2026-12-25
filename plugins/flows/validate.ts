@@ -213,6 +213,9 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         const config = isObject(node.config) ? node.config : {};
         for (const found of checkConfig(step.configSchema, config)) out.push({ ...found, nodeId: node.id });
         for (const found of secretIssues(step.configSchema, config, step.secrets === true, node.type === 'trigger.webhook' ? 'secret' : undefined)) out.push({ ...found, nodeId: node.id });
+        if (node.type === 'databases.query' && typeof config.sql === 'string' && config.sql.includes('{{')) {
+            out.push(problem('sql_template', 'sql is not a template: write @name in the statement and give the value in parameters', { nodeId: node.id, field: 'sql' }));
+        }
         if (node.type === 'trigger.webhook') {
             const literal = webhookSecretIssue(config.secret);
             if (literal) out.push({ ...literal, nodeId: node.id });

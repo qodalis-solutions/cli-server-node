@@ -781,6 +781,7 @@ const schemaProperty = (schema: Schema, key: string): Schema => {
  * `format: expression`, which is evaluated as one expression. Keys are not rendered. Throws {@link FlowExpressionError}.
  */
 export function renderConfig(config: unknown, schema: Schema, context: unknown, options: FlowEvalOptions = {}): unknown {
+    if (typeof config === 'string' && schema?.verbatim === true) return config;
     if (typeof config === 'string') return schema?.format === 'expression' ? evaluate(config, context, options) : schema?.format === 'command' ? renderCommandTemplate(config, context, options) : renderTemplate(config, context, options);
     if (Array.isArray(config)) {
         const items = isPlainObject(schema?.items) ? (schema!.items as Record<string, unknown>) : undefined;

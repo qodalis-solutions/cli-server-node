@@ -52,6 +52,8 @@ export interface CompiledGraph {
 
 function compileValue(value: unknown, schema: Schema): ConfigRenderer {
     if (typeof value === 'string') {
+        // A verbatim field (the SQL of databases.query) is never a template: the text goes to the step as written
+        if (schema?.verbatim === true) return () => value;
         if (schema?.format === 'expression') {
             if (value.trim() === '') return () => '';
             const node: FlowExpressionNode = parseExpression(value);

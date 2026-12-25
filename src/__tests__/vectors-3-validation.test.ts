@@ -14,7 +14,7 @@ const file = JSON.parse(readFileSync(join(dir, 'flows-validation-vectors-3.json'
 const registry = new FlowStepRegistry();
 registerBuiltInSteps(registry);
 registry.register(createTaskStep({} as never), 'flows');
-for (const step of first.steps) registry.register({ ...step, ...(typeof step.available === 'boolean' ? { available: () => step.available } : {}) }, 'x');
+for (const step of [...first.steps, ...file.steps]) registry.register({ ...step, ...(typeof step.available === 'boolean' ? { available: () => step.available } : {}) }, 'x');
 const context = {
     hasPermission: (name: string) => first.permissions.includes(name) || file.extraPermissions.includes(name),
     commandPermissions: (command: string) => first.commandPermissions[command.trim().split(/\s+/)[0]] ?? [],

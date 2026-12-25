@@ -132,6 +132,23 @@ describe('databases.query', () => {
         expect((db.prepare('SELECT COUNT(*) AS n FROM orders').get() as any).n).toBe(2);
     });
 
+    it('the SQL is not a template: a placeholder in it is sql_template when saving, and is text when a draft runs it', async () => {
+        const { flows } = await start();
+        const def = single('databases.query', { connection: 'main', sql: "SELECT '{{ trigger.input.x }}' AS v" }, ['databases:query']);
+        const saved = await flows.service.create(SYSTEM_CALLER, { name: 'q-tpl', definition: def });
+        expect(saved.issues.map((i) => [i.code, i.field])).toEqual([['sql_template', 'sql']]);
+        const { runId } = await flows.service.startRun('q-tpl', { version: 'draft', input: { x: "1' OR '1'='1" } }, SYSTEM_CALLER);
+        for (let i = 0; i < 400; i++) {
+            const run = await flows.service.run(SYSTEM_CALLER, runId);
+            if (['completed', 'failed'].includes(run.status)) {
+                expect(JSON.stringify(run.output ?? run.state)).toContain('{{ trigger.input.x }}');
+                return;
+            }
+            await wait(15);
+        }
+        throw new Error('the run did not finish');
+    });
+
     it('a read runs where the database itself refuses to write (SQLite query_only), whatever the keyword check let through; the setting is restored', async () => {
         const { default: Database } = await import('better-sqlite3');
         const { sqliteConnection } = await import('@qodalis/cli-server-plugin-databases');

@@ -78,6 +78,8 @@ function checkValue(schema: Schema, value: unknown, path: string, out: FlowIssue
         if (typeof value !== 'string') return bad('a string');
         if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return bad(`one of ${schema.enum.join(', ')}`);
         const format = schema.format;
+        // A verbatim field is text, never a template (the step's own rule says what it may hold)
+        if (schema.verbatim === true) return;
         if (format === 'expression') {
             const err = checkExpression(value);
             if (err) out.push(expressionIssue(path, err));
