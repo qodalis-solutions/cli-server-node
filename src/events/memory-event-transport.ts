@@ -83,7 +83,8 @@ export class MemoryEventTransport implements ICliEventTransport {
     }
 
     async publish(events: CliEvent[]): Promise<void> {
-        if (this.stopped) return;
+        // A publish that was not taken fails (contract 22)
+        if (this.stopped) throw new Error('the events memory transport is stopped');
         const touched = new Set<GroupState>();
         for (const event of events) {
             for (const state of this.groups.values()) {
