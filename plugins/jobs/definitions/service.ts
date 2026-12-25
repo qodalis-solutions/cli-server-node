@@ -268,6 +268,7 @@ export class JobDefinitionsService {
     /** Starts skipped for lack of a permission (counted, each job and type warned once). */
     skipped = 0;
     private readonly warnedSkips = new Set<string>();
+    private readonly eventStarts = new Map<string, Promise<void>>();
 
     /**
      * The handler of the group `jobs.events` (contract 21.4): returns when the jobs the event starts were handed to the scheduler, and throws when the
@@ -315,13 +316,22 @@ export class JobDefinitionsService {
                     continue;
                 }
             }
-            registered.job.lastEvent = { type: event.type, ...(event.id ? { id: event.id } : {}), data: event.data, timestamp: event.timestamp, source: event.source };
-            try {
-                await this.options.scheduler.triggerAsync(id);
-            } catch (err) {
-                if (err instanceof JobError && err.statusCode < 500) this.options.logger?.debug?.(`jobs: ${name} was not started by ${event.type}: ${err.message}`);
-                else failure ??= err;
-            }
+            // The event reaches its own run: starts for one job are taken one at a time, each waits until its run took the event
+            const previous = this.eventStarts.get(id) ?? Promise.resolve();
+            const mine = previous.then(async () => {
+                registered.job.lastEvent = { type: event.type, ...(event.id ? { id: event.id } : {}), data: event.data, timestamp: event.timestamp, source: event.source };
+                try {
+                    await this.options.scheduler.triggerAsync(id);
+                    for (let i = 0; i < 200 && registered.job.lastEvent !== undefined; i++) await new Promise((r) => setTimeout(r, 10));
+                } catch (err) {
+                    if (err instanceof JobError && err.statusCode < 500) this.options.logger?.debug?.(`jobs: ${name} was not started by ${event.type}: ${err.message}`);
+                    else failure ??= err;
+                } finally {
+                    registered.job.lastEvent = undefined;
+                }
+            });
+            this.eventStarts.set(id, mine);
+            await mine;
         }
         if (failure !== undefined) throw failure;
     }
