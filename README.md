@@ -875,9 +875,10 @@ The existing subscribers are groups: `flows.triggers`, `flows.waits` (waits are 
 | `GET /transport` | `events:read` | `{ name, durable, instanceId, groups }` |
 | `GET /history?type&q&correlationId` | `events:read` | the last 1,000 events this copy saw, newest first, by the caller's audience and schema (`events:admin`: all, with all data) |
 | `GET /connections` | `events:admin` | open sockets: protocol, user, address, subscriptions, sent, dropped |
+| `GET /subscribers` | `events:admin` | who reacts to events: flows, runs waiting for an event, jobs, handlers and sockets (`type`, `kind`, `q`, `page`, `size` up to 500; `incomplete: true` when a plugin did not answer in 2 s) |
 | `GET /dead-letters?group`, `POST /dead-letters/replay`, `POST /dead-letters/discard` | `events:admin` | `{ items, total }`, `{ replayed }`, `{ discarded }` |
 
-Commands: `events catalog`, `publish`, `list`, `tail [pattern...]`, `transport`, `connections`, `types [add|update|remove]`,
+Commands: `events catalog`, `publish`, `list`, `tail [pattern...]`, `transport`, `connections`, `subscribers [--type <type>] [--kind <kind>]`, `types [add|update|remove]`,
 `dead-letters --group`, `replay --group (--id|--all)`, `discard --group (--id|--all) --yes`. The permissions are `events:read`,
 `events:publish` and `events:admin`.
 
