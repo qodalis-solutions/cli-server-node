@@ -8,7 +8,7 @@ export interface FlowTaskOutcome {
     name: string;
     title?: string;
     /** How the Console draws the button. */
-    style?: 'default' | 'primary' | 'danger';
+    style?: 'default' | 'primary' | 'success' | 'warning' | 'danger';
 }
 
 export const DEFAULT_OUTCOMES: FlowTaskOutcome[] = [{ name: 'approve', title: 'Approve', style: 'primary' }, { name: 'reject', title: 'Reject', style: 'danger' }];
@@ -76,7 +76,7 @@ export function validateTaskConfig(config: Record<string, unknown>): Array<{ cod
                 else if (seen.has(o.name)) add('invalid_field', `outcomes.${i}.name`, `the outcome ${o.name} is used twice`);
                 seen.add(o.name);
                 if (o.title !== undefined && (typeof o.title !== 'string' || o.title.length > 100)) add('invalid_field', `outcomes.${i}.title`, 'title must be text of at most 100 characters');
-                if (o.style !== undefined && !['default', 'primary', 'danger'].includes(String(o.style))) add('invalid_field', `outcomes.${i}.style`, 'style must be default, primary or danger');
+                if (o.style !== undefined && !['default', 'primary', 'success', 'warning', 'danger'].includes(String(o.style))) add('invalid_field', `outcomes.${i}.style`, 'style must be default, primary, success, warning or danger');
             });
         }
     }

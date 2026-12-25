@@ -5,6 +5,7 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 ## Unreleased
 
+- **Flows: a task outcome may be styled `success` or `warning`**: the styles are `default`, `primary`, `success`, `warning` and `danger` (the Console offers all five).
 - **Flows: cancelling a running run aborts its executing step**: while a step runs, the worker looks for a cancel every 2 seconds; on one it aborts the step's `ctx.signal`, discards the step's result, ends the step row `cancelled` and the run `cancelled` (before, a cancel was seen only between steps, so a long HTTP call or a `jobs.trigger` wait ran to its end).
 - **Flows: one list of reserved flow names** (`RESERVED_FLOW_NAMES`: steps, runs, schema, yaml, import, sources, actions, tasks, hooks, validate) for the service and the YAML reader.
 - **Docs**: the flows README and the server README match the new documentation (settings incl. `maxRunSteps`, files and folders, all terminal commands and the 25 MCP tools, what `ctx.signal` aborts).
