@@ -242,6 +242,17 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
             },
         },
         {
+            id: '10',
+            name: 'the facts of a wait as data',
+            up: async (db) => {
+                const d = db.dialect;
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.FlowRuns, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, 'WaitDataJson')} ${TYPES[d].long} NULL`);
+            },
+            down: async (db) => {
+                await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.FlowRuns, schema)} DROP COLUMN ${quoteIdent(db.dialect, 'WaitDataJson')}`);
+            },
+        },
+        {
             id: '9',
             name: 'runs waiting for an event',
             up: async (db) => {
@@ -323,7 +334,7 @@ const FLOW_LIST_COLUMNS = [
     'ContentHash', 'Missing', 'EnabledBySource', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
-const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt', 'Debug', 'WaitKind', 'WaitNodeId', 'WaitSince', 'WakeAt', 'WaitRef', 'WaitDetail'] as const;
+const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt', 'Debug', 'WaitKind', 'WaitNodeId', 'WaitSince', 'WakeAt', 'WaitRef', 'WaitDetail', 'WaitDataJson'] as const;
 const VERSION_LIST_COLUMNS = ['FlowId', 'Version', 'Note', 'PublishedAt', 'PublishedBy'] as const;
 
 export interface SqlFlowsStoreOptions extends FlowsTableOptions {
@@ -919,7 +930,7 @@ export class SqlFlowsStore implements FlowsStore {
             ['Hops', r.hops], ['DedupKey', r.dedupKey], ['CancelRequested', bit(r.cancelRequested)], ['StartedBy', stringify(r.startedBy)], ['CreatedAt', r.createdAt], ['StartedAt', r.startedAt],
             ['CompletedAt', r.completedAt], ['WakeAt', r.wakeAt], ['ClaimToken', r.claimToken], ['LeaseUntil', r.leaseUntil],
             ['Debug', bit(r.debug === true)], ['WaitKind', r.waitKind ?? null], ['WaitNodeId', r.waitNodeId ?? null], ['WaitSince', r.waitSince ?? null],
-            ['WaitRef', r.waitRef ?? null], ['WaitDetail', r.waitDetail ?? null],
+            ['WaitRef', r.waitRef ?? null], ['WaitDetail', r.waitDetail ?? null], ['WaitDataJson', r.waitData ? JSON.stringify(r.waitData) : null],
         ];
     }
 
@@ -945,6 +956,7 @@ export class SqlFlowsStore implements FlowsStore {
             wakeAt: iso(r.WakeAt),
             waitRef: str(r.WaitRef),
             waitDetail: str(r.WaitDetail),
+            waitData: r.WaitDataJson ? (JSON.parse(String(r.WaitDataJson)) as Record<string, unknown>) : null,
         };
     }
 
@@ -1109,7 +1121,7 @@ export class SqlFlowsStore implements FlowsStore {
             if (picked.length === 0) return [];
             // One conditional update for all of them: a run another instance took meanwhile no longer matches
             await db.query(
-                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ?, ${q('WaitKind')} = NULL, ${q('WaitNodeId')} = NULL, ${q('WaitSince')} = NULL, ${q('WaitRef')} = NULL, ${q('WaitDetail')} = NULL WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
+                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ?, ${q('WaitKind')} = NULL, ${q('WaitNodeId')} = NULL, ${q('WaitSince')} = NULL, ${q('WaitRef')} = NULL, ${q('WaitDetail')} = NULL, ${q('WaitDataJson')} = NULL WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
                 [claim.token, claim.leaseUntil, ...picked, now, now],
             );
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('ClaimToken')} = ? AND ${q('Id')} IN (${marks(picked.length)}) ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [claim.token, ...picked]);

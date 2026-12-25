@@ -833,7 +833,7 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await store.insertRuns([busy, q1, q2, old, fresh1]);
             // `busy` takes the only slot of `full`
             const [got] = (await store.claimRuns(at(5), 1, claim('k'), (id) => (id === 'full' ? 1 : 0))).filter((r) => r.id === busy.id);
-            await store.saveRun({ ...got, status: 'waiting', wakeAt: at(5000), claimToken: null, leaseUntil: null, waitKind: 'task', waitNodeId: 'review', waitSince: at(6), waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance' }, 'k');
+            await store.saveRun({ ...got, status: 'waiting', wakeAt: at(5000), claimToken: null, leaseUntil: null, waitKind: 'task', waitNodeId: 'review', waitSince: at(6), waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance', waitData: { title: 'Finance reviews', actors: { users: [], groups: ['finance'] } } }, 'k');
             const ids = async (kinds: string[], p = paging()) => store.listRuns({ waitingFor: kinds as never, workerBefore: at(60), sort: undefined, paging: p });
             const queue = await ids(['queue']);
             expect(queue.items.map((r) => r.id).sort()).toEqual([q1.id, q2.id].sort());
@@ -843,7 +843,7 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect((await ids(['worker'])).items.map((r) => r.id)).toEqual([old.id]);
             const both = await ids(['worker', 'queue', 'task']);
             expect(both.total).toBe(4);
-            expect((await store.getRun(busy.id))).toMatchObject({ waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance' });
+            expect((await store.getRun(busy.id))).toMatchObject({ waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance', waitData: { title: 'Finance reviews', actors: { users: [], groups: ['finance'] } } });
             expect((await store.listRuns({ waitingFor: ['task'], paging: paging() })).items[0]).toMatchObject({ waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance' });
             // the claim that resumes it clears them
             const [again] = await store.claimRuns(at(6000), 1, claim('r'), () => 5);

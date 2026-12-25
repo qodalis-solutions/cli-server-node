@@ -39,7 +39,7 @@ function listRow(flow: FlowRecord): FlowListRow {
 
 function runListRow(run: FlowRunRecord): FlowRunListRow {
     const { trigger: _t, input: _i, state: _s, output: _o, draftDefinition: _d, dedupKey: _k, claimToken: _c, leaseUntil: _l, ...row } = copy(run);
-    return { ...row, debug: row.debug === true, waitKind: row.waitKind ?? null, waitNodeId: row.waitNodeId ?? null, waitSince: row.waitSince ?? null, waitRef: row.waitRef ?? null, waitDetail: row.waitDetail ?? null };
+    return { ...row, debug: row.debug === true, waitKind: row.waitKind ?? null, waitNodeId: row.waitNodeId ?? null, waitSince: row.waitSince ?? null, waitRef: row.waitRef ?? null, waitDetail: row.waitDetail ?? null, waitData: row.waitData ?? null };
 }
 
 /**
@@ -443,6 +443,7 @@ export class MemoryFlowsStore implements FlowsStore {
             run.waitSince = null;
             run.waitRef = null;
             run.waitDetail = null;
+            run.waitData = null;
             return copy(run);
         });
     }

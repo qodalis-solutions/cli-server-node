@@ -92,3 +92,20 @@ describe('a parent that waits on a child that ended unseen', () => {
         expect(told).toEqual([{ runId: 'r1', result: { port: 'out', output: { ok: 1 } } }]);
     });
 });
+
+describe('waitingFor.data', () => {
+    it('describeWait gives the facts as fields; a long match or actors list is replaced by {truncated:true}, the rest stays; the error is cut at 200', async () => {
+        const { describeWait, capWaitData } = await import('../../plugins/flows/waiting');
+        expect(describeWait('task', { row: { output: { taskId: 't1', title: 'Approve', actors: { users: ['ann'], groups: [], permission: 'finance:approve' } } }, wakeAt: T, stepName: 's' }).data).toEqual({ title: 'Approve', actors: { users: ['ann'], groups: [], permission: 'finance:approve' } });
+        expect(describeWait('event', { row: { output: { event: 'a:b', match: { 'data.x': 1 } } }, wakeAt: T, stepName: 's' }).data).toEqual({ type: 'a:b', match: { 'data.x': 1 } });
+        expect(describeWait('retry', { row: { error: { message: 'e'.repeat(500) } }, attempt: 2, retries: 4, wakeAt: T, stepName: 's' }).data).toMatchObject({ attempt: 2, maxAttempts: 5 });
+        expect((describeWait('retry', { row: { error: { message: 'e'.repeat(500) } }, attempt: 2, retries: 4, wakeAt: T, stepName: 's' }).data!.error as string).length).toBe(200);
+        expect(describeWait('subflow', { row: { output: { runId: 'r2', flow: 'child' } }, wakeAt: T, stepName: 's' }).data).toEqual({ flow: 'child' });
+        expect(describeWait('debugger', { wakeAt: T, stepName: 'Set total' }).data).toEqual({ step: 'Set total' });
+        expect(describeWait('timer', { wakeAt: T, stepName: 's' }).data).toBeUndefined();
+        const big = capWaitData({ type: 'a:b', match: { k: 'x'.repeat(3000) } });
+        expect(big).toEqual({ type: 'a:b', match: { truncated: true } });
+        const bigActors = capWaitData({ title: 't', actors: { users: Array.from({ length: 500 }, (_, i) => `user-number-${i}`), groups: [] } });
+        expect(bigActors).toEqual({ title: 't', actors: { truncated: true } });
+    });
+});

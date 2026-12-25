@@ -200,6 +200,8 @@ export interface FlowRunListRow {
     /** What it waits for, written at the park so a list needs no lookup: the task id, the event type, the child run id; and the line that says it (at most 200 characters). */
     waitRef?: string | null;
     waitDetail?: string | null;
+    /** The facts of the wait as fields (`WaitDataJson`, at most 2 KB): task title and actors, event type and match, the attempt and its error, the child flow, the step. */
+    waitData?: Record<string, unknown> | null;
 }
 
 export interface FlowRunRecord extends FlowRunListRow {

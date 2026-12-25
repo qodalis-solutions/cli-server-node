@@ -1206,6 +1206,7 @@ describe.each(['memory', 'sqlite'] as const)('flows engine: why a run waits (%s)
             const t0 = e.time.now().toISOString();
             expect(await waitsAt()).toMatchObject({ status: 'waiting', kind: 'retry', node: 'flaky', since: t0 });
             expect((await e.raw.getRun(run.id))!.waitDetail).toBe('attempt 1 of 3: it broke');
+            expect((await e.raw.getRun(run.id))!.waitData).toEqual({ attempt: 1, maxAttempts: 3, error: 'it broke' });
             e.time.ms = Date.parse((await e.raw.getRun(run.id))!.wakeAt!);
             expect(await waitsAt()).toMatchObject({ status: 'waiting', kind: 'timer', node: 'nap' });
             e.time.ms = Date.parse((await e.raw.getRun(run.id))!.wakeAt!);
@@ -1217,6 +1218,8 @@ describe.each(['memory', 'sqlite'] as const)('flows engine: why a run waits (%s)
             expect(answer).toMatchObject({ kind: 'event', nodeId: 'ev', ref: 'order:paid', detail: 'order:paid', until: atEvent.wakeAt });
             // the list needs no lookup: the retry and the timer parked with their lines
             expect(rec.waitDetail).toBe('order:paid');
+            expect(rec.waitData).toEqual({ type: 'order:paid', match: {} });
+            expect(answer).toMatchObject({ data: { type: 'order:paid', match: {} } });
             // resuming (the timeout wakes it) clears the columns on the claim
             e.time.ms = Date.parse(atEvent.wakeAt!);
             const [claimed] = await e.raw.claimRuns(e.time.now().toISOString(), 1, { token: 'x', leaseUntil: '2999-01-01T00:00:00.000Z' }, () => 5);
