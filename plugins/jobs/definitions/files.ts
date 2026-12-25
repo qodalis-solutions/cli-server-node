@@ -6,6 +6,7 @@
 import { createHash } from 'crypto';
 import {
     DefinitionSourceError,
+    type DefinitionResolveResult,
     DefinitionSourceSync,
     directorySource,
     filesSource,
@@ -163,21 +164,31 @@ export class JobFileSources {
         void Promise.resolve(this.options.eventBus?.()?.publish(JOB_SOURCE_ERROR_EVENT, { source, message, startup })).catch(() => undefined);
     }
 
-    private async resolve(context: { source: { id: string }; items: FileItem[]; ownerOf(key: string): { source: string; detail?: string } | undefined }): Promise<Array<ResolvedDefinition<JobDefinition>>> {
+    private async resolve(context: { source: { id: string }; items: FileItem[]; ownerOf(key: string): { source: string; detail?: string } | undefined }): Promise<DefinitionResolveResult<JobDefinition>> {
         const out: Array<ResolvedDefinition<JobDefinition>> = [];
+        // A file that cannot be read or does not validate is that file's fault: the others load
+        const faults: DefinitionSourceError[] = [];
         for (const item of context.items) {
-            const read = readJobYaml(item.text, this.options.service.fileContext());
-            if (read.errors.length > 0) {
-                const first = read.errors[0];
-                throw new DefinitionSourceError(item.detail, `line ${first.line}, column ${first.column}`, first.message);
+            const mine: Array<ResolvedDefinition<JobDefinition>> = [];
+            try {
+                const read = readJobYaml(item.text, this.options.service.fileContext());
+                if (read.errors.length > 0) {
+                    const first = read.errors[0];
+                    throw new DefinitionSourceError(item.detail, `line ${first.line}, column ${first.column}`, first.message);
+                }
+                for (const job of read.jobs) {
+                    const other = context.ownerOf(job.name);
+                    if (other) throw new DefinitionSourceError(item.detail, '', `the name "${job.name}" is also defined by source ${other.source}${other.detail ? ` (${other.detail})` : ''}`);
+                    if (await this.options.service.hasUiJob(job.name)) throw new DefinitionSourceError(item.detail, '', `the name "${job.name}" is also used by a job of the Console`);
+                    mine.push({ key: job.name, hash: createHash('sha256').update(stable(job.definition)).digest('hex'), value: job.definition, detail: item.detail });
+                }
+            } catch (err) {
+                if (!(err instanceof DefinitionSourceError)) throw err;
+                faults.push(err);
+                continue;
             }
-            for (const job of read.jobs) {
-                const other = context.ownerOf(job.name);
-                if (other) throw new DefinitionSourceError(item.detail, '', `the name "${job.name}" is also defined by source ${other.source}${other.detail ? ` (${other.detail})` : ''}`);
-                if (await this.options.service.hasUiJob(job.name)) throw new DefinitionSourceError(item.detail, '', `the name "${job.name}" is also used by a job of the Console`);
-                out.push({ key: job.name, hash: createHash('sha256').update(stable(job.definition)).digest('hex'), value: job.definition, detail: item.detail });
-            }
+            out.push(...mine);
         }
-        return out;
+        return { definitions: out, faults };
     }
 }

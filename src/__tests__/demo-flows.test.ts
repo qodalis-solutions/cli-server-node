@@ -50,6 +50,8 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         .setCommandExecutor(executor)
         .setNotifications(() => notifications)
         .build(cli.eventBus);
+    // The permissions the users plugin registers in the demo (the example flows name them)
+    cli.builder.addPermissions([{ name: 'users:read', description: 'Read users', group: 'Users' }] as never, 'cli');
     cli.mountPlugin(jobs);
     // The capture provider keeps the messages in a fake inbox, as in the demo
     const messaging = new CliMessagingBuilder().secret('demo-secret').setConsoleDir(false).build();

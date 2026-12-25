@@ -558,7 +558,11 @@ describe('job files', () => {
     it('a broken file at startup stops the server unless the source has failOnError false; a flow job in a file loads before the flows plugin mounts', async () => {
         const dir = tmp();
         put(dir, 'bad.job.yaml', 'name: Bad Name\n');
-        await expect(start({ configure: (b) => b.addJobFiles(['bad.job.yaml'], { baseDir: dir, id: 'strict' }) })).rejects.toThrow(/^Jobs: source strict: bad\.job\.yaml: line 1, column 7: /);
+        // one bad file never stops the plugin: it is that file's fault, reported (the other files of the source load)
+        put(dir, 'good.job.yaml', 'name: fine\nschedule: "0 4 * * *"\npermissions: [commands:execute]\nrun:\n  type: command\n  commands: [echo hi]\n');
+        const strict = await start({ configure: (b) => b.addJobFiles(['bad.job.yaml', 'good.job.yaml'], { baseDir: dir, id: 'strict' }) });
+        expect(strict.notified.has('jobs:source:strict')).toBe(true);
+        expect(strict.jobs.scheduler.get('def:fine')).toBeDefined();
         const lax = await start({ configure: (b) => b.addJobFiles(['bad.job.yaml'], { baseDir: dir, id: 'lax', failOnError: false }) });
         expect(lax.notified.has('jobs:source:lax')).toBe(true);
         put(dir, 'flowjob.job.yaml', 'name: needs-flows\nschedule: "0 4 * * *"\npermissions: [flows:run]\nrun:\n  type: flow\n  flow: hello\n');

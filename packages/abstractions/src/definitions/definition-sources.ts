@@ -61,7 +61,10 @@ export interface DefinitionSourceState {
     /** Definitions of the last good load. */
     count: number;
     lastLoadedAt?: string;
+    /** The last load's fault: a failed load, or the first faulty item (with the count of the others). */
     error?: string;
+    /** The faulty items of the last load (each message names the item); their other items loaded. */
+    faults?: string[];
     reloadable: true;
 }
 
@@ -72,6 +75,12 @@ export interface ResolvedDefinition<T> {
     value: T;
     detail?: string;
 }
+
+/**
+ * What `resolve` answers: the definitions, or the definitions and the faults of items that could not be read. A fault is that item's
+ * own: the other items load, the item's previous definitions (same `detail`) stay, and the source reports the fault.
+ */
+export type DefinitionResolveResult<T> = Array<ResolvedDefinition<T>> | { definitions: Array<ResolvedDefinition<T>>; faults: DefinitionSourceError[] };
 
 export interface DefinitionDiff<T> {
     /** Every definition of the load. */
@@ -90,7 +99,7 @@ export interface DefinitionSourceSyncOptions<TItem, T> {
      * Turns a source's items into keyed definitions: validate, parse, hash. Throw {@link DefinitionSourceError} for a fault
      * in an item. `ownerOf(key)` says which other `code` source owns a key (for conflicts).
      */
-    resolve(context: { source: DefinitionSourceState; items: TItem[]; ownerOf(key: string): { source: string; detail?: string } | undefined }): Array<ResolvedDefinition<T>> | Promise<Array<ResolvedDefinition<T>>>;
+    resolve(context: { source: DefinitionSourceState; items: TItem[]; ownerOf(key: string): { source: string; detail?: string } | undefined }): DefinitionResolveResult<T> | Promise<DefinitionResolveResult<T>>;
     /** Applies a good load. Throwing makes it a failed load: the previous set stays. */
     apply(context: { source: DefinitionSourceState; diff: DefinitionDiff<T>; startup: boolean }): void | Promise<void>;
     /** A new distinct fault (once per message). */
@@ -117,6 +126,7 @@ interface Entry<TItem, T> {
     set: Map<string, ResolvedDefinition<T>>;
     lastLoadedAt?: string;
     error?: { message: string; at: string };
+    faults?: string[];
     unwatch?: () => void;
     debounce?: NodeJS.Timeout;
     queue: Promise<unknown>;
@@ -256,7 +266,7 @@ export class DefinitionSourceSync<TItem, T> {
     // ------------------------------------------------------------ reads
 
     private state(e: Entry<TItem, T>): DefinitionSourceState {
-        return { id: e.source.id, title: e.title, kind: e.kind, mode: e.mode, count: e.set.size, ...(e.lastLoadedAt ? { lastLoadedAt: e.lastLoadedAt } : {}), ...(e.error ? { error: e.error.message } : {}), reloadable: true };
+        return { id: e.source.id, title: e.title, kind: e.kind, mode: e.mode, count: e.set.size, ...(e.lastLoadedAt ? { lastLoadedAt: e.lastLoadedAt } : {}), ...(e.error ? { error: e.error.message } : {}), ...(e.faults ? { faults: e.faults } : {}), reloadable: true };
     }
 
     list(): DefinitionSourceState[] {
@@ -318,31 +328,56 @@ export class DefinitionSourceSync<TItem, T> {
             const items = await entry.source.load({ logger: { warn: (m) => this.options.logger?.warn(m), info: (m) => this.options.logger?.info?.(m) }, ...(this.options.stateDir ? { stateDir: this.options.stateDir } : {}) });
             if (!Array.isArray(items)) throw new DefinitionSourceError('', '', 'load() must return a list');
             const state = this.state(entry);
-            const resolved = await this.options.resolve({ source: state, items, ownerOf: (key) => this.ownerOf(key, id) });
+            const outcome = await this.options.resolve({ source: state, items, ownerOf: (key) => this.ownerOf(key, id) });
+            const lenient = !Array.isArray(outcome);
+            const faults: DefinitionSourceError[] = lenient ? [...outcome.faults] : [];
             const seen = new Map<string, string | undefined>();
-            for (const d of resolved) {
-                if (seen.has(d.key)) throw new DefinitionSourceError(d.detail ?? '', '', `duplicate "${d.key}"${seen.get(d.key) ? ` (also in ${seen.get(d.key)})` : ''}`);
+            const resolved: Array<ResolvedDefinition<T>> = [];
+            for (const d of lenient ? outcome.definitions : outcome) {
+                if (seen.has(d.key)) {
+                    const fault = new DefinitionSourceError(d.detail ?? '', '', `duplicate "${d.key}"${seen.get(d.key) ? ` (also in ${seen.get(d.key)})` : ''}`);
+                    if (!lenient) throw fault;
+                    faults.push(fault);
+                    continue;
+                }
                 seen.set(d.key, d.detail);
+                resolved.push(d);
+            }
+            // A faulty item keeps what it defined at the last good load
+            const faulty = new Set(faults.map((f) => f.detail).filter(Boolean));
+            for (const old of entry.set.values()) {
+                if (old.detail && faulty.has(old.detail) && !seen.has(old.key)) {
+                    seen.set(old.key, old.detail);
+                    resolved.push(old);
+                }
             }
             const diff = this.diff(entry, resolved);
             await this.options.apply({ source: this.state(entry), diff, startup });
             entry.set = new Map(resolved.map((d) => [d.key, d]));
             entry.lastLoadedAt = this.now();
             const hadError = !!entry.error;
-            entry.error = undefined;
-            this.loggedErrors.delete(id);
+            const messages = faults.map((f) => this.messageOf(id, f));
+            entry.faults = messages.length ? messages : undefined;
+            entry.error = messages.length ? { message: messages.length === 1 ? messages[0] : `${messages[0]} (and ${messages.length - 1} more faulty ${messages.length === 2 ? 'item' : 'items'})`, at: this.now() } : undefined;
+            if (entry.error) this.reportFault(id, entry.error.message, startup);
+            else this.loggedErrors.delete(id);
             if (diff.added.length || diff.changed.length || diff.removed.length) this.options.logger?.info?.(`${this.options.label}: source ${id}: ${diff.added.length} added, ${diff.changed.length} changed, ${diff.removed.length} removed`);
-            if (hadError) this.options.onRecovered?.({ source: id });
+            if (hadError && !entry.error) this.options.onRecovered?.({ source: id });
         } catch (err) {
             const message = this.messageOf(id, err);
             if (startup && entry.failOnError) throw new Error(message);
             entry.error = { message, at: this.now() };
-            if (this.loggedErrors.get(id) !== message) {
-                this.loggedErrors.set(id, message);
-                this.options.logger?.warn(message);
-                this.options.onError?.({ source: id, message, startup });
-            }
+            entry.faults = undefined;
+            this.reportFault(id, message, startup);
         }
+    }
+
+    /** A new distinct fault is logged and announced once. */
+    private reportFault(id: string, message: string, startup: boolean): void {
+        if (this.loggedErrors.get(id) === message) return;
+        this.loggedErrors.set(id, message);
+        this.options.logger?.warn(message);
+        this.options.onError?.({ source: id, message, startup });
     }
 
     private diff(entry: Entry<TItem, T>, resolved: Array<ResolvedDefinition<T>>): DefinitionDiff<T> {

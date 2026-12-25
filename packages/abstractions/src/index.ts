@@ -354,6 +354,7 @@ export type {
     DefinitionLoadContext,
     DefinitionSource,
     DefinitionSourceState,
+    DefinitionResolveResult,
     DefinitionSourceSyncOptions,
     DefinitionDiff,
     ResolvedDefinition,

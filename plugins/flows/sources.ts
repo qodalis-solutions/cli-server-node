@@ -10,6 +10,7 @@ import { dirname, join } from 'path';
 import {
     DefinitionReloadError,
     DefinitionSourceError,
+    type DefinitionResolveResult,
     DefinitionSourceNotFoundError,
     DefinitionSourceSync,
     directorySource,
@@ -273,30 +274,40 @@ export class FlowSources {
 
     // ------------------------------------------------------------ reading and applying
 
-    private async resolve(context: { source: DefinitionSourceState; items: FlowSourceItem[]; ownerOf(key: string): { source: string; detail?: string } | undefined }): Promise<Array<ResolvedDefinition<SourceFlow>>> {
+    private async resolve(context: { source: DefinitionSourceState; items: FlowSourceItem[]; ownerOf(key: string): { source: string; detail?: string } | undefined }): Promise<DefinitionResolveResult<SourceFlow>> {
         const { source, items, ownerOf } = context;
         const out: Array<ResolvedDefinition<SourceFlow>> = [];
+        // A file that cannot be read or does not validate is that file's fault: the others load
+        const faults: DefinitionSourceError[] = [];
         for (const item of items) {
-            const text = item.text ?? (item.definition !== undefined ? JSON.stringify(item.definition) : undefined);
-            if (typeof text !== 'string') throw new DefinitionSourceError(item.detail, '', 'the item has neither text nor definition');
-            const read = this.options.service.readSourceText(text);
-            if (read.errors.length > 0) {
-                const first = read.errors[0];
-                throw new DefinitionSourceError(item.detail, `line ${first.line}, column ${first.column}`, first.message);
+            const mine: Array<ResolvedDefinition<SourceFlow>> = [];
+            try {
+                const text = item.text ?? (item.definition !== undefined ? JSON.stringify(item.definition) : undefined);
+                if (typeof text !== 'string') throw new DefinitionSourceError(item.detail, '', 'the item has neither text nor definition');
+                const read = this.options.service.readSourceText(text);
+                if (read.errors.length > 0) {
+                    const first = read.errors[0];
+                    throw new DefinitionSourceError(item.detail, `line ${first.line}, column ${first.column}`, first.message);
+                }
+                for (const doc of read.flows) {
+                    if (source.mode === 'code') await this.checkConflict(source.id, doc.name, item.detail, ownerOf);
+                    const description = doc.description ?? '';
+                    const hash = sha256(stable({ definition: doc.definition, title: doc.title, description, enabled: doc.enabled ?? null }));
+                    mine.push({
+                        key: doc.name,
+                        hash,
+                        detail: item.detail,
+                        value: { name: doc.name, title: doc.title, description, ...(doc.enabled !== undefined ? { enabled: doc.enabled } : {}), definition: doc.definition, detail: source.id === CODE_SOURCE ? null : item.detail },
+                    });
+                }
+            } catch (err) {
+                if (!(err instanceof DefinitionSourceError)) throw err;
+                faults.push(err);
+                continue;
             }
-            for (const doc of read.flows) {
-                if (source.mode === 'code') await this.checkConflict(source.id, doc.name, item.detail, ownerOf);
-                const description = doc.description ?? '';
-                const hash = sha256(stable({ definition: doc.definition, title: doc.title, description, enabled: doc.enabled ?? null }));
-                out.push({
-                    key: doc.name,
-                    hash,
-                    detail: item.detail,
-                    value: { name: doc.name, title: doc.title, description, ...(doc.enabled !== undefined ? { enabled: doc.enabled } : {}), definition: doc.definition, detail: source.id === CODE_SOURCE ? null : item.detail },
-                });
-            }
+            out.push(...mine);
         }
-        return out;
+        return { definitions: out, faults };
     }
 
     /** `duplicate_flow`: another code source, or a flow of the Console, already has the name. */

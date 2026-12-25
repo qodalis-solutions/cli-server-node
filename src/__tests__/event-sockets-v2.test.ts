@@ -7,6 +7,7 @@ import { AddressInfo } from 'net';
 import { eventFields, type CliEventAudienceSpec } from '@qodalis/cli-server-abstractions';
 import { createCliServer, CliServerResult } from '../create-cli-server';
 import { CliUsersBuilder } from '../../plugins/users/index';
+import { runCommand } from './command-test-helpers';
 
 const V1 = '/api/v1/qcli';
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
@@ -228,7 +229,7 @@ describe('sign-in and live permissions', () => {
 });
 
 describe('an authenticated type reaches every signed-in user', () => {
-    it('published by root through the HTTP route, a non-admin user gets it on v1, v2 and in the history', async () => {
+    it.each(['the HTTP route', 'the events publish command'])('published by root through %s, a non-admin user gets it on v1, v2 and in the history', async (how) => {
         const cli = createCliServer({});
         const users = new CliUsersBuilder().setDefaultAdminPassword('rootpass1').setIpRateLimit(10_000).build();
         await users.ready;
@@ -246,7 +247,8 @@ describe('an authenticated type reaches every signed-in user', () => {
             v2.send({ op: 'subscribe', id: 'all', patterns: ['*'] });
             const v1 = await open(port, `/ws/qcli/events?ticket=${await ticket()}`);
             await waitFor(() => v2.messages.some((m) => m.op === 'subscribed'));
-            await request(cli.app).post(`${V1}/events/publish`).set(bearer(root)).send({ type: 'demo:ping', data: { note: 'http' } }).expect(201);
+            if (how === 'the HTTP route') await request(cli.app).post(`${V1}/events/publish`).set(bearer(root)).send({ type: 'demo:ping', data: { note: 'http' } }).expect(201);
+            else expect((await runCommand(cli, `events publish demo:ping --data ${JSON.stringify(JSON.stringify({ note: 'http' }))}`, root)).exitCode).toBe(0);
             await waitFor(() => v2.messages.filter((m) => m.op === 'event').length >= 1 && v1.messages.some((m) => m.type === 'demo:ping'));
             expect(v2.messages.find((m) => m.op === 'event').event.data).toEqual({ note: 'http' });
             const history = await request(cli.app).get(`${V1}/events/history?type=demo:ping`).set(bearer(ann)).expect(200);

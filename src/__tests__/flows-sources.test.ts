@@ -377,9 +377,9 @@ describe('conflicts and errors', () => {
         expect(await versions(t, 'mine')).toEqual([1]);
     });
 
-    it('failOnError at startup: true (the default) fails ready with the message, false goes on without that source', async () => {
-        const strict = await start({ expectStartFailure: true, configure: (b, dir) => (put(dir, 'bad.flow.yaml', 'name: Bad Name!\n'), b.addFlowFiles(['bad.flow.yaml'], { baseDir: dir, id: 'strict' })) });
-        expect(strict.failure?.message).toMatch(/^Flows: source strict: bad\.flow\.yaml: line 1, column \d+: /);
+    it('failOnError at startup: a source that cannot be loaded at all (true, the default) fails ready with the message, false goes on without it; one bad file never does', async () => {
+        const strict = await start({ configure: (b, dir) => (put(dir, 'bad.flow.yaml', 'name: Bad Name!\n'), b.addFlowFiles(['bad.flow.yaml'], { baseDir: dir, id: 'strict' })) });
+        expect(strict.flows.sources.list().find((r) => r.id === 'strict')!.error).toMatch(/^Flows: source strict: bad\.flow\.yaml: line 1, column \d+: /);
         const lax = await start({
             configure: (b, dir) => {
                 put(dir, 'bad.flow.yaml', 'name: Bad Name!\n');
@@ -395,8 +395,8 @@ describe('conflicts and errors', () => {
     });
 
     it('the error message has the line and column of the fault', async () => {
-        const t = await start({ expectStartFailure: true, configure: (b, dir) => (put(dir, 'x/deep.flow.yaml', 'name: ok\ntrigger:\n  type: manual\nsteps:\n  - id: a\n    type: set\n    values: 5\n'), b.addFlowDirectory('x', { baseDir: dir, id: 'dir' })) });
-        expect(t.failure?.message).toMatch(/^Flows: source dir: deep\.flow\.yaml: line 7, column \d+: .+/);
+        const t = await start({ configure: (b, dir) => (put(dir, 'x/deep.flow.yaml', 'name: ok\ntrigger:\n  type: manual\nsteps:\n  - id: a\n    type: set\n    values: 5\n'), b.addFlowDirectory('x', { baseDir: dir, id: 'dir' })) });
+        expect(t.flows.sources.list().find((r) => r.id === 'dir')!.error).toMatch(/^Flows: source dir: deep\.flow\.yaml: line 7, column \d+: .+/);
     });
 
     it('a source whose id is reserved, or taken, is refused at once', () => {
@@ -562,5 +562,74 @@ describe('settings (plugin entry)', () => {
         expect(cli.serverPlugins.states()[0]).toMatchObject({ name: 'flows', status: 'loaded' });
         const rows = (await request(cli.app).get(`${V1}/flows/sources`)).body;
         expect(rows.find((r: any) => r.id === 'settings.files').error).toMatch(/^Flows: source settings\.files: defs\/bad\.flow\.yaml: line 1/);
+    });
+
+    it('one invalid file does not stop the plugin: the valid files of the source load and run, the fault is reported for that file', async () => {
+        const t = await start({
+            configure: (b, dir) => {
+                put(dir, 'flows/a.flow.yaml', doc('a'));
+                put(dir, 'flows/broken.flow.yaml', 'name: Bad Name!\n');
+                put(dir, 'flows/b.flow.yaml', doc('b'));
+                b.addFlowDirectory('flows', { baseDir: dir, id: 'mine' });
+            },
+        });
+        // the worker and the triggers are up: the valid flows run
+        for (const name of ['a', 'b']) {
+            expect((await get(t, name)).enabled).toBe(true);
+            const run = await t.service.waitForRun(SYSTEM_CALLER, (await t.service.startRun(name, {})).runId, { timeoutMs: 15000 });
+            expect(run.status).toBe('completed');
+        }
+        const row = t.flows.sources.list().find((r) => r.id === 'mine')!;
+        expect(row.flows).toBe(2);
+        expect(row.error).toMatch(/^Flows: source mine: broken\.flow\.yaml: line 1, column \d+: /);
+        expect(t.notifications.notified).toEqual(['flows:source:mine']);
+        expect(t.events).toEqual([expect.objectContaining({ source: 'mine', startup: true })]);
+        expect(t.flows.attentionProviders[0].getAsync().some((i) => i.id === 'flows.source:mine')).toBe(true);
+        // fixing the file clears the fault and adds its flow
+        put(t.dir, 'flows/broken.flow.yaml', doc('broken'));
+        await t.flows.sources.reload('mine');
+        expect(t.flows.sources.list().find((r) => r.id === 'mine')).toMatchObject({ flows: 3 });
+        expect(t.flows.sources.list().find((r) => r.id === 'mine')!.error).toBeUndefined();
+        expect(t.notifications.active.size).toBe(0);
+    });
+
+    it('a reload that brings a bad file in keeps the other flows and the good version of the file that went bad, and reports the fault', async () => {
+        const t = await start({
+            configure: (b, dir) => {
+                put(dir, 'flows/a.flow.yaml', doc('a'));
+                put(dir, 'flows/b.flow.yaml', doc('b'));
+                b.addFlowDirectory('flows', { baseDir: dir, id: 'mine' });
+            },
+        });
+        put(t.dir, 'flows/a.flow.yaml', doc('a', '2').replace('type: set', 'type: set\n    nope: 1'));
+        put(t.dir, 'flows/b.flow.yaml', doc('b', '2'));
+        put(t.dir, 'flows/c.flow.yaml', doc('c'));
+        const failure = await t.flows.sources.reload('mine').catch((e) => e);
+        expect(failure).toMatchObject({ status: 422, code: 'source_error' });
+        expect(failure.message).toMatch(/^Flows: source mine: a\.flow\.yaml: /);
+        // a stays at its good version, b took its new one, c is new
+        expect(await versions(t, 'a')).toEqual([1]);
+        expect(await versions(t, 'b')).toEqual([2, 1]);
+        expect((await get(t, 'c')).enabled).toBe(true);
+        expect((await get(t, 'a')).missing).toBe(false);
+        const row = t.flows.sources.list().find((r) => r.id === 'mine')!;
+        expect(row.flows).toBe(3);
+        expect(row.error).toBe(failure.message);
+    });
+
+    it('several bad files: the first is told with the count of the others; a name used twice drops the second file only', async () => {
+        const t = await start({
+            configure: (b, dir) => {
+                put(dir, 'flows/1.flow.yaml', 'name: Bad One!\n');
+                put(dir, 'flows/2.flow.yaml', 'name: Bad Two!\n');
+                put(dir, 'flows/3.flow.yaml', doc('same'));
+                put(dir, 'flows/4.flow.yaml', doc('same', '2'));
+                b.addFlowDirectory('flows', { baseDir: dir, id: 'mine' });
+            },
+        });
+        const row = t.flows.sources.list().find((r) => r.id === 'mine')!;
+        expect(row.flows).toBe(1);
+        expect(row.error).toMatch(/\(and 2 more faulty items\)$/);
+        expect((await get(t, 'same')).enabled).toBe(true);
     });
 });
