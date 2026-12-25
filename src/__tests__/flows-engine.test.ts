@@ -382,6 +382,18 @@ describe('flows engine: durability', () => {
         expect((await ok.runToEnd((await ok.addRun(fine)).id)).status).toBe('completed');
     });
 
+    it('an inline step a plugin added has the step timeout and the abort signal like any other', async () => {
+        const e = env({
+            register: (r) =>
+                r.register({ type: 'demo.hang', title: 'Hang', group: 'demo', ports: ['out'], configSchema: { type: 'object' }, inline: true, execute: (ctx) => new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted')))) }, 'demo'),
+        });
+        const def = chain([['h', 'demo.hang', {}], ['s', 'control.set', { values: { a: 1 } }]]);
+        def.nodes[1].policy = { timeout: '5s' };
+        const flow = await e.addFlow(def);
+        const done = await e.runToEnd((await e.addRun(flow)).id);
+        expect(done).toMatchObject({ status: 'failed', error: { code: 'step_timeout', nodeId: 'h' } });
+    });
+
     it('a step waiting for its next attempt is closed with its run: cancelled for a cancel, timed_out for a limit', async () => {
         const e = env({ maxRunDays: 30 });
         e.executors.a = async () => {

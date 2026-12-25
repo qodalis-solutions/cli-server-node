@@ -315,7 +315,10 @@ export class FlowEngine {
 
         let result: FlowStepResult;
         try {
-            result = node.inline ? await execute!(this.stepContext(w, node, rendered!, new AbortController().signal)) : await this.runStep(w, node, execute!, rendered!);
+            // A built-in inline step is pure and runs in place; an inline step a plugin added has the step timeout and the abort signal like any other
+            // (only its checkpoint is shared with the steps around it)
+            const pure = node.inline && this.options.registry.pluginOf(node.type) === 'flows';
+            result = pure ? await execute!(this.stepContext(w, node, rendered!, new AbortController().signal)) : await this.runStep(w, node, execute!, rendered!);
         } catch (err) {
             if (err === ABORTED || w.lost || w.signal.aborted) return false;
             if (err === CANCELLED) {
