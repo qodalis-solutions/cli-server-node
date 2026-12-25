@@ -1,0 +1,20 @@
+# The services the demo can use, for trying them locally (not part of the server's own compose file):
+#   docker compose -f docker-compose.services.yml up -d
+# then see "Try the services with the demo" in README.md for the variables to start the demo with.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: qcli
+    ports:
+      - "5432:5432"
+  rabbitmq:
+    image: rabbitmq:4-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"

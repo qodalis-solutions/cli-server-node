@@ -548,10 +548,13 @@ mountPlugin(databasesPlugin);
 // Events over the demo database (QCLI_DEMO_EVENTS=database): broadcast between copies and delivery groups with retries, dead
 // letters and replay that survive a restart. Run two copies on one QCLI_DEMO_DB with different ports and QCLI_INSTANCE_ID to see them.
 // `demo fail-event` fills a dead letter (group demo.always-fails); `events dead-letters --group demo.always-fails`, `events replay`.
+// QCLI_DEMO_EVENTS_DB=postgres keeps them in the PostgreSQL database of QCLI_DEMO_POSTGRES instead (two copies can then run on different machines).
 if (process.env.QCLI_DEMO_EVENTS === 'database') {
-    const eventsTransport = new DatabaseEventTransport({ connection: demoDb, pollMs: 500 });
+    const onPostgres = process.env.QCLI_DEMO_EVENTS_DB === 'postgres' && !!process.env.QCLI_DEMO_POSTGRES;
+    const eventsRunner = databasesPlugin.databases.database(onPostgres ? 'postgres' : 'demo');
+    const eventsTransport = new DatabaseEventTransport({ connection: onPostgres && eventsRunner ? eventsRunner.connection : demoDb, pollMs: 500 });
     try {
-        databasesPlugin.databases.database('demo')?.addSource(eventsTransport.migrationSource);
+        eventsRunner?.addSource(eventsTransport.migrationSource);
     } catch {
         // already added
     }

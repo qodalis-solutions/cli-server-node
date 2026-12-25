@@ -399,11 +399,13 @@ new CliFlowsBuilder()
 - **Mode `seed`**: a flow whose name does not exist is imported once as a normal editable flow (a draft; published and enabled
   if the document says `enabled: true`). Later edits of the file are ignored and a deleted seed is not re-created (the names are
   remembered per source, in `seeded.json` of the plugin's state directory with a database store).
-- **Errors**: a source loads whole or not at all. At startup a fault stops the server (`ready` rejects) unless the source has
-  `failOnError: false`. On a reload the previous flows stay and the fault is an attention item (`flows.source`), a
-  notification `flows:source:<id>` (resolved by the next good load) and the event `flow:source-error`; the message is
-  `Flows: source <id>: <file>: line <n>, column <m>: <message>`. Two code sources, or a code source and a flow of the Console,
-  with one name are a source error (`the name "x" is also defined by ...`).
+- **Errors: one bad file never stops the plugin.** A file that cannot be read or does not validate (or repeats a name) is that file's
+  fault: the other files load, the faulty file keeps what it defined at the last good load, the worker and the triggers start, and the
+  fault is reported: the source's `error` (with the count of the other faulty items) and `faults` on its state, the attention item
+  (`flows.source`), the notification `flows:source:<id>` (resolved by the next good load) and the event `flow:source-error`. The message is
+  `Flows: source <id>: <file>: line <n>, column <m>: <message>`. This holds at startup, on a reload and from the watcher. `failOnError`
+  concerns a source that cannot be loaded at all (a named file that does not exist, an unreadable directory). Two code sources, or a code
+  source and a flow of the Console, with one name are a source error (`the name "x" is also defined by ...`); the first source added wins.
 - `GET /flows/sources` and `POST /flows/sources/{id}/reload` (`flows:admin`; `422 source_error` when the load fails, `409
   not_reloadable` for `code`), `flows sources [reload <id>]`, MCP `flows_sources`, `originTitle` on every flow.
 

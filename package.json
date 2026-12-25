@@ -1,7 +1,7 @@
 {
     "name": "@qodalis/cli-server-node",
     "version": "1.0.0-beta.58",
-    "description": "Node.js CLI server for Qodalis CLI ecosystem — use as a library in existing Express apps or run standalone",
+    "description": "Qodalis server for Node.js: Express, plugins, an HTTP and WebSocket API. Use it as a library in an existing Express app or run it standalone",
     "main": "dist/src/index.js",
     "types": "dist/src/index.d.ts",
     "bin": {

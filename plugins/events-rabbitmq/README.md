@@ -34,6 +34,7 @@ and act on each other's events (the signing secret keeps a message from another 
 - Messages: persistent, `message_id` = event id, `app_id` = instance id, `application/cloudevents+json`, header `x-qcli-signature`.
   A bad signature or a body that is no CloudEvents document goes to the group's dead queue (`bad signature`, `not a CloudEvents message`);
   a broadcast message with a bad signature is dropped and counted.
+- A message is decoded strictly (a `time`, a source that starts with `qcli/`, a whole `qclihops`); a signed **broadcast** older than 5 minutes (its signed `time`) is dropped and counted, so a captured message cannot be replayed later. A consumer channel (a group's or the broadcast queue) that the broker closes alone is opened again with its consumer after a moment. `stop` waits up to 10 s for running handlers.
 - Publishing waits for the broker's confirm (10 s at most). The connection reconnects with backoff 1 s to 30 s and declares its topology
   again; while it is down `publish` rejects and the health entry `events` is failing.
 - Dead letters: the first 200 can be listed; replay republishes to the group queue with no attempts, discard acknowledges. Stats list the

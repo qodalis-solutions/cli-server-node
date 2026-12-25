@@ -26,6 +26,8 @@ builder.addPlugin(eventsDatabasePluginEntry, { database: 'main' });   // QCLI_EV
   an event id that exists is skipped; an event nobody takes is not stored. What arrives together is one transaction (at most 100 events).
 - **Broadcast**: each copy registers the group `instance.<instanceId>` and consumes it; a publisher writes no delivery for its own
   copy. A copy shows it is alive every 20 s; instance groups not seen for 2 minutes are removed with their deliveries.
+  A copy that another copy removed (it stalled for more than 2 minutes) notices at its next heartbeat that its rows are gone, registers again at once and
+  fails the health entry `events` until then. If a batch of publishes fails, its events are written one by one and only the ones that fail are refused.
 - **Consume**: every copy polls the groups it subscribes: a conditional update takes up to 200 deliveries under a lease of 120 s, at most
   `parallel` (default 10) run at once per group. A claim counts as an attempt, so a copy that dies mid-handler ends dead-lettered after
   `maxAttempts`. Success deletes the delivery; failure retries after 5 s, 30 s, 3 min, 18 min, 18 min; then it is **dead** and kept with

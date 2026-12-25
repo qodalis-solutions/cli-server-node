@@ -1,21 +1,28 @@
-# Qodalis CLI Server (Node.js)
+# Qodalis server for Node.js
 
-Express server that runs server-side commands, files, data sources, jobs and a remote shell for the Qodalis web terminal.
+The Node.js Qodalis server: Express, plugins, an HTTP and WebSocket API.
 
 [![npm](https://img.shields.io/npm/v/@qodalis/cli-server-node)](https://www.npmjs.com/package/@qodalis/cli-server-node)
 [![npm abstractions](https://img.shields.io/npm/v/@qodalis/cli-server-abstractions?label=abstractions)](https://www.npmjs.com/package/@qodalis/cli-server-abstractions)
 [![Build & Test](https://github.com/qodalis-solutions/cli-server-node/actions/workflows/build.yml/badge.svg)](https://github.com/qodalis-solutions/cli-server-node/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`@qodalis/cli-server-node` is the Node.js backend of the [Qodalis CLI](https://cli.qodalis.com/docs). You register command processors (classes with a name, parameters and a handler); the browser terminal discovers them over REST and runs them as if they were local commands. Use it as a library inside an existing Express app or run it standalone.
+**Qodalis** is a platform for building and running the back office of an application or a site: a server you extend with plugins, a web Console to operate it, and a command line for everything the Console does.
+
+- **The server** (Node.js, .NET or Python, the same API on all three) runs inside your application or on its own. Plugins add what a back office needs: users and sign-in, jobs, flows (automation with a visual builder), content, reports, messaging, files, databases, Docker, a public API, and your own.
+- **Qodalis Console** is the web interface of a server: pages for every plugin, permissions per person and group, 11 languages, light and dark themes.
+- **Qodalis CLI** is the terminal: a web terminal you embed in Angular, React, Vue or plain TypeScript, where every server feature is also a command. It also works with no server at all, as a terminal with its own plugins.
+- **Where it runs:** on your own machines (on premise, your cloud account, a container next to your app). A hosted service with a private instance per organization is planned and is not available yet.
+
+**This repository is the Node.js server** (`@qodalis/cli-server-node`). You register command processors (classes with a name, parameters and a handler) and mount plugins; the terminal and the Console discover them over REST and run them. Use it as a library inside an existing Express app or run it standalone.
 
 | Part of the ecosystem | Repository |
 |---|---|
-| Web terminal (engine, Angular/React/Vue wrappers, plugins) | [qodalis-solutions/web-cli](https://github.com/qodalis-solutions/web-cli) |
+| Qodalis CLI: the web terminal (engine, Angular/React/Vue wrappers, plugins) | [qodalis-solutions/web-cli](https://github.com/qodalis-solutions/web-cli) |
 | Node.js server (this repo) | [qodalis-solutions/cli-server-node](https://github.com/qodalis-solutions/cli-server-node) |
 | .NET server (same API) | [qodalis-solutions/cli-server-dotnet](https://github.com/qodalis-solutions/cli-server-dotnet) |
 | Python server (same API) | [qodalis-solutions/cli-server-python](https://github.com/qodalis-solutions/cli-server-python) |
-| Qodalis Console (the admin UI) served by the admin plugin | [qodalis-solutions/qodalis-console](https://github.com/qodalis-solutions/cli-server-dashboard) (formerly cli-server-dashboard) |
+| Qodalis Console: the web interface, served by the admin plugin | [qodalis-solutions/qodalis-console](https://github.com/qodalis-solutions/qodalis-console) |
 | MCP bridge for Claude Code | [qodalis-solutions/mcp-cli](https://github.com/qodalis-solutions/mcp-cli) |
 
 ## Quick start
@@ -60,6 +67,8 @@ Run the standalone server instead (the built-in `http` command plus the weather 
 npx -p @qodalis/cli-server-node qodalis-cli-server
 ```
 
+**Environment variables** (the one table: every `QCLI_*` variable of the server, its plugins and the demo, with `PORT`):
+
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8047` | Listening port |
@@ -74,6 +83,20 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 | `QCLI_CACHE_DEFAULT_TTL` | 300 | Seconds an entry lives when the caller gives no `ttl` |
 | `QCLI_CACHE_REDIS_URL` | none | Redis url of the `cache-redis` plugin (setting `url`) |
 | `QCLI_DATA_DIR` | `./qcli-data` | The server's data directory when `createCliServer` gets no `dataDir`: runtime-installed server plugins, Console plugins, plugin data and settings. Must be writable |
+| `QCLI_APP_VERSION` / `QCLI_APP_BUILT_AT` | none | The version and the build time (ISO 8601) of the application the server runs in, shown by the health and status routes when the host gives no `app` option |
+| `QCLI_ADMIN_USERNAME` / `QCLI_ADMIN_PASSWORD` | `admin` / `admin` | Credentials of the standalone admin plugin (without the users plugin); change both |
+| `QCLI_ADMIN_JWT_SECRET` | random per start | Signing secret of the admin plugin's tokens |
+| `QCLI_FLOW_SECRET_<NAME>` | none | The value of the secret `NAME` for flows and jobs (`secrets.NAME`); a flow reads it only as a bare reference in steps that allow secrets |
+| `QCLI_RABBITMQ_URL` | none | Broker url of the `events-rabbitmq` plugin (setting `url`) |
+| `QCLI_EVENTS_SECRET` | none | Signing secret of the `events-rabbitmq` plugin, at least 32 characters (setting `secret`) |
+| `QCLI_IDENTITY_PUBLIC_URL` / `QCLI_IDENTITY_SECRET` / `QCLI_IDENTITY_RETURN_ORIGINS` | none | The identity plugin: the server's public address (for provider callbacks), the secret that signs its state, and the origins a sign-in may return to (comma separated) |
+| `QCLI_DOCKER_ENDPOINT` | none | Demo: the Docker endpoint the demo's Docker plugin uses (`unix:///var/run/docker.sock`); also `QCLI_DOCKER_COMPOSE_ROOTS` (comma separated folders) and `QCLI_DOCKER_ALLOW_UNPROTECTED` (`true`) |
+| `QCLI_GITHUB_CLIENT_ID` / `QCLI_GITHUB_CLIENT_SECRET` | none | Demo: a GitHub OAuth app that turns on "Continue with GitHub"; `QCLI_PUBLIC_URL` is the address GitHub returns to and `QCLI_IDENTITY_SIGN_UP=true` lets a new person sign up |
+| `QCLI_DEMO_DB` / `QCLI_DEMO_CONFIG` | a file in the temp folder | Demo: the SQLite file (flows, jobs, events, outbox) and the JSON file of the settings |
+| `QCLI_DEMO_EVENTS` | `memory` | Demo: `database` runs the events over the demo database, `rabbitmq` over RabbitMQ (with `QCLI_RABBITMQ_URL` and `QCLI_EVENTS_SECRET`); see [Try the services with the demo](#try-the-services-with-the-demo) |
+| `QCLI_DEMO_EVENTS_DB` | `sqlite` | Demo: `postgres` keeps the database transport's tables in the PostgreSQL database of `QCLI_DEMO_POSTGRES` |
+| `QCLI_DEMO_POSTGRES` / `QCLI_DEMO_REDIS_URL` / `QCLI_DEMO_CHROMIUM` | none | Demo: a PostgreSQL connection string for a second database, a Redis url for the demo's settings, the path of a Chromium for the PDF reports |
+| `QCLI_SHELL_ID` | set by the server | Marker in the environment of every remote shell, used to collect processes that escaped it on cleanup; not a setting |
 
 Plugin authors who only need the base types can depend on [`@qodalis/cli-server-abstractions`](packages/abstractions/README.md) (zero dependencies).
 
@@ -721,6 +744,39 @@ least one release. Hosts and plugin authors should move to the new ones:
 The wire compatibility (routes, permission, events, provider, data folder, package names) is described in the
 [admin plugin's README](plugins/admin/README.md#renamed-from-dashboard).
 
+## Flows
+
+Flows are automations: a **trigger** (manual, event, schedule or webhook) and **steps** (commands, HTTP calls, events, notifications, waits,
+branches, loops, subflows, tasks for people), written in the Console's builder, as YAML or in code, kept as a draft and published
+versions, and run durably with retries and history ([`@qodalis/cli-server-plugin-flows`](plugins/flows/README.md), HTTP at `/api/v1/qcli/flows`).
+
+- **Definitions** can live in the Console, in YAML (`flows import|export|validate`), in files and folders (`*.flow.yaml`, source `demo-flows` in the demo) or in code
+  (`addFlow`, `addFlowFiles`, `addFlowDirectory`, `addDefinitionSource`). A flow from a file or code is owned by its source (`origin`), read-only in the Console,
+  and follows its file. **One bad file never stops the plugin**: the other files load, the faulty file keeps what it defined at the last good load, and the
+  fault is reported (the source's `error` and `faults`, an attention item, the notification `flows:source:<id>`, the event `flow:source-error`).
+- **Tracing and debugging**: every queued or waiting run says what it waits for (`waitingFor`: task, event, timer, retry, subflow, debugger, queue, worker);
+  a run started with `debug: true` records a trace per step, can pause before each step or at breakpoints, mocks steps and answers with `step`, `continue` or `stop`
+  (`flows run --debug --pause --break --mock`, `flows run show|trace|debug`, MCP `flows_run_explain`).
+- **Tasks for people**, custom actions with their own permissions, secrets read only as bare references (`secrets.NAME`, variable `QCLI_FLOW_SECRET_<NAME>`),
+  parameters, lanes, `wait_for_event` (one event type; the wait is a row in the database, so any copy can deliver it), `databases.query`, steps shared by other plugins
+  (`messaging.send`, `jobs.trigger`) and the host's own (`addStep`).
+- **Triggers on events**: a flow starts on a declared event that triggers (`triggers: false`, user-only types and permission-scoped types the flow does not hold are
+  refused when saving and at run time). The trigger is the batch group `flows.triggers`: its handler returns when the runs are stored and throws when the store fails, so
+  the event is delivered again (runs keep a dedup key, a repeat starts nothing twice).
+- Permissions `flows:read|edit|publish|run|admin`, the terminal `flows ...`, 25 MCP tools, the Console page Flows. Settings, YAML, parameters, tasks, custom actions and
+  the full API are in the plugin's README.
+
+## Jobs defined at runtime
+
+The jobs plugin ([`@qodalis/cli-server-plugin-jobs`](plugins/jobs/README.md)) also runs jobs that people define, not only jobs written in code: a **definition**
+(`name`, `run`, one of `schedule`, `interval` or `on_event`, `permissions`, `params`, `timeout`, `retry`, `notifyOnFailure`) of kind command, HTTP, flow or a
+custom action, with versions and restore, created in the Console, from YAML files (`demo/jobs/*.job.yaml`) or in code. Creating and editing needs
+`jobs:edit`; `jobs:manage` starts, pauses and tests. An `on_event` job starts from a declared event (the bus group `jobs.events`: its handler returns when the job
+was handed to the scheduler and throws when the scheduler fails; a job may start twice after a crash between its start and the acknowledgement), keeps the event
+chain (two jobs that start each other stop at 16 hops) and with the flows plugin may carry a `filter`. Storage is a JSON file or the `database` setting (tables
+`QcliJobDefinitions`, `QcliJobDefinitionVersions`). The API is `/api/v1/qcli/jobs/definitions`, the terminal `jobs definitions ...`, the MCP tools `jobs_definitions_*`;
+details in the plugin's README.
+
 ## Server events
 
 `createCliServer` creates one event bus (`eventBus`). Everything that changes something publishes on it, and the
@@ -779,7 +835,9 @@ while a handler runs takes that event as its cause (`causationId`, `correlationI
 | `/ws/v1/qcli/events`, `/ws/qcli/events` | **v1** (deprecated, kept for the web CLI's packages): the flat message `{ ...data, type, timestamp }`, an implicit subscription to `*`, the same audiences, schemas and limits |
 
 Rules for every socket of the server: an upgrade with an `Origin` that is neither the server's own nor in `allowedOrigins` is refused
-with 403, with or without sign-in; with an auth provider an events socket needs a `?ticket=` (401 without); what a socket receives is
+with 403, with or without sign-in (on a server without sign-in the server's own origin is `localhost`, an IP address or a host listed in
+`allowedHosts` / `QCLI_ALLOWED_HOSTS`: a `Host` that merely equals the `Origin` proves nothing, because DNS rebinding makes any page "same origin";
+such a server answers a domain name that is not listed with 403 `host_not_allowed`, on HTTP and on upgrades); with an auth provider an events socket needs a `?ticket=` (401 without); what a socket receives is
 checked against its user's permissions **now** (resolved again when a user, group or token changes and every 30 seconds), so
 removing a permission stops the events at once. Limits (option `sockets: { perUser: 20, total: 1000, queueEvents: 1000, queueBytes: 4 MB }`):
 HTTP 429 beyond the number of sockets, inbound frames at most 8 KB (close 1009) and 20 per 10 seconds (close 4408), a socket whose
@@ -1708,6 +1766,20 @@ npm run dev          # standalone server with watch (tsx)
 
 cd demo && npm install && npm start   # full demo: all plugins, users (root / admin), MCP, shell
 ```
+
+### Try the services with the demo
+
+`docker compose -f docker-compose.services.yml up -d` starts PostgreSQL (`postgres/postgres`, database `qcli`), RabbitMQ (management on http://localhost:15672, `guest/guest`) and Redis. Start the demo (`cd demo && npm start`) with the variables of what you want to see; each needs the packages built (`npm run build` at the root):
+
+| To try | Start the demo with | What to look at |
+|---|---|---|
+| The events over a database (SQLite file) | `QCLI_DEMO_EVENTS=database` | `events transport`; `demo fail-event` fills the dead letter group `demo.always-fails`, then `events dead-letters --group demo.always-fails`, `events replay`. A second copy: same `QCLI_DEMO_DB`, another `PORT` and `QCLI_INSTANCE_ID` |
+| The events over PostgreSQL | `QCLI_DEMO_EVENTS=database QCLI_DEMO_POSTGRES=postgres://postgres:postgres@localhost:5432/qcli QCLI_DEMO_EVENTS_DB=postgres` | the same commands; the tables `QcliEvents`, `QcliEventGroups`, `QcliEventDeliveries` in the database `postgres` of the Console's Databases page |
+| The events over RabbitMQ | `QCLI_DEMO_EVENTS=rabbitmq QCLI_RABBITMQ_URL=amqp://guest:guest@localhost:5672 QCLI_EVENTS_SECRET=<32 or more characters>` | the queues of each group in the management page; `events transport` |
+| The cache in Redis (two levels) | `QCLI_CACHE_REDIS_URL=redis://localhost:6379` (add `QCLI_CACHE_BACKEND=redis` for Redis alone) | `cache stats`, `cache keys`; two copies share the entries, and a change on one drops the other's memory copy. Give every deployment that shares a Redis its own `QCLI_DEPLOYMENT_ID` |
+| Two copies | the same variables, another `PORT` and `QCLI_INSTANCE_ID` for the second | `events connections`, a flow run on one copy that waits for an event published on the other |
+
+A demo that is not started with a variable behaves as before (events and cache in memory).
 
 ### Flows and runtime jobs in the demo
 
