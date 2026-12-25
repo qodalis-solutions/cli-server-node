@@ -1,4 +1,4 @@
-import { evaluate, parseExpression, parseTemplate, toText, type FlowEvalOptions, type FlowExpressionNode } from './expression';
+import { evaluate, parseExpression, parseTemplate, renderCommandTemplate, toText, type FlowEvalOptions, type FlowExpressionNode } from './expression';
 import {
     DEFAULT_LIMITS,
     DEFAULT_POLICY,
@@ -57,6 +57,7 @@ function compileValue(value: unknown, schema: Schema): ConfigRenderer {
             const node: FlowExpressionNode = parseExpression(value);
             return (context, options) => evaluate(node, context, options);
         }
+        if (schema?.format === 'command') return (context, options) => renderCommandTemplate(value, context, options);
         const template = parseTemplate(value);
         if (template.parts.every((part) => 'text' in part)) {
             const text = template.parts.map((part) => (part as { text: string }).text).join('');

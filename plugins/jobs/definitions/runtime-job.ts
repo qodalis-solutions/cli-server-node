@@ -132,7 +132,7 @@ export class RuntimeJob implements ICliJob {
         };
         const { with: withSettings, ...rest } = def.run;
         // The settings of a step type are rendered with its schema, so a `format: expression` field is evaluated, not interpolated
-        const run = { ...render(rest), ...(withSettings ? { with: render(withSettings, flows0?.stepKind(def.run.type)?.configSchema) } : {}) } as JobDefinition['run'];
+        const run = { ...render(rest, { properties: { commands: { items: { format: 'command' } } } }), ...(withSettings ? { with: render(withSettings, flows0?.stepKind(def.run.type)?.configSchema) } : {}) } as JobDefinition['run'];
         try {
             await this.runKind(run, context, signal, log, mask, flows0, render);
         } catch (err) {

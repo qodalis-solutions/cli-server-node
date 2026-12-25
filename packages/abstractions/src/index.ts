@@ -352,6 +352,7 @@ export {
     renderConfig,
     expressionRoots,
     isBareSecretReference,
+    renderCommandTemplate,
     readsSecrets,
     SECRET_EXPRESSION_MESSAGE,
 } from './expressions/expression';

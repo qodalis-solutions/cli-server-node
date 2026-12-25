@@ -195,6 +195,17 @@ describe('templates in a job: event, secrets and flows', () => {
         await create('s3', { type: 'http', url: 'https://example.test/x', headers: { A: '{{ secrets.desk }}' } });
     });
 
+    it('a command job puts a parameter into its word and refuses one that would be a flag', async () => {
+        const h = await build(true);
+        await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: job('j-words', { type: 'command', commands: ['echo {{ params.who }}'] }, { params: [{ name: 'who', type: 'string', default: 'Ana Maria' }] }) });
+        expect((await logs(h, 'j-words')).status).toBe('completed');
+        expect(h.ran).toContain('Ana Maria');
+        await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: job('j-flag', { type: 'command', commands: ['echo {{ params.who }}'] }, { params: [{ name: 'who', type: 'string', default: '--all' }] }) });
+        const flag = await logs(h, 'j-flag');
+        expect(flag.status).toBe('failed');
+        expect(flag.error).toMatch(/cannot be a flag/);
+    });
+
     it('a flow job passes its templated input; jobs.trigger passes params to another job', async () => {
         const h = await build(true);
         const flows = h.flows!;

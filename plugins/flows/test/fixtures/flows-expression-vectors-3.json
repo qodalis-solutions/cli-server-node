@@ -1,5 +1,5 @@
 {
-  "description": "Expression vectors added by the code review of 2026-12-25 (contract section 22.2): an expression that reads the root `secrets` is exactly `secrets.NAME` or `secrets[\"NAME\"]`. Each case has `expression` or `template` and a `context`; `result` is the value, `refused: true` means evaluating throws (the evaluator refuses it at run time as validation does when saving).",
+  "description": "Expression vectors added by the code review of 2026-12-25 (contract section 22.2): an expression that reads the root `secrets` is exactly `secrets.NAME` or `secrets[\"NAME\"]`. Each case has `expression` or `template` and a `context`; `result` is the value, `refused: true` means evaluating throws (the evaluator refuses it at run time as validation does when saving). A case with `command` is a command line template rendered as a command line (contract section 22.3): `result` is the line the executor gets, `refused: true` means rendering throws an error whose message contains `message`.",
   "version": 1,
   "cases": [
     {
@@ -133,6 +133,104 @@
         }
       },
       "result": null
+    },
+    {
+      "name": "command: a plain line without a placeholder is left as written",
+      "command": "echo  plain   words",
+      "context": {},
+      "result": "echo  plain   words"
+    },
+    {
+      "name": "command: a value with spaces stays one word",
+      "command": "echo {{ a }}",
+      "context": {
+        "a": "x y"
+      },
+      "result": "echo \"x y\""
+    },
+    {
+      "name": "command: a value cannot add a word or a flag when it is part of a longer text",
+      "command": "users disable {{ user }}",
+      "context": {
+        "user": "bob --all"
+      },
+      "result": "users disable \"bob --all\""
+    },
+    {
+      "name": "command: two values are two words",
+      "command": "echo {{ a }} {{ b }}",
+      "context": {
+        "a": "1 2",
+        "b": "3"
+      },
+      "result": "echo \"1 2\" 3"
+    },
+    {
+      "name": "command: a placeholder inside quotes stays inside them",
+      "command": "echo \"hi {{ a }}\"",
+      "context": {
+        "a": "x y"
+      },
+      "result": "echo \"hi x y\""
+    },
+    {
+      "name": "command: a value with a double quote is quoted with single quotes",
+      "command": "echo {{ a }}",
+      "context": {
+        "a": "say \"hi\""
+      },
+      "result": "echo 'say \"hi\"'"
+    },
+    {
+      "name": "command: a negative number is a value, not a flag",
+      "command": "echo {{ a }}",
+      "context": {
+        "a": -5
+      },
+      "result": "echo \"-5\""
+    },
+    {
+      "name": "command: a word that is one placeholder and renders to nothing is left out",
+      "command": "echo {{ a }} end",
+      "context": {
+        "a": ""
+      },
+      "result": "echo end"
+    },
+    {
+      "name": "command: a word of text and a placeholder may hold a dash after the text",
+      "command": "echo --name={{ a }}",
+      "context": {
+        "a": "--x"
+      },
+      "result": "echo \"--name=--x\""
+    },
+    {
+      "name": "command: a word that is one placeholder and renders to a flag is refused",
+      "command": "echo {{ a }}",
+      "context": {
+        "a": "--all"
+      },
+      "refused": true,
+      "message": "a value cannot be a flag"
+    },
+    {
+      "name": "command: a single dash word is refused",
+      "command": "echo {{ a }}",
+      "context": {
+        "a": "-x"
+      },
+      "refused": true,
+      "message": "a value cannot be a flag"
+    },
+    {
+      "name": "command: a quoted placeholder alone is still one expression",
+      "command": "echo \"{{ a }}\"",
+      "context": {
+        "a": "--all"
+      },
+      "refused": true,
+      "message": "a value cannot be a flag"
     }
   ]
 }

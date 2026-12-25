@@ -439,6 +439,228 @@
         "tasks": [],
         "runs": []
       }
+    },
+    {
+      "name": "command words: a value that would be a flag fails the step with config_error and nothing runs",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "trigger": {
+        "input": {
+          "v": "--all"
+        }
+      },
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.command",
+            "config": {
+              "command": "echo {{ trigger.input.v }}"
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "commands:execute"
+        ]
+      },
+      "expect": {
+        "status": "failed",
+        "error": {
+          "code": "config_error",
+          "nodeId": "n"
+        },
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "n",
+            "status": "failed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
+    },
+    {
+      "name": "command words: a value with spaces is one word and the command runs",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "trigger": {
+        "input": {
+          "v": "a b"
+        }
+      },
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.command",
+            "config": {
+              "command": "echo {{ trigger.input.v }}"
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {
+              "output": "{{ steps.n.output.text }}"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "commands:execute"
+        ]
+      },
+      "expect": {
+        "status": "completed",
+        "output": "a b",
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "n",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "done",
+            "status": "completed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
+    },
+    {
+      "name": "command words: a custom action of kind command refuses a value that would be a flag",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "trigger": {
+        "input": {
+          "v": "-rf"
+        }
+      },
+      "actions": [
+        {
+          "name": "say",
+          "permissions": [
+            "commands:execute"
+          ],
+          "inputs": [
+            {
+              "name": "what",
+              "type": "string"
+            }
+          ],
+          "run": {
+            "type": "command",
+            "commands": [
+              "echo {{ input.what }}"
+            ]
+          }
+        }
+      ],
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "custom.say",
+            "config": {
+              "what": "{{ trigger.input.v }}"
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "commands:execute"
+        ]
+      },
+      "expect": {
+        "status": "failed",
+        "error": {
+          "code": "config_error",
+          "nodeId": "n"
+        },
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "n",
+            "status": "failed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
     }
   ]
 }

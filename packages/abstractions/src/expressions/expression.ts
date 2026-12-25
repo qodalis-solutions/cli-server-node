@@ -3,6 +3,8 @@
  * No `eval`, no `Function`. Parsing can fail ({@link FlowExpressionError}); evaluating never does.
  */
 
+import { COMMAND_FLAG_MESSAGE, COMMAND_MARK, assembleCommandLine } from './command-line';
+
 export type FlowExpressionErrorCode = 'expression_syntax' | 'expression_limit';
 
 /** A parse failure: `position` is the 1-based index of the first character of the offending token (length + 1 at the end). */
@@ -740,6 +742,30 @@ export function renderTemplate(template: string, context: unknown, options: Flow
     return out;
 }
 
+/**
+ * Renders a command line (a field with `format: command`): the line is split into words before any value is put in, so a value
+ * never adds a word, and a word that is one value alone cannot be a flag (contract section 22.3). Throws when it would be one.
+ */
+export function renderCommandTemplate(template: string, context: unknown, options: FlowEvalOptions = {}): string {
+    if (!template.includes('{{') && !template.includes('\\')) return template;
+    const parsed = parseTemplate(template);
+    let skeleton = '';
+    const values: string[] = [];
+    for (const part of parsed.parts) {
+        if ('text' in part) {
+            if (part.text.includes(COMMAND_MARK)) throw new Error('the command contains a control character');
+            skeleton += part.text;
+        } else {
+            skeleton += COMMAND_MARK;
+            values.push(toText(evaluate(part.node, context, options)));
+        }
+    }
+    if (values.length === 0) return skeleton;
+    const result = assembleCommandLine(skeleton, values);
+    if (result.flag) throw new Error(COMMAND_FLAG_MESSAGE);
+    return result.line;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Rendering a step's config
 
@@ -755,7 +781,7 @@ const schemaProperty = (schema: Schema, key: string): Schema => {
  * `format: expression`, which is evaluated as one expression. Keys are not rendered. Throws {@link FlowExpressionError}.
  */
 export function renderConfig(config: unknown, schema: Schema, context: unknown, options: FlowEvalOptions = {}): unknown {
-    if (typeof config === 'string') return schema?.format === 'expression' ? evaluate(config, context, options) : renderTemplate(config, context, options);
+    if (typeof config === 'string') return schema?.format === 'expression' ? evaluate(config, context, options) : schema?.format === 'command' ? renderCommandTemplate(config, context, options) : renderTemplate(config, context, options);
     if (Array.isArray(config)) {
         const items = isPlainObject(schema?.items) ? (schema!.items as Record<string, unknown>) : undefined;
         return config.map((item) => renderConfig(item, items, context, options));

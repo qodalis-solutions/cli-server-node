@@ -41,6 +41,9 @@ export function effectivePermissions(using: readonly string[] | undefined, own: 
     return [...new Set([...a.filter((p) => hasCliPermission(b, p)), ...b.filter((p) => hasCliPermission(a, p))])];
 }
 
+/** The commands of a run are command lines: split into words before a value goes in (contract section 22.3). */
+const COMMAND_RUN_SCHEMA = { properties: { commands: { items: { format: 'command' } } } };
+
 /** The inputs a run sees: the rendered settings with the defaults of the definition filled in. */
 function inputOf(def: ActionDefinition, config: Record<string, unknown>): Record<string, unknown> {
     const input: Record<string, unknown> = {};
@@ -69,7 +72,7 @@ export function createActionStep(def: ActionDefinition, deps: ActionStepDeps): F
             const context = { input, secrets: ctx.secrets ?? {}, run: ctx.context.run, flow: ctx.flow };
             let run: Record<string, unknown>;
             try {
-                run = renderConfig(def.run, undefined, context, { now: () => ctx.now() }) as Record<string, unknown>;
+                run = renderConfig(def.run, COMMAND_RUN_SCHEMA, context, { now: () => ctx.now() }) as Record<string, unknown>;
             } catch (err) {
                 throw new FlowStepError('config_error', `the action ${def.name}: ${err instanceof Error ? err.message : String(err)}`);
             }
