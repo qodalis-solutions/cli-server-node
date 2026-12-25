@@ -269,8 +269,27 @@ export class FlowTasksService {
 
     // ------------------------------------------------------------------ the API
 
+    /** Closes the open tasks whose due time passed, as the worker's sweep does, so that nothing past due is shown or answered as open. */
+    private async expirePastDue(): Promise<void> {
+        for (;;) {
+            const due = await this.store.dueTasks(this.now(), 100);
+            for (const task of due) await this.expire(task);
+            if (due.length < 100) return;
+        }
+    }
+
+    /** An open task whose due time passed is expired first (the worker's transition) and then refused: 409 `task_closed`, status `expired`. */
+    private async openOrExpire(task: FlowTaskRecord): Promise<void> {
+        if (task.status !== 'open') throw FlowsError.taskClosed(task.status);
+        if (task.dueAt && task.dueAt <= this.now()) {
+            await this.expire(task);
+            throw FlowsError.taskClosed('expired');
+        }
+    }
+
     async list(caller: TasksCaller, query: Record<string, unknown> = {}): Promise<{ items: FlowTaskRecord[]; total: number }> {
         this.require(caller, TASKS_PERMISSION);
+        await this.expirePastDue();
         const all = query.scope === 'all';
         if (all) this.require(caller, ADMIN);
         const statuses = (typeof query.status === 'string' && query.status ? query.status : 'open').split(',').map((s) => s.trim()).filter(Boolean) as FlowTaskStatus[];
@@ -280,6 +299,7 @@ export class FlowTasksService {
 
     async count(caller: TasksCaller): Promise<{ open: number; claimedByMe: number }> {
         this.require(caller, TASKS_PERMISSION);
+        await this.expirePastDue();
         return this.store.countTasks(await this.mineOf(caller));
     }
 
@@ -300,7 +320,7 @@ export class FlowTasksService {
         this.require(caller, TASKS_PERMISSION);
         const task = await this.load(id);
         if (!(await this.canAct(caller, task))) throw FlowsError.notAnActor();
-        if (task.status !== 'open') throw FlowsError.taskClosed(task.status);
+        await this.openOrExpire(task);
         return task;
     }
 
@@ -320,7 +340,7 @@ export class FlowTasksService {
     async release(caller: TasksCaller, id: string): Promise<FlowTaskRecord> {
         this.require(caller, TASKS_PERMISSION);
         const task = await this.load(id);
-        if (task.status !== 'open') throw FlowsError.taskClosed(task.status);
+        await this.openOrExpire(task);
         const admin = caller.can(ADMIN);
         if (!admin && task.claimedBy?.id !== this.who(caller).id) throw task.claimedBy ? FlowsError.taskClaimed(task.claimedBy.name) : FlowsError.notAnActor();
         if (!(await this.store.releaseTask(id, admin ? null : this.who(caller).id))) throw FlowsError.taskClaimed(task.claimedBy?.name ?? 'nobody');
@@ -333,10 +353,6 @@ export class FlowTasksService {
         const who = this.who(caller);
         if (task.claimedBy && task.claimedBy.id !== who.id) throw FlowsError.taskClaimed(task.claimedBy.name);
         const now = this.now();
-        if (task.dueAt && task.dueAt <= now) {
-            await this.expire(task);
-            throw FlowsError.taskClosed('expired');
-        }
         const outcome = typeof body.outcome === 'string' ? body.outcome : '';
         if (!task.outcomes.some((o) => o.name === outcome)) throw FlowsError.invalidInput('outcome', `outcome must be one of ${task.outcomes.map((o) => o.name).join(', ')}`);
         let values: Record<string, unknown> | null = null;
@@ -367,7 +383,7 @@ export class FlowTasksService {
         this.require(caller, TASKS_PERMISSION);
         this.require(caller, ADMIN);
         const task = await this.load(id);
-        if (task.status !== 'open') throw FlowsError.taskClosed(task.status);
+        await this.openOrExpire(task);
         const issues = validateActors(body.actors, 'actors');
         if (issues.length) throw FlowsError.invalidInput(issues[0].field, issues[0].message);
         const actors = body.actors as FlowActors;
@@ -383,7 +399,7 @@ export class FlowTasksService {
         this.require(caller, TASKS_PERMISSION);
         this.require(caller, ADMIN);
         const task = await this.load(id);
-        if (task.status !== 'open') throw FlowsError.taskClosed(task.status);
+        await this.openOrExpire(task);
         if (!(await this.store.closeTask(id, 'cancelled', this.now()))) throw FlowsError.taskClosed('closed');
         const closed = await this.load(id);
         this.untell(closed);

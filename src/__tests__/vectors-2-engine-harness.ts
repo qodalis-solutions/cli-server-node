@@ -63,6 +63,7 @@ const parkEarlyStep: FlowStepType = {
 
 export async function runVectorCase(c: VectorCase): Promise<Record<string, any>> {
     let skew = 0;
+    const refusals: Array<{ nodeId: string; code: string; status?: string }> = [];
     const requests: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
     const base = Date.parse(c.clock);
     const now = () => new Date(base + skew);
@@ -146,14 +147,19 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
             } else if (step.completeTask) {
                 const t = (await taskOf(step.completeTask.nodeId))!;
                 const by = step.completeTask.by ?? 'ann';
-                await flows.tasks.complete({ userId: by, userName: by, can: () => true, permissions: ['flows:tasks'] } as never, t.id, { outcome: step.completeTask.outcome, values: step.completeTask.values });
+                try {
+                    await flows.tasks.complete({ userId: by, userName: by, can: () => true, permissions: ['flows:tasks'] } as never, t.id, { outcome: step.completeTask.outcome, values: step.completeTask.values });
+                } catch (err) {
+                    // an answer the server refuses (a task past its due time): listed in `refusals`, the run goes on
+                    refusals.push({ nodeId: step.completeTask.nodeId, code: (err as { code?: string }).code ?? 'error', ...((err as { details?: { status?: string } }).details?.status ? { status: (err as { details: { status: string } }).details.status } : {}) });
+                }
             } else if (step.cancelTask) {
                 const t = (await taskOf(step.cancelTask.nodeId))!;
                 await flows.tasks.cancel(SYSTEM_CALLER as never, t.id);
             } else if (step.cancelRun) {
                 await service.cancel(SYSTEM_CALLER, runId);
             }
-            await idle();
+            if (!step.noSettle) await idle();
         }
         const run = await service.run(SYSTEM_CALLER, runId);
         const rows = (await service.steps(SYSTEM_CALLER, runId, { size: 100 })).items;
@@ -165,6 +171,7 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
             output: run.output ?? null,
             vars: run.state?.vars ?? {},
             steps: rows.map((r) => ({ nodeId: r.nodeId, status: r.status, attempt: r.attempt, ...(r.port ? { port: r.port } : {}), ...(r.status === 'timed_out' && r.error ? { error: { code: r.error.code } } : {}) })),
+            ...(refusals.length ? { refusals } : {}),
             tasks: tasks.map((t) => ({ nodeId: t.nodeId, status: t.status, ...((t as any).outcome ? { outcome: (t as any).outcome } : {}) })),
             requests: requests.map((r) => ({ method: r.method, url: r.url, headers: Object.fromEntries(Object.entries(r.headers).filter(([k]) => k.toLowerCase() !== 'idempotency-key')) })),
             leaked: Object.values(c.secrets ?? {}).some((secret) => JSON.stringify({ rows, run: run.state, output: run.output }).includes(secret)),

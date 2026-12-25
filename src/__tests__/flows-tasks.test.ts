@@ -342,6 +342,41 @@ describe('administrators, due times, reminders and the end of runs', () => {
         expect((await t.api('post', `/tasks/${task.id}/complete`, 'ann', { outcome: 'approve' })).body).toMatchObject({ error: 'task_closed', status: 'expired' });
     });
 
+    it('a task past its due time is closed to every action, lists and the count, even before the worker ticked; the run leaves by timeout once', async () => {
+        let skew = 0;
+        const t = await start((b) => b.setClock(() => new Date(Date.now() + skew)).setSettings(() => ({ workerIntervalMs: 60_000 })));
+        await make(t, 'overdue', { due: '1h', form: [] });
+        const actions: Array<[string, string, object | undefined]> = [['claim', 'ann', undefined], ['release', 'ann', undefined], ['complete', 'ann', { outcome: 'approve' }], ['reassign', 'cara', { actors: { users: ['bob'] } }], ['cancel', 'cara', undefined]];
+        for (const [action, who, body] of actions) {
+            const runId = await startRun(t, 'overdue', { amount: 1 });
+            await t.flows.worker.tick();
+            const task = await waitFor(async () => (await t.api('get', '/tasks', 'ann')).body.items?.find((x: { runId: string }) => x.runId === runId));
+            skew += 2 * 3_600_000;
+            // the due time passed and nobody swept: the action expires the task and is refused
+            const answer = await t.api('post', `/tasks/${task.id}/${action}`, who, body);
+            expect([action, answer.status, answer.body.error, answer.body.status]).toEqual([action, 409, 'task_closed', 'expired']);
+            expect((await t.api('get', `/tasks/${task.id}`, 'cara')).body.status).toBe('expired');
+            // the run is taken out of its wait by its timeout, once
+            for (let i = 0; i < 100 && (await t.flows.service.run(SYSTEM_CALLER, runId)).status !== 'completed'; i++) {
+                await t.flows.worker.tick();
+                await new Promise((r) => setTimeout(r, 10));
+            }
+            const run = await runDone(t, runId);
+            expect(run.output).toEqual({ result: 'late' });
+        }
+        expect(t.events.filter((e) => e === 'flow:task-expired')).toHaveLength(actions.length);
+        expect(await t.flows.tasks.sweep()).toMatchObject({ expired: 0 });
+        // lists and the count do not show a past-due open task as open
+        const runId = await startRun(t, 'overdue', { amount: 2 });
+        await t.flows.worker.tick();
+        await waitFor(async () => (await t.api('get', '/tasks', 'ann')).body.items?.find((x: { runId: string }) => x.runId === runId));
+        expect((await t.api('get', '/tasks/count', 'ann')).body.open).toBe(1);
+        skew += 2 * 3_600_000;
+        expect((await t.api('get', '/tasks/count', 'ann')).body.open).toBe(0);
+        expect((await t.api('get', '/tasks?status=open', 'ann')).body.total).toBe(0);
+        expect((await t.api('get', '/tasks?status=expired&scope=all', 'cara')).body.items.map((x: { runId: string }) => x.runId)).toContain(runId);
+    }, 30_000);
+
     it('a reminder notifies again (warning) once, at the remind time', async () => {
         const t = await start();
         await make(t, 'remind', { due: '1h', remind: '1s', form: [] });

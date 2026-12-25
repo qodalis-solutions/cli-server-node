@@ -18,6 +18,7 @@ describe('engine vectors 2', () => {
         expect(actual.steps).toEqual(want.steps);
         expect(actual.tasks).toEqual(want.tasks);
         expect(actual.runs).toEqual(want.runs);
+        if (want.refusals) expect(actual.refusals).toEqual(want.refusals);
         if (want.requests) expect(actual.requests).toEqual(want.requests);
         if (want.leaked !== undefined) expect(actual.leaked).toBe(want.leaked);
     }, 60_000);
