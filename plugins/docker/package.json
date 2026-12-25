@@ -194,6 +194,28 @@
                     }
                 },
                 {
+                    "key": "statsIntervalSeconds",
+                    "label": "Stats sampling interval (seconds)",
+                    "description": "Seconds between two samples of the running containers (the Overview charts); 0 turns the sampler off, 1-4 are used as 5",
+                    "type": "number",
+                    "default": 30,
+                    "validation": {
+                        "min": 0,
+                        "max": 3600
+                    }
+                },
+                {
+                    "key": "statsHistoryHours",
+                    "label": "Stats history (hours)",
+                    "description": "How long samples and event counts are kept in memory",
+                    "type": "number",
+                    "default": 24,
+                    "validation": {
+                        "min": 1,
+                        "max": 168
+                    }
+                },
+                {
                     "key": "timeoutSeconds",
                     "label": "Timeout (seconds)",
                     "description": "Timeout of one Engine API call (not of streams, pulls or exec)",
