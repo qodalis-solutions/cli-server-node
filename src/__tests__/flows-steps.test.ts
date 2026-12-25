@@ -256,6 +256,12 @@ describe('action.publishEvent', () => {
         expect(seen[1].audience).toEqual({});
     });
 
+    it('an event the bus would refuse (data over 256 KB) fails the step with invalid_event and publishes nothing (contract 22)', async () => {
+        const { seen, step } = setup();
+        expect(await fails(step(stepCtx({ event: 'a:big', data: { blob: 'x'.repeat(300 * 1024) } })))).toMatchObject({ code: 'invalid_event', message: expect.stringContaining('256 KB') });
+        expect(seen).toEqual([]);
+    });
+
     it('refuses a declared type that is not publishable (it belongs to its plugin) with config_error, also when the type comes from a template', async () => {
         const { seen, step } = setup({ 'jobs:done': { permission: 'jobs:read' }, 'user:deleted': {} });
         for (const event of ['jobs:done', 'user:deleted']) expect(await fails(step(stepCtx({ event })))).toMatchObject({ code: 'config_error', message: expect.stringContaining('reserved') });
