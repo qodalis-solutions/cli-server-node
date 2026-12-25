@@ -87,6 +87,7 @@ export class MemoryFlowsStore implements FlowsStore {
     async listTasks(query: FlowTaskQuery): Promise<FlowPage<FlowTaskRecord>> {
         const statuses = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
         const rows = [...this.tasks.values()]
+            .map((t) => (query.now && t.status === 'open' && t.dueAt && t.dueAt <= query.now ? { ...t, status: 'expired' as const } : t))
             .filter((t) => !statuses || statuses.includes(t.status))
             .filter((t) => !query.flow || t.flowId === query.flow || t.flowName === query.flow)
             .filter((t) => !query.run || t.runId === query.run)
@@ -95,8 +96,8 @@ export class MemoryFlowsStore implements FlowsStore {
         return page(rows.map(copy), query.paging);
     }
 
-    async countTasks(mine: FlowTaskMine): Promise<{ open: number; claimedByMe: number }> {
-        const open = [...this.tasks.values()].filter((t) => t.status === 'open' && MemoryFlowsStore.matches(t, mine));
+    async countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number }> {
+        const open = [...this.tasks.values()].filter((t) => t.status === 'open' && !(now && t.dueAt && t.dueAt <= now) && MemoryFlowsStore.matches(t, mine));
         return { open: open.length, claimedByMe: open.filter((t) => t.claimedBy?.id === mine.userId).length };
     }
 

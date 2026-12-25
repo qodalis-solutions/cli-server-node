@@ -424,6 +424,11 @@ export class SqlFlowsStore implements FlowsStore {
 
     // ------------------------------------------------------------------ tasks
 
+    /** An open task past its due time reads as `expired` (the transition itself is written by the sweep or an action). */
+    private static asRead(task: FlowTaskRecord, now?: string): FlowTaskRecord {
+        return now && task.status === 'open' && task.dueAt && task.dueAt <= now ? { ...task, status: 'expired' } : task;
+    }
+
     private static task(r: Row): FlowTaskRecord {
         const who = (id: unknown, name: unknown) => (id === null || id === undefined ? null : { id: String(id), name: String(name ?? id) });
         return {
@@ -472,10 +477,20 @@ export class SqlFlowsStore implements FlowsStore {
     }
 
     /** `Status = ...` and the "mine" test: an actor row with one of the keys (the (Kind, Value) index) or a claim by the user. */
-    private static taskWhere(q: Quote, t: Table, status: FlowTaskStatus[] | undefined, flow: string | undefined, mine: FlowTaskMine | undefined, run?: string): { clause: string; params: unknown[] } {
+    private static taskWhere(q: Quote, t: Table, status: FlowTaskStatus[] | undefined, flow: string | undefined, mine: FlowTaskMine | undefined, run?: string, now?: string): { clause: string; params: unknown[] } {
         const where: string[] = [];
         const params: unknown[] = [];
-        if (status?.length) (where.push(`${q('Status')} IN (${marks(status.length)})`), params.push(...status));
+        if (status?.length && !now) (where.push(`${q('Status')} IN (${marks(status.length)})`), params.push(...status));
+        else if (status?.length) {
+            // Reads never write: an open task past its due time is `expired` here, one statement, served by (Status, DueAt)
+            const parts: string[] = [];
+            for (const s of status) {
+                if (s === 'open') (parts.push(`(${q('Status')} = 'open' AND (${q('DueAt')} IS NULL OR ${q('DueAt')} > ?))`), params.push(now));
+                else if (s === 'expired') (parts.push(`(${q('Status')} = 'expired' OR (${q('Status')} = 'open' AND ${q('DueAt')} <= ?))`), params.push(now));
+                else (parts.push(`${q('Status')} = ?`), params.push(s));
+            }
+            where.push(`(${parts.join(' OR ')})`);
+        }
         if (flow) (where.push(`(${q('FlowId')} = ? OR ${q('FlowName')} = ?)`), params.push(flow, flow));
         if (run) (where.push(`${q('RunId')} = ?`), params.push(run));
         if (mine) {
@@ -491,17 +506,17 @@ export class SqlFlowsStore implements FlowsStore {
     async listTasks(query: FlowTaskQuery): Promise<FlowPage<FlowTaskRecord>> {
         return this.session(async (db, t, q) => {
             const status = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
-            const w = SqlFlowsStore.taskWhere(q, t, status, query.flow, query.mine, query.run);
+            const w = SqlFlowsStore.taskWhere(q, t, status, query.flow, query.mine, query.run, query.now);
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowTasks')}${w.clause}`, w.params))[0]?.N);
             const p = SqlFlowsStore.paging(db.dialect, query.paging);
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowTasks')}${w.clause} ORDER BY ${q('CreatedAt')} DESC, ${q('Id')} DESC${p.sql}`, [...w.params, ...p.params]);
-            return { items: rows.map(SqlFlowsStore.task), total };
+            return { items: rows.map((r) => SqlFlowsStore.asRead(SqlFlowsStore.task(r), query.now)), total };
         });
     }
 
-    async countTasks(mine: FlowTaskMine): Promise<{ open: number; claimedByMe: number }> {
+    async countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number }> {
         return this.session(async (db, t, q) => {
-            const w = SqlFlowsStore.taskWhere(q, t, ['open'], undefined, mine);
+            const w = SqlFlowsStore.taskWhere(q, t, ['open'], undefined, mine, undefined, now);
             const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, SUM(CASE WHEN ${q('ClaimedBy')} = ? THEN 1 ELSE 0 END) AS ${q('C')} FROM ${t('FlowTasks')}${w.clause}`, [mine.userId, ...w.params]))[0];
             return { open: num(row?.N), claimedByMe: num(row?.C) };
         });

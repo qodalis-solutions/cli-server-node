@@ -269,15 +269,6 @@ export class FlowTasksService {
 
     // ------------------------------------------------------------------ the API
 
-    /** Closes the open tasks whose due time passed, as the worker's sweep does, so that nothing past due is shown or answered as open. */
-    private async expirePastDue(): Promise<void> {
-        for (;;) {
-            const due = await this.store.dueTasks(this.now(), 100);
-            for (const task of due) await this.expire(task);
-            if (due.length < 100) return;
-        }
-    }
-
     /** An open task whose due time passed is expired first (the worker's transition) and then refused: 409 `task_closed`, status `expired`. */
     private async openOrExpire(task: FlowTaskRecord): Promise<void> {
         if (task.status !== 'open') throw FlowsError.taskClosed(task.status);
@@ -289,18 +280,16 @@ export class FlowTasksService {
 
     async list(caller: TasksCaller, query: Record<string, unknown> = {}): Promise<{ items: FlowTaskRecord[]; total: number }> {
         this.require(caller, TASKS_PERMISSION);
-        await this.expirePastDue();
         const all = query.scope === 'all';
         if (all) this.require(caller, ADMIN);
         const statuses = (typeof query.status === 'string' && query.status ? query.status : 'open').split(',').map((s) => s.trim()).filter(Boolean) as FlowTaskStatus[];
         for (const s of statuses) if (!['open', 'completed', 'cancelled', 'expired'].includes(s)) throw FlowsError.invalidField('status', 'status must be open, completed, cancelled or expired');
-        return this.store.listTasks({ status: statuses, flow: typeof query.flow === 'string' && query.flow ? query.flow : undefined, run: typeof query.run === 'string' && query.run ? query.run : undefined, ...(all ? {} : { mine: await this.mineOf(caller) }), paging: this.paging(query) });
+        return this.store.listTasks({ status: statuses, flow: typeof query.flow === 'string' && query.flow ? query.flow : undefined, run: typeof query.run === 'string' && query.run ? query.run : undefined, now: this.now(), ...(all ? {} : { mine: await this.mineOf(caller) }), paging: this.paging(query) });
     }
 
     async count(caller: TasksCaller): Promise<{ open: number; claimedByMe: number }> {
         this.require(caller, TASKS_PERMISSION);
-        await this.expirePastDue();
-        return this.store.countTasks(await this.mineOf(caller));
+        return this.store.countTasks(await this.mineOf(caller), this.now());
     }
 
     private async load(id: string): Promise<FlowTaskRecord> {
@@ -313,7 +302,8 @@ export class FlowTasksService {
         this.require(caller, TASKS_PERMISSION);
         const task = await this.load(id);
         if (!caller.can(ADMIN) && !(await this.canAct(caller, task))) throw FlowsError.notFound('task');
-        return task;
+        // A read never writes: an open task past its due time reads as expired (the sweep or an action makes it so in the store)
+        return task.status === 'open' && task.dueAt && task.dueAt <= this.now() ? { ...task, status: 'expired' } : task;
     }
 
     private async actable(caller: TasksCaller, id: string): Promise<FlowTaskRecord> {

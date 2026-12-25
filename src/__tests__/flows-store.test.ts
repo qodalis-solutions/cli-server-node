@@ -211,6 +211,30 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('reads at a time: an open task past its due time is not open, is expired in the mapping, and nothing is written', async () => {
+            await fresh();
+            const task = (id: string, over: Partial<FlowTaskRecord> = {}): FlowTaskRecord => ({
+                id, runId: `run-${id}`, flowId: 'f', flowName: 'refunds', nodeId: 'approve', visit: 1, title: `Task ${id}`, description: null, form: [], outcomes: [{ name: 'approve' }],
+                actors: { users: ['ann'] }, status: 'open', claimedBy: null, claimedAt: null, completedBy: null, completedAt: null, outcome: null, values: null, comment: null, dueAt: null, remindAt: null, createdAt: at(1), ...over,
+            } as FlowTaskRecord);
+            await store.insertTask(task('t1', { dueAt: at(10) }));
+            await store.insertTask(task('t2', { dueAt: at(50) }));
+            await store.insertTask(task('t3'));
+            await store.insertTask(task('t4', { status: 'expired', dueAt: at(5) }));
+            const mine = { userId: 'u-ann', keys: [{ kind: 'user' as const, value: 'ann' }] };
+            const ids = async (status: string[], now?: string) => (await store.listTasks({ mine, status: status as never, now, paging: paging() })).items.map((t) => [t.id, t.status].join(':')).sort();
+            // at 20: t1 is past due (the stored row is still open), t2 and t3 are open
+            expect(await ids(['open'], at(20))).toEqual(['t2:open', 't3:open']);
+            expect(await ids(['expired'], at(20))).toEqual(['t1:expired', 't4:expired']);
+            expect(await ids(['open', 'expired'], at(20))).toEqual(['t1:expired', 't2:open', 't3:open', 't4:expired']);
+            expect((await store.listTasks({ mine, status: ['open'], now: at(20), paging: paging() })).total).toBe(2);
+            expect(await store.countTasks(mine, at(20))).toEqual({ open: 2, claimedByMe: 0 });
+            expect(await store.countTasks(mine, at(60))).toEqual({ open: 1, claimedByMe: 0 });
+            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 0 });
+            expect((await store.getTask('t1'))?.status).toBe('open');
+            await done();
+        });
+
         it('signalRun keeps a signal for a step that is still executing; saveRun hands it over as the run parks (or drops it with a finished run)', async () => {
             await fresh();
             const f = flow();

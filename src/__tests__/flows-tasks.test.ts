@@ -374,7 +374,18 @@ describe('administrators, due times, reminders and the end of runs', () => {
         skew += 2 * 3_600_000;
         expect((await t.api('get', '/tasks/count', 'ann')).body.open).toBe(0);
         expect((await t.api('get', '/tasks?status=open', 'ann')).body.total).toBe(0);
-        expect((await t.api('get', '/tasks?status=expired&scope=all', 'cara')).body.items.map((x: { runId: string }) => x.runId)).toContain(runId);
+        const expiredRows = (await t.api('get', '/tasks?status=expired&scope=all', 'cara')).body.items as Array<{ id: string; runId: string; status: string }>;
+        const late = expiredRows.find((x) => x.runId === runId)!;
+        expect(late.status).toBe('expired');
+        expect((await t.api('get', '/tasks?scope=all&status=open,expired&run=' + runId, 'cara')).body.items[0].status).toBe('expired');
+        expect((await t.api('get', `/tasks/${late.id}`, 'cara')).body.status).toBe('expired');
+        // reads never write: the stored task is still open, nothing was published, the sweep is the one that closes it
+        const expiredEvents = () => t.events.filter((e) => e === 'flow:task-expired').length;
+        const before = expiredEvents();
+        expect((await t.flows.store.getTask(late.id))?.status).toBe('open');
+        expect(await t.flows.tasks.sweep()).toMatchObject({ expired: 1 });
+        expect(expiredEvents()).toBe(before + 1);
+        expect((await t.flows.store.getTask(late.id))?.status).toBe('expired');
     }, 30_000);
 
     it('a reminder notifies again (warning) once, at the remind time', async () => {
