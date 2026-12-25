@@ -1,3 +1,4 @@
+import type { ICliCache } from '@qodalis/cli-server-abstractions';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { rename, rm, writeFile, mkdir } from 'fs/promises';
 import { randomBytes } from 'crypto';
@@ -166,6 +167,7 @@ export interface CliServerPluginsHost {
     };
     config: ICliConfigService;
     eventBus: ICliEventBus;
+    cache: ICliCache;
     restart: ICliServerRestart;
     /** The server's audit sink (a no-op without a log): what `context.audit` writes to. */
     audit?(entry: AuditEntry & { timestamp?: number }): Promise<void>;
@@ -722,6 +724,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             dataDir,
             serverDataDir: this.dataDir,
             eventBus: cliEventBusWithSource(host.eventBus, candidate.package),
+            cache: host.cache.namespace(candidate.name),
             pluginSettingsStore: this.settingsFile(),
             restart: host.restart,
             ...(host.builder.notifications ? { notifications: host.builder.notifications } : {}),

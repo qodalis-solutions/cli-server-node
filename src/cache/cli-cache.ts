@@ -1,0 +1,427 @@
+import {
+    CACHE_MAX_TAGS,
+    DEFAULT_CACHE_MAX_ENTRY_BYTES,
+    DEFAULT_CACHE_TTL_SECONDS,
+    cacheKeyProblem,
+    cacheNamespaceOf,
+    type CliCacheKeyInfo,
+    type CliCacheNamespaceStats,
+    type CliCacheOptions,
+    type CliCacheStats,
+    type CliCacheStored,
+    type CliEvent,
+    type ICliCache,
+    type ICliCacheStore,
+    type ICliEventBus,
+} from '@qodalis/cli-server-abstractions';
+
+export interface CliCacheInit {
+    store: ICliCacheStore;
+    /** Seconds (default 300). */
+    defaultTtl?: number;
+    maxEntryBytes?: number;
+    now?(): number;
+    /** A store that fails is reported here; the cache behaves as empty meanwhile. */
+    health?: { ok(): void; failing(message: string): void };
+    /** How long `getOrCreate` takes a backend lock for, in ms (default 10,000). */
+    lockMs?: number;
+}
+
+interface Counters {
+    hits: number;
+    misses: number;
+    sets: number;
+    evictions: number;
+    rejected: number;
+    factoryCount: number;
+    factoryMs: number;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The cache of the server (contract section 11): serialization, namespaces, single flight, stale-while-revalidate and counters over a
+ * store. A store that fails is never thrown to the caller: the cache behaves as empty and the health entry `cache` fails.
+ */
+export class CliCache implements ICliCache {
+    store: ICliCacheStore;
+    readonly defaultTtl: number;
+    readonly maxEntryBytes: number;
+    private readonly now: () => number;
+    private readonly health?: CliCacheInit['health'];
+    private readonly lockMs: number;
+    private readonly counters = new Map<string, Counters>();
+    private readonly flights = new Map<string, Promise<unknown>>();
+    private readonly refreshing = new Set<string>();
+    private bus?: ICliEventBus;
+    private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; off?: () => void }> = [];
+    private failing = false;
+
+    constructor(init: CliCacheInit) {
+        this.store = init.store;
+        this.defaultTtl = init.defaultTtl ?? DEFAULT_CACHE_TTL_SECONDS;
+        this.maxEntryBytes = init.maxEntryBytes ?? DEFAULT_CACHE_MAX_ENTRY_BYTES;
+        this.now = init.now ?? Date.now;
+        this.health = init.health;
+        this.lockMs = init.lockMs ?? 10_000;
+        this.store.evictionListener = (key) => this.count(key).evictions++;
+    }
+
+    /** Replaces the store (a plugin's, while mounting; before the server starts). */
+    useStore(store: ICliCacheStore): void {
+        this.store = store;
+        store.evictionListener = (key) => this.count(key).evictions++;
+    }
+
+    // ------------------------------------------------------------------ plumbing
+
+    private count(key: string): Counters {
+        const ns = cacheNamespaceOf(key);
+        let c = this.counters.get(ns);
+        if (!c) this.counters.set(ns, (c = { hits: 0, misses: 0, sets: 0, evictions: 0, rejected: 0, factoryCount: 0, factoryMs: 0 }));
+        return c;
+    }
+
+    private ok(): void {
+        if (!this.failing) return;
+        this.failing = false;
+        this.health?.ok();
+    }
+
+    private fail(err: unknown): void {
+        if (!this.failing) {
+            this.failing = true;
+            this.health?.failing(`the cache store ${this.store.name} failed: ${(err as Error)?.message ?? err}`);
+        }
+    }
+
+    /** One store call; a failure is reported and answers `fallback`. */
+    private async guard<T>(call: () => Promise<T>, fallback: T): Promise<T> {
+        try {
+            const result = await call();
+            this.ok();
+            return result;
+        } catch (err) {
+            this.fail(err);
+            return fallback;
+        }
+    }
+
+    private static check(key: string): void {
+        const problem = cacheKeyProblem(key);
+        if (problem) throw new Error(problem);
+    }
+
+    /** Called when the server starts: the subscriptions of `invalidateOn` made before attach now. */
+    attachBus(bus: ICliEventBus): void {
+        this.bus = bus;
+        for (const sub of this.subscriptions) if (!sub.off) sub.off = bus.subscribe(sub.pattern, sub.handler);
+    }
+
+    // ------------------------------------------------------------------ reading
+
+    private async read(key: string): Promise<CliCacheStored | undefined> {
+        return this.guard(() => this.store.get(key), undefined);
+    }
+
+    /** A fresh entry's value; a read of a sliding entry moves its expiry. */
+    private async fresh(key: string, stored: CliCacheStored): Promise<unknown> {
+        if (stored.slidingMs) {
+            const now = this.now();
+            const moved = Math.min(now + stored.slidingMs, stored.maxExpiresAt ?? Infinity);
+            if (moved > stored.expiresAt) {
+                const extended = { ...stored, expiresAt: moved, staleUntil: stored.staleUntil + (moved - stored.expiresAt) };
+                await this.guard(() => this.store.set(key, extended), undefined);
+            }
+        }
+        return JSON.parse(stored.value);
+    }
+
+    async get<T = unknown>(key: string): Promise<T | undefined> {
+        CliCache.check(key);
+        const stored = await this.read(key);
+        const counters = this.count(key);
+        if (!stored || this.now() >= stored.expiresAt) {
+            counters.misses++;
+            return undefined;
+        }
+        counters.hits++;
+        return (await this.fresh(key, stored)) as T;
+    }
+
+    // ------------------------------------------------------------------ writing
+
+    async set(key: string, value: unknown, options: CliCacheOptions = {}): Promise<void> {
+        CliCache.check(key);
+        const tags = options.tags ?? [];
+        if (tags.length > CACHE_MAX_TAGS) throw new Error(`a cache entry has at most ${CACHE_MAX_TAGS} tags`);
+        for (const tag of tags) {
+            const problem = cacheKeyProblem(tag);
+            if (problem) throw new Error(`tag: ${problem}`);
+        }
+        let json: string | undefined;
+        try {
+            json = JSON.stringify(value);
+        } catch (err) {
+            throw new Error(`the value cannot be cached: ${(err as Error).message}`);
+        }
+        if (json === undefined) throw new Error('the value cannot be cached: it is not JSON (undefined, a function or a symbol)');
+        const ttl = options.ttl ?? this.defaultTtl;
+        if (!(ttl > 0)) return;
+        const counters = this.count(key);
+        const bytes = Buffer.byteLength(json);
+        if (bytes > this.maxEntryBytes || (this.store.limits && bytes > this.store.limits.maxBytes)) {
+            counters.rejected++;
+            return;
+        }
+        const now = this.now();
+        const hardEnd = now + ttl * 1000;
+        const sliding = options.slidingTtl && options.slidingTtl > 0 ? options.slidingTtl * 1000 : undefined;
+        const expiresAt = sliding ? Math.min(now + sliding, hardEnd) : hardEnd;
+        const stored: CliCacheStored = {
+            value: json,
+            writtenAt: now,
+            expiresAt,
+            staleUntil: expiresAt + Math.max(0, options.staleWhileRevalidate ?? 0) * 1000,
+            ...(sliding ? { slidingMs: sliding, maxExpiresAt: hardEnd } : {}),
+            tags: [...new Set(tags)],
+        };
+        if (await this.guard(async () => (await this.store.set(key, stored), true), false)) counters.sets++;
+    }
+
+    async delete(key: string): Promise<boolean> {
+        CliCache.check(key);
+        return this.guard(() => this.store.delete(key), false);
+    }
+
+    async deleteByTag(tag: string): Promise<number> {
+        const problem = cacheKeyProblem(tag);
+        if (problem) throw new Error(`tag: ${problem}`);
+        return this.guard(() => this.store.deleteByTag(tag), 0);
+    }
+
+    async deleteByPrefix(prefix: string): Promise<number> {
+        if (typeof prefix !== 'string') throw new Error('a prefix is text');
+        return this.guard(() => this.store.deleteByPrefix(prefix), 0);
+    }
+
+    // ------------------------------------------------------------------ getOrCreate
+
+    async getOrCreate<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions = {}): Promise<T> {
+        CliCache.check(key);
+        const stored = await this.read(key);
+        const now = this.now();
+        const counters = this.count(key);
+        if (stored && now < stored.expiresAt) {
+            counters.hits++;
+            return (await this.fresh(key, stored)) as T;
+        }
+        if (stored && now < stored.staleUntil) {
+            // The old value at once; one refresh in the background (a failed refresh keeps the old value until the window ends)
+            counters.hits++;
+            if (!this.refreshing.has(key)) {
+                this.refreshing.add(key);
+                void this.flight(key, factory, options, false)
+                    .catch(() => undefined)
+                    .finally(() => this.refreshing.delete(key));
+            }
+            return JSON.parse(stored.value) as T;
+        }
+        counters.misses++;
+        return this.flight(key, factory, options, true);
+    }
+
+    /** One run of the factory per key in this process: concurrent callers share it (and its error). */
+    private flight<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<T> {
+        const existing = this.flights.get(key) as Promise<T> | undefined;
+        if (existing) return existing;
+        const run = this.produce(key, factory, options, rereadAfterWait).finally(() => {
+            if (this.flights.get(key) === run) this.flights.delete(key);
+        });
+        this.flights.set(key, run);
+        return run;
+    }
+
+    private async produce<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<T> {
+        let release: (() => Promise<void>) | undefined;
+        if (this.store.shared && this.store.lock) {
+            release = await this.guard(() => this.store.lock!(key, this.lockMs), undefined);
+            if (!release && rereadAfterWait) {
+                // Another copy is producing it: wait for its entry (up to the lock's time), then produce it ourselves
+                const end = this.now() + this.lockMs;
+                while (this.now() < end) {
+                    await sleep(25);
+                    const stored = await this.read(key);
+                    if (stored && this.now() < stored.expiresAt) return JSON.parse(stored.value) as T;
+                    release = await this.guard(() => this.store.lock!(key, this.lockMs), undefined);
+                    if (release) break;
+                }
+            }
+            if (release) {
+                // Taken the lock: another copy may have filled the key meanwhile
+                const stored = await this.read(key);
+                if (stored && this.now() < stored.expiresAt && rereadAfterWait) {
+                    await release().catch(() => undefined);
+                    return JSON.parse(stored.value) as T;
+                }
+            }
+        }
+        const counters = this.count(key);
+        const started = Date.now();
+        try {
+            const value = await factory();
+            counters.factoryCount++;
+            counters.factoryMs += Date.now() - started;
+            await this.set(key, value, options);
+            return value;
+        } catch (err) {
+            counters.factoryCount++;
+            counters.factoryMs += Date.now() - started;
+            throw err;
+        } finally {
+            await release?.().catch(() => undefined);
+        }
+    }
+
+    // ------------------------------------------------------------------ views and invalidation
+
+    namespace(name: string): ICliCache {
+        const problem = cacheKeyProblem(name);
+        if (problem || name.includes(':')) throw new Error('a namespace is text without `:` or control characters');
+        return new CliCacheView(this, `${name}:`);
+    }
+
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[], prefix = ''): () => void {
+        const handler = (event: CliEvent): void => {
+            let list: string[];
+            try {
+                list = tags(event);
+            } catch {
+                return;
+            }
+            for (const tag of list) void this.deleteByTag(`${prefix}${tag}`).catch(() => undefined);
+        };
+        const sub: { pattern: string; handler: (event: CliEvent) => void; off?: () => void } = { pattern, handler };
+        if (this.bus) sub.off = this.bus.subscribe(pattern, handler);
+        this.subscriptions.push(sub);
+        return () => {
+            sub.off?.();
+            const i = this.subscriptions.indexOf(sub);
+            if (i >= 0) this.subscriptions.splice(i, 1);
+        };
+    }
+
+    // ------------------------------------------------------------------ for the API and the commands
+
+    async statistics(): Promise<CliCacheStats> {
+        const stored = await this.guard(() => this.store.stats(), { entries: 0, bytes: 0, namespaces: [] });
+        const names = new Set([...stored.namespaces.map((n) => n.name), ...this.counters.keys()]);
+        const namespaces: CliCacheNamespaceStats[] = [...names].sort().map((name) => {
+            const size = stored.namespaces.find((n) => n.name === name);
+            const c = this.counters.get(name);
+            return { name, entries: size?.entries ?? 0, bytes: size?.bytes ?? 0, hits: c?.hits ?? 0, misses: c?.misses ?? 0, sets: c?.sets ?? 0, evictions: c?.evictions ?? 0, rejected: c?.rejected ?? 0, factoryCount: c?.factoryCount ?? 0, factoryMs: c?.factoryMs ?? 0 };
+        });
+        return {
+            backend: this.store.name,
+            shared: this.store.shared,
+            lists: this.store.lists,
+            entries: stored.entries,
+            bytes: stored.bytes,
+            ...(this.store.limits ? { maxEntries: this.store.limits.maxEntries, maxBytes: this.store.limits.maxBytes } : {}),
+            defaultTtl: this.defaultTtl,
+            namespaces,
+        };
+    }
+
+    /** The keys of a namespace (all when omitted), sorted, filtered by text, paged; empty when the store cannot list. */
+    async keys(namespace: string | undefined, q: string, page: number, size: number): Promise<{ items: CliCacheKeyInfo[]; total: number }> {
+        if (!this.store.lists) return { items: [], total: 0 };
+        if (namespace === 'default') {
+            // Keys without a `:`: the store filters by prefix only, so read them all and cut here
+            const all = await this.guard(() => this.store.keys('', q, 1, Number.MAX_SAFE_INTEGER), { items: [], total: 0 });
+            const own = all.items.filter((k) => !k.key.includes(':'));
+            const from = Math.max(0, (page - 1) * size);
+            return { items: own.slice(from, from + size), total: own.length };
+        }
+        return this.guard(() => this.store.keys(namespace ? `${namespace}:` : '', q, page, size), { items: [], total: 0 });
+    }
+
+    /** One entry with its value text; undefined when not there. */
+    async entry(key: string): Promise<{ key: string; bytes: number; expiresAt: string; tags: string[]; value: string } | undefined> {
+        CliCache.check(key);
+        const stored = await this.read(key);
+        if (!stored || this.now() >= stored.staleUntil) return undefined;
+        return { key, bytes: Buffer.byteLength(stored.value), expiresAt: new Date(stored.expiresAt).toISOString(), tags: stored.tags, value: stored.value };
+    }
+
+    /** Deletes a namespace; answers how many entries went. */
+    async clearNamespace(namespace: string): Promise<number> {
+        if (namespace === 'default') {
+            let n = 0;
+            for (const k of (await this.keys('default', '', 1, Number.MAX_SAFE_INTEGER)).items) if (await this.delete(k.key)) n++;
+            return n;
+        }
+        return this.deleteByPrefix(`${namespace}:`);
+    }
+
+    clearAll(): Promise<number> {
+        return this.deleteByPrefix('');
+    }
+
+    async start(host: { instanceId: string; bus: ICliEventBus }): Promise<void> {
+        this.attachBus(host.bus);
+        await this.store.start?.(host);
+    }
+
+    async stop(): Promise<void> {
+        for (const sub of this.subscriptions) {
+            sub.off?.();
+            sub.off = undefined;
+        }
+        await this.store.stop?.();
+    }
+}
+
+/** A namespace of the cache: its keys, prefixes and tags carry `name:` in front. */
+class CliCacheView implements ICliCache {
+    constructor(
+        private readonly root: CliCache,
+        private readonly prefix: string,
+    ) {}
+
+    get<T = unknown>(key: string): Promise<T | undefined> {
+        return this.root.get<T>(this.prefix + key);
+    }
+
+    set(key: string, value: unknown, options?: CliCacheOptions): Promise<void> {
+        return this.root.set(this.prefix + key, value, this.options(options));
+    }
+
+    delete(key: string): Promise<boolean> {
+        return this.root.delete(this.prefix + key);
+    }
+
+    getOrCreate<T>(key: string, factory: () => Promise<T>, options?: CliCacheOptions): Promise<T> {
+        return this.root.getOrCreate(this.prefix + key, factory, this.options(options));
+    }
+
+    deleteByTag(tag: string): Promise<number> {
+        return this.root.deleteByTag(this.prefix + tag);
+    }
+
+    deleteByPrefix(prefix: string): Promise<number> {
+        return this.root.deleteByPrefix(this.prefix + prefix);
+    }
+
+    namespace(name: string): ICliCache {
+        return new CliCacheView(this.root, `${this.prefix}${name}:`);
+    }
+
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[]): () => void {
+        return this.root.invalidateOn(pattern, tags, this.prefix);
+    }
+
+    private options(options?: CliCacheOptions): CliCacheOptions | undefined {
+        return options?.tags ? { ...options, tags: options.tags.map((t) => this.prefix + t) } : options;
+    }
+}

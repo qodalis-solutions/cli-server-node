@@ -10,6 +10,8 @@ import { DATA_EXPLORER_POLICY_SERVICE, DATA_EXPLORER_SAVED_QUERIES_SERVICE, type
 import { createCliController } from './controllers/cli-controller';
 import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
+import { CliCache } from './cache/cli-cache';
+import { MemoryCacheStore } from './cache/memory-cache-store';
 import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
 import { CliEventsCommandProcessor } from './processors/cli-events-command-processor';
 import { CORE_EVENT_DECLARATIONS } from './events/core-event-declarations';
@@ -30,7 +32,10 @@ import {
     trustedProxyHops,
     authHasPermission,
 } from './auth/cli-server-auth';
-import { DATA_EXPLORER_SERVICE, DataExplorerCaller, hasCliPermission, runWithRequestOrigin } from '@qodalis/cli-server-abstractions';
+import {
+    CACHE_SERVICE,
+    type ICliCache,
+    type ICliCacheStore, DATA_EXPLORER_SERVICE, DataExplorerCaller, hasCliPermission, runWithRequestOrigin } from '@qodalis/cli-server-abstractions';
 import { requestOrigin } from './auth/cli-server-auth';
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
 import { getCliCaller } from './auth/cli-caller';
@@ -217,6 +222,10 @@ export interface MountablePlugin {
     events?: CliEventDeclaration[];
     /** The transport events travel over (the events-database and events-rabbitmq plugins); two plugins setting one fail the mount. */
     eventTransport?: ICliEventTransport;
+    /** The store the cache keeps its entries in (the cache-redis plugin); two plugins setting one fail the mount. */
+    cacheStore?: ICliCacheStore;
+    /** Receives the server's cache, already the namespace of the plugin's id, when mounted. */
+    setCache?(cache: ICliCache): void;
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
     /** Hands the plugin the relay for callers that must see a transport refusal (the databases plugin's outbox). */
@@ -270,6 +279,8 @@ export interface CliServerOptions {
     allowedOrigins?: string[];
     /** Limits of the events sockets: `{ perUser: 20, total: 1000, queueEvents: 1000, queueBytes: 4 MB }` by default. */
     sockets?: Partial<CliSocketLimits>;
+    /** The cache (contract section 11): `backend` is `memory`, `redis` or `hybrid` (default: the mounted store plugin, else memory; env `QCLI_CACHE_BACKEND`); `maxEntries`, `maxBytes`, `defaultTtl` (seconds) and `maxEntryBytes` also come from `QCLI_CACHE_MAX_ENTRIES`, `QCLI_CACHE_MAX_BYTES`, `QCLI_CACHE_DEFAULT_TTL`. */
+    cache?: { backend?: 'memory' | 'redis' | 'hybrid'; maxEntries?: number; maxBytes?: number; defaultTtl?: number; maxEntryBytes?: number };
     /** Events: `transport` is `memory`, `database` or `rabbitmq` (default: the mounted transport plugin, else memory; env `QCLI_EVENTS_TRANSPORT`). */
     events?: { transport?: 'memory' | 'database' | 'rabbitmq' };
     /** The id of this server instance (default: a new UUID per start); sent in the v2 events `hello`. */
@@ -403,6 +414,8 @@ export interface CliServerResult {
      * WebSocket subscribes to `*` and applies each event's audience.
      */
     eventBus: ICliEventBus;
+    /** The server's cache (the plugin service `cache`): JSON values, namespaces, tags, single-flight `getOrCreate`. */
+    cache: CliCache;
     /**
      * Server-wide runtime options set by plugins (same object as `builder.serverOptions`):
      * `externalAuthentication` (set by the users plugin with an external auth adapter)
@@ -650,6 +663,37 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // The custom types an administrator declared are read once the config store is ready
     void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
     const eventBus = new CliEventBus({ catalog: () => eventCatalog, instanceId, health: eventsHealth });
+    // The cache: memory by default; a store plugin (cache-redis) replaces the store while mounting
+    const envNumber = (name: string): number | undefined => {
+        const n = Number(process.env[name]);
+        return process.env[name]?.trim() && Number.isFinite(n) ? n : undefined;
+    };
+    const wantedCacheBackend = (options.cache?.backend ?? process.env.QCLI_CACHE_BACKEND?.trim() ?? '').toLowerCase();
+    let cacheFailing = false;
+    const cache = new CliCache({
+        store: new MemoryCacheStore({ maxEntries: options.cache?.maxEntries ?? envNumber('QCLI_CACHE_MAX_ENTRIES'), maxBytes: options.cache?.maxBytes ?? envNumber('QCLI_CACHE_MAX_BYTES') }),
+        defaultTtl: options.cache?.defaultTtl ?? envNumber('QCLI_CACHE_DEFAULT_TTL'),
+        maxEntryBytes: options.cache?.maxEntryBytes,
+        health: {
+            ok: () => {
+                if (!cacheFailing) return;
+                cacheFailing = false;
+                builder.serviceHealth.reportOk('cache');
+            },
+            failing: (message: string) => {
+                cacheFailing = true;
+                builder.serviceHealth.reportFailure('cache', message);
+            },
+        },
+    });
+    builder.pluginServices.set(CACHE_SERVICE, cache);
+    let cacheStoreOwner: string | undefined;
+    const useCacheStore = (owner: string, store: ICliCacheStore): void => {
+        if (cacheStoreOwner) throw new Error(`${owner} sets the cache store, which ${cacheStoreOwner} already set`);
+        cacheStoreOwner = owner;
+        if (wantedCacheBackend !== 'memory') cache.useStore(store);
+    };
+    builder.setCacheStore = (store) => useCacheStore('the host', store);
     // QCLI_EVENTS_TRANSPORT / events.transport: `memory` ignores transport plugins; `database` and `rabbitmq` need that plugin mounted
     const wantedTransport = (options.events?.transport ?? process.env.QCLI_EVENTS_TRANSPORT?.trim() ?? '').toLowerCase();
     let transportOwner: string | undefined;
@@ -660,6 +704,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             throw new Error(`events.transport is ${wantedTransport} but no plugin provides that transport: mount the events-${wantedTransport} plugin`);
         }
         await eventBus.start();
+        if ((wantedCacheBackend === 'redis' || wantedCacheBackend === 'hybrid') && cache.store.name !== wantedCacheBackend) {
+            throw new Error(`cache.backend is ${wantedCacheBackend} but no plugin provides that store: mount the cache-redis plugin`);
+        }
+        await cache.start({ instanceId, bus: eventBus });
     };
     eventSocketManager.setEventBus(eventBus);
     eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
@@ -708,6 +756,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         allowAnonymousAdmin: () => allowAnonymousAdmin,
         closeSockets: async (code, reason) => {
             await eventBus.stop();
+            await cache.stop();
             await eventSocketManager.broadcastDisconnect(code, reason);
             await logSocketManager.broadcastDisconnect(code, reason);
         },
@@ -1152,6 +1201,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             transportOwner = pluginSource;
             if (wantedTransport !== 'memory') eventBus.useTransport(plugin.eventTransport);
         }
+        if (plugin.cacheStore) useCacheStore(pluginSource, plugin.cacheStore);
         if (plugin.module) builder.addModule(plugin.module);
         if (typeof plugin.capabilities === 'function') pluginCapabilities.push(plugin.capabilities.bind(plugin));
         for (const provider of plugin.configProviders ?? []) {
@@ -1219,6 +1269,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
+        plugin.setCache?.(cache.namespace(pluginSource.replace(/^@[^/]+\/(cli-server-plugin-)?/, '').replace(/[^a-z0-9._-]/gi, '-') || 'plugin'));
         plugin.setEventRelay?.(eventRelay);
         plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {
@@ -1293,6 +1344,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         builder,
         config: builder.config,
         eventBus,
+        cache,
         restart,
         audit: async (entry) => {
             await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
@@ -1309,7 +1361,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         void serverPlugins.whenLoaded().then((states) => syncPluginNotifications(notifications, states));
     });
 
-    return { app, registry, builder, instanceId, startEvents, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
+    return { app, registry, builder, instanceId, cache, startEvents, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
 }
 
 /** Duck-typed check (the jobs plugin may be a different package copy than the server's). */

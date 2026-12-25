@@ -1,0 +1,138 @@
+/**
+ * The server's cache (contract 2026-12-25-events-transport-and-cache-design.md, section 11): JSON values under text keys, namespaces, tags,
+ * single-flight `getOrCreate` with stale-while-revalidate, counters, invalidation by events. The core's cache class does all of that over a
+ * store ({@link ICliCacheStore}); a plugin may replace the store (`cache-redis`).
+ */
+import type { CliEvent, ICliEventBus } from '../events/cli-event';
+
+export interface CliCacheOptions {
+    /** Seconds; default the server's `defaultTtl` (300). 0 or less: not stored. */
+    ttl?: number;
+    /** Seconds; every read moves the expiry, never beyond `ttl` from the write. */
+    slidingTtl?: number;
+    tags?: string[];
+    /** Seconds after the expiry in which `getOrCreate` answers the old value and refreshes once. */
+    staleWhileRevalidate?: number;
+}
+
+export interface ICliCache {
+    /** `undefined`: not there (a cached `null` is a value). */
+    get<T = unknown>(key: string): Promise<T | undefined>;
+    set(key: string, value: unknown, options?: CliCacheOptions): Promise<void>;
+    delete(key: string): Promise<boolean>;
+    getOrCreate<T>(key: string, factory: () => Promise<T>, options?: CliCacheOptions): Promise<T>;
+    deleteByTag(tag: string): Promise<number>;
+    deleteByPrefix(prefix: string): Promise<number>;
+    /** A view whose keys, prefixes and tags are prefixed with `name:`. */
+    namespace(name: string): ICliCache;
+    /** Deletes tags when an event arrives (a broadcast subscription); returns the unsubscribe function. */
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[]): () => void;
+}
+
+/** What a store keeps for a key. `value` is the JSON text. Times are epoch milliseconds. */
+export interface CliCacheStored {
+    value: string;
+    writtenAt: number;
+    expiresAt: number;
+    /** The entry is removed for good at this time; between `expiresAt` and `staleUntil` only `getOrCreate` may answer it. */
+    staleUntil: number;
+    slidingMs?: number;
+    /** With a sliding expiry: the expiry never moves beyond this time (`ttl` from the write). */
+    maxExpiresAt?: number;
+    tags: string[];
+}
+
+export interface CliCacheKeyInfo {
+    key: string;
+    bytes: number;
+    expiresAt: string;
+    tags: string[];
+}
+
+export interface CliCacheStoreStats {
+    entries: number;
+    bytes: number;
+    namespaces: Array<{ name: string; entries: number; bytes: number }>;
+}
+
+export interface CliCacheStoreHost {
+    instanceId: string;
+    bus: ICliEventBus;
+}
+
+export interface ICliCacheStore {
+    /** `memory`, `redis`, `hybrid`, `distributed`. */
+    readonly name: string;
+    /** Other server copies see the same entries. */
+    readonly shared: boolean;
+    /** `keys()` and the sizes are supported. */
+    readonly lists: boolean;
+    /** The bounds of a memory store, shown by the stats. */
+    readonly limits?: { maxEntries: number; maxBytes: number };
+    /** Set by the cache: called with the key of every entry the store removed to make room. */
+    evictionListener?: (key: string) => void;
+    get(key: string): Promise<CliCacheStored | undefined>;
+    set(key: string, entry: CliCacheStored): Promise<void>;
+    delete(key: string): Promise<boolean>;
+    deleteByTag(tag: string): Promise<number>;
+    /** The empty prefix deletes everything. */
+    deleteByPrefix(prefix: string): Promise<number>;
+    keys(prefix: string, q: string, page: number, size: number): Promise<{ items: CliCacheKeyInfo[]; total: number }>;
+    stats(): Promise<CliCacheStoreStats>;
+    /** Resolves to the release function, or undefined when someone else holds the lock. */
+    lock?(key: string, ms: number): Promise<(() => Promise<void>) | undefined>;
+    start?(host: CliCacheStoreHost): Promise<void>;
+    stop?(): Promise<void>;
+}
+
+/** The plugin service holding the whole cache. */
+export const CACHE_SERVICE = 'cache';
+
+export const CACHE_MAX_KEY_LENGTH = 512;
+export const CACHE_MAX_TAGS = 16;
+export const DEFAULT_CACHE_TTL_SECONDS = 300;
+export const DEFAULT_CACHE_MAX_ENTRY_BYTES = 1_048_576;
+export const DEFAULT_CACHE_MAX_ENTRIES = 10_000;
+export const DEFAULT_CACHE_MAX_BYTES = 67_108_864;
+export const CACHE_INVALIDATED_EVENT = 'cache:invalidated';
+
+/** Why a key is not valid, or undefined: 1 to 512 characters without control characters. */
+export function cacheKeyProblem(key: unknown): string | undefined {
+    if (typeof key !== 'string' || key.length < 1) return 'a cache key is 1 to 512 characters';
+    if (key.length > CACHE_MAX_KEY_LENGTH) return 'a cache key is 1 to 512 characters';
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(key)) return 'a cache key has no control characters';
+    return undefined;
+}
+
+/** The namespace of a key: its text up to the first `:` (`default` without one). */
+export function cacheNamespaceOf(key: string): string {
+    const i = key.indexOf(':');
+    return i > 0 ? key.slice(0, i) : 'default';
+}
+
+/** The result a counter view reports per namespace. */
+export interface CliCacheNamespaceStats {
+    name: string;
+    entries: number;
+    bytes: number;
+    hits: number;
+    misses: number;
+    sets: number;
+    evictions: number;
+    rejected: number;
+    factoryCount: number;
+    factoryMs: number;
+}
+
+export interface CliCacheStats {
+    backend: string;
+    shared: boolean;
+    lists: boolean;
+    entries: number;
+    bytes: number;
+    maxEntries?: number;
+    maxBytes?: number;
+    defaultTtl: number;
+    namespaces: CliCacheNamespaceStats[];
+}

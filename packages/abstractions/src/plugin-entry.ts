@@ -1,3 +1,4 @@
+import type { ICliCache } from './cache/cli-cache';
 /**
  * Server plugins installed at runtime (from the marketplace): the entry point a plugin package declares and the
  * context the server hands it. The same contract on every platform: Node (`qodalis.entry` exporting
@@ -225,6 +226,8 @@ export interface CliPluginContext {
     readonly serverDataDir: string;
     /** The server's event bus. */
     readonly eventBus: ICliEventBus;
+    /** The server's cache, already the namespace of the plugin's id (the whole cache is the service `cache`). */
+    readonly cache: ICliCache;
     /**
      * The store of the plugins' settings file (`<serverDataDir>/plugin-settings.json`), the one instance the server
      * keeps the plugins' settings in while it keeps its own in memory. A plugin that keeps settings there on purpose
