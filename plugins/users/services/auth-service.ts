@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'http';
 import type { Request } from 'express';
-import { withCliPermissionAliases, type CliEventAudience, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { withCliPermissionAliases, type CliEventAudience, type ICliCache, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { randomBytes, randomUUID } from 'crypto';
 import {
     ICliUserStore,
@@ -58,6 +58,10 @@ export const API_TOKEN_PREFIX = 'qcli_pat_';
 export const MAX_API_TOKENS_PER_USER = 20;
 export const DEFAULT_API_TOKEN_EXPIRY_DAYS = 90;
 export const MAX_API_TOKEN_EXPIRY_DAYS = 365;
+/** Seconds a resolved principal (user, permissions) is kept (users setting `principalCacheSeconds`). */
+export const DEFAULT_PRINCIPAL_CACHE_SECONDS = 10;
+/** The last-activity write of a session is throttled to once per this interval (a quarter of a short idle timeout at most). */
+export const SESSION_ACTIVITY_INTERVAL_MS = 60_000;
 /** `lastUsedAt` is written at most once per this interval. */
 export const API_TOKEN_LAST_USED_INTERVAL_MS = 60_000;
 const API_TOKEN_NAME_RE = /^[A-Za-z0-9._ -]{1,64}$/;
@@ -183,6 +187,10 @@ export class AuthService {
     private readonly lockouts = new Map<string, LockoutState>();
     private readonly tickets = new Map<string, TicketEntry>();
     private readonly sessionListeners = new Set<(event: UsersSessionEvent) => void>();
+    /** The cache of resolved principals (see {@link setCache}); `principalCacheSeconds` 0 turns it off. */
+    private principalCache?: ICliCache;
+    private principalOffs: Array<() => void> = [];
+    principalCacheSeconds = DEFAULT_PRINCIPAL_CACHE_SECONDS;
     /** The plugin's own entries until the server's catalog is handed over (`attachToServer`). */
     private catalog: UsersPermissionCatalog = new LocalPermissionCatalog(USERS_PERMISSION_ENTRIES);
 
@@ -207,6 +215,74 @@ export class AuthService {
         this.apiTokensWithExternalAuth = options.apiTokensWithExternalAuth ?? false;
         this.usersReadOnly = options.usersReadOnly ?? false;
         this.groupsReadOnly = options.groupsReadOnly ?? false;
+    }
+
+    /**
+     * Hands the plugin the server's cache (the namespace `users`): resolved principals are kept in it under `principal:<token hash>` for
+     * `principalCacheSeconds`, tagged `principal`, `user:<id>`, `group:<name>` of the user's groups, `session:<id>` and `token:<id>`, and dropped
+     * (a) on this copy at once by the changes that end or alter an access (the same session events the sockets re-check on) and (b) on
+     * every copy by the plugin's own `user:*`, `group:*`, `session:*` and `token:*` events.
+     */
+    setCache(cache: ICliCache | undefined): void {
+        for (const off of this.principalOffs.splice(0)) off();
+        this.principalCache = cache;
+        if (!cache) return;
+        const one = (prefix: string, id: unknown) => (typeof id === 'string' && id ? [`${prefix}:${id}`] : []);
+        this.principalOffs.push(
+            cache.invalidateOn('user:*', (e) => (typeof e.data.userId === 'string' ? one('user', e.data.userId) : ['principal'])),
+            // A group's permissions or members changed: every principal may differ
+            cache.invalidateOn('group:*', () => ['principal']),
+            cache.invalidateOn('session:*', (e) => [...one('session', e.data.sessionId), ...one('user', e.data.userId)]),
+            cache.invalidateOn('token:*', (e) => [...one('token', e.data.tokenId), ...one('user', e.data.userId)]),
+        );
+    }
+
+    private principalKey(tokenHash: string): string {
+        return `principal:${tokenHash}`;
+    }
+
+    private async readPrincipal(tokenHash: string): Promise<AuthContext | undefined> {
+        if (!this.principalCache || !(this.principalCacheSeconds > 0)) return undefined;
+        return this.principalCache.get<AuthContext>(this.principalKey(tokenHash));
+    }
+
+    private async writePrincipal(tokenHash: string, ctx: AuthContext): Promise<void> {
+        if (!this.principalCache || !(this.principalCacheSeconds > 0)) return;
+        const tags = ['principal', `user:${ctx.user.id}`, ...(ctx.user.groups ?? []).map((g) => `group:${g}`), ...(ctx.session ? [`session:${ctx.session.id}`] : []), ...(ctx.apiToken ? [`token:${ctx.apiToken.id}`] : [])];
+        // never the live request or the hash of the token in the value: the session and token rows only
+        const { externalRequest: _external, ...plain } = ctx;
+        await this.principalCache.set(this.principalKey(tokenHash), plain, { ttl: this.principalCacheSeconds, tags: tags.slice(0, 16) });
+    }
+
+    /** Drops cached principals for a change made straight on a store (see `invalidatingStores`): by token hash, session, user, token, or all. */
+    async invalidatePrincipals(target: { tokenHash?: string; sessionId?: string; userId?: string; tokenId?: string; all?: boolean }): Promise<void> {
+        const cache = this.principalCache;
+        if (!cache) return;
+        try {
+            if (target.all) await cache.deleteByTag('principal');
+            if (target.tokenHash) await cache.delete(this.principalKey(target.tokenHash));
+            if (target.sessionId) await cache.deleteByTag(`session:${target.sessionId}`);
+            if (target.userId) await cache.deleteByTag(`user:${target.userId}`);
+            if (target.tokenId) await cache.deleteByTag(`token:${target.tokenId}`);
+        } catch (err) {
+            console.error('[users] dropping cached principals failed:', err);
+        }
+    }
+
+    /** Drops the cached principals an event of the session lifecycle touches (before the change is reported done). */
+    private async dropPrincipals(event: UsersSessionEvent): Promise<void> {
+        const cache = this.principalCache;
+        if (!cache) return;
+        try {
+            if (event.type === 'session-ended') {
+                await cache.deleteByTag(`session:${event.sessionId}`);
+                if (event.userId) await cache.deleteByTag(`user:${event.userId}`);
+            } else {
+                await cache.deleteByTag(event.userId ? `user:${event.userId}` : 'principal');
+            }
+        } catch (err) {
+            console.error('[users] dropping cached principals failed:', err);
+        }
     }
 
     setBroadcast(fn: UsersBroadcastFn | undefined): void {
@@ -273,7 +349,8 @@ export class AuthService {
         return () => this.sessionListeners.delete(listener);
     }
 
-    private emitSessionEvent(event: UsersSessionEvent): void {
+    private async emitSessionEvent(event: UsersSessionEvent): Promise<void> {
+        await this.dropPrincipals(event);
         for (const listener of [...this.sessionListeners]) {
             try {
                 listener(event);
@@ -309,7 +386,7 @@ export class AuthService {
         }
         await this.auditStore.log(clean);
         if (ACCESS_CHANGING_EVENT.test(clean.event)) {
-            this.emitSessionEvent({ type: 'access-changed', userId: GROUP_WIDE_EVENT.test(clean.event) ? undefined : clean.userId });
+            await this.emitSessionEvent({ type: 'access-changed', userId: GROUP_WIDE_EVENT.test(clean.event) ? undefined : clean.userId });
         }
     }
 
@@ -596,7 +673,7 @@ export class AuthService {
         if (!session) {
             return;
         }
-        this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason: 'logout' });
+        await this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason: 'logout' });
         const user = await this.userStore.getUser(session.userId);
         await this.audit({
             event: 'logout',
@@ -621,14 +698,14 @@ export class AuthService {
     private async validateSession(session: Session): Promise<{ user: User; permissions: string[] }> {
         if (this.isExpired(session)) {
             await this.sessionStore.deleteSession(session.tokenHash);
-            this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason: 'session expired' });
+            await this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason: 'session expired' });
             await this.publishSessionClosed(session);
             throw unauthorized('session expired');
         }
         const user = await this.userStore.getUser(session.userId);
         if (!user || user.id !== session.userId || user.disabled) {
             await this.sessionStore.deleteSession(session.tokenHash);
-            this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason: 'user unavailable' });
+            await this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason: 'user unavailable' });
             await this.publishSessionClosed(session, user?.name);
             throw unauthorized('invalid or expired token');
         }
@@ -645,15 +722,31 @@ export class AuthService {
             return this.authenticateApiToken(token);
         }
         const tokenHash = hashToken(token);
+        const cached = await this.readPrincipal(tokenHash);
+        if (cached?.session && cached.tokenHash === tokenHash && !this.isExpired(cached.session)) {
+            // The session and its user were resolved a moment ago and nothing that ends or alters an access has happened since (see setCache)
+            if (await this.slideActivity(cached.session, tokenHash)) await this.writePrincipal(tokenHash, cached);
+            return cached;
+        }
         const session = await this.sessionStore.getSession(tokenHash);
         if (!session) {
             throw unauthorized('invalid or expired token');
         }
         const { user, permissions } = await this.validateSession(session);
+        await this.slideActivity(session, tokenHash);
+        const ctx: AuthContext = { user, permissions, session, tokenHash };
+        await this.writePrincipal(tokenHash, ctx);
+        return ctx;
+    }
+
+    /** Slides a session's `lastActivity`, writing it at most once per interval (a quarter of a short idle timeout). True when it wrote. */
+    private async slideActivity(session: Session, tokenHash: string): Promise<boolean> {
         const now = Date.now();
+        const interval = Math.min(SESSION_ACTIVITY_INTERVAL_MS, Math.floor(this.sessionTimeoutMs / 4));
+        if (now - session.lastActivity < interval) return false;
         await this.sessionStore.updateLastActivity(tokenHash);
         session.lastActivity = now;
-        return { user, permissions, session, tokenHash };
+        return true;
     }
 
     // ----------------------------------------------------------- api tokens
@@ -684,17 +777,31 @@ export class AuthService {
 
     /** Resolves an API bearer token (missing/expired/user unavailable → 401) and records its use. */
     async authenticateApiToken(token: string): Promise<AuthContext> {
-        const stored = await this.apiTokenStore.getTokenByHash(hashToken(token));
+        const hash = hashToken(token);
+        const cached = await this.readPrincipal(hash);
+        if (cached?.apiToken && !AuthService.isTokenExpired(cached.apiToken)) {
+            if (await this.recordUse(cached.apiToken)) await this.writePrincipal(hash, cached);
+            return cached;
+        }
+        const stored = await this.apiTokenStore.getTokenByHash(hash);
         if (!stored) {
             throw unauthorized('invalid or expired token');
         }
         const ctx = await this.validateApiToken(stored);
+        await this.recordUse(stored);
+        await this.writePrincipal(hash, ctx);
+        return ctx;
+    }
+
+    /** `lastUsedAt` of a token, written at most once per interval. True when it wrote. */
+    private async recordUse(stored: ApiToken): Promise<boolean> {
         const now = Date.now();
         if (stored.lastUsedAt === undefined || stored.lastUsedAt === null || now - stored.lastUsedAt >= API_TOKEN_LAST_USED_INTERVAL_MS) {
             await this.apiTokenStore.updateLastUsed(stored.id, now);
             stored.lastUsedAt = now;
+            return true;
         }
-        return ctx;
+        return false;
     }
 
     /** Re-validates a token identity (long-lived sockets); undefined when revoked, expired or the user is unavailable. */
@@ -912,14 +1019,14 @@ export class AuthService {
         });
         await this.publishTokenEvent('token:revoked', token, actor.name);
         // Sockets opened with this token re-check their identity and close.
-        this.emitSessionEvent({ type: 'access-changed', userId: token.userId });
+        await this.emitSessionEvent({ type: 'access-changed', userId: token.userId });
     }
 
     /** Deletes every token of a user (user deletion); `token:revoked` for each. */
     async deleteUserTokens(userId: string, actor?: string): Promise<void> {
         const tokens = this.eventBus ? await this.apiTokenStore.getTokens(userId) : [];
         await this.apiTokenStore.deleteUserTokens(userId);
-        this.emitSessionEvent({ type: 'access-changed', userId });
+        await this.emitSessionEvent({ type: 'access-changed', userId });
         for (const token of tokens) {
             await this.publishTokenEvent('token:revoked', token, actor);
         }
@@ -1060,7 +1167,7 @@ export class AuthService {
         for (const s of sessions) {
             if (this.isExpired(s, now)) {
                 await this.sessionStore.deleteSession(s.tokenHash);
-                this.emitSessionEvent({ type: 'session-ended', sessionId: s.id, userId: s.userId, reason: 'session expired' });
+                await this.emitSessionEvent({ type: 'session-ended', sessionId: s.id, userId: s.userId, reason: 'session expired' });
                 await this.publishSessionClosed(s);
             } else {
                 live.push(s);
@@ -1076,7 +1183,7 @@ export class AuthService {
     /** Deletes a session, audits `session_revoked` and broadcasts `session-kicked`. */
     async revokeSession(session: Session, reason: string, actor?: string, userName?: string, actorId?: string): Promise<void> {
         await this.sessionStore.deleteSessionById(session.id);
-        this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason, revoked: true });
+        await this.emitSessionEvent({ type: 'session-ended', sessionId: session.id, userId: session.userId, reason, revoked: true });
         const name = userName ?? (await this.userStore.getUser(session.userId))?.name ?? session.userId;
         await this.audit({
             event: 'session_revoked',
@@ -1125,7 +1232,7 @@ export class AuthService {
         await this.listSessions(); // idle and absolute expiry
         await this.sessionStore.cleanup(this.sessionTimeoutMs);
         this.sweepTickets();
-        this.emitSessionEvent({ type: 'access-changed' });
+        await this.emitSessionEvent({ type: 'access-changed' });
     }
 }
 

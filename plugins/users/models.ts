@@ -395,6 +395,8 @@ export interface UsersModuleOptions {
      * rightmost with one hop); the leftmost when the list is shorter.
      */
     trustProxy?: boolean | number;
+    /** Seconds a resolved principal is cached (default 10; 0 turns the cache off). */
+    principalCacheSeconds?: number;
     /** Per-IP attempts on login / verify-password / self password change per window (default 20). */
     ipRateLimit?: number;
     /** Per-IP limiter window in ms (default 60 seconds). */

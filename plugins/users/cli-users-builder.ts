@@ -1,3 +1,5 @@
+import type { ICliCache } from '@qodalis/cli-server-abstractions';
+import { invalidatingApiTokenStore, invalidatingGroupStore, invalidatingSessionStore, invalidatingUserStore, type PrincipalInvalidation } from './stores/invalidating-stores';
 import { Router, json, Request, Response, NextFunction, RequestHandler } from 'express';
 import type { CliConsoleModulePage, FlowStepType, ICliConfigProvider, ICliConfigStore, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { createUsersConfigProvider } from './users-config-provider';
@@ -113,6 +115,8 @@ export interface UsersPluginResult {
     options: Readonly<UsersModuleOptions>;
     /** Stops the background session sweep. */
     dispose: () => void;
+    /** Receives the server's cache (the namespace `users`) when mounted: resolved principals are kept in it (setting `principalCacheSeconds`). */
+    setCache(cache: ICliCache): void;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
     /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
@@ -407,8 +411,11 @@ export class CliUsersBuilder {
         const groupsReadOnly = options.readOnlyGroups ?? false;
         const guardOnly = options.guardOnly ?? false;
 
-        const userStore = options.userStore ?? new InMemoryUserStore();
-        const sessionStore = options.sessionStore ?? new InMemorySessionStore();
+        // The stores tell the principal cache about every change made through them (see invalidating-stores.ts)
+        let invalidate: PrincipalInvalidation | undefined;
+        const drop = () => invalidate;
+        const userStore = invalidatingUserStore(options.userStore ?? new InMemoryUserStore(), drop);
+        const sessionStore = invalidatingSessionStore(options.sessionStore ?? new InMemorySessionStore(), drop);
         const credentialStore = options.credentialStore ?? new InMemoryCredentialStore();
         // The audit log is the audit plugin's: the users plugin records its events there and serves its API.
         if (options.auditPlugin && options.auditStore && options.auditPlugin.store !== options.auditStore) {
@@ -416,8 +423,8 @@ export class CliUsersBuilder {
         }
         const auditPlugin = options.auditPlugin ?? buildAuditPlugin(options.auditStore);
         const auditStore = auditPlugin.store;
-        const groupStore = options.groupStore ?? new InMemoryGroupStore();
-        const apiTokenStore = options.apiTokenStore ?? new InMemoryApiTokenStore();
+        const groupStore = invalidatingGroupStore(options.groupStore ?? new InMemoryGroupStore(), drop);
+        const apiTokenStore = invalidatingApiTokenStore(options.apiTokenStore ?? new InMemoryApiTokenStore(), drop);
 
         const authService = new AuthService(userStore, sessionStore, credentialStore, auditStore, {
             groupStore,
@@ -435,6 +442,8 @@ export class CliUsersBuilder {
             usersReadOnly,
             groupsReadOnly,
         });
+        invalidate = (target) => authService.invalidatePrincipals(target);
+        if (options.principalCacheSeconds !== undefined) authService.principalCacheSeconds = options.principalCacheSeconds;
         const directory = new DirectoryService(userStore, groupStore, authService);
         const apiTokens = new ApiTokenManager(authService, userStore, { externalAuth, apiTokensWithExternalAuth });
         if (eventBus) {
@@ -584,7 +593,11 @@ export class CliUsersBuilder {
             guardOnly,
             externalAuth,
             options,
-            dispose: () => clearInterval(cleanupInterval),
+            dispose: () => {
+                clearInterval(cleanupInterval);
+                authService.setCache(undefined);
+            },
+            setCache: (cache) => authService.setCache(cache),
             installedPlugin: usersInstalledPlugin,
             events: USERS_EVENTS,
             installedPlugins: [auditPlugin.installedPlugin],

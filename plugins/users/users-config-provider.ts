@@ -25,6 +25,7 @@ export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigF
         maxLoginAttempts: auth.maxLoginAttempts,
         lockout: formatCliConfigDuration(auth.lockoutMs),
         minPasswordLength: auth.minPasswordLength,
+        principalCacheSeconds: auth.principalCacheSeconds,
         serverAccessPermission: auth.serverAccessPermission ?? '',
     };
     const ms = (value: CliConfigValue, fallback: string) => parseCliConfigDuration(typeof value === 'string' ? value : fallback) ?? parseCliConfigDuration(fallback)!;
@@ -65,6 +66,16 @@ export function createUsersConfigProvider(auth: AuthService, facts: UsersConfigF
                         default: initial.maxSessionLifetime,
                         validation: { min: MINUTE, max: 365 * DAY },
                         apply: (value) => (auth.maxSessionLifetimeMs = ms(value, initial.maxSessionLifetime)),
+                    },
+                    {
+                        key: 'principalCacheSeconds',
+                        label: 'Principal cache (seconds)',
+                        description: 'How long who a session or API token belongs to, and what they may do, is kept before it is read again (changes made on this server act at once; 0 turns the cache off)',
+                        type: 'number',
+                        default: initial.principalCacheSeconds,
+                        validation: { min: 0, max: 3600 },
+                        validate: whole,
+                        apply: (value) => (auth.principalCacheSeconds = typeof value === 'number' ? value : initial.principalCacheSeconds),
                     },
                 ],
             },
