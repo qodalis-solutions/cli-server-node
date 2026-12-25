@@ -48,6 +48,7 @@ describe('official plugins: dependencies', () => {
             'data-explorer-postgres': source,
             'data-explorer-redis': source,
             'data-explorer-sql': source,
+            'events-database': { optional: { databases: '*' } },
             flows: { optional: { databases: '*', jobs: '*', messaging: '*' } },
             identity: { requires: { users: '*' } },
             'identity-github': { requires: { identity: '*' } },

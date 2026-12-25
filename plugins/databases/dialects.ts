@@ -40,7 +40,12 @@ export async function ensureHistoryTables(db: CliSqlSession, tables: HistoryTabl
     const q = (name: string) => quoteIdent(d, name);
     const create = async (table: string, columns: string) => {
         if (await tableExists(db, table, schema)) return;
-        await db.exec(`CREATE TABLE ${quoteTable(d, table, schema)} (${columns})`);
+        try {
+            await db.exec(`CREATE TABLE ${quoteTable(d, table, schema)} (${columns})`);
+        } catch (err) {
+            // Another copy of the server started at the same moment and created it between the check and the statement
+            if (!(await tableExists(db, table, schema).catch(() => false))) throw err;
+        }
     };
     await create(
         tables.migrations,
