@@ -53,6 +53,11 @@ export interface CliEventDeclaration {
     group: string;
     /** Permission of the event's audience; also what `events publish` uses as the audience. */
     permission?: string;
+    /**
+     * Whether `events publish` and the `publish_event` step may publish this type (default false): a declared type belongs to the plugin
+     * that declares it, so a person cannot forge it. A type the catalog does not know can be published.
+     */
+    publishable?: boolean;
     /** JSON Schema of `data`. */
     schema?: Record<string, unknown>;
     /** An example `data`. */

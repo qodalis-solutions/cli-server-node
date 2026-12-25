@@ -91,6 +91,8 @@ export interface FlowsServiceOptions {
     logger?: CliPluginLogger;
     permissions: { has(name: string): boolean };
     commandPermissions?(command: string): string[];
+    /** True for an event type another plugin declares and does not let flows publish (`publishable` unset): a literal one in `publish_event` is `reserved_event_type`. */
+    reservedEventType?(type: string): boolean;
     settings?: FlowsServiceSettings;
     /** Called after a run is queued, so the worker looks for it now instead of at its next tick. */
     onRunQueued?(): void;
@@ -260,7 +262,7 @@ export class FlowsService {
     }
 
     private issuesOf(definition: FlowDefinition): FlowIssue[] {
-        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions, maxRunDays: this.options.settings?.maxRunDays });
+        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions, reservedEventType: this.options.reservedEventType, maxRunDays: this.options.settings?.maxRunDays });
     }
 
     /** Matches a caller against actors (users, groups, a permission): set by the plugin, which knows the users' groups. */
@@ -793,6 +795,7 @@ export class FlowsService {
         return readFlowYaml(yaml, this.registry, {
             hasPermission: (n) => this.options.permissions.has(n),
             commandPermissions: this.options.commandPermissions,
+            reservedEventType: this.options.reservedEventType,
             defaults,
         });
     }

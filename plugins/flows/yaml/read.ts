@@ -38,6 +38,8 @@ export interface FlowYamlReadOptions {
     hasPermission?(name: string): boolean;
     /** What the command executor requires for a literal command line. */
     commandPermissions?(command: string): string[];
+    /** True for an event type another plugin declares and flows may not publish. */
+    reservedEventType?(type: string): boolean;
     /** The code view of one flow: a missing `name` and `title` keep these. */
     defaults?: { name?: string; title?: string };
 }
@@ -117,6 +119,7 @@ class Reader extends YamlTreeReader {
         const context: FlowValidationContext = {
             hasPermission: (permission) => this.options.hasPermission?.(permission) ?? true,
             commandPermissions: this.options.commandPermissions,
+            reservedEventType: this.options.reservedEventType,
         };
         const issues = validateDefinition(definition, this.registry, context);
         const warnings: FlowIssue[] = [];

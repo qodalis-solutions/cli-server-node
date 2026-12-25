@@ -96,6 +96,7 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
         .setSettings(() => ({ httpAllowedHosts: ['stub.test'], maxRunSeconds: 86_400, maxRunDays: 30, maxRunSteps: 10_000, ...(c.settings ?? {}) }))
         .setTaskDirectory(() => ({ groupsOf: async (id) => c.people?.[id] ?? [] }))
         .setExecutor(() => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
+        .setEventCatalog(() => cli.builder.pluginServices.get<{ find(type: string): { permission?: string; publishable?: boolean } | undefined }>('events.catalog'))
         .addStep(parkStep)
         .addStep(parkEarlyStep)
         .build();

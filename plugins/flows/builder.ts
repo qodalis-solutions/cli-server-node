@@ -132,7 +132,7 @@ export class CliFlowsBuilder {
     private scheduler?: FlowsJobScheduler;
     private executorFn: () => CliPluginCommandExecutor | undefined = () => undefined;
     private notificationsFn: () => ICliNotifications | undefined = () => undefined;
-    private catalogFn: () => { find(type: string): { permission?: string } | undefined } | undefined = () => undefined;
+    private catalogFn: () => { find(type: string): { permission?: string; publishable?: boolean } | undefined } | undefined = () => undefined;
     private secretServiceFn: () => { get(name: string): string | null | undefined } | undefined = () => undefined;
     private pluginStepsFn: () => Array<{ plugin: string; steps: FlowStepType[] }> = () => [];
     private pluginStepsExplicit = false;
@@ -222,7 +222,7 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    setEventCatalog(get: () => { find(type: string): { permission?: string } | undefined } | undefined): this {
+    setEventCatalog(get: () => { find(type: string): { permission?: string; publishable?: boolean } | undefined } | undefined): this {
         this.catalogFn = get;
         return this;
     }
@@ -424,6 +424,10 @@ export class CliFlowsBuilder {
             logger: this.loggerRef,
             permissions: { has: (name) => (permissionCatalog ? permissionCatalog.all().some((p) => p.name === name) : true) },
             commandPermissions: (command) => this.executorFn()?.requiredPermissions(command) ?? [],
+            reservedEventType: (type) => {
+                const declared = this.catalogFn()?.find(type);
+                return !!declared && declared.publishable !== true;
+            },
             settings: { get maxRunSeconds() { return settings().maxRunSeconds; }, get maxRunDays() { return settings().maxRunDays; }, get runRetentionDays() { return settings().runRetentionDays; } },
             onRunQueued: () => worker.wake(),
             originTitle: (source) => holderSources.current?.titleOf(source),

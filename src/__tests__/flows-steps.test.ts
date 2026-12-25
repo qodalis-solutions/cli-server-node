@@ -225,7 +225,7 @@ describe('action.http', () => {
 // ---------------------------------------------------------------------------------------------------------------------
 
 describe('action.publishEvent', () => {
-    function setup(declared: Record<string, { permission?: string }> = {}) {
+    function setup(declared: Record<string, { permission?: string; publishable?: boolean }> = {}) {
         const bus = cliEventBusFromBroadcast(() => undefined);
         const seen: CliEvent[] = [];
         bus.subscribe('*', (e) => void seen.push(e));
@@ -249,11 +249,17 @@ describe('action.publishEvent', () => {
     });
 
     it('takes the audience from the catalog entry of a declared type', async () => {
-        const { seen, step } = setup({ 'jobs:done': { permission: 'jobs:read' } });
-        await step(stepCtx({ event: 'jobs:done' }));
+        const { seen, step } = setup({ 'demo:done': { permission: 'jobs:read', publishable: true } });
+        await step(stepCtx({ event: 'demo:done' }));
         await step(stepCtx({ event: 'free:event' }));
         expect(seen[0].audience).toEqual({ permission: 'jobs:read' });
         expect(seen[1].audience).toEqual({});
+    });
+
+    it('refuses a declared type that is not publishable (it belongs to its plugin) with config_error, also when the type comes from a template', async () => {
+        const { seen, step } = setup({ 'jobs:done': { permission: 'jobs:read' }, 'user:deleted': {} });
+        for (const event of ['jobs:done', 'user:deleted']) expect(await fails(step(stepCtx({ event })))).toMatchObject({ code: 'config_error', message: expect.stringContaining('reserved') });
+        expect(seen).toEqual([]);
     });
 
     it('refuses a type that is not namespace:name with config_error and publishes nothing', async () => {

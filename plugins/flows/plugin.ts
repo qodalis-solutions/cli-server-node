@@ -75,7 +75,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             httpAllowedHosts: list('httpAllowedHosts'),
         }))
         .setExecutor(() => context.services.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
-        .setEventCatalog(() => context.services.get<{ find(type: string): { permission?: string } | undefined }>('events.catalog'))
+        .setEventCatalog(() => context.services.get<{ find(type: string): { permission?: string; publishable?: boolean } | undefined }>('events.catalog'))
         .setNotifications(() => context.notifications as ICliNotifications | undefined)
         .setSecretService(() => context.services.get<{ get(name: string): string | null | undefined }>('flows.secrets'))
         .setScheduler(context.services.get<FlowsPluginScheduler>('jobs.scheduler'))

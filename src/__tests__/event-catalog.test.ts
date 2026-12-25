@@ -99,9 +99,14 @@ describe('events command', () => {
 
     it('events publish publishes with source manual and the catalog entry\'s audience', async () => {
         const cli = createCliServer({});
-        cli.mountPlugin(fakePlugin('mine', [decl('mine:secret', { permission: 'mine:read' })]) as never);
+        cli.mountPlugin(fakePlugin('mine', [decl('mine:secret', { permission: 'mine:read', publishable: true }), decl('mine:reserved')]) as never);
         const events: CliEvent[] = [];
         cli.eventBus.subscribe('*', (e) => e.type !== 'command:executed' && void events.push(e));
+        // a declared type that is not publishable belongs to its plugin: the command refuses it, nothing is published
+        const reserved = await runCommand(cli, 'events publish mine:reserved');
+        expect(reserved.exitCode).toBe(1);
+        expect(reserved.plain).toContain('reserved');
+        expect((await runCommand(cli, 'events publish command:executed')).exitCode).toBe(1);
         expect((await runCommand(cli, `events publish mine:secret --data '{"a":1}'`)).exitCode).toBe(0);
         expect((await runCommand(cli, 'events publish free:thing')).exitCode).toBe(0);
         expect(events[0]).toMatchObject({ type: 'mine:secret', source: 'manual', data: { a: 1 }, audience: { permission: 'mine:read' }, hops: 0 });

@@ -19,6 +19,7 @@ const context = {
     hasPermission: (name: string) => first.permissions.includes(name) || file.extraPermissions.includes(name),
     commandPermissions: (command: string) => first.commandPermissions[command.trim().split(/\s+/)[0]] ?? [],
     maxRunDays: file.maxRunDays as number,
+    reservedEventType: (type: string) => (file.reservedEvents as string[]).includes(type),
 };
 const members = ['code', 'nodeId', 'edgeId', 'field', 'severity'] as const;
 const matches = (actual: FlowIssue, expected: Record<string, unknown>) => members.every((m) => expected[m] === undefined || (actual as unknown as Record<string, unknown>)[m] === expected[m]);

@@ -1,10 +1,14 @@
 {
-  "description": "Validation vectors added by the code review of 2026-12-25 (contract section 22), in the format of flows-validation-vectors-2.json (which see: the first file supplies `steps`, `permissions` and `commandPermissions`; `maxRunDays` and `extraPermissions` are repeated here). Issues are compared as a set of { code, nodeId, field }. Cases are appended here as each rule lands. `steps` are extra step types registered for these cases (`secrets: true` and `verbatim: true` on a field are the members the engine reads: a verbatim field is never rendered as a template).",
+  "description": "Validation vectors added by the code review of 2026-12-25 (contract section 22), in the format of flows-validation-vectors-2.json (which see: the first file supplies `steps`, `permissions` and `commandPermissions`; `maxRunDays` and `extraPermissions` are repeated here). Issues are compared as a set of { code, nodeId, field }. Cases are appended here as each rule lands. `steps` are extra step types registered for these cases (`secrets: true` and `verbatim: true` on a field are the members the engine reads: a verbatim field is never rendered as a template). `reservedEvents` are the event types the catalog declares without `publishable` (a literal one in `publish_event` is `reserved_event_type`); any other type, declared publishable or unknown, is allowed.",
   "version": 1,
   "maxRunDays": 10,
   "extraPermissions": [
     "flows:run",
     "databases:query"
+  ],
+  "reservedEvents": [
+    "flow:run-completed",
+    "command:executed"
   ],
   "steps": [
     {
@@ -971,6 +975,188 @@
           "field": "sql"
         }
       ]
+    },
+    {
+      "name": "events: a literal event type another plugin declares is reserved_event_type",
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.publishEvent",
+            "config": {
+              "event": "flow:run-completed",
+              "data": {}
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "events:publish"
+        ]
+      },
+      "issues": [
+        {
+          "code": "reserved_event_type",
+          "nodeId": "n",
+          "field": "event"
+        }
+      ]
+    },
+    {
+      "name": "events: a type the catalog does not know can be published",
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.publishEvent",
+            "config": {
+              "event": "mine:thing",
+              "data": {}
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "events:publish"
+        ]
+      },
+      "issues": []
+    },
+    {
+      "name": "events: a declared type marked publishable can be published",
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.publishEvent",
+            "config": {
+              "event": "demo:ping",
+              "data": {}
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "events:publish"
+        ]
+      },
+      "issues": []
+    },
+    {
+      "name": "events: a templated type is not checked when saving (the step fails when it runs)",
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.publishEvent",
+            "config": {
+              "event": "{{ trigger.input.e }}",
+              "data": {}
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "events:publish"
+        ]
+      },
+      "issues": []
     }
   ]
 }

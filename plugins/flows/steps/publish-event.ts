@@ -7,7 +7,7 @@ const EVENT_TYPE = /^[A-Za-z][A-Za-z0-9_.-]*:[A-Za-z0-9_.:-]+$/;
 export interface PublishEventStepDeps {
     eventBus: ICliEventBus;
     /** The event catalog (`events.catalog`): a declared type gets its entry's permission as audience. */
-    catalog?: { find(type: string): { permission?: string } | undefined };
+    catalog?: { find(type: string): { permission?: string; publishable?: boolean; source?: string } | undefined };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -18,7 +18,10 @@ export function createPublishEventStep(deps: PublishEventStepDeps): (ctx: FlowSt
         const type = String(ctx.config.event ?? '');
         if (!EVENT_TYPE.test(type)) throw new FlowStepError('config_error', `event must be a type such as namespace:name, not "${type}"`);
         const data = isObject(ctx.config.data) ? ctx.config.data : {};
-        const permission = deps.catalog?.find(type)?.permission;
+        const declared = deps.catalog?.find(type);
+        // A type another plugin declares is its own: a flow cannot forge it (a literal one is refused when saving as well)
+        if (declared && declared.publishable !== true) throw new FlowStepError('config_error', `the event type ${type} is reserved: only the plugin that declares it publishes it`);
+        const permission = declared?.permission;
         const trigger = ctx.context.trigger as { kind?: string; id?: string } | null;
         const id = randomUUID();
         await deps.eventBus.publish(type, data, permission ? { permission } : undefined, {

@@ -661,6 +661,150 @@
         "tasks": [],
         "runs": []
       }
+    },
+    {
+      "name": "events: a templated event type that another plugin declares fails the step with config_error and publishes nothing",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "draft": true,
+      "permissions": [
+        "events:publish"
+      ],
+      "trigger": {
+        "input": {
+          "e": "command:executed"
+        }
+      },
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.publishEvent",
+            "config": {
+              "event": "{{ trigger.input.e }}",
+              "data": {}
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "events:publish"
+        ]
+      },
+      "expect": {
+        "status": "failed",
+        "error": {
+          "code": "config_error",
+          "nodeId": "n"
+        },
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "n",
+            "status": "failed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
+    },
+    {
+      "name": "events: a type the catalog does not know is published",
+      "clock": "2026-12-24T10:00:00.000Z",
+      "draft": true,
+      "permissions": [
+        "events:publish"
+      ],
+      "trigger": {
+        "input": {
+          "e": "mine:thing"
+        }
+      },
+      "definition": {
+        "schema": 1,
+        "nodes": [
+          {
+            "id": "trigger",
+            "type": "trigger.manual",
+            "config": {}
+          },
+          {
+            "id": "n",
+            "type": "action.publishEvent",
+            "config": {
+              "event": "{{ trigger.input.e }}",
+              "data": {}
+            }
+          },
+          {
+            "id": "done",
+            "type": "control.end",
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_trigger_n_out",
+            "from": "trigger",
+            "to": "n",
+            "port": "out"
+          },
+          {
+            "id": "e_n_done_out",
+            "from": "n",
+            "to": "done",
+            "port": "out"
+          }
+        ],
+        "permissions": [
+          "events:publish"
+        ]
+      },
+      "expect": {
+        "status": "completed",
+        "output": null,
+        "vars": {},
+        "steps": [
+          {
+            "nodeId": "n",
+            "status": "completed",
+            "attempt": 1,
+            "port": "out"
+          },
+          {
+            "nodeId": "done",
+            "status": "completed",
+            "attempt": 1
+          }
+        ],
+        "tasks": [],
+        "runs": []
+      }
     }
   ]
 }
