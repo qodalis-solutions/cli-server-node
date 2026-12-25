@@ -54,8 +54,9 @@ export class FlowsError extends Error {
     static invalidDefinition(issues: FlowIssue[]): FlowsError {
         return new FlowsError(400, 'invalid_definition', 'the definition has errors', undefined, { issues });
     }
-    static permissionEscalation(permissions: string[]): FlowsError {
-        return new FlowsError(403, 'permission_escalation', `the flow grants permissions you do not hold: ${permissions.join(', ')}`, 'permissions', { permissions });
+    /** `subject` names what grants them: `the flow` (default) or `the action ...`. */
+    static permissionEscalation(permissions: string[], subject = 'the flow'): FlowsError {
+        return new FlowsError(403, 'permission_escalation', `${subject} grants permissions you do not hold: ${permissions.join(', ')}`, 'permissions', { permissions });
     }
     /** Saving something that starts a flow the saver may not start by hand (it names runners): the saver cannot lend what they lack. */
     static runnerEscalation(flow: string): FlowsError {

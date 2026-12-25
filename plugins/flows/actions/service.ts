@@ -152,7 +152,7 @@ export class FlowActionsService {
     /** Whoever saves an action holds every permission it lists: editing an action never does more than its editor may. */
     private checkPermissions(caller: ActionsCaller, def: ActionDefinition): void {
         const lacking = (def.permissions ?? []).filter((p) => !caller.can(p));
-        if (lacking.length) throw FlowsError.permissionEscalation(lacking);
+        if (lacking.length) throw FlowsError.permissionEscalation(lacking, `the action ${def.name}`);
     }
 
     private require(caller: ActionsCaller, permission: string): void {

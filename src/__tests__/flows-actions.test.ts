@@ -131,7 +131,7 @@ describe('running custom actions end to end', () => {
     it('saving an action needs every permission it lists (403 permission_escalation), on create and update; GET and the step catalog return the list', async () => {
         const rig = await start();
         const editor = { userId: 'e', userName: 'eve', can: (p: string) => ['flows:edit', 'flows:read', 'http:request'].includes(p), permissions: ['flows:edit', 'flows:read', 'http:request'] };
-        await expect(rig.flows.actions.create(editor, { definition: greet })).rejects.toMatchObject({ status: 403, code: 'permission_escalation' });
+        await expect(rig.flows.actions.create(editor, { definition: greet })).rejects.toMatchObject({ status: 403, code: 'permission_escalation', message: expect.stringMatching(/^the action \S+ grants permissions you do not hold/) });
         await expect(rig.flows.actions.create(editor, { definition: { ...greet, permissions: ['commands:execute', 'users:*'] } })).rejects.toMatchObject({ code: 'permission_escalation' });
         const made1 = await rig.flows.actions.create(editor, { definition: { name: 'web', permissions: ['http:request'], run: { type: 'http', url: 'https://example.test/x' } } });
         expect((await rig.flows.actions.get(editor, 'web')).definition.permissions).toEqual(['http:request']);
