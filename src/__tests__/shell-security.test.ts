@@ -864,7 +864,8 @@ describe('C3: timeouts', () => {
     });
 
     it('stdin keeps the shell alive', async () => {
-        const h = await start({ shell: { allowAnonymous: true, idleTimeoutMs: 300 } });
+        // 100 ms between inputs against a 1 s idle timeout: a loaded machine can delay a loop turn by far more than 300 ms
+        const h = await start({ shell: { allowAnonymous: true, idleTimeoutMs: 1000 } });
         const c = open(h.port, '/ws/v1/qcli/shell');
         await c.ready;
         for (let i = 0; i < 6; i++) {

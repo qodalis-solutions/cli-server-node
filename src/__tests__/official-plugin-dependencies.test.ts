@@ -60,7 +60,7 @@ describe('official plugins: dependencies', () => {
             'reports-xlsx': { requires: { reports: '*' } },
             'users-postgres': { requires: { users: 'before:*' } },
         });
-    });
+    }, 30_000); // imports every official plugin: slow on a loaded machine
 
     it('load in the same order as before, in any order added, nothing blocked', async () => {
         const nodes = await officialSet();
