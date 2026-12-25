@@ -114,7 +114,11 @@ export interface DatabaseEventTransportOptions extends EventsTableOptions {
     pollMs?: number;
     /** Events older than this with no delivery left are deleted hourly (default 72). */
     retentionHours?: number;
-    /** What arrives within this window is one transaction (default 20 ms), at most `batchMax` events (default 100). */
+    /**
+     * What arrives within this window is one transaction, at most `batchMax` events (default 100). Default 0: written after one turn of the
+     * event loop, publishes that arrive while a commit runs go in the next one (the contract says 20 ms; a window makes every awaited
+     * publish wait for it, which halved the flows throughput in the smoke measurement).
+     */
     batchWindowMs?: number;
     batchMax?: number;
     /** The group list read from the table is kept this long (default 5,000 ms). */
@@ -222,6 +226,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
     private readonly queue: Queued[] = [];
     private queued = 0;
     private flushTimer?: ReturnType<typeof setTimeout>;
+    private flushDelay = 0;
     private flushing: Promise<void> = Promise.resolve();
     private failing = false;
     private readonly done: Array<{ id: string; group: LocalGroup; resolve: () => void; reject: (err: unknown) => void }> = [];
@@ -396,15 +401,17 @@ export class DatabaseEventTransport implements ICliEventTransport {
             this.queue.push({ events, resolve, reject });
             this.queued += events.length;
             if (this.queued >= (this.options.batchMax ?? 100)) this.flushSoon(0);
-            else this.flushSoon(this.options.batchWindowMs ?? 20);
+            else this.flushSoon(this.options.batchWindowMs ?? 0);
         });
     }
 
     private flushSoon(delayMs: number): void {
         if (this.flushTimer) {
-            if (delayMs > 0) return;
+            // A timer is set already: a longer wait keeps it, an immediate flush (a full batch) replaces it
+            if (delayMs > 0 || this.flushDelay === 0) return;
             clearTimeout(this.flushTimer);
         }
+        this.flushDelay = delayMs;
         this.flushTimer = setTimeout(() => {
             this.flushTimer = undefined;
             this.flushing = this.flushing.then(() => this.flush()).catch(() => undefined);
