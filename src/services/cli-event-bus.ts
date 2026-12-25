@@ -221,7 +221,7 @@ export class CliEventBus implements ICliEventBus {
     }
 
     /** Builds the event of a publish (chain, source, ownership, audience); undefined when it is dropped. */
-    private _prepare(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): CliEvent | undefined {
+    private _prepare(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions, trustedSource = false): CliEvent | undefined {
         const parent = this._chain.getStore();
         const chained: CliEventPublishOptions = { ...options };
         if (parent) {
@@ -242,7 +242,7 @@ export class CliEventBus implements ICliEventBus {
         }
         const declared = this._options.catalog?.()?.find(type);
         // The host's own bus reference (source `core`, which a plugin's view can never claim) may publish any declared type
-        if (declared && declared.source !== event.source && event.source !== 'core' && !declared.publishable && !this._trusted.get(event.source)?.has(type)) {
+        if (!trustedSource && declared && declared.source !== event.source && event.source !== 'core' && !declared.publishable && !this._trusted.get(event.source)?.has(type)) {
             // Delivered to nobody: the type belongs to its plugin
             this._logOnce(`owner:${type}:${event.source}`, `refused ${type} from ${event.source}: it belongs to ${declared.source}`, true);
             return undefined;
@@ -276,8 +276,9 @@ export class CliEventBus implements ICliEventBus {
      * broadcast subscribers get it; when the transport refuses (or is not started) nothing is delivered and this rejects, so the
      * caller keeps the event and tries again. Not on the plugins' view of the bus.
      */
-    async publishDurable(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
-        const event = this._prepare(type, data, audience, options);
+    async publishDurable(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions, trustedSource = false): Promise<void> {
+        // `trustedSource`: the outbox relay publishes a row as the source stamped when it was enqueued; ownership was checked then (the host's own reference only, never on a plugin's view)
+        const event = this._prepare(type, data, audience, options, trustedSource);
         if (!event) return;
         if (!event.local) {
             if (this._stopped || !this._transportStarted) throw new Error('the events transport is not started');

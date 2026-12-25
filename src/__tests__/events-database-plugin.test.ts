@@ -6,6 +6,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { databasesPluginEntry, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import { eventsDatabasePluginEntry } from '@qodalis/cli-server-plugin-events-database';
+import { Router } from 'express';
+import { eventFields } from '@qodalis/cli-server-abstractions';
 import { createCliServer } from '../create-cli-server';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 
@@ -61,5 +63,53 @@ describe('events-database as a server plugin', () => {
         expect(states.find((s) => s.name === 'events-database')?.status).toBe('needs-configuration');
         await cli.startEvents();
         expect(cli.eventBus.transportName).toBe('memory');
+    });
+
+    it('a plugin\'s outbox handle stamps that plugin\'s source (it cannot name another) and the relay publishes the row as that source, past the ownership check of a type it declared', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'qcli-outbox-plugin-'));
+        dirs.push(dir);
+        const db = new Database(':memory:');
+        closers.push(() => db.close());
+        const cli = createCliServer({ dataDir: dir });
+        cli.builder.addPlugin(databasesPluginEntry, { configure: (b: { addDatabase(name: string, o: object): unknown }) => b.addDatabase('main', { connection: sqliteConnection(db) }) });
+        let outboxOf: ((database: string) => { enqueue(session: never, type: string, data?: Record<string, unknown>, audience?: Record<string, unknown>, options?: Record<string, unknown>): Promise<string> }) | undefined;
+        const entry = (id: string, type: string) => ({
+            plugin: { id, package: `@acme/cli-server-plugin-${id}`, title: id },
+            order: 50,
+            settings: [],
+            createPlugin: async (context: { outbox?: typeof outboxOf }) => {
+                if (id === 'orders') outboxOf = context.outbox;
+                return {
+                    prefix: `/${id}`,
+                    router: Router(),
+                    installedPlugin: { id: `@acme/cli-server-plugin-${id}`, name: id, version: '1' },
+                    events: [{ type, description: type, group: id, audience: 'authenticated', schema: eventFields('n') }],
+                } as never;
+            },
+        });
+        cli.builder.addPlugin(entry('orders', 'orders:paid') as never, {});
+        cli.builder.addPlugin(entry('billing', 'billing:sent') as never, {});
+        await cli.serverPlugins.ready();
+        await cli.startEvents();
+        const seen: Array<[string, string]> = [];
+        cli.eventBus.subscribe('*', (e) => {
+            if (e.type.includes(':paid') || e.type.includes(':sent')) seen.push([e.type, e.source]);
+        });
+        const databases = cli.builder.pluginServices.get<CliDatabases>('databases')!;
+        const handle = outboxOf!('main');
+        await databases.outbox('main', { relayMs: 3_600_000 }).ready();
+        await sqliteConnection(db).session(async (s) => {
+            // naming another plugin's source changes nothing: the row is stamped with this plugin's
+            await handle.enqueue(s as never, 'orders:paid', { n: 1 }, undefined, { source: '@acme/cli-server-plugin-billing' });
+            // a type another plugin declared, enqueued by this one: the row is stamped with this plugin's source too
+            await handle.enqueue(s as never, 'billing:sent', { n: 2 });
+        });
+        const rows = await sqliteConnection(db).session((s) => s.query<{ OptionsJson: string }>('SELECT "OptionsJson" FROM "QcliEventOutbox" ORDER BY "CreatedAt"'));
+        expect(rows.map((r) => JSON.parse(r.OptionsJson).source)).toEqual(['@acme/cli-server-plugin-orders', '@acme/cli-server-plugin-orders']);
+        expect(await databases.outbox('main').relayOnce()).toBe(2);
+        await sleep(50);
+        // the relay is not bound by ownership (the database is trusted and the row was stamped at enqueue): both arrive as the plugin that enqueued them
+        expect(seen).toEqual([['orders:paid', '@acme/cli-server-plugin-orders'], ['billing:sent', '@acme/cli-server-plugin-orders']]);
+        databases.dispose();
     });
 });

@@ -1,4 +1,4 @@
-import type { CliEventRelay, ICliCache } from '@qodalis/cli-server-abstractions';
+import type { CliEventRelay, CliPluginOutbox, ICliCache } from '@qodalis/cli-server-abstractions';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { rename, rm, writeFile, mkdir } from 'fs/promises';
 import { randomBytes } from 'crypto';
@@ -170,6 +170,8 @@ export interface CliServerPluginsHost {
     eventBus: ICliEventBus;
     /** The server's relay (a durable publish that names its source): each plugin gets one stamped with its own id. */
     eventRelay?: CliEventRelay;
+    /** The relay of the databases plugin only: publishes an outbox row as its stamped source. */
+    outboxRelay?: CliEventRelay;
     cache: ICliCache & { namespaceFor?(name: string, owner: string): ICliCache };
     restart: ICliServerRestart;
     /** The server's audit sink (a no-op without a log): what `context.audit` writes to. */
@@ -727,7 +729,13 @@ export class CliServerPlugins implements ICliServerPlugins {
             dataDir,
             serverDataDir: this.dataDir,
             eventBus: cliEventBusWithSource(host.eventBus, candidate.package),
-            ...(host.eventRelay ? { eventRelay: { publish: (type, data, audience, options) => host.eventRelay!.publish(type, data, audience, { ...options, source: candidate.package }) } as CliEventRelay } : {}),
+            ...(host.eventRelay ? { eventRelay: candidate.package === '@qodalis/cli-server-plugin-databases' && host.outboxRelay ? host.outboxRelay : ({ publish: (type, data, audience, options) => host.eventRelay!.publish(type, data, audience, { ...options, source: candidate.package }) } as CliEventRelay) } : {}),
+            // The outbox of a database, stamping this plugin's source on every row it enqueues (needs the databases plugin)
+            outbox: (database: string) => {
+                const databases = host.builder.pluginServices.get<{ outbox?(name: string): { forSource(source: string): CliPluginOutbox } }>('databases');
+                if (!databases?.outbox) throw new Error('the databases plugin is not installed');
+                return databases.outbox(database).forSource(candidate.package);
+            },
             cache: host.cache.namespaceFor ? host.cache.namespaceFor(candidate.name, candidate.package) : host.cache.namespace(candidate.name),
             ...(host.builder.deploymentId ? { deploymentId: host.builder.deploymentId } : {}),
             pluginSettingsStore: this.settingsFile(),

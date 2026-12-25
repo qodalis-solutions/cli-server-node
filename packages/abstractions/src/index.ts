@@ -267,6 +267,7 @@ export {
     CliPluginBuilder,
     CliPluginSettingsOptions,
     CliPluginContext,
+    CliPluginOutbox,
     CliPluginSocket,
     CliPluginEntryResult,
     CliPluginEntry,

@@ -1,5 +1,12 @@
 import type { ICliCache } from './cache/cli-cache';
 import type { CliEventRelay } from './events/cli-event-transport';
+
+/** What a plugin gets of an outbox: `enqueue(session, type, data?, audience?, options?)` answers the event id. */
+export interface CliPluginOutbox {
+    readonly database: string;
+    enqueue(session: never, type: string, data?: Record<string, unknown>, audience?: Record<string, unknown>, options?: Record<string, unknown>): Promise<string>;
+    ready(): Promise<void>;
+}
 /**
  * Server plugins installed at runtime (from the marketplace): the entry point a plugin package declares and the
  * context the server hands it. The same contract on every platform: Node (`qodalis.entry` exporting
@@ -227,6 +234,11 @@ export interface CliPluginContext {
     readonly serverDataDir: string;
     /** The server's event bus. */
     readonly eventBus: ICliEventBus;
+    /**
+     * The event outbox of a database of the databases plugin, as this plugin's handle: every event it enqueues (in the caller's transaction) is
+     * stamped with this plugin's source and published as that source, so a plugin cannot enqueue as another. Throws without the databases plugin.
+     */
+    readonly outbox?: (database: string) => CliPluginOutbox;
     /** The durable publish of the events relay (the databases plugin's outbox): it stamps this plugin's source on every event, as `eventBus` does. */
     readonly eventRelay?: CliEventRelay;
     /** The server's cache, already the namespace of the plugin's id (the whole cache is the service `cache`). */

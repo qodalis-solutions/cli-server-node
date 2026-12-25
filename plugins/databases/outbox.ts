@@ -95,6 +95,18 @@ export class CliEventOutbox {
         this._ready.catch(() => undefined);
     }
 
+    /**
+     * The handle of one plugin: every event it enqueues is stamped with `source`, whatever the options say, so it cannot enqueue as another
+     * plugin. The relay publishes a row with the source stamped here. The host's own handle (this object) may name any source.
+     */
+    forSource(source: string): { readonly database: string; enqueue: CliEventOutbox['enqueue']; ready(): Promise<void> } {
+        return {
+            database: this.database,
+            enqueue: (session, type, data, audience, options) => this.enqueue(session, type, data, audience, { ...options, source }),
+            ready: () => this.ready(),
+        };
+    }
+
     ready(): Promise<void> {
         return this._ready;
     }

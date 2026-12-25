@@ -172,10 +172,11 @@ The relay reads up to 100 rows in `CreatedAt` order every second (`relayMs`), pu
 `bus.publish`: a refusal must be seen) with the row's id, then delivers them to this copy's broadcast subscribers and deletes them. A row
 stays while the transport refuses. One copy relays at a time per database (the migration lock primitive, key `qcli-outbox:<database>`,
 held while relaying; SQLite needs none). The event id makes a repeat harmless on the database transport; group handlers are idempotent
-by contract. `options` are the envelope fields (`id`, `correlationId`, `causationId`, `hops`, `local`); **the relay publishes every row as
-the databases plugin** (the relay a plugin gets stamps its own source, so a `source` in `options` is ignored): a type another plugin
-declares is refused unless it is `publishable`, so declare an outbox type `publishable: true` (or `bus.trust('@qodalis/cli-server-plugin-databases', [type])` in the host).
-The relay is `context.eventRelay`, which `createCliServer` provides to each plugin stamped with its id.
+by contract. `options` are the envelope fields (`source`, `id`, `correlationId`, `causationId`, `hops`, `local`). **The source of a row is
+stamped when it is enqueued**: the handle a plugin gets (`context.outbox(database)`) stamps that plugin's id whatever `options.source`
+says, so a plugin cannot enqueue as another; the host's own handle (`databases.outbox(name)`) may name any source. The relay publishes
+each row with its stamped source and is not bound by event ownership (the database is trusted; ownership is the bus's rule for what a
+plugin publishes live).
 
 ## Helpers for store authors
 

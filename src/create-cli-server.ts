@@ -761,6 +761,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
     // For the outbox relay of the databases plugin: publishes with the source of the row and rejects when the transport refuses (database access is trusted)
     const eventRelay: CliEventRelay = { publish: (type, data, audience, options) => eventBus.publishDurable(type, data, audience, options) };
+    // The databases plugin's own relay: a row is published as the source stamped when it was enqueued, not bound by ownership (the database is trusted)
+    const outboxRelay: CliEventRelay = { publish: (type, data, audience, options) => eventBus.publishDurable(type, data, audience, options, true) };
     // Not a plugin service: the relay names a source, so each plugin gets its own, stamped with its id (context.eventRelay, setEventRelay)
     // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)
     builder.pluginServices.set(COMMANDS_EXECUTOR_SERVICE, new CliPluginCommandExecutorService(registry, executor, () => eventBus));
@@ -1340,7 +1342,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
         plugin.setCache?.(cache.namespaceFor(pluginSource.replace(/^@[^/]+\/(cli-server-plugin-)?/, '').replace(/[^a-z0-9._-]/gi, '-') || 'plugin', pluginSource));
-        plugin.setEventRelay?.({ publish: (type, data, audience, options) => eventRelay.publish(type, data, audience, { ...options, source: pluginSource }) });
+        plugin.setEventRelay?.(pluginSource === '@qodalis/cli-server-plugin-databases' ? outboxRelay : { publish: (type, data, audience, options) => eventRelay.publish(type, data, audience, { ...options, source: pluginSource }) });
         plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {
             for (const socket of plugin.sockets ?? []) eventSocketManager.addSocket(socket);
@@ -1415,6 +1417,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         config: builder.config,
         eventBus,
         eventRelay,
+        outboxRelay,
         cache,
         restart,
         audit: async (entry) => {
