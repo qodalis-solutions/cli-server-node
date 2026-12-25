@@ -175,8 +175,9 @@ held while relaying; SQLite needs none). The event id makes a repeat harmless on
 by contract. `options` are the envelope fields (`source`, `id`, `correlationId`, `causationId`, `hops`, `local`). **The source of a row is
 stamped when it is enqueued**: the handle a plugin gets (`context.outbox(database)`) stamps that plugin's id whatever `options.source`
 says, so a plugin cannot enqueue as another; the host's own handle (`databases.outbox(name)`) may name any source. The relay publishes
-each row with its stamped source and is not bound by event ownership (the database is trusted; ownership is the bus's rule for what a
-plugin publishes live).
+each row with its stamped source and ownership applies as for any publish: a row stamped `store` with a type `store` declared goes out; one stamped
+`store` with `user:deleted` (declared by the users plugin, not publishable) is refused, logged, removed so it never blocks the relay, and counted
+(`outbox.refused`). A plugin cannot use the outbox to publish another plugin's type.
 
 ## Helpers for store authors
 

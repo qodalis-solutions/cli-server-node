@@ -72,6 +72,8 @@ export class CliEventOutbox {
     private readonly _ready: Promise<void>;
     private timer?: ReturnType<typeof setInterval>;
     private relaying?: Promise<number>;
+    /** Rows removed since the start because the bus refused them for good (the stamped source does not own the type, a limit, too many hops). */
+    refused = 0;
 
     constructor(
         readonly database: string,
@@ -190,9 +192,17 @@ export class CliEventOutbox {
         const results = await Promise.allSettled(
             rows.map((r) => relay.publish(String(r.Type), parse<Record<string, unknown>>(r.DataJson, {}), parse<CliEventAudience>(r.AudienceJson, {}), { ...parse<CliEventPublishOptions>(r.OptionsJson, {}), id: String(r.Id) })),
         );
-        const done = rows.filter((_, i) => results[i].status === 'fulfilled').map((r) => String(r.Id));
-        const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
-        if (refused) this.options.onError?.(`the events transport refused ${results.filter((r) => r.status === 'rejected').length} outbox event(s): ${(refused.reason as Error)?.message ?? refused.reason}`, refused.reason);
+        // A row the bus refuses for good (its stamped source does not own the type, or it is over a limit) is removed, or it would block the relay for ever
+        const refusedForGood = (r: PromiseSettledResult<void>) => r.status === 'rejected' && (r.reason as { refused?: boolean })?.refused === true;
+        const gone = rows.filter((_, i) => refusedForGood(results[i]));
+        this.refused += gone.length;
+        for (let i = 0; i < rows.length; i++) {
+            if (refusedForGood(results[i])) this.options.onError?.(`outbox event ${String(rows[i].Type)} (${String(rows[i].Id)}) was removed: ${((results[i] as PromiseRejectedResult).reason as Error).message}`);
+        }
+        const done = rows.filter((_, i) => results[i].status === 'fulfilled' || refusedForGood(results[i])).map((r) => String(r.Id));
+        const failed = results.filter((r) => r.status === 'rejected' && !refusedForGood(r));
+        const refused = failed[0] as PromiseRejectedResult | undefined;
+        if (refused) this.options.onError?.(`the events transport refused ${failed.length} outbox event(s): ${(refused.reason as Error)?.message ?? refused.reason}`, refused.reason);
         if (done.length) {
             await use(async (db) => {
                 const q = (name: string) => quoteIdent(db.dialect, name);

@@ -761,7 +761,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
     // For the outbox relay of the databases plugin: publishes with the source of the row and rejects when the transport refuses (database access is trusted)
     const eventRelay: CliEventRelay = { publish: (type, data, audience, options) => eventBus.publishDurable(type, data, audience, options) };
-    // The databases plugin's own relay: a row is published as the source stamped when it was enqueued, not bound by ownership (the database is trusted)
+    // The databases plugin's own relay: a row is published as the source stamped when it was enqueued and is bound by ownership like any publish; a row the bus refuses for good throws, and the outbox removes it
     const outboxRelay: CliEventRelay = { publish: (type, data, audience, options) => eventBus.publishDurable(type, data, audience, options, true) };
     // Not a plugin service: the relay names a source, so each plugin gets its own, stamped with its id (context.eventRelay, setEventRelay)
     // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)

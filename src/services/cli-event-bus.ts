@@ -55,6 +55,15 @@ export const EVENT_HISTORY_SIZE = 1_000;
  * a declared type (a publish from another source is refused unless the type is `publishable`), and the chain: an event published while a
  * handler runs takes that event as its cause (`causationId`, `correlationId`, `hops + 1`), and a chain over 16 hops is dropped.
  */
+/** The bus refuses this event for good (it belongs to another plugin, is over a limit or too deep): retrying will never help. */
+export class CliEventRefusedError extends Error {
+    readonly refused = true;
+    constructor(reason: string) {
+        super(`refused: ${reason}`);
+        this.name = 'CliEventRefusedError';
+    }
+}
+
 export class CliEventBus implements ICliEventBus {
     private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler }> = [];
     private readonly _chain = new AsyncLocalStorage<CliEvent>();
@@ -221,7 +230,7 @@ export class CliEventBus implements ICliEventBus {
     }
 
     /** Builds the event of a publish (chain, source, ownership, audience); undefined when it is dropped. */
-    private _prepare(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions, trustedSource = false): CliEvent | undefined {
+    private _prepare(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions, strict = false): CliEvent | undefined {
         const parent = this._chain.getStore();
         const chained: CliEventPublishOptions = { ...options };
         if (parent) {
@@ -234,17 +243,20 @@ export class CliEventBus implements ICliEventBus {
         const refused = cliEventLimitProblem(type, event.data, event);
         if (refused) {
             this._logOnce(`limit:${type.slice(0, 60)}:${event.source}`, `refused ${type.slice(0, 60)} from ${event.source}: ${refused}`, true);
+            if (strict) throw new CliEventRefusedError(refused);
             return undefined;
         }
         if (event.hops > MAX_EVENT_HOPS) {
             this._logOnce(`hops:${type}`, `dropped ${type}: its chain is more than ${MAX_EVENT_HOPS} events long`);
+            if (strict) throw new CliEventRefusedError(`its chain is more than ${MAX_EVENT_HOPS} events long`);
             return undefined;
         }
         const declared = this._options.catalog?.()?.find(type);
         // The host's own bus reference (source `core`, which a plugin's view can never claim) may publish any declared type
-        if (!trustedSource && declared && declared.source !== event.source && event.source !== 'core' && !declared.publishable && !this._trusted.get(event.source)?.has(type)) {
+        if (declared && declared.source !== event.source && event.source !== 'core' && !declared.publishable && !this._trusted.get(event.source)?.has(type)) {
             // Delivered to nobody: the type belongs to its plugin
             this._logOnce(`owner:${type}:${event.source}`, `refused ${type} from ${event.source}: it belongs to ${declared.source}`, true);
+            if (strict) throw new CliEventRefusedError(`${type} belongs to ${declared.source}, not to ${event.source}`);
             return undefined;
         }
         // The declaration decides who may see it; the publisher's `audience` only narrows it
@@ -276,9 +288,10 @@ export class CliEventBus implements ICliEventBus {
      * broadcast subscribers get it; when the transport refuses (or is not started) nothing is delivered and this rejects, so the
      * caller keeps the event and tries again. Not on the plugins' view of the bus.
      */
-    async publishDurable(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions, trustedSource = false): Promise<void> {
-        // `trustedSource`: the outbox relay publishes a row as the source stamped when it was enqueued; ownership was checked then (the host's own reference only, never on a plugin's view)
-        const event = this._prepare(type, data, audience, options, trustedSource);
+    async publishDurable(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions, strict = false): Promise<void> {
+        // `strict` (the outbox relay, the host's own reference only): the row is published as the source stamped when it was enqueued and bound by
+        // ownership like any publish; an event the bus refuses for good (ownership, limits, hops) throws `CliEventRefusedError` instead of vanishing, so the relay can remove the row
+        const event = this._prepare(type, data, audience, options, strict);
         if (!event) return;
         if (!event.local) {
             if (this._stopped || !this._transportStarted) throw new Error('the events transport is not started');

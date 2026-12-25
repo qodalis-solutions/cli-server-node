@@ -65,7 +65,7 @@ describe('events-database as a server plugin', () => {
         expect(cli.eventBus.transportName).toBe('memory');
     });
 
-    it('a plugin\'s outbox handle stamps that plugin\'s source (it cannot name another) and the relay publishes the row as that source, past the ownership check of a type it declared', async () => {
+    it('a plugin\'s outbox handle stamps that plugin\'s source (it cannot name another) and the relay publishes the row as that source and ownership applies: its own type goes, a type of another plugin is refused and the row removed', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'qcli-outbox-plugin-'));
         dirs.push(dir);
         const db = new Database(':memory:');
@@ -101,15 +101,23 @@ describe('events-database as a server plugin', () => {
         await sqliteConnection(db).session(async (s) => {
             // naming another plugin's source changes nothing: the row is stamped with this plugin's
             await handle.enqueue(s as never, 'orders:paid', { n: 1 }, undefined, { source: '@acme/cli-server-plugin-billing' });
-            // a type another plugin declared, enqueued by this one: the row is stamped with this plugin's source too
+            // a type another plugin declared: stamped with this plugin's source too, so the relay will refuse it
             await handle.enqueue(s as never, 'billing:sent', { n: 2 });
         });
         const rows = await sqliteConnection(db).session((s) => s.query<{ OptionsJson: string }>('SELECT "OptionsJson" FROM "QcliEventOutbox" ORDER BY "CreatedAt"'));
         expect(rows.map((r) => JSON.parse(r.OptionsJson).source)).toEqual(['@acme/cli-server-plugin-orders', '@acme/cli-server-plugin-orders']);
-        expect(await databases.outbox('main').relayOnce()).toBe(2);
+        const outbox = databases.outbox('main');
+        // both rows leave the table: the one the stamped source owns is published, the one it does not own is refused, logged, removed and counted
+        expect(await outbox.relayOnce()).toBe(2);
         await sleep(50);
-        // the relay is not bound by ownership (the database is trusted and the row was stamped at enqueue): both arrive as the plugin that enqueued them
-        expect(seen).toEqual([['orders:paid', '@acme/cli-server-plugin-orders'], ['billing:sent', '@acme/cli-server-plugin-orders']]);
+        expect(seen).toEqual([['orders:paid', '@acme/cli-server-plugin-orders']]);
+        expect(outbox.refused).toBe(1);
+        expect(await sqliteConnection(db).session((x) => x.query('SELECT "Id" FROM "QcliEventOutbox"'))).toEqual([]);
+        // and the relay is not blocked: the next row goes through
+        await sqliteConnection(db).session(async (x) => void (await handle.enqueue(x as never, 'orders:paid', { n: 3 })));
+        expect(await outbox.relayOnce()).toBe(1);
+        await sleep(30);
+        expect(seen.map((e) => e[0])).toEqual(['orders:paid', 'orders:paid']);
         databases.dispose();
     });
 });
