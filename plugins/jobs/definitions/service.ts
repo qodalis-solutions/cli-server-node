@@ -10,6 +10,7 @@ import {
     cliEventPatternMatches,
     eventTriggers,
     triggerRequirement,
+    checkEventTrigger,
     pagingOf,
     type CliNormalizedDeclaration,
     type CliEvent,
@@ -264,6 +265,10 @@ export class JobDefinitionsService {
         this.stopListening();
     }
 
+    /** Starts skipped for lack of a permission (counted, each job and type warned once). */
+    skipped = 0;
+    private readonly warnedSkips = new Set<string>();
+
     private async onEvent(event: CliEvent): Promise<void> {
         const data = event.data;
         if (event.type === 'job:timed_out' && typeof data.jobId === 'string' && data.jobId.startsWith('def:')) {
@@ -280,6 +285,16 @@ export class JobDefinitionsService {
             if (!def.onEvent || def.enabled === false || !cliEventPatternMatches(event.type, def.onEvent)) continue;
             // a job does not start itself through its own events
             if (data.jobId === id) continue;
+            // a permission-scoped type (an internal one: events:admin) starts only a job that holds the permission
+            const refused = checkEventTrigger(declared, (p) => hasCliPermission(def.permissions ?? [], p));
+            if (refused) {
+                this.skipped++;
+                if (!this.warnedSkips.has(`${name}:${event.type}`)) {
+                    this.warnedSkips.add(`${name}:${event.type}`);
+                    this.options.logger?.warn(`jobs: ${name} is not started by ${event.type}: ${refused.message}`);
+                }
+                continue;
+            }
             if (this.options.scheduler.getRegistration(id)?.status !== 'active') continue;
             if (def.filter) {
                 const flows = this.options.deps.flows();

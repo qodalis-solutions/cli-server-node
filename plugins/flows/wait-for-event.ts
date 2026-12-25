@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, hasCliPermission, eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { isTruthy, evaluate, parseExpression } from './expression';
 import { MAX_WAIT_MS } from './steps/control';
 import { parseDuration } from './model';
@@ -24,6 +24,8 @@ interface StoredMatch {
     filter?: string;
     /** The deadline (ms since the epoch); after it the run leaves by `timeout` on its own and the row is dropped. */
     until: number;
+    /** The permissions the run holds (its flow's): a permission-scoped event type is delivered only to a run that holds its permission. */
+    permissions?: string[];
 }
 
 const SWEEP_MS = 600_000;
@@ -52,6 +54,9 @@ export class EventWaiters {
     private batch: Pending[] = [];
     private batchTimer?: ReturnType<typeof setTimeout>;
     private disposed = false;
+    /** Events skipped for lack of a permission (counted, each run and type warned once). */
+    skipped = 0;
+    private readonly warned = new Set<string>();
     /** Runs of this process that wrote a wait: only they pay a delete when they end (a leftover of another copy goes by expiry). */
     private readonly writers = new Set<string>();
 
@@ -70,7 +75,7 @@ export class EventWaiters {
                 const filter = typeof c.filter === 'string' && c.filter.trim() ? c.filter : undefined;
                 if (filter) parseExpression(filter);
                 const match = c.match && typeof c.match === 'object' && !Array.isArray(c.match) && Object.keys(c.match).length ? (c.match as Record<string, unknown>) : undefined;
-                const stored: StoredMatch = { ...(match ? { match } : {}), ...(filter ? { filter } : {}), until: ctx.now().getTime() + ms };
+                const stored: StoredMatch = { ...(match ? { match } : {}), ...(filter ? { filter } : {}), until: ctx.now().getTime() + ms, permissions: [...(ctx.caller.permissions ?? [])] };
                 this.writers.add(ctx.runId);
                 await this.options.store.insertEventWait({ id: randomUUID(), runId: ctx.runId, stepId: ctx.nodeId, tokenId: String(ctx.visit ?? 1), type: pattern, matchJson: JSON.stringify(stored), createdAt: ctx.now().toISOString() });
                 return { wait: { signal: true, until: new Date(ctx.now().getTime() + ms).toISOString(), note: { event: pattern, ...(filter ? { filter } : {}), ...(match ? { match } : {}) } } };
@@ -164,6 +169,16 @@ export class EventWaiters {
                 }
                 if (stored.until <= now) {
                     done.add(row.id);
+                    continue;
+                }
+                // A permission-scoped type (or an internal one: events:admin) reaches only a run whose flow holds that permission; the wait stays
+                const refused = checkEventTrigger(this.options.events?.find(event.type), (p) => hasCliPermission(stored.permissions ?? [], p));
+                if (refused) {
+                    this.skipped++;
+                    if (!this.warned.has(`${row.runId}:${event.type}`)) {
+                        this.warned.add(`${row.runId}:${event.type}`);
+                        this.options.logger?.warn(`flows: run ${row.runId} does not wait for ${event.type}: ${refused.message}`);
+                    }
                     continue;
                 }
                 const root = { type: event.type, id: event.id, data: event.data, timestamp: event.timestamp, source: event.source };

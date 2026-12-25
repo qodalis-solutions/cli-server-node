@@ -58,6 +58,26 @@ describe('event waits are rows of the store', () => {
     });
 });
 
+describe('event waits and permission-scoped types', () => {
+    it('a wait of a run that lacks the type permission is skipped and stays; one that holds it is delivered; internal types need events:admin', async () => {
+        const store = await seeded(3, 3);
+        const signals: string[] = [];
+        const decl = (type: string, audience: unknown) => ({ type, audience, source: 'x' }) as never;
+        const catalog = { find: (t: string) => (t === 'acme:secret' ? decl(t, { permission: 'acme:read' }) : t === 'acme:inner' ? decl(t, 'internal') : undefined) };
+        const waiters = new EventWaiters({ service: () => ({ signal: async (_r: string, n: string) => void signals.push(n) }) as never, store, eventBus: bus, clock: () => new Date(T), events: catalog });
+        const until = Date.parse(T) + 3600_000;
+        const put = (id: string, type: string, permissions: string[], stepId: string) => store.insertEventWait({ id, runId: 'r1', stepId, tokenId: '1', type, matchJson: JSON.stringify({ until, permissions }), createdAt: T });
+        await put('no', 'acme:secret', [], 'a');
+        await put('yes', 'acme:secret', ['acme:read'], 'b');
+        await put('inner-no', 'acme:inner', ['acme:read'], 'c');
+        await put('inner-yes', 'acme:inner', ['events:admin'], 'd');
+        for (const type of ['acme:secret', 'acme:inner']) await (waiters as unknown as { process(e: unknown[]): Promise<void> }).process([{ id: type, type, timestamp: T, data: {}, audience: {}, source: 'x', hops: 0 }]);
+        expect(signals.sort()).toEqual(['b', 'd']);
+        expect((waiters as unknown as { skipped: number }).skipped).toBe(2);
+        expect((await store.eventWaitsOfTypes(['acme:secret', 'acme:inner'])).map((w) => w.id).sort()).toEqual(['inner-no', 'no']);
+    });
+});
+
 describe('subflows cancelled with their parent', () => {
     it('a run_flow step row past the first hundred rows still cancels its child when the parent ends', async () => {
         const store = await seeded(300, 250);

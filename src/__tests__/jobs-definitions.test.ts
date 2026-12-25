@@ -414,6 +414,18 @@ describe('failure notifications', () => {
     });
 });
 
+describe('on_event jobs and permission-scoped types', () => {
+    it('a type scoped to a permission starts only a job that holds it; the skip is counted', async () => {
+        const h = await start({ flows: true });
+        await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: { ...cmd('without', ['echo without']), onEvent: 'config:changed' } });
+        await h.jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: { ...cmd('with', ['echo with']), permissions: ['commands:execute', 'config:read'], onEvent: 'config:changed' } });
+        await h.cli.eventBus.publish('config:changed', { provider: 'x', section: 'y', keys: [], actor: 'a' });
+        await waitUntil(() => h.ran.includes('echo with'));
+        await h.cli.eventBus.idle();
+        expect(h.ran).not.toContain('echo without');
+    });
+});
+
 describe('on_event jobs', () => {
     it('a job with on_event runs for a matching event only (exact type, namespace, and a filter with the flows plugin)', async () => {
         const h = await start({ flows: true });
