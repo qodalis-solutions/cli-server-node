@@ -556,6 +556,9 @@ export class FlowEngine {
 
     /** The run waits: one checkpoint with the buffered rows, the claim released, and a wake-up when it is due soon. */
     private async park(w: Work, wakeAt: string): Promise<boolean> {
+        // maxRunDays bounds every wait: a run is due at the latest the moment it is older than the days it may live (then it ends timed_out)
+        const lifeEnd = this.iso(new Date(Date.parse(w.run.startedAt ?? this.iso()) + (this.options.settings.maxRunDays ?? DEFAULT_MAX_RUN_DAYS) * 86_400_000 + 1));
+        if (lifeEnd < wakeAt) wakeAt = lifeEnd;
         if (!(await this.checkpoint(w, { status: 'waiting', wakeAt, claimToken: null, leaseUntil: null }))) return false;
         await this.emit(w, 'flow:run-waiting');
         const delay = Date.parse(wakeAt) - this.now().getTime();

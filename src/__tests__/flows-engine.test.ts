@@ -381,6 +381,26 @@ describe('flows engine: durability', () => {
         expect((await ok.runToEnd((await ok.addRun(fine)).id)).status).toBe('completed');
     });
 
+    it('maxRunDays bounds a signal wait with no deadline: the run ends timed_out when the days are up, and closes its waiting row', async () => {
+        const e = env({
+            maxRunDays: 30,
+            register: (r) => r.register({ type: 'demo.ask', title: 'Ask', group: 'demo', ports: ['out', 'timeout'], configSchema: { type: 'object' } }, 'demo'),
+            executors: { ask: async () => ({ wait: { signal: true } }) },
+        });
+        const flow = await e.addFlow(chain([['ask', 'demo.ask', {}], ['s', 'control.set', { values: { a: 1 } }]]));
+        const run = await e.addRun(flow);
+        await e.worker.tick();
+        await e.time.drive(e.worker.settle());
+        const parked = (await e.raw.getRun(run.id))!;
+        // Parked until the signal, but never past the days the run may live
+        expect(parked.status).toBe('waiting');
+        expect(parked.wakeAt).toBe(new Date(Date.parse(parked.startedAt!) + 30 * 86_400_000 + 1).toISOString());
+        const done = await e.runToEnd(run.id);
+        expect(done).toMatchObject({ status: 'timed_out', error: { code: 'run_timeout', message: 'the run is older than 30 days' } });
+        expect(Date.parse(done.completedAt!) - Date.parse(done.startedAt!)).toBeLessThan(31 * 86_400_000);
+        expect((await e.raw.listSteps(run.id, { page: 1, size: 5, skip: 0 })).items.map((r) => r.status)).toEqual(['timed_out']);
+    });
+
     it('run.error is the failure that led to an error branch and stays the last failure of the run', async () => {
         const e = env();
         e.executors.a = async () => {
