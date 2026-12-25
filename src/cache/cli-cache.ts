@@ -363,6 +363,19 @@ export class CliCache implements ICliCache {
 
     // ------------------------------------------------------------------ views and invalidation
 
+    private readonly namespaceOwners = new Map<string, string>();
+
+    /**
+     * The namespace of a plugin: one owner each (contract 20.1). A second owner of the same name is a mount error naming both, so a plugin cannot
+     * end up writing in another's namespace (`@anyone/cli-server-plugin-users` would otherwise share `users`).
+     */
+    namespaceFor(name: string, owner: string): ICliCache {
+        const current = this.namespaceOwners.get(name);
+        if (current !== undefined && current !== owner) throw new Error(`the cache namespace ${name} is used by ${current} and ${owner}: give one of the plugins another id`);
+        this.namespaceOwners.set(name, owner);
+        return this.namespace(name);
+    }
+
     namespace(name: string): ICliCache {
         const problem = cacheKeyProblem(name);
         if (problem || name.includes(':')) throw new Error('a namespace is text without `:` or control characters');

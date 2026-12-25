@@ -168,7 +168,7 @@ export interface CliServerPluginsHost {
     };
     config: ICliConfigService;
     eventBus: ICliEventBus;
-    cache: ICliCache;
+    cache: ICliCache & { namespaceFor?(name: string, owner: string): ICliCache };
     restart: ICliServerRestart;
     /** The server's audit sink (a no-op without a log): what `context.audit` writes to. */
     audit?(entry: AuditEntry & { timestamp?: number }): Promise<void>;
@@ -725,7 +725,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             dataDir,
             serverDataDir: this.dataDir,
             eventBus: cliEventBusWithSource(host.eventBus, candidate.package),
-            cache: host.cache.namespace(candidate.name),
+            cache: host.cache.namespaceFor ? host.cache.namespaceFor(candidate.name, candidate.package) : host.cache.namespace(candidate.name),
             ...(host.builder.deploymentId ? { deploymentId: host.builder.deploymentId } : {}),
             pluginSettingsStore: this.settingsFile(),
             restart: host.restart,

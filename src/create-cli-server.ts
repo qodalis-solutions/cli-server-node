@@ -1310,7 +1310,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
-        plugin.setCache?.(cache.namespace(pluginSource.replace(/^@[^/]+\/(cli-server-plugin-)?/, '').replace(/[^a-z0-9._-]/gi, '-') || 'plugin'));
+        plugin.setCache?.(cache.namespaceFor(pluginSource.replace(/^@[^/]+\/(cli-server-plugin-)?/, '').replace(/[^a-z0-9._-]/gi, '-') || 'plugin', pluginSource));
         plugin.setEventRelay?.(eventRelay);
         plugin.setPermissionCatalog?.(builder.permissions);
         if (cliRoutes && !hostRoutes) {

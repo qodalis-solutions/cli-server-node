@@ -11,6 +11,20 @@ afterEach(() => {
     Object.assign(process.env, saved);
 });
 
+describe('cache namespaces of plugins (contract 20.1)', () => {
+    it('two plugins that end up with one namespace are a mount error naming both; the same package may mount again', () => {
+        const cli = createCliServer({});
+        const plugin = (id: string, prefix: string) => ({ prefix, router: Router(), installedPlugin: { id, name: id, version: '1' }, setCache: () => undefined }) as never;
+        cli.mountPlugin(plugin('@qodalis/cli-server-plugin-users', '/a'));
+        expect(() => cli.mountPlugin(plugin('@anyone/cli-server-plugin-users', '/b'))).toThrow(/namespace users is used by @qodalis\/cli-server-plugin-users and @anyone\/cli-server-plugin-users/);
+        expect(() => cli.mountPlugin(plugin('@qodalis/cli-server-plugin-users', '/c'))).not.toThrow();
+        // a plugin loaded by the server plugin loader takes its id as the namespace and collides the same way
+        const loaded = cli.cache.namespaceFor('hello', '@acme/hello');
+        expect(loaded).toBeDefined();
+        expect(() => cli.cache.namespaceFor('hello', '@other/hello')).toThrow(/@acme\/hello and @other\/hello/);
+    });
+});
+
 describe('the server cache', () => {
     it('is the service `cache`, `CliServerResult.cache`; options and environment variables set the limits', async () => {
         const cli = createCliServer({ cache: { maxEntries: 5, defaultTtl: 60 } });
