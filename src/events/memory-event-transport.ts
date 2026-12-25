@@ -75,7 +75,8 @@ export class MemoryEventTransport implements ICliEventTransport {
         for (const event of events) {
             for (const state of this.groups.values()) {
                 if (!state.group || !cliEventPatternMatches(event.type, state.pattern)) continue;
-                await this.deliver(state, { event, attempts: 0, error: '' });
+                // A synchronous handler is done when `publish` resolves; an asynchronous one (the flows.waits batch) goes on in the background
+                void this.deliver(state, { event, attempts: 0, error: '' });
             }
         }
     }
@@ -131,40 +132,56 @@ export class MemoryEventTransport implements ICliEventTransport {
         return chosen.length;
     }
 
-    private deliver(state: GroupState, entry: Entry): Promise<void> {
+    /**
+     * One delivery. A handler that finishes synchronously is done when this returns (so `publish` resolves after it, as it did before groups
+     * existed); an asynchronous one goes on in the background (the returned promise settles with it), retried if it fails or runs over the limit.
+     */
+    private deliver(state: GroupState, entry: Entry): Promise<void> | void {
         const group = state.group;
         if (!group) {
             // Not consumed here: it waits (another copy, or this one after a restart, continues)
             this.schedule(state, entry, 1000);
-            return Promise.resolve();
+            return;
         }
         state.inFlight++;
-        const run = (async () => {
-            const timeoutMs = this.options.handlerTimeoutMs ?? EVENT_HANDLER_TIMEOUT_MS;
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            try {
-                await Promise.race([
-                    Promise.resolve().then(() => group.handler(entry.event)),
-                    new Promise((_, reject) => {
-                        timer = setTimeout(() => reject(new Error(`the handler took more than ${timeoutMs / 1000} seconds`)), timeoutMs);
-                        timer.unref?.();
-                    }),
-                ]);
-                state.lastDeliveredAt = new Date().toISOString();
-            } catch (err) {
-                entry.attempts++;
-                entry.error = String((err as Error)?.message ?? err).slice(0, MAX_ERROR_CHARS);
-                if (entry.attempts >= state.maxAttempts) {
-                    state.dead.set(entry.event.id, { id: entry.event.id, group: state.name, event: entry.event, attempts: entry.attempts, error: entry.error, failedAt: new Date().toISOString() });
-                    this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
-                } else if (!this.stopped) {
-                    this.schedule(state, entry, (this.options.retryDelay ?? eventRetryDelay)(entry.attempts));
-                }
-            } finally {
-                if (timer) clearTimeout(timer);
-                state.inFlight--;
+        const succeeded = () => {
+            state.lastDeliveredAt = new Date().toISOString();
+        };
+        const failed = (err: unknown) => {
+            entry.attempts++;
+            entry.error = String((err as Error)?.message ?? err).slice(0, MAX_ERROR_CHARS);
+            if (entry.attempts >= state.maxAttempts) {
+                state.dead.set(entry.event.id, { id: entry.event.id, group: state.name, event: entry.event, attempts: entry.attempts, error: entry.error, failedAt: new Date().toISOString() });
+                this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
+            } else if (!this.stopped) {
+                this.schedule(state, entry, (this.options.retryDelay ?? eventRetryDelay)(entry.attempts));
             }
-        })();
+        };
+        let result: void | Promise<void>;
+        try {
+            result = group.handler(entry.event);
+        } catch (err) {
+            failed(err);
+            state.inFlight--;
+            return;
+        }
+        if (!result || typeof (result as Promise<void>).then !== 'function') {
+            succeeded();
+            state.inFlight--;
+            return;
+        }
+        const timeoutMs = this.options.handlerTimeoutMs ?? EVENT_HANDLER_TIMEOUT_MS;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const run = Promise.race([
+            result as Promise<void>,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`the handler took more than ${timeoutMs / 1000} seconds`)), timeoutMs);
+                timer.unref?.();
+            }),
+        ]).then(succeeded, failed).finally(() => {
+            if (timer) clearTimeout(timer);
+            state.inFlight--;
+        });
         this.running.add(run);
         void run.finally(() => this.running.delete(run));
         return run;

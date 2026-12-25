@@ -21,13 +21,40 @@ async function seeded(rows: number, waitingAt: number): Promise<MemoryFlowsStore
     return store;
 }
 
-describe('event waits rebuilt at start', () => {
-    it('a wait_for_event row past the first hundred rows is registered again', async () => {
-        const store = await seeded(300, 250);
-        const waiters = new EventWaiters({ service: () => ({}) as never, store, eventBus: bus, clock: () => new Date(T) });
-        await waiters.start();
-        expect(waiters.size).toBe(1);
-        waiters.dispose();
+describe('event waits are rows of the store', () => {
+    it('a wait is written once per run, step and token, read by exact type or namespace, and deleted by id, run or age', async () => {
+        const store = await seeded(3, 3);
+        const row = (id: string, type: string, extra: Partial<{ runId: string; tokenId: string; createdAt: string }> = {}) => ({ id, runId: 'r1', stepId: 'w', tokenId: '1', type, matchJson: '{"until":9999999999999}', createdAt: T, ...extra });
+        await store.insertEventWait(row('a', 'acme:go'));
+        await store.insertEventWait(row('b', 'acme:go'));
+        expect((await store.eventWaitsOfTypes(['acme:go'])).map((w) => w.id)).toEqual(['b']);
+        await store.insertEventWait(row('c', 'acme:*', { tokenId: '2' }));
+        expect((await store.eventWaitsOfTypes(['acme:go', 'acme:*'])).map((w) => w.id).sort()).toEqual(['b', 'c']);
+        expect(await store.eventWaitsOfTypes([])).toEqual([]);
+        expect(await store.deleteEventWaits({ ids: ['b'] })).toBe(1);
+        await store.insertEventWait(row('d', 'x:y', { createdAt: '2020-01-01T00:00:00.000Z' }));
+        await store.deleteEventWaits({ createdBefore: '2021-01-01T00:00:00.000Z' });
+        expect((await store.eventWaitsOfTypes(['x:y', 'acme:*'])).map((w) => w.id)).toEqual(['c']);
+        await store.deleteEventWaits({ runId: 'r1' });
+        expect(await store.eventWaitsOfTypes(['acme:*'])).toEqual([]);
+    });
+
+    it('the events of a batch are matched against the waits read once; match and filter decide; expired waits are dropped', async () => {
+        const store = await seeded(3, 3);
+        const signals: Array<[string, string, number]> = [];
+        const waiters = new EventWaiters({ service: () => ({ signal: async (r: string, n: string, v: number) => void signals.push([r, n, v]) }) as never, store, eventBus: bus, clock: () => new Date(T) });
+        const until = Date.parse(T) + 3600_000;
+        const put = (id: string, type: string, stored: object, stepId = 'w') => store.insertEventWait({ id, runId: 'r1', stepId, tokenId: '1', type, matchJson: JSON.stringify({ until, ...stored }), createdAt: T });
+        await put('plain', 'acme:go', {}, 'a');
+        await put('match-no', 'acme:go', { match: { 'data.shop': 'south' } }, 'b');
+        await put('match-yes', 'acme:go', { match: { 'data.shop': 'north' } }, 'c');
+        await put('filter-yes', 'acme:*', { filter: 'data.n > 1' }, 'd');
+        await put('expired', 'acme:go', { until: Date.parse(T) - 1 }, 'e');
+        const event = { id: 'e1', type: 'acme:go', timestamp: T, data: { shop: 'north', n: 2 }, audience: {}, source: 'x', hops: 0 };
+        await (waiters as unknown as { process(e: unknown[]): Promise<void> }).process([event]);
+        expect(signals.map((s) => s[1]).sort()).toEqual(['a', 'c', 'd']);
+        // the delivered and the expired are gone; the one that did not match stays
+        expect((await store.eventWaitsOfTypes(['acme:go', 'acme:*'])).map((w) => w.id)).toEqual(['match-no']);
     });
 });
 

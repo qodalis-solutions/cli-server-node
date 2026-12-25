@@ -373,21 +373,22 @@ describe('control.waitForEvent', () => {
         expect(await issues({ event: 'a:b', timeout: '1h', filter: 'event.data.n >' })).toEqual(['filter']);
     });
 
-    it('a waiter is rebuilt from the waiting rows at start; an event costs no store statement when nobody waits for it', async () => {
+    it('a wait is a row of FlowEventWaits (nothing is rebuilt at start); a burst of events costs one read of the waits per batch; the row goes with the delivery', async () => {
         const r = await rig();
-        const runId = await start(r, 'rebuilt', { event: 'acme:wake', timeout: '1h' });
-        const { EventWaiters } = await import('../../plugins/flows/wait-for-event');
-        const fresh = new EventWaiters({ service: () => r.flows.service, store: (r.flows as any).store, eventBus: r.cli.eventBus, clock: () => new Date() });
-        await fresh.start();
-        expect(fresh.size).toBe(1);
-        fresh.dispose();
-        // no waiter for these: the events touch the store only through the other parts of the plugin, never a read per event for waiters
+        const runId = await start(r, 'rowwait', { event: 'acme:wake', timeout: '1h' });
+        const store = (r.flows as any).store;
+        expect(await store.eventWaitsOfTypes(['acme:wake'])).toHaveLength(1);
+        // no wait for these: 50 events published in a burst are one batch, so the waits are read once, never once per event
         r.reset();
         for (let i = 0; i < 50; i++) await r.cli.eventBus.publish('acme:noise', { i });
-        await wait(100);
-        expect(r.statements.filter((s) => /FlowRunSteps|FlowRuns/.test(String(s))).length).toBe(0);
+        await wait(200);
+        const reads = r.statements.filter((s) => /QcliFlowEventWaits/.test(String(s)));
+        expect(reads.length).toBeLessThanOrEqual(3);
+        // (the worker's own poll for due runs is not the events' doing)
+        expect(r.statements.filter((s) => /FlowRunSteps|"QcliFlowRuns"/.test(String(s)) && !/AS "due"/.test(String(s))).length).toBe(0);
         await r.cli.eventBus.publish('acme:wake', { n: 1 });
         expect((await finished(r, runId)).status).toBe('completed');
+        expect(await store.eventWaitsOfTypes(['acme:wake'])).toHaveLength(0);
     });
 
     it('YAML: match is a map written under the step; a switch reads boolean and number case keys as their text', async () => {

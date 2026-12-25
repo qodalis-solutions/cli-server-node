@@ -734,6 +734,31 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('event waits: written once per run, step and token; read by exact type or namespace in one query; deleted by id, run or age; pruning a run drops its waits', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id, { status: 'completed', completedAt: at(10) });
+            await store.insertRun(r);
+            const wait = (id: string, type: string, extra: Record<string, unknown> = {}) => ({ id, runId: r.id, stepId: 'w', tokenId: '1', type, matchJson: '{"until":1}', createdAt: at(1), ...extra });
+            await store.insertEventWait(wait('a', 'acme:go'));
+            await store.insertEventWait(wait('b', 'acme:go'));
+            expect((await store.eventWaitsOfTypes(['acme:go'])).map((w) => w.id)).toEqual(['b']);
+            await store.insertEventWait(wait('c', 'acme:*', { tokenId: '2' }));
+            expect((await store.eventWaitsOfTypes(['acme:go', 'acme:*'])).map((w) => w.id).sort()).toEqual(['b', 'c']);
+            expect(await store.eventWaitsOfTypes([])).toEqual([]);
+            await store.deleteEventWaits({ ids: ['b'] });
+            await store.insertEventWait(wait('d', 'x:y', { createdAt: '2000-01-01T00:00:00.000Z' }));
+            await store.deleteEventWaits({ createdBefore: '2001-01-01T00:00:00.000Z' });
+            expect((await store.eventWaitsOfTypes(['x:y', 'acme:*'])).map((w) => w.id)).toEqual(['c']);
+            await store.pruneRuns(at(100));
+            expect(await store.eventWaitsOfTypes(['acme:*'])).toEqual([]);
+            await store.insertEventWait(wait('e', 'acme:*'));
+            await store.deleteEventWaits({ runId: r.id });
+            expect(await store.eventWaitsOfTypes(['acme:*'])).toEqual([]);
+            await done();
+        });
+
         it('stepsWithStatus answers every row of the run in those statuses, in seq order, past the first hundred', async () => {
             await fresh();
             const f = flow();

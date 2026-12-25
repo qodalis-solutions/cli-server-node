@@ -91,6 +91,18 @@ export interface FlowVersionRecord extends FlowVersionListRow {
     definition: FlowDefinition;
 }
 
+/** A run waiting for an event (`control.waitForEvent`); the match, filter and deadline are in `matchJson`. */
+export interface FlowEventWaitRow {
+    id: string;
+    runId: string;
+    stepId: string;
+    tokenId: string;
+    /** An exact event type or `ns:*`. */
+    type: string;
+    matchJson: string;
+    createdAt: string;
+}
+
 export type FlowRunStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'timed_out';
 export const ACTIVE_RUN_STATUSES: readonly FlowRunStatus[] = ['queued', 'running', 'waiting'];
 export const FINISHED_RUN_STATUSES: readonly FlowRunStatus[] = ['completed', 'failed', 'cancelled', 'timed_out'];
@@ -470,6 +482,12 @@ export interface FlowsStore {
     listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>>;
     /** Every step row of the run in one of these statuses, ordered by `seq` (a run with a loop has thousands of rows: nothing reads "the first page" to find a waiting one). */
     stepsWithStatus(runId: string, statuses: readonly FlowRunStepRecord['status'][]): Promise<FlowRunStepRecord[]>;
+    /** Records a run waiting for an event (`FlowEventWaits`); a second row of the same run, step and token replaces the first. */
+    insertEventWait(row: FlowEventWaitRow): Promise<void>;
+    /** The waits whose `type` is one of `types` (an exact type or a `ns:*` pattern), in one query. */
+    eventWaitsOfTypes(types: readonly string[]): Promise<FlowEventWaitRow[]>;
+    /** Deletes waits by id, of a run, or created before a time; how many. */
+    deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number>;
     /** Deletes finished runs completed before `before`, and their steps, `batchSize` runs per transaction; how many runs. */
     pruneRuns(before: string, batchSize?: number): Promise<number>;
 }

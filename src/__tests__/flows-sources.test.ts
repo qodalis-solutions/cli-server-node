@@ -461,6 +461,8 @@ describe('plugin sources and packages', () => {
         t.cli.builder.pluginServices.set('flows.definitionSources:later', () => [{ id: 'later', async load() { return [{ definition: JSON.parse(JSON.stringify({ name: 'later-flow', trigger: { type: 'manual' }, steps: [{ id: 's', type: 'set', values: { v: '1' } }] })), detail: 'later' }]; } }]);
         await t.cli.eventBus.publish('server:plugins-changed', {});
         await wait(async () => expect(await missingFlow(t, 'later-flow')).toBe(false));
+        // the flow exists before its source finished applying it (its events are delivered to the groups first): let that finish
+        await new Promise((r) => setTimeout(r, 100));
         // the plugin goes away: its flows are missing
         t.cli.builder.pluginServices.set('flows.definitionSources:later', undefined);
         await t.cli.eventBus.publish('server:plugins-changed', {});

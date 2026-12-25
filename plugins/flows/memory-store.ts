@@ -20,6 +20,7 @@ import {
     type FlowRunRecord,
     type FlowRunState,
     type FlowRunStepRecord,
+    type FlowEventWaitRow,
     type FlowStatePatch,
     type FlowsStore,
     type FlowTriggerRow,
@@ -56,6 +57,7 @@ export class MemoryFlowsStore implements FlowsStore {
     private readonly dedup = new Map<string, string>();
     private readonly actions = new Map<string, FlowActionRecord>();
     private readonly tasks = new Map<string, FlowTaskRecord>();
+    private readonly eventWaits = new Map<string, FlowEventWaitRow>();
 
     async ready(): Promise<void> {}
     async close(): Promise<void> {}
@@ -341,6 +343,7 @@ export class MemoryFlowsStore implements FlowsStore {
         if (run?.dedupKey) this.dedup.delete(run.dedupKey);
         this.runs.delete(id);
         this.steps.delete(id);
+        for (const [waitId, w] of [...this.eventWaits]) if (w.runId === id) this.eventWaits.delete(waitId);
         // The tasks go with their run
         for (const [taskId, task] of [...this.tasks]) if (task.runId === id) this.tasks.delete(taskId);
     }
@@ -567,6 +570,26 @@ export class MemoryFlowsStore implements FlowsStore {
     async listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>> {
         const rows = [...(this.steps.get(runId)?.values() ?? [])].sort((a, b) => a.seq - b.seq).map(copy);
         return page(rows, paging);
+    }
+
+    async insertEventWait(row: FlowEventWaitRow): Promise<void> {
+        for (const [id, w] of this.eventWaits) if (w.runId === row.runId && w.stepId === row.stepId && w.tokenId === row.tokenId) this.eventWaits.delete(id);
+        this.eventWaits.set(row.id, { ...row });
+    }
+
+    async eventWaitsOfTypes(types: readonly string[]): Promise<FlowEventWaitRow[]> {
+        return [...this.eventWaits.values()].filter((w) => types.includes(w.type)).map((w) => ({ ...w }));
+    }
+
+    async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number> {
+        let n = 0;
+        for (const [id, w] of [...this.eventWaits]) {
+            if ((by.ids && by.ids.includes(id)) || (by.runId !== undefined && w.runId === by.runId) || (by.createdBefore !== undefined && w.createdAt < by.createdBefore)) {
+                this.eventWaits.delete(id);
+                n++;
+            }
+        }
+        return n;
     }
 
     async stepsWithStatus(runId: string, statuses: readonly FlowRunStepRecord['status'][]): Promise<FlowRunStepRecord[]> {

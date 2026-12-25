@@ -1,23 +1,10 @@
+import { randomUUID } from 'crypto';
 import { eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
-import { isTruthy, evaluate, parseExpression, type FlowExpressionNode } from './expression';
+import { isTruthy, evaluate, parseExpression } from './expression';
 import { MAX_WAIT_MS } from './steps/control';
 import { parseDuration } from './model';
 import type { FlowsStore } from './store';
 import type { FlowsService } from './service';
-
-interface Waiter {
-    runId: string;
-    nodeId: string;
-    visit: number;
-    pattern: string;
-    filter?: FlowExpressionNode;
-    /** Event paths and the values they must equal (rendered when the wait started). */
-    match?: Array<[string[], unknown]>;
-    /** The deadline (ms since the epoch); after it the run leaves by `timeout` on its own and the waiter is dropped. */
-    until: number;
-}
-
-const SWEEP_MS = 60_000;
 
 const matchEntries = (match: Record<string, unknown>): Array<[string[], unknown]> => Object.entries(match).map(([path, value]) => [path.replace(/^event\./, '').split('.'), value]);
 
@@ -31,27 +18,46 @@ function sameValue(a: unknown, b: unknown): boolean {
     return String(a) === String(b);
 }
 
+/** What a wait stores in `MatchJson`. */
+interface StoredMatch {
+    match?: Record<string, unknown>;
+    filter?: string;
+    /** The deadline (ms since the epoch); after it the run leaves by `timeout` on its own and the row is dropped. */
+    until: number;
+}
+
+const SWEEP_MS = 600_000;
+/** A wait is at most 30 days: older rows belong to runs that are gone. */
+const STALE_MS = 31 * 86_400_000;
+/** Events are collected this long (or up to 200) before the waits are read. */
+const BATCH_MS = 50;
+const BATCH_MAX = 200;
+export const WAITS_GROUP = 'flows.waits';
+
+interface Pending {
+    event: CliEvent;
+    resolve: () => void;
+    reject: (err: unknown) => void;
+}
+
 /**
- * `control.waitForEvent` (contract section 7d): the waiting runs are indexed by event type in memory, so an event costs a map
- * lookup and, only for a match, one signal (a store write). The index is rebuilt at start from the waiting step rows.
+ * `control.waitForEvent` (contract section 8): a wait is a row of `FlowEventWaits`, written when the step parks and deleted when it leaves.
+ * The group `flows.waits` collects the events it is given for up to 50 ms (at most 200), reads the waits of their types in one query,
+ * evaluates `match` and the filter, and signals each matching run. Nothing is kept in memory and nothing is rebuilt at start, so
+ * any copy of the server can deliver; a wait can be satisfied by an event published just before it began (queue latency).
  */
 export class EventWaiters {
-    private readonly exact = new Map<string, Set<Waiter>>();
-    private readonly namespaces = new Map<string, Set<Waiter>>();
     private unsubscribe?: () => void;
     private timer?: ReturnType<typeof setInterval>;
+    private batch: Pending[] = [];
+    private batchTimer?: ReturnType<typeof setTimeout>;
     private disposed = false;
+    /** Runs of this process that wrote a wait: only they pay a delete when they end (a leftover of another copy goes by expiry). */
+    private readonly writers = new Set<string>();
 
     constructor(
         private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; events?: { find(type: string): CliNormalizedDeclaration | undefined } },
     ) {}
-
-    /** The number of runs waiting (tests). */
-    get size(): number {
-        let n = 0;
-        for (const map of [this.exact, this.namespaces]) for (const set of map.values()) n += set.size;
-        return n;
-    }
 
     step(): Pick<FlowStepType, 'execute'> {
         return {
@@ -62,40 +68,21 @@ export class EventWaiters {
                 if (ms === undefined) throw new FlowStepError('config_error', 'timeout must be a duration such as 30s, 5m or 2d');
                 if (ms > MAX_WAIT_MS) throw new FlowStepError('config_error', 'a wait is at most 30 days');
                 const filter = typeof c.filter === 'string' && c.filter.trim() ? c.filter : undefined;
+                if (filter) parseExpression(filter);
                 const match = c.match && typeof c.match === 'object' && !Array.isArray(c.match) && Object.keys(c.match).length ? (c.match as Record<string, unknown>) : undefined;
-                this.add({ runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1, pattern, filter: filter ? parseExpression(filter) : undefined, match: match ? matchEntries(match) : undefined, until: ctx.now().getTime() + ms });
+                const stored: StoredMatch = { ...(match ? { match } : {}), ...(filter ? { filter } : {}), until: ctx.now().getTime() + ms };
+                this.writers.add(ctx.runId);
+                await this.options.store.insertEventWait({ id: randomUUID(), runId: ctx.runId, stepId: ctx.nodeId, tokenId: String(ctx.visit ?? 1), type: pattern, matchJson: JSON.stringify(stored), createdAt: ctx.now().toISOString() });
                 return { wait: { signal: true, until: new Date(ctx.now().getTime() + ms).toISOString(), note: { event: pattern, ...(filter ? { filter } : {}), ...(match ? { match } : {}) } } };
             },
         };
     }
 
-    // ------------------------------------------------------------------ the index
-
-    private bucket(pattern: string): Set<Waiter> {
-        const namespace = pattern.endsWith(':*');
-        const map = namespace ? this.namespaces : this.exact;
-        const key = namespace ? pattern.slice(0, -1) : pattern;
-        let set = map.get(key);
-        if (!set) map.set(key, (set = new Set()));
-        return set;
-    }
-
-    private add(waiter: Waiter): void {
-        // A visit registers once (a retry of the step must not double it)
-        const set = this.bucket(waiter.pattern);
-        for (const w of set) if (w.runId === waiter.runId && w.nodeId === waiter.nodeId && w.visit === waiter.visit) set.delete(w);
-        set.add(waiter);
-    }
-
-    private remove(waiter: Waiter): void {
-        this.bucket(waiter.pattern).delete(waiter);
-    }
-
     async start(): Promise<void> {
-        await this.rebuild();
         if (this.disposed) return;
-        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.onEvent(event));
-        this.timer = setInterval(() => this.sweep(), SWEEP_MS);
+        // One handler of the group acts on each event, wherever it was published
+        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.collect(event), { group: WAITS_GROUP, maxAttempts: 5 });
+        this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
         this.timer.unref?.();
     }
 
@@ -105,76 +92,99 @@ export class EventWaiters {
         this.unsubscribe = undefined;
         if (this.timer) clearInterval(this.timer);
         this.timer = undefined;
-        this.exact.clear();
-        this.namespaces.clear();
+        if (this.batchTimer) clearTimeout(this.batchTimer);
+        this.batchTimer = undefined;
+        for (const p of this.batch.splice(0)) p.resolve();
     }
 
-    /** Reads the waiting step rows once (at start): their `note` says what each run waits for. */
-    private async rebuild(): Promise<void> {
-        const { store } = this.options;
-        for (let page = 1; ; page++) {
-            const runs = await store.listRuns({ status: 'waiting', paging: { page, size: 100, skip: (page - 1) * 100 } });
-            for (const run of runs.items) {
-                for (const row of await store.stepsWithStatus(run.id, ['waiting'])) {
-                    if (row.type !== 'control.waitForEvent' || row.status !== 'waiting' || !row.output || typeof row.output !== 'object') continue;
-                    const note = row.output as { event?: unknown; filter?: unknown; match?: unknown };
-                    if (typeof note.event !== 'string') continue;
-                    const full = await store.getRun(run.id);
-                    const until = full?.wakeAt ? Date.parse(full.wakeAt) : Number.NaN;
-                    try {
-                        this.add({ runId: run.id, nodeId: row.nodeId, visit: row.visit, pattern: note.event, filter: typeof note.filter === 'string' ? parseExpression(note.filter) : undefined, match: note.match && typeof note.match === 'object' && !Array.isArray(note.match) ? matchEntries(note.match as Record<string, unknown>) : undefined, until: Number.isNaN(until) ? this.options.clock().getTime() + MAX_WAIT_MS : until });
-                    } catch (err) {
-                        this.options.logger?.warn(`flows: not waiting for events in run ${run.id}: ${String(err)}`);
-                    }
-                }
-            }
-            if (page * 100 >= runs.total) break;
+    /** Drops the waits of a run that ended. */
+    async runEnded(runId: string): Promise<void> {
+        if (!this.writers.delete(runId)) return;
+        await this.options.store.deleteEventWaits({ runId });
+    }
+
+    /** Drops waits older than any wait can be (their runs are gone). */
+    async sweep(): Promise<void> {
+        try {
+            await this.options.store.deleteEventWaits({ createdBefore: new Date(this.options.clock().getTime() - STALE_MS).toISOString() });
+        } catch (err) {
+            this.options.logger?.warn(`flows: sweeping the event waits failed: ${String(err)}`);
         }
     }
 
     // ------------------------------------------------------------------ events
 
-    private onEvent(event: CliEvent): void {
-        if (this.disposed || this.size === 0) return;
+    private collect(event: CliEvent): Promise<void> {
+        if (this.disposed) return Promise.resolve();
         const declared = this.options.events?.find(event.type);
-        if (declared && (!eventTriggers(declared) || !triggerRequirement(declared).ok)) return;
-        const candidates: Waiter[] = [...(this.exact.get(event.type) ?? [])];
-        const colon = event.type.indexOf(':');
-        if (colon > 0) candidates.push(...(this.namespaces.get(event.type.slice(0, colon + 1)) ?? []));
-        if (candidates.length === 0) return;
-        const now = this.options.clock().getTime();
-        for (const waiter of candidates) {
-            if (waiter.until <= now) {
-                this.remove(waiter);
-                continue;
-            }
-            if (waiter.match) {
-                const root = { type: event.type, id: event.id, data: event.data, timestamp: event.timestamp, source: event.source };
-                if (!waiter.match.every(([path, value]) => sameValue(valueAt(root, path), value))) continue;
-            }
-            if (waiter.filter) {
-                try {
-                    if (!isTruthy(evaluate(waiter.filter, { event: { type: event.type, id: event.id, data: event.data, timestamp: event.timestamp, source: event.source }, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }))) continue;
-                } catch {
-                    continue;
-                }
-            }
-            this.deliver(waiter, event);
+        if (declared && (!eventTriggers(declared) || !triggerRequirement(declared).ok)) return Promise.resolve();
+        return new Promise<void>((resolve, reject) => {
+            this.batch.push({ event, resolve, reject });
+            if (this.batch.length >= BATCH_MAX) void this.flush();
+            else this.batchTimer ??= setTimeout(() => void this.flush(), BATCH_MS);
+        });
+    }
+
+    /** Takes the collected events and resolves each delivery when its batch is done (a failed read fails them, so the group tries again). */
+    private async flush(): Promise<void> {
+        if (this.batchTimer) clearTimeout(this.batchTimer);
+        this.batchTimer = undefined;
+        const taken = this.batch.splice(0, BATCH_MAX);
+        if (taken.length === 0) return;
+        if (this.batch.length) this.batchTimer = setTimeout(() => void this.flush(), 0);
+        try {
+            await this.process(taken.map((p) => p.event));
+            for (const p of taken) p.resolve();
+        } catch (err) {
+            for (const p of taken) p.reject(err);
         }
     }
 
-    private deliver(waiter: Waiter, event: CliEvent): void {
-        this.remove(waiter);
-        const output = { event: { type: event.type, id: event.id, data: event.data, timestamp: event.timestamp, source: event.source } };
-        void this.options
-            .service()
-            .signal(waiter.runId, waiter.nodeId, waiter.visit, { port: 'out', output })
-            .catch((err) => this.options.logger?.warn(`flows: delivering ${event.type} to run ${waiter.runId}: ${String(err)}`));
-    }
-
-    /** Drops the waiters whose deadline passed (their runs left by `timeout`). */
-    sweep(): void {
+    private async process(events: CliEvent[]): Promise<void> {
+        const types = new Set<string>();
+        for (const e of events) {
+            types.add(e.type);
+            const colon = e.type.indexOf(':');
+            if (colon > 0) types.add(`${e.type.slice(0, colon + 1)}*`);
+        }
+        const rows = await this.options.store.eventWaitsOfTypes([...types]);
+        if (rows.length === 0) return;
         const now = this.options.clock().getTime();
-        for (const map of [this.exact, this.namespaces]) for (const set of map.values()) for (const w of set) if (w.until <= now) set.delete(w);
+        const done = new Set<string>();
+        for (const event of events) {
+            const namespace = event.type.indexOf(':') > 0 ? `${event.type.slice(0, event.type.indexOf(':') + 1)}*` : undefined;
+            for (const row of rows) {
+                if (done.has(row.id) || (row.type !== event.type && row.type !== namespace)) continue;
+                let stored: StoredMatch;
+                try {
+                    stored = JSON.parse(row.matchJson) as StoredMatch;
+                } catch {
+                    done.add(row.id);
+                    continue;
+                }
+                if (stored.until <= now) {
+                    done.add(row.id);
+                    continue;
+                }
+                const root = { type: event.type, id: event.id, data: event.data, timestamp: event.timestamp, source: event.source };
+                if (stored.match && !matchEntries(stored.match).every(([path, value]) => sameValue(valueAt(root, path), value))) continue;
+                if (stored.filter) {
+                    try {
+                        if (!isTruthy(evaluate(parseExpression(stored.filter), { event: root, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }))) continue;
+                    } catch {
+                        continue;
+                    }
+                }
+                done.add(row.id);
+                const output = { event: root };
+                try {
+                    await this.options.service().signal(row.runId, row.stepId, Number(row.tokenId), { port: 'out', output });
+                } catch (err) {
+                    // The run is no longer waiting (it timed out or ended): the row goes either way
+                    this.options.logger?.warn(`flows: delivering ${event.type} to run ${row.runId}: ${String(err)}`);
+                }
+            }
+        }
+        if (done.size) await this.options.store.deleteEventWaits({ ids: [...done] });
     }
 }

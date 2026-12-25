@@ -69,7 +69,8 @@ describe('flows performance (contract section 9a)', () => {
         const begins = (list: string[]) => list.filter((s) => kind(s) === 'BEGIN').length;
         // The start of the run, its claim and the checkpoint at the end: the 50 pure steps cost no round trip of their own
         expect(begins(pureStatements)).toBe(3);
-        expect(pureStatements.length).toBeLessThanOrEqual(30);
+        // + one read of the event waits for the batch of events the run published (group flows.waits, contract section 8)
+        expect(pureStatements.length).toBeLessThanOrEqual(31);
         expect(pureStatements.filter((s) => /INSERT INTO "QcliFlowRunSteps"/.test(s))).toHaveLength(1);
         // A step with side effects: a checkpoint before it (its running row) and one when it finishes, the last two merge with the end
         expect(begins(slowStatements)).toBeGreaterThanOrEqual(10);

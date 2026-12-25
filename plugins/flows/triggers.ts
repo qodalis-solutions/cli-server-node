@@ -180,7 +180,8 @@ export class FlowTriggers {
         this.started = true;
         await this.sync();
         if (this.disposed) return;
-        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.onEvent(event));
+        // One copy of the server starts the runs of each event (the runs keep their dedup key, so a repeated delivery starts nothing twice)
+        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.onEvent(event), { group: 'flows.triggers', maxAttempts: 5 });
         this.scheduleCheck();
     }
 

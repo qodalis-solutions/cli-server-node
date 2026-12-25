@@ -195,7 +195,7 @@ export class CliIdentityBuilder {
         const unsubscribe = this.eventBus?.subscribe('user:deleted', async (event) => {
             const userId = event.data?.userId;
             if (typeof userId === 'string' && store.removeAllForUser) await store.removeAllForUser(userId);
-        });
+        }, { group: 'identity.links', maxAttempts: 5 });
         const sweep = setInterval(() => service.sweep(), 60_000);
         sweep.unref?.();
         return {

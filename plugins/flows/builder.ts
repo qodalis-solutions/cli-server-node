@@ -360,7 +360,7 @@ export class CliFlowsBuilder {
         // The engine, service and triggers hold this view: it follows the server's bus once the server hands it over
         const lazyBus: ICliEventBus = {
             publish: (type, data, audience, options) => (bus ? bus.publish(type, data, audience, options) : Promise.resolve()),
-            subscribe: (pattern, handler) => (bus ? bus.subscribe(pattern, handler) : () => undefined),
+            subscribe: (pattern, handler, options) => (bus ? bus.subscribe(pattern, handler, options) : () => undefined),
         };
         const holderSources: { current?: FlowSources } = {};
         const registry = new FlowStepRegistry();
@@ -382,7 +382,7 @@ export class CliFlowsBuilder {
         const compiled = new CompiledCache(registry);
         const secrets: FlowSecretResolver = createSecretResolver({ ...this.secretSources, service: (name) => this.secretServiceFn()?.get(name) });
         let permissionCatalog: { all(): Array<{ name: string }> } | undefined;
-        const holder: { worker?: FlowWorker; triggers?: FlowTriggers; tasks?: FlowTasksService; subflows?: SubflowService } = {};
+        const holder: { worker?: FlowWorker; triggers?: FlowTriggers; tasks?: FlowTasksService; subflows?: SubflowService; waiters?: EventWaiters } = {};
         const runtime = {
             get maxRunSeconds() {
                 return settings().maxRunSeconds;
@@ -403,6 +403,8 @@ export class CliFlowsBuilder {
         const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), onRunEnd: async (run, flags) => {
                 if (flags.task) await holder.tasks?.cancelForRun(run.id);
                 await holder.subflows?.onRunEnd(run, flags);
+                // The run no longer waits for an event
+                await holder.waiters?.runEnded(run.id);
             } });
         const worker = new FlowWorker({
             store,
@@ -474,6 +476,7 @@ export class CliFlowsBuilder {
         const subflowType = registry.get('control.subflow');
         if (subflowType) registry.register({ ...subflowType, ...subflows.step() }, 'flows');
         const waiters = new EventWaiters({ service: () => service, store, eventBus: lazyBus, clock: this.clock, logger: this.loggerRef, events: { find: (type) => this.catalogFn()?.find(type) } });
+        holder.waiters = waiters;
         const waitType = registry.get('control.waitForEvent');
         if (waitType) registry.register({ ...waitType, ...waiters.step() }, 'flows');
         service.setActorMatcher((caller, actors) => tasks.matches(caller, actors));

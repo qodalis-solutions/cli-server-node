@@ -35,6 +35,7 @@ import {
     type FlowRunState,
     type FlowRunStatus,
     type FlowRunStepRecord,
+    type FlowEventWaitRow,
     type FlowStatePatch,
     type FlowsStore,
     type FlowTriggerRow,
@@ -46,7 +47,7 @@ import {
 export const FLOWS_MIGRATION_SOURCE = 'qcli-flows';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Flows`, `FlowVersions`, ... */
-export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions', 'FlowTasks', 'FlowTaskActors', 'FlowHooks'] as const;
+export const FLOWS_TABLES = ['Flows', 'FlowVersions', 'FlowRuns', 'FlowRunSteps', 'FlowActions', 'FlowTasks', 'FlowTaskActors', 'FlowHooks', 'FlowEventWaits'] as const;
 type TableBase = (typeof FLOWS_TABLES)[number];
 
 export interface FlowsTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -238,6 +239,26 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
             },
             down: async (db) => {
                 for (const name of ['WaitRef', 'WaitDetail']) await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.FlowRuns, schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
+            },
+        },
+        {
+            id: '9',
+            name: 'runs waiting for an event',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const q = (name: string) => quoteIdent(d, name);
+                const table = names.FlowEventWaits;
+                if (await tableExists(db, table, schema)) return;
+                const qt = quoteTable(d, table, schema);
+                await db.exec(
+                    `CREATE TABLE ${qt} (${q('Id')} ${t.key} NOT NULL, ${q('RunId')} ${t.key} NOT NULL, ${q('StepId')} ${t.key} NOT NULL, ${q('TokenId')} ${t.key} NOT NULL, ${q('Type')} ${t.short} NOT NULL, ${q('MatchJson')} ${t.long} NOT NULL, ${q('CreatedAt')} ${t.time} NOT NULL, CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${q('Id')}))`,
+                );
+                await db.exec(`CREATE INDEX ${q(`IX_${table}_Type`)} ON ${qt} (${q('Type')})`);
+                await db.exec(`CREATE INDEX ${q(`IX_${table}_RunId`)} ON ${qt} (${q('RunId')})`);
+            },
+            down: async (db) => {
+                if (await tableExists(db, names.FlowEventWaits, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.FlowEventWaits, schema)}`);
             },
         },
         {
@@ -816,6 +837,7 @@ export class SqlFlowsStore implements FlowsStore {
         await this.tx(async (db, t, q) => {
             await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} IN (SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?)`, [id]);
             await SqlFlowsStore.deleteTasksOf(db, t, q, `SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?`, [id]);
+            await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('RunId')} IN (SELECT ${q('Id')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?)`, [id]);
             await db.query(`DELETE FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('FlowVersions')} WHERE ${q('FlowId')} = ?`, [id]);
             await db.query(`DELETE FROM ${t('FlowHooks')} WHERE ${q('FlowId')} = ?`, [id]);
@@ -1355,6 +1377,41 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
+    async insertEventWait(row: FlowEventWaitRow): Promise<void> {
+        await this.tx(async (db, t, q) => {
+            await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('RunId')} = ? AND ${q('StepId')} = ? AND ${q('TokenId')} = ?`, [row.runId, row.stepId, row.tokenId]);
+            await db.query(`INSERT INTO ${t('FlowEventWaits')} (${['Id', 'RunId', 'StepId', 'TokenId', 'Type', 'MatchJson', 'CreatedAt'].map(q).join(', ')}) VALUES (?, ?, ?, ?, ?, ?, ?)`, [row.id, row.runId, row.stepId, row.tokenId, row.type, row.matchJson, row.createdAt]);
+        });
+    }
+
+    async eventWaitsOfTypes(types: readonly string[]): Promise<FlowEventWaitRow[]> {
+        if (types.length === 0) return [];
+        return this.session(async (db, t, q) =>
+            (await db.query<Row>(`SELECT * FROM ${t('FlowEventWaits')} WHERE ${q('Type')} IN (${marks(types.length)})`, [...types])).map((r) => ({
+                id: String(r.Id),
+                runId: String(r.RunId),
+                stepId: String(r.StepId),
+                tokenId: String(r.TokenId),
+                type: String(r.Type),
+                matchJson: String(r.MatchJson),
+                createdAt: String(r.CreatedAt),
+            })),
+        );
+    }
+
+    async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number> {
+        let n = 0;
+        await this.tx(async (db, t, q) => {
+            if (by.ids?.length) {
+                await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('Id')} IN (${marks(by.ids.length)})`, [...by.ids]);
+                n += by.ids.length;
+            }
+            if (by.runId !== undefined) await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('RunId')} = ?`, [by.runId]);
+            if (by.createdBefore !== undefined) await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('CreatedAt')} < ?`, [by.createdBefore]);
+        });
+        return n;
+    }
+
     async stepsWithStatus(runId: string, statuses: readonly FlowRunStepRecord['status'][]): Promise<FlowRunStepRecord[]> {
         if (statuses.length === 0) return [];
         return this.session(async (db, t, q) => (await db.query<Row>(`SELECT * FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ? AND ${q('Status')} IN (${marks(statuses.length)}) ORDER BY ${q('Seq')}`, [runId, ...statuses])).map(SqlFlowsStore.stepRow));
@@ -1373,6 +1430,7 @@ export class SqlFlowsStore implements FlowsStore {
                 const ids = rows.map((r) => String(r.Id));
                 await db.query(`DELETE FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} IN (${marks(ids.length)})`, ids);
                 await SqlFlowsStore.deleteTasksOf(db, t, q, marks(ids.length), ids);
+                await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('RunId')} IN (${marks(ids.length)})`, ids);
                 await db.query(`DELETE FROM ${t('FlowRuns')} WHERE ${q('Id')} IN (${marks(ids.length)})`, ids);
                 return ids.length;
             });

@@ -246,7 +246,12 @@ export class JobDefinitionsService {
         if (!bus || this.subscribedTo === bus) return;
         this.stopListening();
         this.subscribedTo = bus;
-        this.unsubscribe = bus.subscribe('*', (event) => void this.onEvent(event));
+        try {
+            this.unsubscribe = bus.subscribe('*', (event) => void this.onEvent(event), { group: 'jobs.events', maxAttempts: 5 });
+        } catch (err) {
+            // A second jobs plugin on one bus: the first one acts for the group
+            this.options.logger?.warn(`jobs: on_event jobs are not subscribed: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 
     private stopListening(): void {
