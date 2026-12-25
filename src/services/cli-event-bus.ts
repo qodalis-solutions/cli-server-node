@@ -3,6 +3,8 @@ import { randomUUID } from 'crypto';
 import {
     DEFAULT_EVENT_ATTEMPTS,
     DEFAULT_EVENT_PARALLEL,
+    DEFAULT_EVENT_BATCH,
+    MAX_EVENT_BATCH,
     MAX_EVENT_PARALLEL,
     EVENT_GROUP_NAME,
     type CliEventDeadLetter,
@@ -13,6 +15,7 @@ import {
     CliEvent,
     CliEventAudience,
     CliEventHandler,
+    CliEventBatchHandler,
     CliEventPublishOptions,
     ICliEventBus,
     MAX_EVENT_HOPS,
@@ -280,7 +283,15 @@ export class CliEventBus implements ICliEventBus {
         };
     }
 
-    private _subscribeGroup(pattern: string, handler: CliEventHandler, options: CliEventSubscribeOptions): () => void {
+    /** A group whose handler gets a list of events (contract 4.1 "Batches"). */
+    subscribeBatch(pattern: string, handler: CliEventBatchHandler, options: CliEventSubscribeOptions & { group: string }): () => void {
+        if (options?.group === undefined) throw new Error('a batch subscription needs a group');
+        const maxBatch = options.maxBatch ?? DEFAULT_EVENT_BATCH;
+        if (!Number.isInteger(maxBatch) || maxBatch < 1 || maxBatch > MAX_EVENT_BATCH) throw new Error(`maxBatch is 1 to ${MAX_EVENT_BATCH}`);
+        return this._subscribeGroup(pattern, () => undefined, { ...options, maxBatch }, handler);
+    }
+
+    private _subscribeGroup(pattern: string, handler: CliEventHandler, options: CliEventSubscribeOptions, batch?: CliEventBatchHandler): () => void {
         const name = options.group!;
         if (!EVENT_GROUP_NAME.test(name)) throw new Error(`invalid event group "${name}": use <plugin>.<purpose>, such as flows.triggers`);
         if (this._groups.has(name)) throw new Error(`the event group ${name} is already subscribed in this process`);
@@ -296,6 +307,8 @@ export class CliEventBus implements ICliEventBus {
             source: options.source ?? 'core',
             // The handler runs inside the event's chain, so what it publishes is caused by it
             handler: (event) => this._chain.run(event, () => handler(event)) as Promise<void> | void,
+            // The batch runs inside the chain of its first event
+            ...(batch ? { batch: { maxBatch: options.maxBatch!, handler: (events: CliEvent[]) => this._chain.run(events[0], () => batch(events)) as Promise<void> | void } } : {}),
         };
         this._groups.set(name, group);
         if (this._transportStarted) void this._transport.addGroup(group).catch((err) => logger.error('adding the event group %s failed: %s', name, (err as Error)?.message ?? err));

@@ -91,6 +91,7 @@ export interface CliEventDeclaration {
 
 /** Handler of {@link ICliEventBus.subscribe}. */
 export type CliEventHandler = (event: CliEvent) => void | Promise<void>;
+export type CliEventBatchHandler = (events: CliEvent[]) => void | Promise<void>;
 
 /**
  * The server's event bus. The events WebSocket is one subscriber of `*` that applies
@@ -104,6 +105,11 @@ export interface ICliEventBus {
     publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
     /** Subscribes to `*`, `ns:*` or an exact type; returns the unsubscribe function. */
     subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void;
+    /**
+     * A group whose handler receives a list of events (at most `maxBatch`, 1 to 200, default 50; one call at a time per copy) and succeeds
+     * or fails as a whole; the transport hands over what is ready, without waiting to fill a batch (contract 4.1). `options.group` is required.
+     */
+    subscribeBatch?(pattern: string, handler: CliEventBatchHandler, options: CliEventSubscribeOptions & { group: string }): () => void;
 }
 
 /** A function sending one raw message to the events sockets (the pre-bus plugin parameter). */
@@ -200,6 +206,7 @@ export function cliEventBusWithSource(bus: ICliEventBus, source: string): ICliEv
     return {
         publish: (type, data, audience, options) => bus.publish(type, data, audience, { ...options, source }),
         subscribe: (pattern, handler, options) => bus.subscribe(pattern, handler, options?.group ? { ...options, source } : options),
+        subscribeBatch: bus.subscribeBatch ? (pattern, handler, options) => bus.subscribeBatch!(pattern, handler, { ...options, source }) : undefined,
     };
 }
 

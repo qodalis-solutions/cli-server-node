@@ -1,4 +1,5 @@
 /** The built-in blocks of section 7d: log, check, loop, wait for an event, run a flow, webhook. */
+import { createCliEvent } from '@qodalis/cli-server-abstractions';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startFlowsRig, type FlowsRig } from '../../scripts/flows-harness';
 import { SYSTEM_CALLER } from '../../plugins/flows/index';
@@ -380,7 +381,9 @@ describe('control.waitForEvent', () => {
         expect(await store.eventWaitsOfTypes(['acme:wake'])).toHaveLength(1);
         // no wait for these: 50 events published in a burst are one batch, so the waits are read once, never once per event
         r.reset();
-        for (let i = 0; i < 50; i++) await r.cli.eventBus.publish('acme:noise', { i });
+        // one transport call with 50 events is one call of the batch group: the transport hands over what is ready, the waits are read once
+        // (published one by one on a fast store each event is its own call: nothing is queued while a call runs)
+        await (r.cli.eventBus as any)._transport.publish(Array.from({ length: 50 }, (_, i) => createCliEvent('acme:noise', { i })));
         await wait(200);
         const reads = r.statements.filter((s) => /QcliFlowEventWaits/.test(String(s)));
         expect(reads.length).toBeLessThanOrEqual(3);

@@ -545,7 +545,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         }
         const targets = [...this.local.values()].filter((g) => (all || only.has(g.name)) && (g.instance || g.group));
         for (const g of targets) {
-            const capacity = Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
+            const capacity = g.group?.batch ? (g.running === 0 ? g.group.batch.maxBatch : 0) : Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
             if (capacity <= 0) continue;
             let claimed: Claimed[];
             try {
@@ -556,7 +556,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
                 this.host?.log.warn(`reading the deliveries of ${g.name} failed`, err);
                 continue;
             }
-            for (const c of claimed) this.run(g, c);
+            if (claimed.length && g.group?.batch) this.runBatch(g, claimed);
+            else for (const c of claimed) this.run(g, c);
         }
     }
 
@@ -592,6 +593,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
 
     /** Deliveries of a group this copy runs at once: the group's `parallel` (a broadcast instance group: the default). */
     private static parallelOf(g: LocalGroup): number {
+        // A batch group has one call at a time
+        if (g.group?.batch) return 1;
         return g.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
     }
 
@@ -639,6 +642,45 @@ export class DatabaseEventTransport implements ICliEventTransport {
             }
         })().finally(() => this.running.delete(job));
         this.running.add(job);
+    }
+
+    /** One call of a batch group's handler with everything claimed: it succeeds or fails as a whole. */
+    private runBatch(g: LocalGroup, claimed: Claimed[]): void {
+        g.running++;
+        const job = (async () => {
+            let failure: unknown;
+            let failed = false;
+            try {
+                await this.withTimeout(() => g.group!.batch!.handler(claimed.map((c) => c.event)));
+            } catch (err) {
+                failed = true;
+                failure = err;
+            }
+            g.running--;
+            this.wake([g.name]);
+            try {
+                await Promise.all(claimed.map((c) => (failed ? this.fail(g, c, failure) : this.complete(g, c))));
+            } catch (err) {
+                this.host?.log.warn(`recording the deliveries to ${g.name} failed`, err);
+            }
+        })().finally(() => this.running.delete(job));
+        this.running.add(job);
+    }
+
+    private async withTimeout(call: () => void | Promise<void>): Promise<void> {
+        const timeoutMs = this.options.handlerTimeoutMs ?? EVENT_HANDLER_TIMEOUT_MS;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                Promise.resolve().then(call),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`the handler took more than ${timeoutMs / 1000} seconds`)), timeoutMs);
+                    timer.unref?.();
+                }),
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
     }
 
     private async handle(g: LocalGroup, c: Claimed): Promise<void> {

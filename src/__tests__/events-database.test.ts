@@ -222,6 +222,40 @@ function suite(name: string, backend: Backend): void {
             expect(peak).toBeGreaterThan(20);
         });
 
+        it('a batch group gets what is claimed (at most maxBatch) in one call, one call at a time per copy; a failing call retries every event', async () => {
+            const { make } = await rig();
+            const a = await make(0, 'copy-a');
+            const calls: number[] = [];
+            let active = 0;
+            let overlap = false;
+            let failNext = true;
+            const batchGroup: CliEventGroup = {
+                ...group('test.batch', 'q:*', () => undefined),
+                batch: {
+                    maxBatch: 20,
+                    handler: async (events) => {
+                        if (++active > 1) overlap = true;
+                        calls.push(events.length);
+                        await sleep(30);
+                        active--;
+                        if (failNext) {
+                            failNext = false;
+                            throw new Error('whole batch fails');
+                        }
+                    },
+                },
+            };
+            await a.transport.addGroup(batchGroup);
+            await a.transport.publish(Array.from({ length: 50 }, (_, i) => event('q:n', i)));
+            await until(async () => calls.reduce((n, c) => n + c, 0) >= 70 && (await a.transport.stats()).groups[0].pending === 0, 10000);
+            expect(overlap).toBe(false);
+            expect(Math.max(...calls)).toBeLessThanOrEqual(20);
+            expect(calls[0]).toBe(20);
+            // the 20 of the failed call came back (50 + 20 handed over in total)
+            expect(calls.reduce((n, c) => n + c, 0)).toBe(70);
+            expect((await a.transport.stats()).groups[0].dead).toBe(0);
+        });
+
         it('publishing one id twice stores it once and delivers it once; an event no group takes is not stored', async () => {
             const { make, count } = await rig();
             const a = await make(0, 'copy-a');

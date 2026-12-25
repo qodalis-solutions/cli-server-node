@@ -36,6 +36,9 @@ interface GroupState {
     source: string;
     maxAttempts: number;
     pending: Set<Entry>;
+    /** Batch group: the events ready to be handed over, oldest first. */
+    queue: Entry[];
+    batchRunning: boolean;
     inFlight: number;
     dead: Map<string, CliEventDeadLetter>;
     lastDeliveredAt?: string;
@@ -72,13 +75,21 @@ export class MemoryEventTransport implements ICliEventTransport {
 
     async publish(events: CliEvent[]): Promise<void> {
         if (this.stopped) return;
+        const touched = new Set<GroupState>();
         for (const event of events) {
             for (const state of this.groups.values()) {
                 if (!state.group || !cliEventPatternMatches(event.type, state.pattern)) continue;
+                if (state.group.batch) {
+                    state.queue.push({ event, attempts: 0, error: '' });
+                    touched.add(state);
+                    continue;
+                }
                 // A synchronous handler is done when `publish` resolves; an asynchronous one (the flows.waits batch) goes on in the background
                 void this.deliver(state, { event, attempts: 0, error: '' });
             }
         }
+        // A batch group gets what is queued for it now, in one call (a synchronous handler is done when publish resolves)
+        for (const state of touched) void this.drainBatch(state);
     }
 
     async idle(): Promise<void> {
@@ -90,12 +101,13 @@ export class MemoryEventTransport implements ICliEventTransport {
         if (known) {
             if (known.pattern !== group.pattern) this.host?.log.warn(`event group ${group.name} is subscribed with the pattern ${group.pattern} here and ${known.pattern} before`);
             known.group = group;
+            void this.drainBatch(known);
             known.pattern = group.pattern;
             known.source = group.source;
             known.maxAttempts = group.maxAttempts;
             return;
         }
-        this.groups.set(group.name, { name: group.name, group, pattern: group.pattern, source: group.source, maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS, pending: new Set(), inFlight: 0, dead: new Map() });
+        this.groups.set(group.name, { name: group.name, group, pattern: group.pattern, source: group.source, maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS, pending: new Set(), queue: [], batchRunning: false, inFlight: 0, dead: new Map() });
     }
 
     async removeGroup(name: string): Promise<void> {
@@ -106,7 +118,7 @@ export class MemoryEventTransport implements ICliEventTransport {
     async stats(): Promise<CliEventTransportStats> {
         const groups: CliEventGroupStats[] = [...this.groups.values()]
             .sort((a, b) => a.name.localeCompare(b.name))
-            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size, inFlight: s.inFlight, dead: s.dead.size, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
+            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length, inFlight: s.inFlight, dead: s.dead.size, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
         return { name: this.name, durable: this.durable, instances: 1, groups };
     }
 
@@ -123,7 +135,10 @@ export class MemoryEventTransport implements ICliEventTransport {
         for (const letter of chosen) {
             state.dead.delete(letter.id);
             // Delivered again from the first attempt, outside this call
-            void this.deliver(state, { event: letter.event, attempts: 0, error: '' });
+            if (state.group?.batch) {
+                state.queue.push({ event: letter.event, attempts: 0, error: '' });
+                void this.drainBatch(state);
+            } else void this.deliver(state, { event: letter.event, attempts: 0, error: '' });
         }
         return chosen.length;
     }
@@ -189,6 +204,75 @@ export class MemoryEventTransport implements ICliEventTransport {
         this.running.add(run);
         void run.finally(() => this.running.delete(run));
         return run;
+    }
+
+    /** One call of a batch group's handler with what is queued (at most `maxBatch`); one at a time, the next starts when it ends. */
+    private drainBatch(state: GroupState): Promise<void> | void {
+        const group = state.group;
+        if (!group?.batch || state.batchRunning || state.queue.length === 0 || this.stopped) return;
+        const take = state.queue.splice(0, group.batch.maxBatch);
+        state.batchRunning = true;
+        state.inFlight += take.length;
+        const finish = () => {
+            state.batchRunning = false;
+            state.inFlight -= take.length;
+            void this.drainBatch(state);
+        };
+        const succeeded = () => {
+            state.lastDeliveredAt = new Date().toISOString();
+        };
+        const failed = (err: unknown) => {
+            // Every event of the call is delivered again by the group's rules, each counting an attempt
+            for (const entry of take) {
+                entry.attempts++;
+                entry.error = String((err as Error)?.message ?? err).slice(0, MAX_ERROR_CHARS);
+                if (entry.attempts >= state.maxAttempts) {
+                    state.dead.set(entry.event.id, { id: entry.event.id, group: state.name, event: entry.event, attempts: entry.attempts, error: entry.error, failedAt: new Date().toISOString() });
+                    this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
+                } else if (!this.stopped) {
+                    this.scheduleBatchRetry(state, entry, (this.options.retryDelay ?? eventRetryDelay)(entry.attempts));
+                }
+            }
+        };
+        let result: void | Promise<void>;
+        try {
+            result = group.batch.handler(take.map((e) => e.event));
+        } catch (err) {
+            failed(err);
+            finish();
+            return;
+        }
+        if (!result || typeof (result as Promise<void>).then !== 'function') {
+            succeeded();
+            finish();
+            return;
+        }
+        const timeoutMs = this.options.handlerTimeoutMs ?? EVENT_HANDLER_TIMEOUT_MS;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const run = Promise.race([
+            result as Promise<void>,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`the handler took more than ${timeoutMs / 1000} seconds`)), timeoutMs);
+                timer.unref?.();
+            }),
+        ]).then(succeeded, failed).finally(() => {
+            if (timer) clearTimeout(timer);
+            finish();
+        });
+        this.running.add(run);
+        void run.finally(() => this.running.delete(run));
+        return run;
+    }
+
+    private scheduleBatchRetry(state: GroupState, entry: Entry, delayMs: number): void {
+        state.pending.add(entry);
+        entry.timer = setTimeout(() => {
+            state.pending.delete(entry);
+            if (this.stopped) return;
+            state.queue.push(entry);
+            void this.drainBatch(state);
+        }, delayMs);
+        entry.timer.unref?.();
     }
 
     private schedule(state: GroupState, entry: Entry, delayMs: number): void {

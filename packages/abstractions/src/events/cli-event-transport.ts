@@ -1,4 +1,4 @@
-import type { CliEvent, CliEventAudience, CliEventHandler, CliEventPublishOptions } from './cli-event';
+import type { CliEvent, CliEventAudience, CliEventBatchHandler, CliEventHandler, CliEventPublishOptions } from './cli-event';
 
 /** Options of `subscribe`: without `group` a handler is a broadcast subscriber of this copy; with one, one copy of the group acts on each event. */
 export interface CliEventSubscribeOptions {
@@ -6,6 +6,8 @@ export interface CliEventSubscribeOptions {
     group?: string;
     /** Failed deliveries before the event is a dead letter of the group (default 5, 1 to 10). */
     maxAttempts?: number;
+    /** Batch group: the most events one call of the handler gets (1 to 200, default 50). */
+    maxBatch?: number;
     /** Deliveries of this group one copy runs at the same time on a durable transport (default 10, 1 to 100; the memory transport does not limit). A handler that waits for a batch needs more. */
     parallel?: number;
     /** Stamped by the plugin's view of the bus (the id of the plugin that subscribes); a plugin cannot set it. */
@@ -20,6 +22,8 @@ export const DEFAULT_EVENT_ATTEMPTS = 5;
 /** Deliveries of one group one copy runs at the same time on a durable transport. */
 export const DEFAULT_EVENT_PARALLEL = 10;
 export const MAX_EVENT_PARALLEL = 100;
+export const DEFAULT_EVENT_BATCH = 50;
+export const MAX_EVENT_BATCH = 200;
 /** A handler that runs longer than this is a failed delivery. */
 export const EVENT_HANDLER_TIMEOUT_MS = 60_000;
 
@@ -34,6 +38,8 @@ export interface CliEventGroup {
     maxAttempts: number;
     /** Deliveries one copy runs at the same time (default 10). */
     parallel?: number;
+    /** A batch group: the handler gets a list (at most `maxBatch`, one call at a time per copy) and succeeds or fails as a whole; `handler` then wraps it for one event. */
+    batch?: { maxBatch: number; handler: CliEventBatchHandler };
     /** The plugin that subscribed. */
     source: string;
     handler: CliEventHandler;

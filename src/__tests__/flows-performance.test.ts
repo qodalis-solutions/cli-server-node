@@ -69,8 +69,8 @@ describe('flows performance (contract section 9a)', () => {
         const begins = (list: string[]) => list.filter((s) => kind(s) === 'BEGIN').length;
         // The start of the run, its claim and the checkpoint at the end: the 50 pure steps cost no round trip of their own
         expect(begins(pureStatements)).toBe(3);
-        // + one read of the event waits for the batch of events the run published (group flows.waits, contract section 8)
-        expect(pureStatements.length).toBeLessThanOrEqual(31);
+        // + the reads of the event waits for the events the run published (batch group flows.waits: no timer, a call reads once for what is ready)
+        expect(pureStatements.length).toBeLessThanOrEqual(32);
         expect(pureStatements.filter((s) => /INSERT INTO "QcliFlowRunSteps"/.test(s))).toHaveLength(1);
         // A step with side effects: a checkpoint before it (its running row) and one when it finishes, the last two merge with the end
         expect(begins(slowStatements)).toBeGreaterThanOrEqual(10);
@@ -103,7 +103,8 @@ describe('flows performance (contract section 9a)', () => {
         const statements = [...r.statements];
         expect((await r.flows.store.listRuns({ paging: { page: 1, size: 1, skip: 0 } } as never)).total).toBe(500);
         // Reads: the dedup keys of a batch, and the grouped counters of the flows it touched; never a flow, version or run row
-        const reads = statements.filter((s) => kind(s) === 'SELECT');
+        // (the waits group reads its own table once per call of its batch handler: not the trigger path)
+        const reads = statements.filter((s) => kind(s) === 'SELECT' && !/QcliFlowEventWaits/.test(s));
         for (const sql of reads) expect(sql).toMatch(/^SELECT ("DedupKey" FROM "QcliFlowRuns"|"FlowId", "Status", COUNT)/);
         expect(reads.length).toBeLessThanOrEqual(10);
         expect(statements.filter((s) => /^INSERT INTO "QcliFlowRuns"/.test(s)).length).toBeLessThanOrEqual(10);

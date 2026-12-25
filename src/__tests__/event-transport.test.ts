@@ -356,3 +356,51 @@ describe('publishDurable (the outbox relay)', () => {
         await expect(stopped.publishDurable('o:three')).rejects.toThrow('not started');
     });
 });
+
+describe('batch groups on the memory transport', () => {
+    it('the handler gets what is queued (at most maxBatch) in one call, one call at a time; a failure retries every event of the call; the validation', async () => {
+        const bus = busWith(new MemoryEventTransport({ retryDelay: () => 10 }));
+        await bus.start();
+        const calls: string[][] = [];
+        let fail = true;
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        let first = true;
+        bus.subscribeBatch('a:*', async (events) => {
+            calls.push(events.map((e) => String(e.data.n)));
+            if (first) {
+                first = false;
+                await gate;
+                return;
+            }
+            if (fail) {
+                fail = false;
+                throw new Error('boom');
+            }
+        }, { group: 'test.batch', maxBatch: 3 });
+        expect(() => bus.subscribeBatch('a:*', () => undefined, { group: 'x.big', maxBatch: 201 })).toThrow('maxBatch is 1 to 200');
+        await bus.publish('a:one', { n: 1 });
+        // while the first call is running the next events queue; they go in the next call, 3 at a time
+        for (let n = 2; n <= 6; n++) await bus.publish('a:one', { n });
+        expect(calls).toEqual([['1']]);
+        release();
+        await bus.idle();
+        await sleep(100);
+        await bus.idle();
+        // [2,3,4] failed (retried later), [5,6] ran, then the retried 2,3,4 came back together
+        expect(calls[1]).toEqual(['2', '3', '4']);
+        expect(calls.flat().filter((n) => n === '2')).toHaveLength(2);
+        expect((await bus.transportStats()).groups[0]).toMatchObject({ group: 'test.batch', pending: 0, dead: 0 });
+    });
+
+    it('after maxAttempts every event of a failing batch is a dead letter', async () => {
+        const bus = busWith(new MemoryEventTransport({ retryDelay: () => 5 }));
+        await bus.start();
+        bus.subscribeBatch('a:*', () => { throw new Error('no'); }, { group: 'test.dead', maxAttempts: 2 });
+        await bus.publish('a:one', { n: 1 });
+        await bus.publish('a:one', { n: 2 });
+        await sleep(100);
+        await bus.idle();
+        expect((await bus.transportStats()).groups[0].dead).toBe(2);
+    });
+});

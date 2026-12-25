@@ -361,6 +361,7 @@ export class CliFlowsBuilder {
         const lazyBus: ICliEventBus = {
             publish: (type, data, audience, options) => (bus ? bus.publish(type, data, audience, options) : Promise.resolve()),
             subscribe: (pattern, handler, options) => (bus ? bus.subscribe(pattern, handler, options) : () => undefined),
+            subscribeBatch: (pattern, handler, options) => (bus?.subscribeBatch ? bus.subscribeBatch(pattern, handler, options) : bus ? bus.subscribe(pattern, (event) => handler([event]), options) : () => undefined),
         };
         const holderSources: { current?: FlowSources } = {};
         const registry = new FlowStepRegistry();

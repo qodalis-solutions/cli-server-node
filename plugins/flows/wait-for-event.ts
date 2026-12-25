@@ -32,15 +32,7 @@ const SWEEP_MS = 600_000;
 /** A wait is at most 30 days: older rows belong to runs that are gone. */
 const STALE_MS = 31 * 86_400_000;
 /** Events are collected this long (or up to 200) before the waits are read. */
-const BATCH_MS = 50;
-const BATCH_MAX = 200;
 export const WAITS_GROUP = 'flows.waits';
-
-interface Pending {
-    event: CliEvent;
-    resolve: () => void;
-    reject: (err: unknown) => void;
-}
 
 /**
  * `control.waitForEvent` (contract section 8): a wait is a row of `FlowEventWaits`, written when the step parks and deleted when it leaves.
@@ -51,8 +43,6 @@ interface Pending {
 export class EventWaiters {
     private unsubscribe?: () => void;
     private timer?: ReturnType<typeof setInterval>;
-    private batch: Pending[] = [];
-    private batchTimer?: ReturnType<typeof setTimeout>;
     private disposed = false;
     /** Events skipped for lack of a permission (counted, each run and type warned once). */
     skipped = 0;
@@ -86,7 +76,11 @@ export class EventWaiters {
     async start(): Promise<void> {
         if (this.disposed) return;
         // One handler of the group acts on each event, wherever it was published
-        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.collect(event), { group: WAITS_GROUP, maxAttempts: 5, parallel: 100 });
+        // A batch group: one call at a time per copy with what is ready, no timer (a host bus without batches gets the events one by one)
+        const bus = this.options.eventBus;
+        this.unsubscribe = bus.subscribeBatch
+            ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, maxBatch: 200, maxAttempts: 5 })
+            : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, maxAttempts: 5 });
         this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
         this.timer.unref?.();
     }
@@ -97,9 +91,6 @@ export class EventWaiters {
         this.unsubscribe = undefined;
         if (this.timer) clearInterval(this.timer);
         this.timer = undefined;
-        if (this.batchTimer) clearTimeout(this.batchTimer);
-        this.batchTimer = undefined;
-        for (const p of this.batch.splice(0)) p.resolve();
     }
 
     /** Drops the waits of a run that ended. */
@@ -119,30 +110,14 @@ export class EventWaiters {
 
     // ------------------------------------------------------------------ events
 
-    private collect(event: CliEvent): Promise<void> {
-        if (this.disposed) return Promise.resolve();
-        const declared = this.options.events?.find(event.type);
-        if (declared && (!eventTriggers(declared) || !triggerRequirement(declared).ok)) return Promise.resolve();
-        return new Promise<void>((resolve, reject) => {
-            this.batch.push({ event, resolve, reject });
-            if (this.batch.length >= BATCH_MAX) void this.flush();
-            else this.batchTimer ??= setTimeout(() => void this.flush(), BATCH_MS);
+    /** One call of the batch group: what the transport had ready (at most 200 events), in one read of the waits. No timer. */
+    private async collect(events: CliEvent[]): Promise<void> {
+        if (this.disposed) return;
+        const relevant = events.filter((event) => {
+            const declared = this.options.events?.find(event.type);
+            return !declared || (eventTriggers(declared) && triggerRequirement(declared).ok);
         });
-    }
-
-    /** Takes the collected events and resolves each delivery when its batch is done (a failed read fails them, so the group tries again). */
-    private async flush(): Promise<void> {
-        if (this.batchTimer) clearTimeout(this.batchTimer);
-        this.batchTimer = undefined;
-        const taken = this.batch.splice(0, BATCH_MAX);
-        if (taken.length === 0) return;
-        if (this.batch.length) this.batchTimer = setTimeout(() => void this.flush(), 0);
-        try {
-            await this.process(taken.map((p) => p.event));
-            for (const p of taken) p.resolve();
-        } catch (err) {
-            for (const p of taken) p.reject(err);
-        }
+        if (relevant.length) await this.process(relevant);
     }
 
     private async process(events: CliEvent[]): Promise<void> {
