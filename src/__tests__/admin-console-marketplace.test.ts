@@ -132,8 +132,24 @@ describe('Console marketplace: browsing', () => {
 
         // Only web plugins: an empty list with nothing counted (the live marketplace today)
         net.plugins.delete(JOBS);
-        const none = await request(h.cli.app).get(`${BASE}/plugins`).set(auth(h.token));
+        // (the store's answers are kept for 300 seconds: Refresh asks again)
+        const none = await request(h.cli.app).get(`${BASE}/plugins?refresh=1`).set(auth(h.token));
         expect(none.body).toMatchObject({ items: [], total: 0 });
+    });
+
+    it('the lists and details are kept for the store\'s 300 seconds, refresh=1 asks again, an install reads the store itself', async () => {
+        const net = new FakeNet();
+        net.publish(JOBS, { versions: [{ version: '1.0.0' }] });
+        const h = await start({ net });
+        const names = async (q = '') => (await request(h.cli.app).get(`${BASE}/plugins${q}`).set(auth(h.token))).body.items.map((i: { name: string }) => i.name);
+        expect(await names()).toEqual([JOBS]);
+        net.publish(TICKETS, { versions: [{ version: '2.0.0' }] });
+        expect(await names()).toEqual([JOBS]);
+        expect(await names('?refresh=1')).toEqual([JOBS, TICKETS]);
+        expect(await names()).toEqual([JOBS, TICKETS]);
+        const keys = (await h.cli.cache.keys('admin', '', 1, 20)).items;
+        expect(keys.length).toBeGreaterThan(0);
+        expect(keys.every((k: { key: string; tags: string[] }) => k.key.startsWith('admin:marketplace:console:') && k.tags.includes('admin:marketplace'))).toBe(true);
     });
 
     it('a page the host adds in code is installed with source code: by its package, else an official module by its id; install refused with 409', async () => {

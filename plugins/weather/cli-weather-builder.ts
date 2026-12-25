@@ -1,4 +1,4 @@
-import { CLI_INSTALLED_PLUGIN, CliConsoleModulePage, CliInstalledPlugin } from '@qodalis/cli-server-abstractions';
+import { CLI_INSTALLED_PLUGIN, CliConsoleModulePage, CliInstalledPlugin, type ICliCache } from '@qodalis/cli-server-abstractions';
 import { Router } from 'express';
 import { weatherConsolePage } from './console-page';
 import { DEFAULT_WEATHER_LOCATION } from './defaults';
@@ -20,6 +20,8 @@ export interface CliWeatherPluginResult {
     consolePages: CliConsoleModulePage[];
     /** The API's cache (answers per place for 10 minutes). */
     cache: WeatherCache;
+    /** Receives the server's cache when mounted: the answers are kept there (see `WeatherCache.useCache`). */
+    setCache(cache: ICliCache): void;
     /** The package too, where the plugin loader reads a result's version and description (`installedPluginOf`). */
     [CLI_INSTALLED_PLUGIN]: CliInstalledPlugin;
 }
@@ -76,6 +78,8 @@ export class CliWeatherBuilder {
             installedPlugin: weatherInstalledPlugin,
             consolePages: page ? [page] : [],
             cache,
+            // The server hands over its cache (the namespace `weather`) when the plugin is mounted
+            setCache: (shared: ICliCache) => cache.useCache(shared),
             [CLI_INSTALLED_PLUGIN]: weatherInstalledPlugin,
         };
     }

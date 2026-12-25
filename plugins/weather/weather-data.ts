@@ -1,3 +1,4 @@
+import type { ICliCache } from '@qodalis/cli-server-abstractions';
 /**
  * The weather data of the plugin: Open-Meteo's geocoding and forecast answers fetched and mapped to the objects the
  * commands print and the REST API returns (one mapping for both), and the API's in-memory cache.
@@ -290,8 +291,24 @@ export class WeatherCache {
         return this.entries.size;
     }
 
+    /**
+     * Keeps the answers in the server's cache instead (the namespace `weather`: key `place:<lower-cased place>`, the same lifetime,
+     * one fetch at a time per place, failures not kept; the server's limits apply). Without it, the small cache below serves a
+     * standalone use of the router.
+     */
+    useCache(cache: ICliCache | undefined): void {
+        this.shared = cache;
+    }
+
+    private shared?: ICliCache;
+
     async get(location: string): Promise<WeatherAnswer> {
         const key = location.trim().toLowerCase();
+        if (this.shared) {
+            return this.shared.getOrCreate(`place:${encodeURIComponent(key)}`, () => fetchWeatherAnswer(location.trim(), this.options.fetch), {
+                ttl: Math.max(1, Math.round(this.ttlMs / 1000)),
+            });
+        }
         const hit = this.entries.get(key);
         if (hit && hit.expires > this.now()) return hit.answer;
         if (hit) this.entries.delete(key);

@@ -47,6 +47,7 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
 
     router.get('/plugins', async (req, res) => {
         try {
+            if (['1', 'true'].includes(String(req.query.refresh ?? ''))) await marketplace.lists.refresh();
             const query = typeof req.query.query === 'string' ? req.query.query : undefined;
             const page = intParam(req.query.page, 'page', 1_000_000);
             const pageSize = intParam(req.query.pageSize, 'pageSize', 100);
@@ -61,6 +62,7 @@ export function createServerMarketplaceController(marketplace: ServerPluginMarke
 
     router.get(/^\/plugins\/.+/, async (req, res) => {
         try {
+            if (['1', 'true'].includes(String(req.query.refresh ?? ''))) await marketplace.lists.refresh();
             res.json(await marketplace.details(nameBelow(req, '/plugins/')));
         } catch (err) {
             sendError(res, err);

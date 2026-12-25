@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { StoreListCache } from './store-list-cache';
 import { existsSync, readFileSync } from 'fs';
 import { mkdir, rename, rm, writeFile } from 'fs/promises';
 import { createRequire } from 'module';
@@ -672,7 +673,7 @@ export class ServerPluginMarketplace {
         if (params.query?.trim()) qs.set('query', params.query.trim().slice(0, 200));
         if (params.page !== undefined) qs.set('page', String(params.page));
         if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-        const body = (await this.getJson(`${this.url}${MARKETPLACE_API_PATH}/plugins?${qs}`)) as { items?: unknown; total?: unknown; page?: unknown; pageSize?: unknown } | undefined;
+        const body = (await this.lists.read(`search:${qs}`, () => this.getJson(`${this.url}${MARKETPLACE_API_PATH}/plugins?${qs}`))) as { items?: unknown; total?: unknown; page?: unknown; pageSize?: unknown } | undefined;
         if (!body || !Array.isArray(body.items)) throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         const all = body.items as MarketplaceServerItem[];
         const items = all.filter((i) => i && isValidServerPluginName(i.name) && i.kind === 'server');
@@ -699,7 +700,7 @@ export class ServerPluginMarketplace {
      * block on the npm registry (the marketplace does not index `autoInstall`).
      */
     async details(name: string): Promise<MarketplaceServerItem & ServerPluginAnnotations> {
-        let plugin = await this.fetchPlugin(name);
+        let plugin = await this.lists.read(`details:${name}`, () => this.fetchPlugin(name));
         const own = platformsOf(plugin)[SERVER_PLUGIN_PLATFORM];
         const newest = own ? listedVersions(plugin, own)[0] : undefined;
         if (own && newest && typeof plugin.autoInstall !== 'boolean') {
@@ -807,6 +808,9 @@ export class ServerPluginMarketplace {
         if ((v.status ?? 'listed') !== 'listed') return `version ${v.status}`;
         return undefined;
     }
+
+    /** The kept answers of the lists and details (see {@link StoreListCache}); `search` and `details` only, installs ask the store. */
+    readonly lists = new StoreListCache('server');
 
     private async getJson(url: string): Promise<unknown> {
         let res: MarketplaceFetchResponse;

@@ -428,3 +428,21 @@ describe('weather protection and the Console page', () => {
         expect(cli.registry.processors.map((p) => p.command)).toContain('weather');
     });
 });
+
+describe('weather in the server cache', () => {
+    it('with the server\'s cache the answers live in the namespace weather, one fetch per place', async () => {
+        const { fn, urls } = fakeFetch();
+        const lookups = () => urls.filter((u) => u.includes('geocoding')).length;
+        const cli = createCliServer();
+        cli.mountPlugin(new CliWeatherBuilder().setFetch(fn).build());
+        const [a, b] = await Promise.all([request(cli.app).get(`${V1}/weather/current?location=Paris`), request(cli.app).get(`${V1}/weather/current?location=paris`)]);
+        expect(a.status).toBe(200);
+        expect(b.status).toBe(200);
+        expect(lookups()).toBe(1);
+        await request(cli.app).get(`${V1}/weather/current?location=PARIS`);
+        expect(lookups()).toBe(1);
+        expect((await cli.cache.keys('weather', '', 1, 10)).items.map((k) => k.key)).toEqual(['weather:place:paris']);
+        cli.eventSocketManager.dispose();
+        cli.logSocketManager.dispose();
+    });
+});

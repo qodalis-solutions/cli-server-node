@@ -5,9 +5,13 @@ import {
     DataExplorerSchemaResult,
     DataExplorerSourceInfo,
 } from '@qodalis/cli-server-abstractions';
+import type { ICliCache } from '@qodalis/cli-server-abstractions';
 import { MASKING_MODES, canExport, canUseSource, filterSchema, isReadOnly, maskingMode } from './data-explorer-policy';
 import { capabilitiesOf, DataExplorerCapabilityExtras, kindOf, termsOf } from './data-explorer-capabilities';
 import { rowLimitOf } from './data-explorer-sets';
+
+/** Seconds a source's schema is kept. */
+export const SCHEMA_CACHE_SECONDS = 600;
 
 /** A registered data explorer provider paired with its configuration. */
 export interface DataExplorerRegistryEntry {
@@ -18,6 +22,8 @@ export interface DataExplorerRegistryEntry {
 /** Registry mapping data source names to their providers and configuration. */
 export class DataExplorerRegistry {
     private readonly _providers = new Map<string, DataExplorerRegistryEntry>();
+    /** The server's cache (the namespace `data-explorer`): a source's schema is kept in it for {@link SCHEMA_CACHE_SECONDS}. */
+    schemaCache?: ICliCache;
 
     /** Register a provider under the name specified in its options. */
     register(provider: IDataExplorerProvider, options: DataExplorerProviderOptions): void {
@@ -39,12 +45,19 @@ export class DataExplorerRegistry {
     }
 
     /**
-     * The source's schema as its callers see it (allowed objects only, without dropped columns), read from the
-     * provider; undefined when the provider has no schema. Errors of the provider are thrown.
+     * The source's schema as its callers see it (allowed objects only, without dropped columns); undefined when the
+     * provider has no schema. Errors of the provider are thrown. It comes from the cache when one holds it
+     * (key `data-explorer:schema:<source>`, 600 seconds; one introspection at a time per source); `refresh` reads the
+     * source again and replaces it. Without a cache each call introspects.
      */
-    async schemaOf(entry: DataExplorerRegistryEntry): Promise<DataExplorerSchemaResult | undefined> {
-        const schema = await entry.provider.getSchemaAsync?.(entry.options);
-        return schema ? filterSchema(schema, entry.options) : undefined;
+    async schemaOf(entry: DataExplorerRegistryEntry, refresh = false): Promise<DataExplorerSchemaResult | undefined> {
+        if (!entry.provider.getSchemaAsync) return undefined;
+        const read = async () => filterSchema(await entry.provider.getSchemaAsync!(entry.options), entry.options);
+        const cache = this.schemaCache;
+        if (!cache) return read();
+        const key = `schema:${encodeURIComponent(entry.options.name)}`;
+        if (refresh) await cache.delete(key);
+        return cache.getOrCreate(key, read, { ttl: SCHEMA_CACHE_SECONDS });
     }
 
     /**

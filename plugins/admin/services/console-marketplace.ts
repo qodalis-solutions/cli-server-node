@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'crypto';
+import { StoreListCache } from './store-list-cache';
 import { existsSync, readFileSync, renameSync } from 'fs';
 import { mkdir, rename, rm, writeFile } from 'fs/promises';
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -521,7 +522,7 @@ export class ConsoleMarketplace {
         if (params.query?.trim()) qs.set('query', params.query.trim().slice(0, 200));
         if (params.page !== undefined) qs.set('page', String(params.page));
         if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-        const body = (await this.getJson(`/plugins?${qs}`)) as { items?: unknown; total?: unknown; page?: unknown; pageSize?: unknown } | undefined;
+        const body = (await this.lists.read(`search:${qs}`, () => this.getJson(`/plugins?${qs}`))) as { items?: unknown; total?: unknown; page?: unknown; pageSize?: unknown } | undefined;
         if (!body || !Array.isArray(body.items)) throw new ConsoleMarketplaceError(502, 'plugin store unreachable');
         // Only Console plugins (kind `dashboard`, or `console`), whatever an older marketplace sends
         const all = body.items as MarketplaceConsoleItem[];
@@ -539,7 +540,7 @@ export class ConsoleMarketplace {
 
     /** `GET /plugins/{name}`: one plugin with its versions, annotated. Throws 404 or 502. */
     async details(name: string): Promise<MarketplaceConsoleItem & ConsolePluginAnnotations> {
-        const plugin = await this.fetchPlugin(name);
+        const plugin = await this.lists.read(`details:${name}`, () => this.fetchPlugin(name));
         const versions = (plugin.versions ?? []).map((v) => {
             const reason = this.versionBlockedReason(plugin, v);
             return { ...v, allowed: !reason, ...(reason ? { blockedReason: reason } : {}) };
@@ -599,6 +600,9 @@ export class ConsoleMarketplace {
         if (v.status !== 'listed') return `version ${v.status ?? 'not listed'}`;
         return undefined;
     }
+
+    /** The kept answers of the lists and details (see {@link StoreListCache}); `search` and `details` only, installs ask the store. */
+    readonly lists = new StoreListCache('console');
 
     /** GETs a path of the marketplace's public API: its JSON, undefined for a 404, 502 `marketplace unreachable` otherwise. */
     private async getJson(path: string): Promise<unknown> {

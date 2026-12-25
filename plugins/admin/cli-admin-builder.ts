@@ -1,5 +1,5 @@
 import { Router, RequestHandler, static as expressStatic } from 'express';
-import { ICliModule, ICliCommandProcessor, ICliProcessorFilter, ICliEventBus, ICliConfigProvider, ICliConfigStore, CliConfigPermissions, CLI_CONFIG_CHANGED_EVENT } from '@qodalis/cli-server-abstractions';
+import { type ICliCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, ICliEventBus, ICliConfigProvider, ICliConfigStore, CliConfigPermissions, CLI_CONFIG_CHANGED_EVENT } from '@qodalis/cli-server-abstractions';
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
@@ -91,6 +91,8 @@ export interface CliAdminPluginResult {
     statusSampler: StatusSampler;
     /** Clean up timers and restore console. Call when shutting down. */
     dispose: () => void;
+    /** Receives the server's cache when mounted: the Plugin store's lists and details are kept in it for 300 seconds (`?refresh=1` asks the store again). */
+    setCache(cache: ICliCache): void;
     /** This package, listed among the server's installed plugins by `mountPlugin`. */
     installedPlugin: CliInstalledPlugin;
     /** The events the plugin publishes, added to the server's event catalog (`GET /api/v1/qcli/events/catalog`) when mounted. */
@@ -615,6 +617,11 @@ export class CliAdminBuilder {
             statusSampler,
             publicRoutes: ['POST /api/v1/qcli/auth/login', 'GET /api/v1/qcli/auth/mode'],
             dispose,
+            // The Plugin store's lists and details are kept in the server's cache (the namespace `admin`, tag `marketplace`)
+            setCache: (cache) => {
+                if (marketplace) marketplace.lists.cache = cache;
+                if (serverMarketplace) serverMarketplace.lists.cache = cache;
+            },
             installedPlugin: adminInstalledPlugin,
             events: ADMIN_EVENTS,
             routePermissions: [

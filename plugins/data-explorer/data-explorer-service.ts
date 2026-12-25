@@ -8,7 +8,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import { DataExplorerExecutor } from './data-explorer-executor';
 import { DataExplorerRegistry } from './data-explorer-registry';
-import { filterSchema, missingPermissions } from './data-explorer-policy';
+import { missingPermissions } from './data-explorer-policy';
 
 /** Where the service finds what the server builds: read on every call, so it works before the sources are added. */
 export interface DataExplorerServiceHost {
@@ -42,7 +42,7 @@ export class DataExplorerService implements ICliDataExplorerService {
         const entry = this.host.registry()?.get(name);
         if (!entry) throw new Error(`Unknown data source: '${name}'`);
         if (!entry.provider.getSchemaAsync) throw new Error(`Data source '${name}' has no schema support`);
-        return filterSchema(await entry.provider.getSchemaAsync(entry.options), entry.options);
+        return this.host.registry()!.schemaOf(entry);
     }
 
     async execute(request: CliDataExplorerRequest): Promise<DataExplorerResult> {
