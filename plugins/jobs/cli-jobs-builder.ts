@@ -11,7 +11,7 @@ import {
     resolveCliEventBus,
 } from '@qodalis/cli-server-abstractions';
 import { Router } from 'express';
-import type { AuditEntry, CliAttentionItemInput, CliPluginCommandExecutor, CliPluginLogger, GuardedFetchFn, ICliModule, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { CliNormalizedDeclaration, AuditEntry, CliAttentionItemInput, CliPluginCommandExecutor, CliPluginLogger, GuardedFetchFn, ICliModule, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { CliJobsCommandProcessor } from './definitions/commands';
@@ -301,6 +301,7 @@ export class CliJobsBuilder {
             store,
             deps: { executor, flows, notifications: notificationsGetter, httpAllowedHosts: this._httpAllowedHosts, fetch: this._fetch },
             eventBus: () => scheduler.eventBus,
+            events: () => services?.get<{ find(type: string): CliNormalizedDeclaration | undefined }>('events.catalog'),
             audit: this._audit,
             logger: this._logger,
         });

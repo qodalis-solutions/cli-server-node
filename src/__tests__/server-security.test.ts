@@ -465,6 +465,9 @@ describe('B2: WebSocket tickets, origins, scoping', () => {
     it('log events reach only sockets with logs:read', async () => {
         const plainWs = await connect(h.port, `/ws/v1/qcli/events?ticket=${await ticket(app, plain.token)}`);
         const rootWs = await connect(h.port, `/ws/v1/qcli/events?ticket=${await ticket(app, root.token)}`);
+        h.cli.builder.pluginServices.get<{ add(source: string, e: unknown[]): void }>('events.catalog').add('test', [
+            { type: 'hello', description: 'hello', group: 'Test', audience: 'authenticated' },
+        ]);
         h.cli.eventSocketManager.broadcastMessage({ type: 'log:entry', message: 'secret log' });
         h.cli.eventSocketManager.broadcastMessage({ type: 'hello' });
         await waitFor(() => rootWs.messages.some((m) => m.type === 'hello') && plainWs.messages.some((m) => m.type === 'hello'));

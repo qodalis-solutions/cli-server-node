@@ -6,8 +6,8 @@ const EVENT_TYPE = /^[A-Za-z][A-Za-z0-9_.-]*:[A-Za-z0-9_.:-]+$/;
 
 export interface PublishEventStepDeps {
     eventBus: ICliEventBus;
-    /** The event catalog (`events.catalog`): a declared type gets its entry's permission as audience. */
-    catalog?: { find(type: string): { permission?: string; publishable?: boolean; source?: string } | undefined };
+    /** The event catalog (`events.catalog`): a declared type that is not publishable belongs to its plugin. */
+    catalog?: { find(type: string): { publishable?: boolean; source?: string } | undefined };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -21,10 +21,9 @@ export function createPublishEventStep(deps: PublishEventStepDeps): (ctx: FlowSt
         const declared = deps.catalog?.find(type);
         // A type another plugin declares is its own: a flow cannot forge it (a literal one is refused when saving as well)
         if (declared && declared.publishable !== true) throw new FlowStepError('config_error', `the event type ${type} is reserved: only the plugin that declares it publishes it`);
-        const permission = declared?.permission;
         const trigger = ctx.context.trigger as { kind?: string; id?: string } | null;
         const id = randomUUID();
-        await deps.eventBus.publish(type, data, permission ? { permission } : undefined, {
+        await deps.eventBus.publish(type, data, undefined, {
             id,
             // A job that runs the action is the source `jobs`, a flow `flows`; the run's id is the correlation id either way
             source: trigger?.kind === 'job' ? 'jobs' : 'flows',

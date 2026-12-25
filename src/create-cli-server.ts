@@ -605,11 +605,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const executor = new CliCommandExecutorService(registry, { maxTableRows: options.maxTableRows, refuse: anonymousRefusal });
 
     const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, trustProxy, cliRoutes });
-    const eventBus = new CliEventBus();
+    const eventCatalog = new CliEventCatalog((message) => console.warn(`[events] ${message}`));
+    eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
+    const eventBus = new CliEventBus({ catalog: () => eventCatalog });
+    eventSocketManager.setEventBus(eventBus);
+    eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
     eventBus.subscribe('*', (event) => eventSocketManager.deliverEvent(event));
     notificationBus = eventBus;
-    const eventCatalog = new CliEventCatalog();
-    eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
     // Plugins run commands as a caller of their choosing through this (the flows plugin, runtime jobs)
     builder.pluginServices.set(COMMANDS_EXECUTOR_SERVICE, new CliPluginCommandExecutorService(registry, executor, () => eventBus));
@@ -623,9 +625,15 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // Each socket gets its own unread count and read flag
     eventSocketManager.setPersonalizer(CLI_NOTIFICATION_CHANGED_EVENT, (message, auth) => {
         const viewer = notificationViewer(auth);
-        const item = message.item as Record<string, unknown> | undefined;
+        const { scope, ...rest } = message as Record<string, unknown> & { scope?: { users?: string[]; permission?: string } };
+        // Who it is for: the accounts it names, or the holders of its permission (everyone on a server without sign-in)
+        if (auth && serverAuth?.protectServer) {
+            if (scope?.users && !scope.users.includes(viewer.userId)) return undefined;
+            if (scope?.permission && !viewer.can(scope.permission)) return undefined;
+        }
+        const item = rest.item as Record<string, unknown> | undefined;
         return {
-            ...message,
+            ...rest,
             ...(item ? { item: { ...item, read: notifications.readFlag(message.id as string | undefined, viewer.userId) } } : {}),
             unreadCount: notifications.unreadCount(viewer),
         };
@@ -1055,6 +1063,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         // The plugin's id: the catalog's source for its events and the source its bus reference stamps
         const pluginSource = (plugin.installedPlugin ?? installedPluginOf(plugin))?.id ?? plugin.prefix;
         if (plugin.events?.length) eventCatalog.add(pluginSource, plugin.events);
+        // The server's own admin plugin reports the settings of Console plugins as `config:changed` (a core type)
+        if (pluginSource === '@qodalis/cli-server-plugin-admin') eventBus.trust(pluginSource, ['config:changed']);
         if (plugin.module) builder.addModule(plugin.module);
         if (typeof plugin.capabilities === 'function') pluginCapabilities.push(plugin.capabilities.bind(plugin));
         for (const provider of plugin.configProviders ?? []) {

@@ -1,6 +1,7 @@
 export {
     CliEvent,
     CliEventAudience,
+    CliEventAudienceSpec,
     CliEventHandler,
     CliEventPublishOptions,
     CliEventDeclaration,
@@ -15,3 +16,20 @@ export {
     cliEventBusFromBroadcast,
     resolveCliEventBus,
 } from './cli-event';
+export {
+    MAX_EVENT_HOPS,
+    MAX_WIRE_DATA_BYTES,
+    CliNormalizedDeclaration,
+    CliEventPrincipal,
+    isEventAudienceSpec,
+    normalizeEventAudience,
+    schemaProperties,
+    schemaFromSample,
+    eventFields,
+    limitWireData,
+    resolveEventAudience,
+    audienceAllows,
+    eventTriggers,
+    triggerRequirement,
+    checkEventTrigger,
+} from './cli-event-policy';

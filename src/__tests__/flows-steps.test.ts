@@ -248,11 +248,11 @@ describe('action.publishEvent', () => {
         expect(seen[0]).toMatchObject({ data: {}, hops: 1 });
     });
 
-    it('takes the audience from the catalog entry of a declared type', async () => {
-        const { seen, step } = setup({ 'demo:done': { permission: 'jobs:read', publishable: true } });
+    it('passes no audience: the bus takes it from the catalog entry (an undeclared type is internal)', async () => {
+        const { seen, step } = setup({ 'demo:done': { publishable: true } });
         await step(stepCtx({ event: 'demo:done' }));
         await step(stepCtx({ event: 'free:event' }));
-        expect(seen[0].audience).toEqual({ permission: 'jobs:read' });
+        expect(seen[0].audience).toEqual({});
         expect(seen[1].audience).toEqual({});
     });
 

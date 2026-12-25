@@ -23,7 +23,7 @@ const until = async (check: () => boolean, ms = 3000) => {
 
 describe('slot released before the completion event', () => {
     for (const [type, fail] of [['job:completed', false], ['job:failed', true]] as const) {
-        it(`a ${type} handler that triggers the job again is never skipped (50 times)`, async () => {
+        it(`a ${type} handler that triggers the job again is never skipped (10 times: a chain of events is cut at 16 hops)`, async () => {
             const scheduler = new CliJobScheduler(new InMemoryJobStorageProvider());
             const bus = new CliEventBus();
             scheduler.setEventBus(bus);
@@ -32,7 +32,7 @@ describe('slot released before the completion event', () => {
             let skipped = 0;
             let again = 0;
             bus.subscribe(type, async (e) => {
-                if ((e.data as { jobId?: string }).jobId !== 'j' || again >= 50) return;
+                if ((e.data as { jobId?: string }).jobId !== 'j' || again >= 10) return;
                 again++;
                 try {
                     await scheduler.triggerAsync('j');
@@ -41,15 +41,15 @@ describe('slot released before the completion event', () => {
                 }
             });
             await scheduler.triggerAsync('j');
-            await until(() => again >= 50 && job.runs >= 51);
+            await until(() => again >= 10 && job.runs >= 11);
             await until(() => scheduler.get('j')?.activeRuns === 0);
             expect(skipped).toBe(0);
-            expect(job.runs).toBe(51);
+            expect(job.runs).toBe(11);
             await scheduler.stop();
         });
     }
 
-    it('a waiter that sees the run finished (its execution completed) and triggers again is never skipped (50 times)', async () => {
+    it('a waiter that sees the run finished (its execution completed) and triggers again is never skipped (10 times: a chain of events is cut at 16 hops)', async () => {
         const scheduler = new CliJobScheduler(new InMemoryJobStorageProvider());
         const job = new Quick();
         scheduler.register(job, { id: 'j', maxRetries: 0 });

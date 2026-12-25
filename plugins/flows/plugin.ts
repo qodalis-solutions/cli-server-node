@@ -6,7 +6,7 @@
  * runs commands, `events.catalog` gives published events their audience. Other plugins add step types as the service
  * `flows.steps:<pluginId>` or through the shared `flows` service (`registerStep`).
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { CliNormalizedDeclaration, CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, CliPluginCommandExecutor, FlowStepType, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { COMMANDS_EXECUTOR_SERVICE } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { isAbsolute, resolve } from 'path';
@@ -75,7 +75,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             httpAllowedHosts: list('httpAllowedHosts'),
         }))
         .setExecutor(() => context.services.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
-        .setEventCatalog(() => context.services.get<{ find(type: string): { permission?: string; publishable?: boolean } | undefined }>('events.catalog'))
+        .setEventCatalog(() => context.services.get<{ find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined }>('events.catalog'))
         .setNotifications(() => context.notifications as ICliNotifications | undefined)
         .setSecretService(() => context.services.get<{ get(name: string): string | null | undefined }>('flows.secrets'))
         .setScheduler(context.services.get<FlowsPluginScheduler>('jobs.scheduler'))

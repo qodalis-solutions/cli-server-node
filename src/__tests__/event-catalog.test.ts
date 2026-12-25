@@ -48,14 +48,14 @@ describe('CliEventCatalog', () => {
         expect(catalog.find('mine:done')?.source).toBe('mine');
         expect(catalog.find('command:executed')?.source).toBe('core');
         // every event the server publishes by itself is declared
-        expect(catalog.find('server:restarting')).toMatchObject({ source: 'core', permission: 'admin:access', group: 'Server' });
+        expect(catalog.find('server:restarting')).toMatchObject({ source: 'core', audience: { permission: 'admin:access' }, group: 'Server' });
     });
 });
 
 describe('GET /events/catalog', () => {
     it('pages and filters by q', async () => {
         const cli = createCliServer({});
-        cli.mountPlugin(fakePlugin('mine', [decl('mine:a'), decl('mine:b', { description: 'Needle here', permission: 'mine:read', sample: { n: 1 } }), decl('mine:c')]) as never);
+        cli.mountPlugin(fakePlugin('mine', [decl('mine:a'), decl('mine:b', { description: 'Needle here', audience: { permission: 'mine:read' }, sample: { n: 1 } }), decl('mine:c')]) as never);
         const all = await request(cli.app).get(`${V1}/events/catalog?size=100`).expect(200);
         const types = all.body.items.map((i: { type: string }) => i.type);
         expect(types).toEqual([...types].sort());
@@ -64,7 +64,7 @@ describe('GET /events/catalog', () => {
         expect(page.body.items).toHaveLength(2);
         expect(page.body.items[0].type).toBe(types[2]);
         const q = await request(cli.app).get(`${V1}/events/catalog?q=NEEDLE`).expect(200);
-        expect(q.body).toEqual({ items: [{ type: 'mine:b', description: 'Needle here', group: 'Test', source: 'mine', permission: 'mine:read', sample: { n: 1 } }], total: 1 });
+        expect(q.body).toEqual({ items: [{ type: 'mine:b', description: 'Needle here', group: 'Test', source: 'mine', audience: { permission: 'mine:read' }, schema: { type: 'object', properties: { n: { type: 'number' } } }, sample: { n: 1 } }], total: 1 });
         await request(cli.app).get(`${V1}/events/catalog?size=500`).expect(400);
     });
 
@@ -97,9 +97,9 @@ describe('events command', () => {
         expect(parsed.total).toBe(1);
     });
 
-    it('events publish publishes with source manual and the catalog entry\'s audience', async () => {
+    it('events publish publishes with source manual; the bus gives it the catalog entry\'s audience (an undeclared type is internal)', async () => {
         const cli = createCliServer({});
-        cli.mountPlugin(fakePlugin('mine', [decl('mine:secret', { permission: 'mine:read', publishable: true }), decl('mine:reserved')]) as never);
+        cli.mountPlugin(fakePlugin('mine', [decl('mine:secret', { audience: { permission: 'mine:read' }, publishable: true }), decl('mine:reserved')]) as never);
         const events: CliEvent[] = [];
         cli.eventBus.subscribe('*', (e) => e.type !== 'command:executed' && void events.push(e));
         // a declared type that is not publishable belongs to its plugin: the command refuses it, nothing is published
@@ -110,7 +110,7 @@ describe('events command', () => {
         expect((await runCommand(cli, `events publish mine:secret --data '{"a":1}'`)).exitCode).toBe(0);
         expect((await runCommand(cli, 'events publish free:thing')).exitCode).toBe(0);
         expect(events[0]).toMatchObject({ type: 'mine:secret', source: 'manual', data: { a: 1 }, audience: { permission: 'mine:read' }, hops: 0 });
-        expect(events[1]).toMatchObject({ type: 'free:thing', source: 'manual', audience: {} });
+        expect(events[1]).toMatchObject({ type: 'free:thing', source: 'manual', audience: { internal: true } });
         expect((await runCommand(cli, 'events publish nonsense')).exitCode).toBe(1);
         expect((await runCommand(cli, `events publish a:b --data '[1]'`)).exitCode).toBe(1);
         expect(events).toHaveLength(2);
@@ -162,7 +162,7 @@ describe('declared events', () => {
             expect(e.description.length).toBeGreaterThan(0);
             expect(e.group.length).toBeGreaterThan(0);
         }
-        expect(catalog.find('reports.schedules.changed')).toBeUndefined();
-        expect(catalog.find('session-kicked')).toBeUndefined();
+        // control messages are declared too, for the user they concern
+        expect(catalog.find('session-kicked')).toMatchObject({ audience: { user: true }, triggers: false });
     });
 });

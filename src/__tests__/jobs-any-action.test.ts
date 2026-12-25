@@ -114,7 +114,7 @@ describe('a job of kind action.notify and action.publishEvent', () => {
         expect(note.message).toBe(`Hello Ana (run ${run.id})`);
     });
 
-    it('action.publishEvent publishes with source jobs, the run (execution id) as correlation id and one hop', async () => {
+    it('action.publishEvent publishes with the source of the plugin that publishes it (the bus stamps it), the run (execution id) as correlation id and one hop', async () => {
         const h = await build(true);
         const seen: CliEvent[] = [];
         h.cli.eventBus.subscribe('billing:*', (e) => void seen.push(e));
@@ -123,7 +123,7 @@ describe('a job of kind action.notify and action.publishEvent', () => {
         const run = await finished(h, 'announce');
         expect(run.status).toBe('completed');
         expect(seen).toHaveLength(1);
-        expect(seen[0]).toMatchObject({ type: 'billing:nightly', source: 'jobs', hops: 1, correlationId: run.id, data: { job: 'announce', n: 3 } });
+        expect(seen[0]).toMatchObject({ type: 'billing:nightly', source: expect.stringContaining('flows'), hops: 1, correlationId: run.id, data: { job: 'announce', n: 3 } });
     });
 
     it('a job whose permissions do not cover the action is an issue at save; at run it fails permission_denied', async () => {

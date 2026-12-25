@@ -2,7 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, type FlowStepType } from '@qodalis/cli-server-abstractions';
+import { CliEventCatalog } from '../events/cli-event-catalog';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
 import { createTaskStep } from '../../plugins/flows/tasks/step';
 import { validateDefinition, isValid } from '../../plugins/flows/validate';
@@ -76,5 +77,31 @@ describe('maxRunDays in validation', () => {
         expect(fields(def({ id: 'e', type: 'control.waitForEvent', config: { event: 'a:b', timeout: '12d' } }), 10)).toEqual(['e.timeout']);
         // a template is only known at run time
         expect(fields(def({ id: 'w', type: 'control.wait', config: { duration: '{{ trigger.input.d }}' } }), 10)).toEqual([]);
+    });
+});
+
+describe('event triggers (contract 3A.1)', () => {
+    const catalog = new CliEventCatalog();
+    catalog.add('s', [
+        { type: 'a:quiet', description: 'x', group: 'T', audience: 'authenticated', triggers: false },
+        { type: 'a:secret', description: 'x', group: 'T', audience: { permission: 'secret:read' } },
+        { type: 'a:open', description: 'x', group: 'T', audience: 'authenticated' },
+    ]);
+    const flow = (event: string, permissions: string[], type = 'trigger.event'): FlowDefinition =>
+        ({
+            schema: 1,
+            permissions,
+            nodes: [{ id: 'trigger', type, config: { event } }, { id: 'e', type: 'control.end', config: {} }],
+            edges: [{ id: 'e1', from: 'trigger', to: 'e', port: 'out' }],
+        }) as unknown as FlowDefinition;
+    const codes = (d: FlowDefinition) =>
+        validateDefinition(d, registry, { ...context, eventTrigger: (t, p) => checkEventTrigger(catalog.find(t), (x) => p.includes(x)) ?? undefined }).filter((i) => i.code.startsWith('event_')).map((i) => i.code);
+
+    it('triggers:false is event_not_triggerable; a permission type needs the permission in the flow', () => {
+        expect(codes(flow('a:quiet', []))).toEqual(['event_not_triggerable']);
+        expect(codes(flow('a:secret', []))).toEqual(['event_permission']);
+        expect(codes(flow('a:secret', ['secret:read']))).toEqual([]);
+        expect(codes(flow('a:open', []))).toEqual([]);
+        expect(codes(flow('a:quiet', [], 'control.waitForEvent'))).toEqual(['event_not_triggerable']);
     });
 });

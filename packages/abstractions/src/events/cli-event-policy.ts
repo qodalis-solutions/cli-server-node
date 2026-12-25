@@ -1,0 +1,127 @@
+import type { CliEvent, CliEventAudience, CliEventAudienceSpec, CliEventDeclaration } from './cli-event';
+
+/** Most events one chain may carry before the bus drops the next (contract 3A.1). */
+export const MAX_EVENT_HOPS = 16;
+/** Data on the wire is at most this many bytes of JSON; a larger one is sent as `{ truncated: true }`. */
+export const MAX_WIRE_DATA_BYTES = 16 * 1024;
+
+/** A declaration as the catalog keeps it: the audience is always a {@link CliEventAudienceSpec} and the schema is there unless the type is internal. */
+export interface CliNormalizedDeclaration extends Omit<CliEventDeclaration, 'audience' | 'permission'> {
+    audience: CliEventAudienceSpec;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** True for a well-formed audience. */
+export function isEventAudienceSpec(value: unknown): value is CliEventAudienceSpec {
+    if (value === 'internal' || value === 'authenticated') return true;
+    if (!isObject(value)) return false;
+    const keys = Object.keys(value);
+    if (keys.some((k) => k !== 'permission' && k !== 'user')) return false;
+    if (value.permission !== undefined && (typeof value.permission !== 'string' || !value.permission)) return false;
+    if (value.user !== undefined && typeof value.user !== 'boolean') return false;
+    return value.permission !== undefined || value.user === true;
+}
+
+/**
+ * The audience of a declaration: `audience`, else the old `permission` (as `{ permission }`), else `internal` (`deprecated` is true for that
+ * last case and for the old `permission`: the catalog warns once per plugin). Writing both is an error.
+ */
+export function normalizeEventAudience(declaration: Pick<CliEventDeclaration, 'type' | 'audience' | 'permission'>): { audience: CliEventAudienceSpec; deprecated: boolean } {
+    if (declaration.audience !== undefined) {
+        if (!isEventAudienceSpec(declaration.audience)) throw new Error(`invalid audience for event type ${declaration.type}`);
+        return { audience: declaration.audience, deprecated: false };
+    }
+    if (declaration.permission) return { audience: { permission: declaration.permission }, deprecated: true };
+    return { audience: 'internal', deprecated: true };
+}
+
+/** The properties a schema names (empty for none). */
+export function schemaProperties(schema: Record<string, unknown> | undefined): string[] {
+    const props = schema?.properties;
+    return isObject(props) ? Object.keys(props) : [];
+}
+
+/** A schema naming these top-level fields (the ones of `data` that leave the server). */
+export function eventFields(...names: string[]): Record<string, unknown> {
+    return { type: 'object', properties: Object.fromEntries(names.map((n) => [n, {}])) };
+}
+
+/** A schema naming the top-level keys of a sample: what a declaration without a schema gets (the plugin's documented fields). */
+export function schemaFromSample(sample: Record<string, unknown> | undefined): Record<string, unknown> {
+    const properties: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(sample ?? {})) {
+        const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value === 'object' ? 'object' : typeof value;
+        properties[key] = { type };
+    }
+    return { type: 'object', properties };
+}
+
+/**
+ * The data that may leave the server (sockets, history for people without `events:admin`): only the top-level properties the schema names;
+ * a larger than 16 KB result is `{ truncated: true }`. Without a schema no property is named, so nothing leaves.
+ */
+export function limitWireData(schema: Record<string, unknown> | undefined, data: Record<string, unknown>): Record<string, unknown> {
+    const allowed = new Set(schemaProperties(schema));
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(data)) if (allowed.has(key)) out[key] = value;
+    return Buffer.byteLength(JSON.stringify(out)) > MAX_WIRE_DATA_BYTES ? { truncated: true } : out;
+}
+
+/** The audience a bus puts on an event: from the declaration, with the publisher's `userId` for `{ user: true }`. */
+export function resolveEventAudience(spec: CliEventAudienceSpec | undefined, published?: CliEventAudience): CliEventAudience {
+    if (spec === undefined || spec === 'internal') return { internal: true };
+    if (spec === 'authenticated') return { authenticated: true };
+    return { ...(spec.permission ? { permission: spec.permission } : {}), ...(spec.user && published?.userId ? { userId: published.userId } : {}), ...(!spec.permission && !(spec.user && published?.userId) ? { internal: true as const } : {}) };
+}
+
+/** Who asks: a signed-in principal (`undefined` on a server without sign-in). */
+export interface CliEventPrincipal {
+    userId?: string;
+    can(permission: string): boolean;
+}
+
+/**
+ * Whether a principal may receive an event with this audience. `signInRequired` is false on a server without any auth provider (a development
+ * server: the connection is the local administrator and receives everything that is not internal).
+ */
+export function audienceAllows(audience: CliEventAudience, principal: CliEventPrincipal | undefined, signInRequired = true): boolean {
+    if (audience.internal) return false;
+    if (!signInRequired && !principal) return true;
+    if (!principal) return false;
+    if (audience.authenticated) return true;
+    if (audience.userId && principal.userId === audience.userId) return true;
+    return !!audience.permission && principal.can(audience.permission);
+}
+
+/** Whether the type may start or resume automation. */
+export function eventTriggers(declaration: Pick<CliEventDeclaration, 'triggers' | 'local'> | undefined): boolean {
+    if (!declaration) return true;
+    return declaration.triggers ?? !declaration.local;
+}
+
+/**
+ * The permission a flow or job needs to be triggered by this type, or why it never may be (contract 3A.1 "What automation may read"):
+ * `{ ok: true }` for an undeclared or `authenticated` type, `{ permission }` when the audience names one, `{ ok: false, reason }` for
+ * `{ user: true }` alone, and `{ permission: 'events:admin' }` for an internal declared type.
+ */
+export function triggerRequirement(declaration: CliNormalizedDeclaration | undefined): { ok: true; permission?: string } | { ok: false; reason: string } {
+    if (!declaration) return { ok: true };
+    const a = declaration.audience;
+    if (a === 'authenticated') return { ok: true };
+    if (a === 'internal') return { ok: true, permission: 'events:admin' };
+    if (a.permission) return { ok: true, permission: a.permission };
+    return { ok: false, reason: 'its audience is a single user' };
+}
+
+/** Why an event type may not start or resume a flow or job with these permissions (`holds`), or null when it may. */
+export function checkEventTrigger(declaration: (CliNormalizedDeclaration & { type: string }) | undefined, holds: (permission: string) => boolean): { code: 'event_not_triggerable' | 'event_permission'; message: string } | null {
+    if (!declaration) return null;
+    if (!eventTriggers(declaration)) return { code: 'event_not_triggerable', message: `${declaration.type} never starts or resumes automation` };
+    const need = triggerRequirement(declaration);
+    if (!need.ok) return { code: 'event_not_triggerable', message: `${declaration.type} never starts or resumes automation: ${need.reason}` };
+    if (need.permission && !holds(need.permission)) return { code: 'event_permission', message: `${declaration.type} carries data only ${need.permission} may read: add ${need.permission} to the permissions` };
+    return null;
+}
+
+export type { CliEvent };

@@ -8,7 +8,10 @@ import {
     checkParameterValues,
     hasCliPermission,
     cliEventPatternMatches,
+    eventTriggers,
+    triggerRequirement,
     pagingOf,
+    type CliNormalizedDeclaration,
     type CliEvent,
     type AuditEntry,
     type CliPluginLogger,
@@ -69,6 +72,8 @@ export interface JobDefinitionsOptions {
     store: ICliJobDefinitionStore;
     deps: Omit<RuntimeJobDeps, 'attemptOf'>;
     eventBus(): ICliEventBus | undefined;
+    /** The event catalog: a type that never triggers (or is for one user only) starts no `on_event` job. */
+    events?(): { find(type: string): CliNormalizedDeclaration | undefined } | undefined;
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     logger?: CliPluginLogger;
     clock?: () => Date;
@@ -260,9 +265,13 @@ export class JobDefinitionsService {
             const def = this.runtimes.get(nameOfJobId(data.jobId))?.job.definition;
             if (def?.notifyOnFailure) notifyFailure(this.options.deps.notifications(), def, `the run exceeded its time limit (${def.timeout ?? DEFAULT_TIMEOUT})`);
         }
+        const declared = this.options.events?.()?.find(event.type);
+        const triggerable = !declared || (eventTriggers(declared) && triggerRequirement(declared).ok);
         for (const [name, registered] of this.runtimes) {
             const def = registered.job.definition;
             const id = jobIdOf(name);
+            // contract 3A.1: `triggers: false` types and user-only types start nothing
+            if (!triggerable) break;
             if (!def.onEvent || def.enabled === false || !cliEventPatternMatches(event.type, def.onEvent)) continue;
             // a job does not start itself through its own events
             if (data.jobId === id) continue;

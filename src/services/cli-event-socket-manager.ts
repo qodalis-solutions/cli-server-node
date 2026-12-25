@@ -11,7 +11,7 @@ import { authorizeWsUpgrade, hostTokenRefusal, rejectUpgrade } from '../auth/ws-
 import { ShellCloseCodes, effectiveSessionCheckIntervalMs } from './cli-shell-options';
 import { closeReason } from './cli-shell-session-manager';
 import { SessionBoundSockets } from './session-bound-sockets';
-import { CliEvent, CliEventAudience, CliEventPermissions, CliPluginSocket, toCliEventMessage } from '@qodalis/cli-server-abstractions';
+import { CliEvent, CliEventAudience, CliPluginSocket, ICliEventBus, audienceAllows, limitWireData, toCliEventMessage } from '@qodalis/cli-server-abstractions';
 
 const logger = createLogger('EventSocket');
 
@@ -56,30 +56,6 @@ export type CliEventPersonalizer = (message: Record<string, unknown>, auth: CliS
 /** Events delivered only to sockets authenticated as the event's user. */
 const USER_SCOPED_EVENTS = new Set(['session-kicked']);
 
-/** Read permission per event namespace, for raw messages sent with {@link CliEventSocketManager.broadcastMessage}. */
-const NAMESPACE_PERMISSIONS: Record<string, string> = {
-    log: CliEventPermissions.LogsRead,
-    job: CliEventPermissions.JobsRead,
-    user: CliEventPermissions.UsersRead,
-    group: CliEventPermissions.GroupsRead,
-    token: CliEventPermissions.TokensRead,
-    session: CliEventPermissions.SessionsRead,
-    fs: CliEventPermissions.FilesRead,
-    command: CliEventPermissions.AuditRead,
-    audit: CliEventPermissions.AuditRead,
-};
-
-/** The audience of a raw message: by its namespace (`token:*` also reaches the token's owner). */
-function defaultAudience(type: string, message: Record<string, unknown>): CliEventAudience {
-    const namespace = type === 'log' ? 'log' : type.split(':', 1)[0];
-    const permission = type.includes(':') || type === 'log' ? NAMESPACE_PERMISSIONS[namespace] : undefined;
-    if (!permission) return {};
-    if (namespace === 'token' && typeof message.userId === 'string') {
-        return { permission, userId: message.userId };
-    }
-    return { permission };
-}
-
 /** The paths of the server's own sockets (versioned and not); a plugin cannot serve them. */
 const RESERVED_SOCKET_PATHS = new Set(['events', 'shell', 'logs'].flatMap((n) => [`/ws/v1/qcli/${n}`, `/ws/qcli/${n}`]));
 
@@ -112,6 +88,9 @@ export class CliEventSocketManager {
     private readonly _sessionCheckMs: number;
     private readonly _personalizers = new Map<string, CliEventPersonalizer>();
     private readonly _personalizerOwners = new Map<string, string>();
+    private _bus?: ICliEventBus;
+    private readonly _warnedDrops = new Set<string>();
+    private _schemaOf: (type: string) => Record<string, unknown> | undefined = () => undefined;
 
     constructor(options: CliEventSocketManagerOptions = {}) {
         this._sessionBound = new SessionBoundSockets({
@@ -134,6 +113,16 @@ export class CliEventSocketManager {
         this._auth = auth;
         this._shellManager.setAuth(auth);
         this._sessionBound.setAuth(auth);
+    }
+
+    /** The bus the raw `broadcastMessage` path publishes through. */
+    setEventBus(bus: ICliEventBus | undefined): void {
+        this._bus = bus;
+    }
+
+    /** The schema of an event type's data (the catalog's): only the properties it names leave the server. */
+    setSchemaLookup(lookup: (type: string) => Record<string, unknown> | undefined): void {
+        this._schemaOf = lookup;
     }
 
     setAllowedOrigins(origins: string[] | undefined): void {
@@ -376,44 +365,34 @@ export class CliEventSocketManager {
     }
 
     /**
-     * Broadcast a raw message to the connected event clients (kept for compatibility;
-     * publish on the event bus instead). On a protected server a namespaced message
-     * reaches the sockets holding its namespace's read permission (`job:*` → `jobs:read`,
-     * `user:*` → `users:read`, ...; `token:*` also its owner); others reach every socket.
+     * Sends a raw message through the event bus (`type` from the message, the rest as data), so the catalog decides who receives it:
+     * an undeclared type is internal and reaches nobody. Kept for hosts that still pass this function to a plugin; publish on the bus instead.
+     * @deprecated
      */
     broadcastMessage(message: Record<string, unknown>): void {
-        const data = JSON.stringify(message);
-        const type = typeof message.type === 'string' ? message.type : '';
-        const payload = (message.data ?? {}) as Record<string, unknown>;
-        const audience = defaultAudience(type, message);
-        const toClose: WebSocket[] = [];
+        const { type, timestamp, ...data } = message;
+        if (typeof type !== 'string' || !type) return;
+        // Not logged: a log line is an event too (`log:entry`), so a warning from here could feed itself
+        if (!this._bus) return;
+        // A raw `session-kicked` names its user inside `data`
+        const named = (data.data as { userId?: unknown } | undefined)?.userId;
+        void this._bus.publish(type, timestamp === undefined ? data : { ...data, timestamp }, typeof named === 'string' ? { userId: named } : undefined);
+    }
 
+    /** `session-kicked`: only the sockets of the affected user learn of it; the one of the ended session is closed. */
+    private _deliverKicked(event: CliEvent): void {
+        const payload = (event.data.data ?? {}) as Record<string, unknown>;
+        const message = JSON.stringify({ ...event.data, type: event.type });
+        const userId = event.audience.userId ?? (typeof payload.userId === 'string' ? payload.userId : undefined);
+        const toClose: WebSocket[] = [];
         for (const ws of this._clients) {
             if (ws.readyState !== WebSocket.OPEN) continue;
             const auth = this._clientMeta.get(ws)?.auth;
-
-            if (USER_SCOPED_EVENTS.has(type)) {
-                // Only the affected user's sockets learn about it
-                if (!auth || auth.userId !== payload.userId) continue;
-                ws.send(data);
-                if (type === 'session-kicked' && auth.sessionId && auth.sessionId === payload.sessionId) {
-                    toClose.push(ws);
-                }
-                continue;
-            }
-
-            // A socket whose session ended only waits for its session-kicked
-            if (this._sessionBound.isEnding(ws)) continue;
-
-            // Server-wide events need the matching read permission
-            if (!this._allows(auth, audience)) continue;
-
-            ws.send(data);
+            if (!auth || !userId || auth.userId !== userId) continue;
+            ws.send(message);
+            if (auth.sessionId && auth.sessionId === payload.sessionId) toClose.push(ws);
         }
-
-        for (const ws of toClose) {
-            this._sessionBound.kicked(ws);
-        }
+        for (const ws of toClose) this._sessionBound.kicked(ws);
     }
 
     /**
@@ -422,12 +401,20 @@ export class CliEventSocketManager {
      * server, every socket receives every event.
      */
     deliverEvent(event: CliEvent): void {
-        const message = toCliEventMessage(event);
+        // Nothing leaves for an internal event (an undeclared type, or one declared internal), nor for a local one past this process
+        if (event.audience.internal) return;
         if (USER_SCOPED_EVENTS.has(event.type)) {
             // Control message with its own delivery rules (and socket closing)
-            this.broadcastMessage(message);
+            this._deliverKicked(event);
             return;
         }
+        const wire = limitWireData(this._schemaOf(event.type), event.data);
+        // In development the fields the schema does not name are reported once per type (in production they are dropped silently)
+        if (process.env.NODE_ENV !== 'production' && !this._warnedDrops.has(event.type) && Object.keys(event.data).some((k) => !(k in wire)) && !('truncated' in wire)) {
+            this._warnedDrops.add(event.type);
+            logger.warn('%s: the fields %s are not in its schema and do not leave the server', event.type, Object.keys(event.data).filter((k) => !(k in wire)).join(', '));
+        }
+        const message = toCliEventMessage({ type: event.type, timestamp: event.timestamp, data: wire });
         this._send(message, event.audience);
     }
 
@@ -482,11 +469,8 @@ export class CliEventSocketManager {
 
     /** Audience check: everyone on an unprotected server; else the user, or anyone holding the permission. */
     private _allows(auth: CliServerAuthContext | undefined, audience: CliEventAudience): boolean {
-        if (!this._auth?.protectServer) return true;
-        if (!audience.permission && !audience.userId) return true;
-        if (!auth) return false;
-        if (audience.userId && auth.userId === audience.userId) return true;
-        return !!audience.permission && authHasPermission(this._auth, auth, audience.permission);
+        const principal = auth ? { userId: auth.userId, can: (p: string) => !!this._auth && authHasPermission(this._auth, auth, p) } : undefined;
+        return audienceAllows(audience, principal, !!this._auth);
     }
 
     /**

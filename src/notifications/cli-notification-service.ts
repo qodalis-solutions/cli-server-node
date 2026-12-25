@@ -287,14 +287,10 @@ export class CliNotificationService implements ICliNotifications {
             ...(n ? { id: n.id, key: n.key } : {}),
             ...(n && action !== 'resolved' && action !== 'cleared' ? { item: this.base(n) } : {}),
         };
-        // Read and dismiss concern one user; the rest everyone who may see the notification
-        const audience: CliEventAudience = userId ? { userId } : n?.requiredPermission ? { permission: n.requiredPermission } : {};
-        if (!userId && n?.audienceUsers) {
-            // Only the named accounts hear of it (and of its resolution)
-            for (const id of n.audienceUsers) void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, { userId: id });
-            return;
-        }
-        void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, data, audience);
+        // The event reaches every signed-in socket; the personalizer drops it for those it is not for (`scope`, removed before it is sent):
+        // read and dismiss concern one user, the rest the accounts named, or whoever holds the notification's permission
+        const scope = { ...(userId ? { users: [userId] } : n?.audienceUsers ? { users: n.audienceUsers } : {}), ...(!userId && n?.requiredPermission ? { permission: n.requiredPermission } : {}) };
+        void bus.publish(CLI_NOTIFICATION_CHANGED_EVENT, Object.keys(scope).length ? { ...data, scope } : data);
     }
 
     private readFile(): StoredNotification[] {

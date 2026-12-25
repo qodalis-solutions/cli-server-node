@@ -100,6 +100,7 @@ export interface FlowsServiceOptions {
     commandPermissions?(command: string): string[];
     /** True for an event type another plugin declares and does not let flows publish (`publishable` unset): a literal one in `publish_event` is `reserved_event_type`. */
     reservedEventType?(type: string): boolean;
+    eventTrigger?(type: string, permissions: string[]): { code: string; message: string } | undefined;
     /** Closes the open tasks of a run (their notifications too): deleting a flow with `force` does it for every run it cancels, before the runs are deleted. */
     closeRunTasks?(runId: string): Promise<unknown>;
     settings?: FlowsServiceSettings;
@@ -290,7 +291,7 @@ export class FlowsService {
     }
 
     private issuesOf(definition: FlowDefinition): FlowIssue[] {
-        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions, reservedEventType: this.options.reservedEventType, maxRunDays: this.options.settings?.maxRunDays });
+        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions, reservedEventType: this.options.reservedEventType, eventTrigger: this.options.eventTrigger, maxRunDays: this.options.settings?.maxRunDays });
     }
 
     /** Matches a caller against actors (users, groups, a permission): set by the plugin, which knows the users' groups. */
@@ -959,6 +960,7 @@ export class FlowsService {
             hasPermission: (n) => this.options.permissions.has(n),
             commandPermissions: this.options.commandPermissions,
             reservedEventType: this.options.reservedEventType,
+            eventTrigger: this.options.eventTrigger,
             defaults,
         });
     }

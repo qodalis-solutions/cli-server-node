@@ -187,9 +187,10 @@ describe('CliNotificationService', () => {
         s.markRead(alice, n.id);
         s.resolve('a');
         await new Promise((r) => setImmediate(r));
-        expect(events.map((e) => [e.data.action, e.audience])).toEqual([
+        // the event is for every signed-in socket; `scope` tells the personalizer who a notification is for
+        expect(events.map((e) => [e.data.action, e.data.scope])).toEqual([
             ['created', { permission: 'admin:access' }],
-            ['read', { userId: 'alice' }],
+            ['read', { users: ['alice'] }],
             ['resolved', { permission: 'admin:access' }],
         ]);
         expect(events[0].data.item).toMatchObject({ id: n.id, key: 'a', title: 'Title a' });

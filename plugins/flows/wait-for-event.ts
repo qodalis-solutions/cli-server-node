@@ -1,4 +1,4 @@
-import { FlowStepError, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { isTruthy, evaluate, parseExpression, type FlowExpressionNode } from './expression';
 import { MAX_WAIT_MS } from './steps/control';
 import { parseDuration } from './model';
@@ -43,7 +43,7 @@ export class EventWaiters {
     private disposed = false;
 
     constructor(
-        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger },
+        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; events?: { find(type: string): CliNormalizedDeclaration | undefined } },
     ) {}
 
     /** The number of runs waiting (tests). */
@@ -136,6 +136,8 @@ export class EventWaiters {
 
     private onEvent(event: CliEvent): void {
         if (this.disposed || this.size === 0) return;
+        const declared = this.options.events?.find(event.type);
+        if (declared && (!eventTriggers(declared) || !triggerRequirement(declared).ok)) return;
         const candidates: Waiter[] = [...(this.exact.get(event.type) ?? [])];
         const colon = event.type.indexOf(':');
         if (colon > 0) candidates.push(...(this.namespaces.get(event.type.slice(0, colon + 1)) ?? []));

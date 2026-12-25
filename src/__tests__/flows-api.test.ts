@@ -192,12 +192,12 @@ describe('flows API', () => {
 
     it('declares its events and permissions in the catalog, and the Console page when its build is given', async () => {
         const { cli } = await start();
-        const catalog = (await request(cli.app).get(`${V1}/events/catalog?q=flow:&size=100`)).body.items as Array<{ type: string; group?: string; permission?: string; source?: string }>;
+        const catalog = (await request(cli.app).get(`${V1}/events/catalog?q=flow:&size=100`)).body.items as Array<{ type: string; group?: string; audience?: { permission?: string }; source?: string }>;
         const types = catalog.filter((e) => e.type.startsWith('flow:'));
         expect(types.map((e) => e.type)).toEqual(expect.arrayContaining(['flow:created', 'flow:published', 'flow:run-completed', 'flow:run-failed', 'flow:source-error']));
         expect(types.every((e) => e.group === 'Flows' && !!e.source)).toBe(true);
-        expect(types.find((e) => e.type === 'flow:source-error')!.permission).toBe('flows:admin');
-        expect(types.find((e) => e.type === 'flow:created')!.permission).toBe('flows:read');
+        expect(types.find((e) => e.type === 'flow:source-error')!.audience).toEqual({ permission: 'flows:admin' });
+        expect(types.find((e) => e.type === 'flow:created')!.audience).toEqual({ permission: 'flows:read' });
         const perms = cli.builder.permissions.all().filter((p) => p.name.startsWith('flows:'));
         expect(perms.map((p) => p.name).sort()).toEqual([...ALL, 'flows:tasks'].sort());
     });

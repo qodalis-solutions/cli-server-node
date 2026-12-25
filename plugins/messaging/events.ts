@@ -1,6 +1,6 @@
-import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import { eventFields, type CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 /** The events the messaging plugin publishes (its event catalog entries). */
 export const MESSAGING_EVENTS: CliEventDeclaration[] = [
-    { type: 'messaging:status', description: 'A message changed status (queued, sent, delivered, bounced, ...)', group: 'Messaging', permission: 'messaging:read', sample: { id: 'm1', channel: 'email', status: 'sent' } },
+    { type: 'messaging:status', description: 'A message changed status (queued, sent, delivered, bounced, ...)', group: 'Messaging', audience: { permission: 'messaging:read' }, sample: { id: 'm1', channel: 'email', status: 'sent' }, schema: eventFields('id', 'channel', 'status') },
 ];

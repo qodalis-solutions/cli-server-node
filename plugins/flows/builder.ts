@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import { hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, hasCliPermission, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
 import type {
     AuditEntry,
     CliAttentionItemInput,
@@ -134,7 +134,7 @@ export class CliFlowsBuilder {
     private scheduler?: FlowsJobScheduler;
     private executorFn: () => CliPluginCommandExecutor | undefined = () => undefined;
     private notificationsFn: () => ICliNotifications | undefined = () => undefined;
-    private catalogFn: () => { find(type: string): { permission?: string; publishable?: boolean } | undefined } | undefined = () => undefined;
+    private catalogFn: () => { find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined } | undefined = () => undefined;
     private secretServiceFn: () => { get(name: string): string | null | undefined } | undefined = () => undefined;
     private pluginStepsFn: () => Array<{ plugin: string; steps: FlowStepType[] }> = () => [];
     private pluginStepsExplicit = false;
@@ -224,7 +224,7 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    setEventCatalog(get: () => { find(type: string): { permission?: string; publishable?: boolean } | undefined } | undefined): this {
+    setEventCatalog(get: () => { find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined } | undefined): this {
         this.catalogFn = get;
         return this;
     }
@@ -413,7 +413,7 @@ export class CliFlowsBuilder {
             limits: (flowId) => holder.triggers?.index.limits(flowId) ?? compiled.maxConcurrentRuns(flowId),
             logger: this.loggerRef,
         });
-        const triggers = new FlowTriggers({ store, eventBus: lazyBus, clock: this.clock, scheduler, logger: this.loggerRef, audit: this.auditFn, wake: () => worker.wake() });
+        const triggers = new FlowTriggers({ store, eventBus: lazyBus, clock: this.clock, scheduler, logger: this.loggerRef, audit: this.auditFn, wake: () => worker.wake(), events: { find: (type) => this.catalogFn()?.find(type) }, permissionsOf: async (flowId, version) => (await store.getVersion(flowId, version))?.definition.permissions ?? [] });
         holder.worker = worker;
         holder.triggers = triggers;
         const service = new FlowsService({
@@ -427,6 +427,7 @@ export class CliFlowsBuilder {
             permissions: { has: (name) => (permissionCatalog ? permissionCatalog.all().some((p) => p.name === name) : true) },
             commandPermissions: (command) => this.executorFn()?.requiredPermissions(command) ?? [],
             closeRunTasks: (runId) => holder.tasks?.cancelForRun(runId) ?? Promise.resolve(),
+            eventTrigger: (type, permissions) => checkEventTrigger(this.catalogFn()?.find(type), (p) => hasCliPermission(permissions, p)) ?? undefined,
             reservedEventType: (type) => {
                 const declared = this.catalogFn()?.find(type);
                 return !!declared && declared.publishable !== true;
@@ -472,7 +473,7 @@ export class CliFlowsBuilder {
         holder.subflows = subflows;
         const subflowType = registry.get('control.subflow');
         if (subflowType) registry.register({ ...subflowType, ...subflows.step() }, 'flows');
-        const waiters = new EventWaiters({ service: () => service, store, eventBus: lazyBus, clock: this.clock, logger: this.loggerRef });
+        const waiters = new EventWaiters({ service: () => service, store, eventBus: lazyBus, clock: this.clock, logger: this.loggerRef, events: { find: (type) => this.catalogFn()?.find(type) } });
         const waitType = registry.get('control.waitForEvent');
         if (waitType) registry.register({ ...waitType, ...waiters.step() }, 'flows');
         service.setActorMatcher((caller, actors) => tasks.matches(caller, actors));

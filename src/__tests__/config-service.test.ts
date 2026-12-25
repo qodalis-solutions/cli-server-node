@@ -413,7 +413,7 @@ describe('CliConfigService: audit and event', () => {
         await service.update('app', 'main', { changes: { apiKey: 'shh', limit: 2 } }, write);
         expect(events).toHaveLength(1);
         expect(events[0].type).toBe('config:changed');
-        expect(events[0].audience).toEqual({ permission: 'config:read' });
+        // who may see it is the catalog's decision (config:read), not the publisher's
         expect(events[0].data).toEqual({ provider: 'app', section: 'main', keys: ['apiKey', 'limit'], version: '1', requiresRestart: false, store: 'memory', user: 'ann' });
         expect(JSON.stringify(events)).not.toContain('shh');
     });

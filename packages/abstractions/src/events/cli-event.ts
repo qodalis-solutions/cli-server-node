@@ -9,7 +9,14 @@ import { randomUUID } from 'crypto';
 export interface CliEventAudience {
     permission?: string;
     userId?: string;
+    /** Every signed-in user (set by the bus from the declaration). */
+    authenticated?: boolean;
+    /** Nobody outside the server's own code (set by the bus: an undeclared type, or `internal`). */
+    internal?: boolean;
 }
+
+/** Who may receive a declared type outside the server's own code (contract 3A.1). */
+export type CliEventAudienceSpec = 'internal' | 'authenticated' | { permission?: string; user?: boolean };
 
 /** A server event as in-process subscribers receive it. */
 export interface CliEvent {
@@ -30,6 +37,8 @@ export interface CliEvent {
     causationId?: string;
     /** How many events in a chain caused this one (0 for a first event); lets a consumer stop loops. */
     hops: number;
+    /** Never leaves this process. */
+    local?: boolean;
 }
 
 /** What a publisher may set on the envelope of an event; everything is optional. */
@@ -39,6 +48,8 @@ export interface CliEventPublishOptions {
     correlationId?: string;
     causationId?: string;
     hops?: number;
+    /** The event never leaves this process: it reaches this copy's broadcast subscribers only. */
+    local?: boolean;
 }
 
 /**
@@ -51,14 +62,23 @@ export interface CliEventDeclaration {
     description: string;
     /** Heading the catalog groups it under, usually the plugin's name. */
     group: string;
-    /** Permission of the event's audience; also what `events publish` uses as the audience. */
+    /**
+     * Who may receive it outside the server's own code (required; an undeclared type is `internal`). The declaration decides: the `audience`
+     * argument of `publish` only names the user (`userId`).
+     */
+    audience?: CliEventAudienceSpec;
+    /** @deprecated Write `audience: { permission }`. Accepted from plugins outside this repository. */
     permission?: string;
+    /** Published local whatever the caller passes: it never leaves the process. */
+    local?: boolean;
+    /** Whether the type may start or resume automation (default true; false for local types). */
+    triggers?: boolean;
     /**
      * Whether `events publish` and the `publish_event` step may publish this type (default false): a declared type belongs to the plugin
      * that declares it, so a person cannot forge it. A type the catalog does not know can be published.
      */
     publishable?: boolean;
-    /** JSON Schema of `data`. */
+    /** JSON Schema of `data`: only the top-level properties it names leave the server. */
     schema?: Record<string, unknown>;
     /** An example `data`. */
     sample?: Record<string, unknown>;
@@ -119,6 +139,7 @@ export function createCliEvent(type: string, data?: Record<string, unknown>, aud
         ...(options?.correlationId ? { correlationId: options.correlationId } : {}),
         ...(options?.causationId ? { causationId: options.causationId } : {}),
         hops: typeof hops === 'number' && Number.isInteger(hops) && hops > 0 ? hops : 0,
+        ...(options?.local ? { local: true as const } : {}),
     };
 }
 
@@ -166,12 +187,12 @@ export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEv
 }
 
 /**
- * A view of `bus` that stamps `source` on every event published without one (an explicit `options.source` wins);
- * `subscribe` passes through. The server hands each plugin such a view, so plugins are identified without changes.
+ * A view of `bus` that stamps `source` on every event it publishes (an `options.source` is ignored: a plugin cannot name another source;
+ * only the host's own bus reference may); `subscribe` passes through. The server hands each plugin such a view.
  */
 export function cliEventBusWithSource(bus: ICliEventBus, source: string): ICliEventBus {
     return {
-        publish: (type, data, audience, options) => bus.publish(type, data, audience, { ...options, source: options?.source || source }),
+        publish: (type, data, audience, options) => bus.publish(type, data, audience, { ...options, source }),
         subscribe: (pattern, handler) => bus.subscribe(pattern, handler),
     };
 }

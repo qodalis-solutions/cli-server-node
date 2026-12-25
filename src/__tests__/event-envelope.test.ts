@@ -83,10 +83,10 @@ describe('event source of a plugin', () => {
         expect(events[0]).toMatchObject({ type: 'probe:done', source: '@x/probe', data: { n: 1 } });
     });
 
-    it('an explicit source wins', async () => {
+    it('a plugin cannot name another source: its own id is stamped', async () => {
         const { bus, events } = mountProbe();
         await bus.publish('probe:done', {}, undefined, { source: 'other', hops: 2 });
-        expect(events[0]).toMatchObject({ source: 'other', hops: 2 });
+        expect(events[0]).toMatchObject({ source: '@x/probe', hops: 2 });
     });
 
     it('the host\'s bus publishes as core', async () => {

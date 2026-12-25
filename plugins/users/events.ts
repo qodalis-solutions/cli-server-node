@@ -1,15 +1,16 @@
-import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
+import { eventFields, type CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 /** The events the users plugin publishes (its event catalog entries). */
 export const USERS_EVENTS: CliEventDeclaration[] = [
-    { type: 'user:created', description: 'A user was created', group: 'Users', permission: 'users:read', sample: { userId: 'u1', username: 'ann' } },
-    { type: 'user:updated', description: "A user's profile, password, state or groups changed", group: 'Users', permission: 'users:read', sample: { userId: 'u1', username: 'ann' } },
-    { type: 'user:deleted', description: 'A user was deleted', group: 'Users', permission: 'users:read', sample: { userId: 'u1', username: 'ann' } },
-    { type: 'group:created', description: 'A group was created', group: 'Users', permission: 'groups:read', sample: { group: 'editors' } },
-    { type: 'group:updated', description: 'A group was changed', group: 'Users', permission: 'groups:read', sample: { group: 'editors' } },
-    { type: 'group:deleted', description: 'A group was deleted', group: 'Users', permission: 'groups:read', sample: { group: 'editors' } },
-    { type: 'token:created', description: 'An API token was created', group: 'Users', permission: 'tokens:read', sample: { tokenId: 't1', name: 'ci', userId: 'u1' } },
-    { type: 'token:revoked', description: 'An API token was revoked', group: 'Users', permission: 'tokens:read', sample: { tokenId: 't1', name: 'ci', userId: 'u1' } },
-    { type: 'session:opened', description: 'A user signed in', group: 'Users', permission: 'sessions:read', sample: { userId: 'u1', username: 'ann', sessionId: 's1' } },
-    { type: 'session:closed', description: 'A session ended (sign-out, expiry or kick)', group: 'Users', permission: 'sessions:read', sample: { userId: 'u1', username: 'ann', sessionId: 's1' } },
+    { type: 'user:created', description: 'A user was created', group: 'Users', audience: { permission: 'users:read' }, sample: { userId: 'u1', username: 'ann' }, schema: eventFields('userId', 'username', 'actor') },
+    { type: 'user:updated', description: "A user's profile, password, state or groups changed", group: 'Users', audience: { permission: 'users:read' }, sample: { userId: 'u1', username: 'ann' }, schema: eventFields('userId', 'username', 'actor') },
+    { type: 'user:deleted', description: 'A user was deleted', group: 'Users', audience: { permission: 'users:read' }, sample: { userId: 'u1', username: 'ann' }, schema: eventFields('userId', 'username', 'actor') },
+    { type: 'group:created', description: 'A group was created', group: 'Users', audience: { permission: 'groups:read' }, sample: { group: 'editors' }, schema: eventFields('group', 'actor') },
+    { type: 'group:updated', description: 'A group was changed', group: 'Users', audience: { permission: 'groups:read' }, sample: { group: 'editors' }, schema: eventFields('group', 'actor') },
+    { type: 'group:deleted', description: 'A group was deleted', group: 'Users', audience: { permission: 'groups:read' }, sample: { group: 'editors' }, schema: eventFields('group', 'actor') },
+    { type: 'token:created', description: 'An API token was created', group: 'Users', audience: { permission: 'tokens:read', user: true }, sample: { tokenId: 't1', name: 'ci', userId: 'u1' }, schema: eventFields('tokenId', 'name', 'userId', 'actor') },
+    { type: 'token:revoked', description: 'An API token was revoked', group: 'Users', audience: { permission: 'tokens:read', user: true }, sample: { tokenId: 't1', name: 'ci', userId: 'u1' }, schema: eventFields('tokenId', 'name', 'userId', 'actor') },
+    { type: 'session:opened', description: 'A user signed in', group: 'Users', audience: { permission: 'sessions:read' }, sample: { userId: 'u1', username: 'ann', sessionId: 's1' }, schema: eventFields('userId', 'username', 'sessionId') },
+    { type: 'session:closed', description: 'A session ended (sign-out, expiry or kick)', group: 'Users', audience: { permission: 'sessions:read' }, sample: { userId: 'u1', username: 'ann', sessionId: 's1' }, schema: eventFields('userId', 'username', 'sessionId') },
+    { type: 'session-kicked', description: "A user's session was revoked: that user's sockets are told and closed", group: 'Users', audience: { user: true }, triggers: false, sample: { data: { sessionId: 's1', reason: 'revoked' } } },
 ];

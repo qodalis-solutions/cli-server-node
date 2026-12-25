@@ -9,6 +9,7 @@ import request from 'supertest';
 import { WebSocket } from 'ws';
 import { AddressInfo } from 'net';
 import { createCliServer, CliServerResult } from '../create-cli-server';
+import { eventFields, type CliEventAudienceSpec } from '@qodalis/cli-server-abstractions';
 import { CliEventBus } from '../services/cli-event-bus';
 import { withFileStorageEvents } from '../filesystem/file-storage-events';
 import { ICliCommandProcessor } from '../abstractions';
@@ -23,6 +24,7 @@ import {
 import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
 import { CliJobsBuilder, CliJobsPluginResult } from '@qodalis/cli-server-plugin-jobs';
 import { CliAuditBuilder } from '@qodalis/cli-server-plugin-audit';
+import { AUDIT_EVENTS } from '../../plugins/audit/events';
 import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 
 const ROOT_PASS = 'rootpass1';
@@ -160,9 +162,10 @@ describe('event bus', () => {
     });
 
     it('adds a timestamp unless the publisher set one; keeps the audience off the data', async () => {
-        const bus = new CliEventBus();
+        // the catalog decides the audience: job:started is declared for jobs:read
+        const bus = new CliEventBus({ catalog: () => ({ find: (type) => (type === 'job:started' ? ({ type, source: 'core', audience: { permission: 'jobs:read' } } as never) : undefined) }) });
         const r = record(bus);
-        await bus.publish('job:started', { jobId: 'a' }, { permission: 'jobs:read' });
+        await bus.publish('job:started', { jobId: 'a' });
         await bus.publish('job:started', { jobId: 'b', timestamp: '2026-11-06T10:15:00.000Z' });
         await bus.publish('audit:recorded', { event: 'login', timestamp: Date.UTC(2026, 10, 6, 10, 15) });
         // The envelope (id, source, hops) is additive: see event-envelope.test.ts
@@ -192,19 +195,30 @@ describe('event bus', () => {
 });
 
 // ---------------------------------------------------------------------------
+/** Declares a test type in the server's catalog (an undeclared type is internal and reaches no socket). */
+function declare(cli: CliServerResult, type: string, audience: CliEventAudienceSpec, ...fields: string[]): void {
+    const catalog = cli.builder.pluginServices.get<{ add(source: string, e: unknown[]): void }>('events.catalog');
+    catalog.add('test', [{ type, description: type, group: 'Test', audience, schema: eventFields(...fields) }]);
+}
+
 describe('audience over the events WebSocket', () => {
     it('an unprotected server delivers every event to every socket, flat', async () => {
         const cli = createCliServer({});
+        declare(cli, 'job:completed', { permission: 'jobs:read' }, 'jobId', 'executionId', 'duration');
+        declare(cli, 'token:created', { permission: 'tokens:read', user: true }, 'tokenId');
         const { server, port } = await listen(cli);
         try {
             const a = await connect(port, '/ws/v1/qcli/events');
-            await cli.eventBus.publish('job:completed', { jobId: 'cleanup', executionId: 'e1', duration: 1520 }, { permission: 'jobs:read' });
+            await cli.eventBus.publish('job:completed', { jobId: 'cleanup', executionId: 'e1', duration: 1520, secret: 'x' }, { permission: 'jobs:read' });
             await cli.eventBus.publish('token:created', { tokenId: 't1' }, { userId: 'u1' });
+            // an undeclared type is internal: no socket receives it
             await cli.eventBus.publish('custom:ping', { n: 1 });
-            await waitFor(() => a.messages.length >= 4);
+            await waitFor(() => a.messages.length >= 3);
+            await new Promise((r) => setTimeout(r, 50));
             expect(a.messages[0]).toEqual({ type: 'connected' });
+            // only the fields of the schema leave the server
             expect(a.messages[1]).toEqual({ type: 'job:completed', timestamp: expect.stringMatching(ISO), jobId: 'cleanup', executionId: 'e1', duration: 1520 });
-            expect(a.messages.slice(2).map((m) => m.type)).toEqual(['token:created', 'custom:ping']);
+            expect(a.messages.slice(2).map((m) => m.type)).toEqual(['token:created']);
             a.ws.close();
         } finally {
             await close(cli, server);
@@ -251,11 +265,20 @@ describe('audience over the events WebSocket', () => {
             const sockets = { root: await open(root.token), reader: await open(reader.token), plain: await open(plain.token) };
             await waitFor(() => Object.values(sockets).every((s) => s.messages.length >= 1));
 
-            await cli.eventBus.publish('test:permission', {}, { permission: 'jobs:read' });
+            declare(cli, 'test:permission', { permission: 'jobs:read' });
+            declare(cli, 'test:user', { user: true });
+            declare(cli, 'test:either', { permission: 'jobs:read', user: true });
+            declare(cli, 'test:user-only', { user: true });
+            declare(cli, 'test:everyone', 'authenticated');
+            declare(cli, 'test:nobody', { user: true });
+            await cli.eventBus.publish('test:permission', {});
             await cli.eventBus.publish('test:user', {}, { userId: plain.userId });
-            await cli.eventBus.publish('test:either', {}, { permission: 'jobs:read', userId: plain.userId });
+            await cli.eventBus.publish('test:either', {}, { userId: plain.userId });
             await cli.eventBus.publish('test:user-only', {}, { userId: reader.userId });
             await cli.eventBus.publish('test:everyone', {});
+            // a user type without a user, and a type nobody declared, go to no socket
+            await cli.eventBus.publish('test:nobody', {});
+            await cli.eventBus.publish('test:undeclared', {});
             await new Promise((r) => setTimeout(r, 100));
 
             const types = (s: { messages: any[] }) => s.messages.map((m) => m.type).filter((t: string) => t.startsWith('test:'));
@@ -267,7 +290,7 @@ describe('audience over the events WebSocket', () => {
 
         it('in-process subscribers receive every event regardless of audience', async () => {
             const r = record(cli.eventBus, 'test:*');
-            await cli.eventBus.publish('test:hidden', {}, { permission: 'nobody:has-this' });
+            await cli.eventBus.publish('test:hidden', {});
             expect(r.of('test:hidden')).toHaveLength(1);
             r.stop();
         });
@@ -275,13 +298,17 @@ describe('audience over the events WebSocket', () => {
         it('raw broadcastMessage still works and filters namespaced messages by permission', async () => {
             const sockets = { reader: await open(reader.token), plain: await open(plain.token) };
             await waitFor(() => Object.values(sockets).every((s) => s.messages.length >= 1));
-            cli.eventSocketManager.broadcastMessage({ type: 'job:started', jobId: 'x' });
+            declare(cli, 'test:raw-permission', { permission: 'jobs:read' }, 'jobId');
+            declare(cli, 'test:raw-all', 'authenticated');
+            // the raw path publishes through the bus: the catalog decides, not the namespace
+            cli.eventSocketManager.broadcastMessage({ type: 'test:raw-permission', jobId: 'x' });
             cli.eventSocketManager.broadcastMessage({ type: 'user:created', userId: 'x' });
+            cli.eventSocketManager.broadcastMessage({ type: 'test:raw-all' });
             cli.eventSocketManager.broadcastMessage({ type: 'hello' });
             await new Promise((r) => setTimeout(r, 100));
             const types = (s: { messages: any[] }) => s.messages.map((m) => m.type).filter((t: string) => t !== 'connected');
-            expect(types(sockets.reader)).toEqual(['job:started', 'hello']);
-            expect(types(sockets.plain)).toEqual(['hello']);
+            expect(types(sockets.reader)).toEqual(['test:raw-permission', 'test:raw-all']);
+            expect(types(sockets.plain)).toEqual(['test:raw-all']);
             for (const s of Object.values(sockets)) s.ws.close();
         });
     });
@@ -492,6 +519,8 @@ describe('event catalog', () => {
         });
 
         it('audit: audit:recorded with the stored entry', async () => {
+            // the users plugin writes through the audit sink; the audit plugin's declarations give the type its audience
+            cli.builder.pluginServices.get<{ add(source: string, e: unknown[]): void }>('events.catalog').add('audit', AUDIT_EVENTS);
             await request(cli.app).post(`${V1}/groups`).set(bearer(root.token)).send({ name: 'auditors' }).expect(201);
             const recorded = r.of('audit:recorded');
             expect(recorded).toHaveLength(1);

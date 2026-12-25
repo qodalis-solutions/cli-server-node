@@ -55,8 +55,8 @@ class EventsCatalogProcessor extends CliCommandProcessor {
             return 0;
         }
         out.table(
-            items.map((e) => [e.type, e.group, e.source, e.permission ?? '', e.description]),
-            [col.code('Type'), col.text('Group'), col.text('Source'), col.code('Permission'), col.text('Description')],
+            items.map((e) => [e.type, e.group, e.source, typeof e.audience === 'string' ? e.audience : [e.audience.permission, e.audience.user ? 'user' : ''].filter(Boolean).join(' or '), e.description]),
+            [col.code('Type'), col.text('Group'), col.text('Source'), col.code('Audience'), col.text('Description')],
             { page: { skip: (page - 1) * size, take: size }, total: all.length },
         );
         return 0;
@@ -101,8 +101,7 @@ class EventsPublishProcessor extends CliCommandProcessor {
         if (!bus) return fail('the event bus is not available');
         const declared = this.catalog.find(type);
         if (declared && declared.publishable !== true) return fail(`the event type ${type} is reserved: only the ${declared.source} plugin publishes it`);
-        const permission = declared?.permission;
-        await bus.publish(type, data, permission ? { permission } : undefined, { source: 'manual' });
+        await bus.publish(type, data, undefined, { source: 'manual' });
         out.success(`Published ${type}.`);
         return 0;
     }

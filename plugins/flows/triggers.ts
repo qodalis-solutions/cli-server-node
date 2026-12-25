@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { AuditEntry, CliAttentionItemInput, CliEvent, CliPluginLogger, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { eventTriggers, hasCliPermission, triggerRequirement, type AuditEntry, type CliAttentionItemInput, type CliEvent, type CliNormalizedDeclaration, type CliPluginLogger, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { evaluate, isTruthy, parseExpression, type FlowExpressionNode } from './expression';
 import { REAL_TIMER, type FlowTimer } from './engine';
 import { TRIGGER_NODE_ID } from './model';
@@ -113,6 +113,10 @@ export interface FlowTriggersOptions {
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     /** Wakes the worker after runs were inserted. */
     wake?: () => void;
+    /** The event catalog: a type that never triggers, or whose data needs a permission the flow lacks, starts nothing (contract 3A.1). */
+    events?: { find(type: string): CliNormalizedDeclaration | undefined };
+    /** The permissions a published version declares (asked only for events of a type that needs one). */
+    permissionsOf?: (flowId: string, version: number) => Promise<string[]>;
     timer?: FlowTimer;
     maxPending?: number;
     batchSize?: number;
@@ -123,6 +127,8 @@ export interface FlowTriggersOptions {
 interface PendingStart {
     flowId: string;
     run: FlowRunRecord;
+    /** A permission the flow must hold to be started by this event (the data stays readable by `flows:read`). */
+    needs?: string;
 }
 
 /**
@@ -244,7 +250,8 @@ export class FlowTriggers {
     private onEvent(event: CliEvent): void {
         if (this.disposed) return;
         const type = event.type;
-        if (LOCAL_CHANGE_EVENTS.has(type) && event.source === 'flows') this.scheduleSync();
+        // `flow:*` types belong to the flows plugin (the bus refuses another source), so no source check is needed
+        if (LOCAL_CHANGE_EVENTS.has(type)) this.scheduleSync();
         const matches = this.index.match(type);
         if (matches.length === 0) return;
         for (const trigger of matches) this.consider(trigger, event);
@@ -289,6 +296,15 @@ export class FlowTriggers {
                 return;
             }
         }
+        // A type that never triggers, or never for a flow, starts nothing; one that needs a permission is checked as the start is written
+        let needs: string | undefined;
+        const declared = this.options.events?.find(event.type);
+        if (declared) {
+            if (!eventTriggers(declared)) return;
+            const need = triggerRequirement(declared);
+            if (!need.ok) return;
+            needs = need.permission;
+        }
         const hops = event.hops ?? 0;
         if (hops >= MAX_TRIGGER_HOPS) return this.refuse(trigger, event);
         if (!this.admit(trigger)) return;
@@ -298,7 +314,7 @@ export class FlowTriggers {
         }
         const now = this.options.clock().toISOString();
         const run = this.newRun(trigger, now, `event:${trigger.id}:${event.id}`, { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }, event.data, event.correlationId ?? randomUUID(), hops);
-        this.queue.push({ flowId: trigger.id, run });
+        this.queue.push({ flowId: trigger.id, run, ...(needs ? { needs } : {}) });
         if (this.queue.length > this.peakPending) this.peakPending = this.queue.length;
         this.pending.set(trigger.id, (this.pending.get(trigger.id) ?? 0) + 1);
         this.scheduleDrain();
@@ -420,7 +436,8 @@ export class FlowTriggers {
         this.draining = true;
         try {
             while (this.queue.length && !this.disposed) {
-                const batch = this.queue.splice(0, this.options.batchSize ?? INSERT_BATCH_SIZE);
+                const taken = this.queue.splice(0, this.options.batchSize ?? INSERT_BATCH_SIZE);
+                const batch = await this.permitted(taken);
                 const flowIds = [...new Set(batch.map((s) => s.flowId))];
                 try {
                     await this.store.insertRuns(batch.map((s) => s.run));
@@ -445,6 +462,40 @@ export class FlowTriggers {
             this.draining = false;
             if (this.queue.length && !this.disposed) this.scheduleDrain();
         }
+    }
+
+    private readonly permissionCache = new Map<string, string[]>();
+
+    /** The starts whose flow holds the permission their event's data needs (a start without such a need is kept as is). */
+    private async permitted(starts: PendingStart[]): Promise<PendingStart[]> {
+        if (!starts.some((s) => s.needs)) return starts;
+        const kept: PendingStart[] = [];
+        for (const start of starts) {
+            if (!start.needs) {
+                kept.push(start);
+                continue;
+            }
+            const key = `${start.run.flowId}:${start.run.flowVersion}`;
+            let held = this.permissionCache.get(key);
+            if (!held) {
+                held = (await this.options.permissionsOf?.(start.run.flowId, start.run.flowVersion).catch(() => undefined)) ?? [];
+                if (this.permissionCache.size > 1000) this.permissionCache.clear();
+                this.permissionCache.set(key, held);
+            }
+            if (hasCliPermission(held, start.needs)) kept.push(start);
+            else {
+                // Never started: the counters are released below with the rest of the batch
+                this.warnOnce(`${start.run.flowName} is not started by ${String(start.run.trigger && (start.run.trigger as { event?: string }).event)}: its data needs ${start.needs}, which the flow does not declare`);
+            }
+        }
+        return kept;
+    }
+
+    private readonly warned = new Set<string>();
+    private warnOnce(message: string): void {
+        if (this.warned.has(message)) return;
+        this.warned.add(message);
+        this.options.logger?.warn(`flows: ${message}`);
     }
 
     /** Resolves when the queue is empty and the writer is idle (tests and shutdown). */

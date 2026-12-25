@@ -40,6 +40,7 @@ export interface FlowYamlReadOptions {
     commandPermissions?(command: string): string[];
     /** True for an event type another plugin declares and flows may not publish. */
     reservedEventType?(type: string): boolean;
+    eventTrigger?(type: string, permissions: string[]): { code: string; message: string } | undefined;
     /** The code view of one flow: a missing `name` and `title` keep these. */
     defaults?: { name?: string; title?: string };
 }
@@ -120,6 +121,7 @@ class Reader extends YamlTreeReader {
             hasPermission: (permission) => this.options.hasPermission?.(permission) ?? true,
             commandPermissions: this.options.commandPermissions,
             reservedEventType: this.options.reservedEventType,
+            eventTrigger: this.options.eventTrigger,
         };
         const issues = validateDefinition(definition, this.registry, context);
         const warnings: FlowIssue[] = [];

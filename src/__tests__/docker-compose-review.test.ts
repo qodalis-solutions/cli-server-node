@@ -5,6 +5,7 @@
  * the cap of a line that never ends (L3), shared version checks and one `up` at a time (L4), the real path given to the CLI (L6),
  * stopping the CLI processes with the plugin (L7) and `--host` before `exec` (E1).
  */
+import { eventFields } from '@qodalis/cli-server-abstractions';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'http';
 import { AddressInfo } from 'net';
@@ -489,7 +490,11 @@ describe('the event personalizer fails closed and has one owner per type', () =>
         disposables.push(() => ws.close());
         return messages;
     };
-    const emit = (h: DockerHarness, type: string) => h.cli.eventSocketManager.deliverEvent({ type, timestamp: new Date().toISOString(), data: { secret: 'log' }, audience: {} });
+    const emit = (h: DockerHarness, type: string) => {
+        // a test type declared for every signed-in user, with the one field it sends
+        h.cli.builder.pluginServices.get<{ add(source: string, e: unknown[]): void }>('events.catalog').add('test', [{ type, description: type, group: 'Test', audience: 'authenticated', schema: eventFields('secret') }]);
+        h.cli.eventSocketManager.deliverEvent({ type, timestamp: new Date().toISOString(), data: { secret: 'log' }, audience: { authenticated: true }, id: 'x', source: 'test', hops: 0 });
+    };
 
     it('a personalizer that throws: the socket gets nothing for that event (never the raw message); the next event goes on', async () => {
         const { h } = await start();
@@ -829,7 +834,9 @@ describe('the deploy log goes to a caller without a principal only with allowUnp
         const admin = await collect(tokens.admin);
         // routes do not resolve a principal on a server that is not protected: the admin starts the deploy through the service
         const up = await (h.plugin.service as any).upStack(undefined, 'analytics', {}, { name: 'admin', signedIn: true, admin: true });
-        await until(() => admin.some((m) => m.state === 'done') && anonymous.some((m) => m.state === 'done'));
+        // a socket without a principal on a server that has an auth provider receives no event at all, whatever its content
+        await until(() => admin.some((m) => m.state === 'done'));
+        await new Promise((r) => setTimeout(r, 50));
         const op = allowUnprotected ? (await request(h.cli.app).get(`${DOCKER}/operations/${up.id}`)).body.operation : undefined; // no principal
         return { anonymous: anonymous.filter((m) => m.state === 'done')[0], admin: admin.filter((m) => m.state === 'done')[0], op };
     };
@@ -837,12 +844,13 @@ describe('the deploy log goes to a caller without a principal only with allowUnp
     it('allowUnprotected off: the event is blanked for a socket without a principal; the admin principal sees it', async () => {
         const r = await run(false);
         expect(r.admin.log.length).toBeGreaterThan(0);
-        expect([r.anonymous.log, r.anonymous.message]).toEqual([[], undefined]);
+        expect(r.anonymous).toBeUndefined();
     });
 
     it('allowUnprotected on: a call without a principal sees them', async () => {
         const r = await run(true);
-        expect(r.anonymous.log.length).toBeGreaterThan(0);
+        // the socket of a caller without a principal gets nothing; the REST call without a principal sees the operation
+        expect(r.anonymous).toBeUndefined();
         expect(r.op!.log.length).toBeGreaterThan(0);
         expect(r.op!.message).toBeTruthy();
     });

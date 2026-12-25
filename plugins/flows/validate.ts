@@ -28,6 +28,8 @@ export interface FlowValidationContext {
     commandPermissions?(command: string): string[];
     /** True for an event type the catalog declares without `publishable`: a flow cannot publish it. */
     reservedEventType?(type: string): boolean;
+    /** Why a literal event type may not start or resume a flow that holds these permissions (`event_not_triggerable`, `event_permission`), or undefined. */
+    eventTrigger?(type: string, permissions: string[]): { code: string; message: string } | undefined;
     /** The setting `maxRunDays`: a task's due time, a wait or an event wait longer than this can never finish inside the run's life. */
     maxRunDays?: number;
 }
@@ -217,6 +219,10 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         for (const found of secretIssues(step.configSchema, config, step.secrets === true, node.type === 'trigger.webhook' ? 'secret' : undefined)) out.push({ ...found, nodeId: node.id });
         if (node.type === 'action.publishEvent' && typeof config.event === 'string' && !config.event.includes('{{') && context.reservedEventType?.(config.event)) {
             out.push(problem('reserved_event_type', `${config.event} is an event of another plugin: a flow cannot publish it`, { nodeId: node.id, field: 'event' }));
+        }
+        if ((node.type === 'trigger.event' || node.type === 'control.waitForEvent') && typeof config.event === 'string' && !config.event.includes('{{') && !config.event.includes('*')) {
+            const refused = context.eventTrigger?.(config.event, definition.permissions ?? []);
+            if (refused) out.push(problem(refused.code, refused.message, { nodeId: node.id, field: 'event' }));
         }
         if (node.type === 'databases.query' && typeof config.sql === 'string' && config.sql.includes('{{')) {
             out.push(problem('sql_template', 'sql is not a template: write @name in the statement and give the value in parameters', { nodeId: node.id, field: 'sql' }));
