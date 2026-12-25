@@ -1,5 +1,5 @@
 /** Groups are the queues (contract 28): declarations, `GET /events/groups`, rate, pause, purge, scheduled events and the shared vectors. */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -113,5 +113,61 @@ describe('the groups the server needs are flagged system', () => {
             expect(groups.find((g) => g.group === name), name).toMatchObject({ system: true, purge: d.purge, pauseEffect: d.pauseEffect });
         }
         await flows.dispose();
+    });
+});
+
+describe('rate limit on the memory transport', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('2 per second starts two deliveries now and then one every half second, in order', async () => {
+        vi.useFakeTimers();
+        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const handled: number[] = [];
+        bus.subscribe('w:*', (e) => void handled.push(e.data.n as number), { group: 'w.rate', ratePerSecond: 2, parallel: 100 });
+        await bus.start();
+        for (let i = 0; i < 10; i++) await bus.publish('w:job', { n: i });
+        expect(handled).toEqual([0, 1]);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(handled).toEqual([0, 1, 2]);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(handled).toEqual([0, 1, 2, 3]);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(handled).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        expect((await bus.listGroups())[0]).toMatchObject({ dead: 0, pending: 0, ratePerSecond: 2 });
+        await bus.stop();
+    });
+
+    it('0.1 per second never loses a delivery: one now, the next after ten seconds, none dead', async () => {
+        vi.useFakeTimers();
+        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const handled: number[] = [];
+        bus.subscribe('w:*', (e) => void handled.push(e.data.n as number), { group: 'w.slow', ratePerSecond: 0.1 });
+        await bus.start();
+        for (let i = 0; i < 3; i++) await bus.publish('w:job', { n: i });
+        expect(handled).toEqual([0]);
+        await vi.advanceTimersByTimeAsync(9_900);
+        expect(handled).toEqual([0]);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(handled).toEqual([0, 1]);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(handled).toEqual([0, 1, 2]);
+        expect((await bus.listGroups())[0]).toMatchObject({ dead: 0, pending: 0 });
+        await bus.stop();
+    });
+
+    it('a batch group takes as many events as it has tokens', async () => {
+        vi.useFakeTimers();
+        const bus = new CliEventBus({ transport: new MemoryEventTransport() });
+        const sizes: number[] = [];
+        bus.subscribeBatch('w:*', (events) => void sizes.push(events.length), { group: 'w.batch', ratePerSecond: 5, maxBatch: 50 });
+        await bus.start();
+        await Promise.all(Array.from({ length: 12 }, (_, i) => bus.publish('w:job', { n: i })));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sizes.reduce((a, b) => a + b, 0)).toBe(5);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(sizes.reduce((a, b) => a + b, 0)).toBe(10);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(sizes.reduce((a, b) => a + b, 0)).toBe(12);
+        await bus.stop();
     });
 });

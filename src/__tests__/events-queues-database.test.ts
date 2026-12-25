@@ -104,7 +104,9 @@ function suite(name: string, backend: Backend): void {
                 const rows = await opened.connections[0].session((db) => db.query<{ n: unknown }>(`SELECT COUNT(*) AS n FROM "${opened.prefix}${base}"${where}`));
                 return Number(rows[0].n);
             };
-            return { make, count, opened };
+            const query = async <T = Record<string, unknown>>(base: (typeof EVENTS_TABLES)[number], columns: string, where = ''): Promise<T[]> =>
+                opened.connections[0].session((db) => db.query<T>(`SELECT ${columns} FROM "${opened.prefix}${base}"${where}`));
+            return { make, count, query, opened };
         }
 
         const event = (type: string, n = 0, options: { id?: string } = {}) => createCliEvent(type, { n }, {}, { source: 'test', ...options });
@@ -124,6 +126,29 @@ function suite(name: string, backend: Backend): void {
             await worker.transport.addGroup(group('test.work', 't:*', () => void handled.push('worker')));
             await until(() => handled.length === 1);
             expect(handled).toEqual(['worker']);
+        });
+
+        it('a group at 0.1 per second claims one delivery now and never dead-letters the ones that have not started (the naive claim of 50 would)', async () => {
+            let now = Date.parse('2026-12-26T10:00:00.000Z');
+            const { make, query } = await rig({ clock: () => new Date(now) });
+            const a = await make(0, 'copy-a');
+            const handled: string[] = [];
+            await a.transport.addGroup({ ...group('test.slow', 't:*', (e) => void handled.push(e.id), 3), ratePerSecond: 0.1 });
+            await a.transport.publish(Array.from({ length: 50 }, (_, i) => event('t:job', i)));
+            await until(() => handled.length === 1);
+            await sleep(300);
+            expect(handled).toHaveLength(1);
+            let rows = await query<{ Attempts: unknown; Status: string }>('EventDeliveries', '"Attempts", "Status"', ` WHERE "GroupName" = 'test.slow'`);
+            expect(rows).toHaveLength(49);
+            expect(rows.every((r) => Number(r.Attempts) === 0 && r.Status === 'pending')).toBe(true);
+            // ten seconds later a token is there again
+            now += 10_000;
+            await until(() => handled.length === 2);
+            await sleep(100);
+            expect(handled).toHaveLength(2);
+            rows = await query('EventDeliveries', '"Attempts", "Status"', ` WHERE "GroupName" = 'test.slow'`);
+            expect(rows).toHaveLength(48);
+            expect(await a.transport.stats().then((s) => s.groups[0].dead)).toBe(0);
         });
     });
 }

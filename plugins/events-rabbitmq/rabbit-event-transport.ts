@@ -10,6 +10,7 @@ import {
     EVENT_HANDLER_TIMEOUT_MS,
     EVENT_RETRY_DELAYS_MS,
     cliEventPatternMatches,
+    EventTokenBucket,
     type CliEvent,
     type CliEventDeadLetter,
     type CliEventGroup,
@@ -61,6 +62,10 @@ interface Runtime {
     batchRunning: boolean;
     drainScheduled: boolean;
     lastDeliveredAt?: string;
+    /** `ratePerSecond`: a delivery starts only with a token; what the broker pushed meanwhile waits in `rated` (at most the prefetch). */
+    bucket?: EventTokenBucket;
+    rated: Array<{ msg: ConsumeMessage; event: CliEvent }>;
+    rateTimer?: ReturnType<typeof setTimeout>;
 }
 
 const cut = (text: unknown): string => String((text as Error)?.message ?? text).slice(0, MAX_ERROR_CHARS);
@@ -204,6 +209,7 @@ export class RabbitEventTransport implements ICliEventTransport {
             runtime.channel = undefined;
             runtime.consumerTag = undefined;
             runtime.buffer = [];
+            runtime.rated = [];
         }
         if (connection && this.connection === undefined) void connection.close().catch(() => undefined);
     }
@@ -383,7 +389,7 @@ export class RabbitEventTransport implements ICliEventTransport {
     async addGroup(group: CliEventGroup): Promise<void> {
         const known = this.groups.get(group.name);
         if (known) await this.detach(known);
-        const runtime: Runtime = { group, inFlight: 0, buffer: [], batchRunning: false, drainScheduled: false };
+        const runtime: Runtime = { group, inFlight: 0, buffer: [], rated: [], batchRunning: false, drainScheduled: false, ...(group.ratePerSecond ? { bucket: new EventTokenBucket(group.ratePerSecond, Date.now()) } : {}) };
         this.groups.set(group.name, runtime);
         if (this.connection) await this.attach(runtime);
     }
@@ -400,6 +406,9 @@ export class RabbitEventTransport implements ICliEventTransport {
         runtime.channel = undefined;
         runtime.consumerTag = undefined;
         runtime.buffer = [];
+        runtime.rated = [];
+        if (runtime.rateTimer) clearTimeout(runtime.rateTimer);
+        runtime.rateTimer = undefined;
         if (channel && consumerTag) await channel.cancel(consumerTag).catch(() => undefined);
         if (channel) await channel.close().catch(() => undefined);
     }
@@ -427,14 +436,24 @@ export class RabbitEventTransport implements ICliEventTransport {
             runtime.channel = undefined;
             runtime.consumerTag = undefined;
             runtime.buffer = [];
+            runtime.rated = [];
             this.restoreLater(`the group ${group.name}`, async () => {
                 if (this.groups.get(group.name) === runtime && !runtime.channel) await this.attach(runtime);
             });
         });
         runtime.channel = channel;
-        await channel.prefetch(group.batch ? group.batch.maxBatch : group.parallel ?? this.options.prefetch ?? DEFAULT_EVENT_PARALLEL);
+        await channel.prefetch(RabbitEventTransport.prefetchOf(group, this.options.prefetch));
         const consumer = await channel.consume(queue, (msg) => (msg ? this.onGroupMessage(runtime, channel, msg) : this.onConsumerCancelled(runtime)), { noAck: false });
         runtime.consumerTag = consumer.consumerTag;
+    }
+
+    /**
+     * Unacknowledged messages the broker may hold for the consumer: the group's `parallel`; under a rate limit no more than the rate needs
+     * (`ceil(rate)`), so messages do not sit unacknowledged for long at a low rate, where the broker's consumer timeout could close the channel.
+     */
+    static prefetchOf(group: CliEventGroup, fallback?: number): number {
+        const base = group.batch ? group.batch.maxBatch : group.parallel ?? fallback ?? DEFAULT_EVENT_PARALLEL;
+        return group.ratePerSecond ? Math.max(1, Math.min(base, Math.ceil(group.ratePerSecond))) : base;
     }
 
     /** The broker cancelled the consumer (the queue was deleted): start over on a new connection. */
@@ -463,7 +482,28 @@ export class RabbitEventTransport implements ICliEventTransport {
             this.scheduleDrain(runtime, channel);
             return;
         }
+        if (runtime.bucket) {
+            runtime.rated.push({ msg, event });
+            this.startRated(runtime, channel);
+            return;
+        }
         this.track(this.deliver(runtime, channel, msg, event));
+    }
+
+    /** Starts the waiting deliveries of a rate-limited group while there are tokens; a timer comes back for the rest. */
+    private startRated(runtime: Runtime, channel: Channel): void {
+        const bucket = runtime.bucket!;
+        while (runtime.rated.length && bucket.take(1, Date.now()) === 1) {
+            const next = runtime.rated.shift()!;
+            this.track(this.deliver(runtime, channel, next.msg, next.event));
+        }
+        if (runtime.rated.length && !runtime.rateTimer) {
+            runtime.rateTimer = setTimeout(() => {
+                runtime.rateTimer = undefined;
+                if (runtime.channel === channel) this.startRated(runtime, channel);
+            }, Math.max(1, bucket.msUntilToken(Date.now())));
+            runtime.rateTimer.unref?.();
+        }
     }
 
     private safely(action: () => void): void {
@@ -517,7 +557,19 @@ export class RabbitEventTransport implements ICliEventTransport {
     private async drain(runtime: Runtime, channel: Channel): Promise<void> {
         const batch = runtime.group.batch!;
         if (runtime.batchRunning || runtime.buffer.length === 0) return;
-        const taken = runtime.buffer.splice(0, batch.maxBatch);
+        // A rate-limited batch group takes as many events as it has tokens (a token is one event)
+        const allowed = runtime.bucket ? runtime.bucket.take(Math.min(batch.maxBatch, runtime.buffer.length), Date.now()) : batch.maxBatch;
+        if (allowed === 0) {
+            if (!runtime.rateTimer) {
+                runtime.rateTimer = setTimeout(() => {
+                    runtime.rateTimer = undefined;
+                    if (runtime.channel === channel) this.scheduleDrain(runtime, channel);
+                }, Math.max(1, runtime.bucket!.msUntilToken(Date.now())));
+                runtime.rateTimer.unref?.();
+            }
+            return;
+        }
+        const taken = runtime.buffer.splice(0, allowed);
         runtime.batchRunning = true;
         runtime.inFlight += taken.length;
         try {

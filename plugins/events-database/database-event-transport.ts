@@ -4,6 +4,7 @@ import {
     DEFAULT_EVENT_PARALLEL,
     EVENT_HANDLER_TIMEOUT_MS,
     cliEventPatternMatches,
+    EventTokenBucket,
     eventRetryDelay,
     qcliTableName,
     type CliEvent,
@@ -174,6 +175,8 @@ interface LocalGroup {
     running: number;
     lastDeliveredAt?: string;
     deliveredWrittenAt: number;
+    /** `ratePerSecond`: a claim takes only as many deliveries as there are whole tokens (contract 28.2). */
+    bucket?: EventTokenBucket;
 }
 
 interface Claimed {
@@ -397,7 +400,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
             return;
         }
         this.registerOnly.delete(group.name);
-        this.local.set(group.name, { name: group.name, group, instance: false, running: known?.running ?? 0, lastDeliveredAt: known?.lastDeliveredAt, deliveredWrittenAt: known?.deliveredWrittenAt ?? 0 });
+        const bucket = group.ratePerSecond ? (known?.bucket?.ratePerSecond === group.ratePerSecond ? known.bucket : new EventTokenBucket(group.ratePerSecond, this.now().getTime())) : undefined;
+        this.local.set(group.name, { name: group.name, group, instance: false, running: known?.running ?? 0, lastDeliveredAt: known?.lastDeliveredAt, deliveredWrittenAt: known?.deliveredWrittenAt ?? 0, ...(bucket ? { bucket } : {}) });
         if (!this.started || !this.registered) return;
         await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts });
         this.cache = undefined;
@@ -594,7 +598,10 @@ export class DatabaseEventTransport implements ICliEventTransport {
             // A broadcast (an instance group) is never rationed: every pending one is taken at each poll, in pages, so a kick, a revocation or a cache
             // drop is not delayed behind a backlog or a stuck handler (contract 22). A group is limited by `parallel`; a batch group has one call at a time.
             for (;;) {
-                const capacity = g.instance ? CLAIM_MAX : g.group?.batch ? (g.running === 0 ? g.group.batch.maxBatch : 0) : Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
+                let capacity = g.instance ? CLAIM_MAX : g.group?.batch ? (g.running === 0 ? g.group.batch.maxBatch : 0) : Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
+                // A claim counts an attempt and leases the delivery: take only what can start now, or a low rate would let leases run out
+                // and dead-letter deliveries that never ran (contract 28.2)
+                if (g.bucket) capacity = Math.min(capacity, g.bucket.available(this.now().getTime()));
                 if (capacity <= 0) break;
                 let claimed: Claimed[];
                 try {
@@ -605,6 +612,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
                     this.host?.log.warn(`reading the deliveries of ${g.name} failed`, err);
                     break;
                 }
+                g.bucket?.take(claimed.length, this.now().getTime());
                 if (claimed.length && g.group?.batch) this.runBatch(g, claimed);
                 else for (const c of claimed) this.run(g, c);
                 if (!g.instance || claimed.length < capacity) break;

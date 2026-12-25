@@ -4,6 +4,7 @@ import {
     EVENT_HANDLER_TIMEOUT_MS,
     eventRetryDelay,
     cliEventPatternMatches,
+    EventTokenBucket,
     type CliEvent,
     type CliEventDeadLetter,
     type CliEventGroup,
@@ -49,6 +50,9 @@ interface GroupState {
     inFlight: number;
     dead: Map<string, CliEventDeadLetter>;
     lastDeliveredAt?: string;
+    /** `ratePerSecond` of the group this copy consumes: a delivery starts only with a token. */
+    bucket?: EventTokenBucket;
+    rateTimer?: ReturnType<typeof setTimeout>;
 }
 
 const MAX_ERROR_CHARS = 2000;
@@ -81,7 +85,11 @@ export class MemoryEventTransport implements ICliEventTransport {
 
     async stop(): Promise<void> {
         this.stopped = true;
-        for (const state of this.groups.values()) for (const entry of state.pending) if (entry.timer) clearTimeout(entry.timer);
+        for (const state of this.groups.values()) {
+            for (const entry of state.pending) if (entry.timer) clearTimeout(entry.timer);
+            if (state.rateTimer) clearTimeout(state.rateTimer);
+            state.rateTimer = undefined;
+        }
         const wait = this.options.stopWaitMs ?? 10_000;
         await Promise.race([Promise.allSettled([...this.running]), new Promise((resolve) => setTimeout(resolve, wait).unref?.())]);
     }
@@ -124,6 +132,7 @@ export class MemoryEventTransport implements ICliEventTransport {
             if (known.pattern !== group.pattern) this.host?.log.warn(`event group ${group.name} is subscribed with the pattern ${group.pattern} here and ${known.pattern} before`);
             if (!consume) return;
             known.group = group;
+            known.bucket = group.ratePerSecond ? new EventTokenBucket(group.ratePerSecond, Date.now()) : undefined;
             this.release(known);
             this.pump(known);
             void this.drainBatch(known);
@@ -132,7 +141,21 @@ export class MemoryEventTransport implements ICliEventTransport {
             known.maxAttempts = group.maxAttempts;
             return;
         }
-        this.groups.set(group.name, { name: group.name, group: consume ? group : undefined, pattern: group.pattern, source: group.source, maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS, pending: new Set(), queue: [], batchRunning: false, waiting: [], held: [], inFlight: 0, dead: new Map() });
+        this.groups.set(group.name, {
+            name: group.name,
+            group: consume ? group : undefined,
+            pattern: group.pattern,
+            source: group.source,
+            maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS,
+            pending: new Set(),
+            queue: [],
+            batchRunning: false,
+            waiting: [],
+            held: [],
+            inFlight: 0,
+            dead: new Map(),
+            ...(consume && group.ratePerSecond ? { bucket: new EventTokenBucket(group.ratePerSecond, Date.now()) } : {}),
+        });
     }
 
     async removeGroup(name: string): Promise<void> {
@@ -184,7 +207,7 @@ export class MemoryEventTransport implements ICliEventTransport {
      * One delivery. A handler that finishes synchronously is done when this returns (so `publish` resolves after it, as it did before groups
      * existed); an asynchronous one goes on in the background (the returned promise settles with it), retried if it fails or runs over the limit.
      */
-    private deliver(state: GroupState, entry: Entry): Promise<void> | void {
+    private deliver(state: GroupState, entry: Entry, fromPump = false): Promise<void> | void {
         const group = state.group;
         if (!group) {
             // Not consumed here: it waits, without a timer, until a subscriber comes (another copy, or this one after a restart, continues)
@@ -195,6 +218,13 @@ export class MemoryEventTransport implements ICliEventTransport {
         if (state.inFlight >= (group.parallel ?? DEFAULT_EVENT_PARALLEL)) {
             state.waiting.push(entry);
             this.limitPending(state, state.waiting);
+            return;
+        }
+        // A rate-limited group starts a delivery only with a token, and never ahead of the ones that already wait for one
+        if (state.bucket && ((!fromPump && state.waiting.length > 0) || state.bucket.take(1, Date.now()) === 0)) {
+            state.waiting.push(entry);
+            this.limitPending(state, state.waiting);
+            this.armRate(state);
             return;
         }
         state.inFlight++;
@@ -250,7 +280,13 @@ export class MemoryEventTransport implements ICliEventTransport {
     private drainBatch(state: GroupState): Promise<void> | void {
         const group = state.group;
         if (!group?.batch || state.batchRunning || state.queue.length === 0 || this.stopped) return;
-        const take = state.queue.splice(0, group.batch.maxBatch);
+        // A rate-limited batch group takes only as many events as it has tokens (a token is one event)
+        const allowed = state.bucket ? state.bucket.take(Math.min(group.batch.maxBatch, state.queue.length), Date.now()) : group.batch.maxBatch;
+        if (allowed === 0) {
+            this.armRate(state);
+            return;
+        }
+        const take = state.queue.splice(0, allowed);
         state.batchRunning = true;
         state.inFlight += take.length;
         const finish = () => {
@@ -324,11 +360,27 @@ export class MemoryEventTransport implements ICliEventTransport {
         try {
             const limit = state.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
             while (!this.stopped && state.group && !state.group.batch && state.waiting.length && state.inFlight < limit) {
-                void this.deliver(state, state.waiting.shift()!);
+                // Without a token the entry stays where it is; the timer comes back for it
+                if (state.bucket && state.bucket.available(Date.now()) < 1) {
+                    this.armRate(state);
+                    break;
+                }
+                void this.deliver(state, state.waiting.shift()!, true);
             }
         } finally {
             state.pumping = false;
         }
+    }
+
+    /** Comes back when the bucket has a token again: a plain group's waiting deliveries start, a batch group drains what is queued. */
+    private armRate(state: GroupState): void {
+        if (!state.bucket || state.rateTimer || this.stopped) return;
+        state.rateTimer = setTimeout(() => {
+            state.rateTimer = undefined;
+            this.pump(state);
+            void this.drainBatch(state);
+        }, Math.max(1, state.bucket.msUntilToken(Date.now())));
+        state.rateTimer.unref?.();
     }
 
     /** A handler slower than the publishers must not grow memory for ever: past the bound the oldest delivery is dead-lettered. */
