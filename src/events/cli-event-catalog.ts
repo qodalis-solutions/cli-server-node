@@ -21,7 +21,7 @@ export class CliEventCatalog {
     }
 
     /** Declares the events of `source` (a plugin id, `core` for the server itself). Nothing is added when one entry fails. */
-    add(source: string, entries: readonly CliEventDeclaration[]): void {
+    add(source: string, entries: readonly CliEventDeclaration[], options: { custom?: boolean } = {}): void {
         const fresh: CliCatalogEntry[] = [];
         for (const entry of entries) {
             if (!entry || typeof entry.type !== 'string' || !entry.type) throw new Error(`invalid event declaration from ${source}`);
@@ -38,7 +38,7 @@ export class CliEventCatalog {
             const { permission: _old, ...rest } = entry;
             // An internal type has no data on the wire; any other without a schema gets the fields of its sample
             const schema = rest.schema ?? (audience === 'internal' ? undefined : schemaFromSample(rest.sample));
-            fresh.push({ ...rest, audience, ...(schema ? { schema } : {}), source });
+            fresh.push({ ...rest, audience, ...(schema ? { schema } : {}), source, ...(options.custom ? { custom: true } : {}) });
         }
         for (const entry of fresh) this.entries.set(entry.type, entry);
     }

@@ -181,6 +181,8 @@ export {
     eventTriggers,
     triggerRequirement,
     checkEventTrigger,
+    validateEventData,
+    CliEventDataIssue,
     cliEventBusFromBroadcast,
     resolveCliEventBus,
 } from './events';

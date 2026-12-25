@@ -46,4 +46,6 @@ export {
     eventTriggers,
     triggerRequirement,
     checkEventTrigger,
+    validateEventData,
+    CliEventDataIssue,
 } from './cli-event-policy';

@@ -46,8 +46,9 @@ export const CORE_PERMISSIONS: readonly CliPermissionInput[] = [
     { name: 'config:write', description: "Change the server's configuration", group: 'Config' },
     { name: 'audit:read', description: 'Read the audit log', group: 'Audit' },
     { name: 'audit:clear', description: 'Clear the audit log', group: 'Audit' },
-    { name: 'events:read', description: 'See the catalog of events the server and its plugins publish', group: 'Events' },
+    { name: 'events:read', description: 'See the events page: the catalog, history and transport', group: 'Events' },
     { name: 'events:publish', description: 'Publish an event on the server (events publish)', group: 'Events' },
+    { name: 'events:admin', description: 'Dead letters, replay and discard, connections, custom event types and internal events in the history', group: 'Events' },
 ];
 
 function isValidEntry(entry: CliPermissionInput, surface: CliPermissionSurface): boolean {

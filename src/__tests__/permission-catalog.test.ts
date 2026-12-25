@@ -31,6 +31,7 @@ const CORE_NAMES = [
     'audit:clear',
     'events:read',
     'events:publish',
+    'events:admin',
 ];
 
 describe('permission catalog', () => {

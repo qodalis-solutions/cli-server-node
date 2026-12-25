@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { CustomEventTypes } from './events/custom-event-types';
 import express, { Express, NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import cors from 'cors';
 import type { CliSocketLimits } from './services/cli-event-socket-manager';
@@ -638,6 +639,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.serviceHealth.reportFailure('events', message);
         },
     };
+    const customEventTypes = new CustomEventTypes(
+        eventCatalog,
+        () => builder.config.registry.defaultStore,
+        (event, details) => void builder.auditSink?.({ timestamp: Date.now(), event, username: details.split(':')[0], details }),
+    );
+    // The custom types an administrator declared are read once the config store is ready
+    void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
     const eventBus = new CliEventBus({ catalog: () => eventCatalog, instanceId, health: eventsHealth });
     // QCLI_EVENTS_TRANSPORT / events.transport: `memory` ignores transport plugins; `database` and `rabbitmq` need that plugin mounted
     const wantedTransport = (options.events?.transport ?? process.env.QCLI_EVENTS_TRANSPORT?.trim() ?? '').toLowerCase();
@@ -899,7 +907,27 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
 
         // The event catalog
         routePermissions.push({ path: '/api/v1/qcli/events', read: 'events:read' });
-        app.use('/api/v1/qcli/events', createCliEventsController(eventCatalog));
+        app.use(
+            '/api/v1/qcli/events',
+            createCliEventsController({
+                catalog: eventCatalog,
+                bus: eventBus,
+                custom: customEventTypes,
+                can: (req, permission) => {
+                    const ctx = req.qcliServerAuth;
+                    // A signed-in caller needs the permission; an anonymous one may use what is not an administrator's (unless the server opted in)
+                    if (ctx && serverAuth) return authHasPermission(serverAuth, ctx, permission);
+                    return !anonymousRefusal([permission]);
+                },
+                principal: (req) => (req.qcliServerAuth && serverAuth ? { userId: req.qcliServerAuth.userId, can: (p) => authHasPermission(serverAuth!, req.qcliServerAuth!, p) } : undefined),
+                signInRequired: () => !!serverAuth,
+                connections: () => eventSocketManager.getConnections(),
+                audit: (req, event, details) => {
+                    const actor = req.qcliServerAuth?.userName ?? 'anonymous';
+                    void builder.auditSink?.({ timestamp: Date.now(), event, username: actor, actor, details });
+                },
+            }),
+        );
 
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
@@ -978,7 +1006,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         builder.addProcessor(new CliNotificationsCommandProcessor(notifications, () => notificationViewer(getCliCaller())));
     }
     if (cliRoutes && !registry.findProcessor('events')) {
-        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus));
+        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections()));
     }
     // The server's own sources: the security warning, restart required (now and on every change)
     syncAnonymousAdminNotification(notifications, allowAnonymousAdmin);

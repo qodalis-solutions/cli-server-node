@@ -114,6 +114,39 @@ export function triggerRequirement(declaration: CliNormalizedDeclaration | undef
     return { ok: false, reason: 'its audience is a single user' };
 }
 
+/** A problem found in an event's `data` against its declared schema. */
+export interface CliEventDataIssue {
+    field: string;
+    message: string;
+}
+
+/**
+ * Checks `data` against the top-level properties of a declared schema: each named property that is present has the declared `type`
+ * (`string`, `number`, `integer`, `boolean`, `object`, `array`), and every name in `required` is present. A schema without properties checks nothing.
+ */
+export function validateEventData(schema: Record<string, unknown> | undefined, data: Record<string, unknown>): CliEventDataIssue[] {
+    const issues: CliEventDataIssue[] = [];
+    const properties = (schema?.properties ?? {}) as Record<string, { type?: unknown }>;
+    for (const [name, spec] of Object.entries(properties)) {
+        const value = data[name];
+        if (value === undefined || value === null) continue;
+        const type = typeof spec?.type === 'string' ? spec.type : undefined;
+        if (!type) continue;
+        const ok =
+            type === 'string' ? typeof value === 'string'
+            : type === 'number' ? typeof value === 'number'
+            : type === 'integer' ? Number.isInteger(value)
+            : type === 'boolean' ? typeof value === 'boolean'
+            : type === 'array' ? Array.isArray(value)
+            : type === 'object' ? !!value && typeof value === 'object' && !Array.isArray(value)
+            : true;
+        if (!ok) issues.push({ field: name, message: `${name} must be ${type === 'array' || type === 'object' || type === 'integer' ? 'an ' : 'a '}${type}` });
+    }
+    const required = Array.isArray(schema?.required) ? (schema!.required as unknown[]).filter((r): r is string => typeof r === 'string') : [];
+    for (const name of required) if (data[name] === undefined || data[name] === null) issues.push({ field: name, message: `${name} is required` });
+    return issues;
+}
+
 /** Why an event type may not start or resume a flow or job with these permissions (`holds`), or null when it may. */
 export function checkEventTrigger(declaration: (CliNormalizedDeclaration & { type: string }) | undefined, holds: (permission: string) => boolean): { code: 'event_not_triggerable' | 'event_permission'; message: string } | null {
     if (!declaration) return null;

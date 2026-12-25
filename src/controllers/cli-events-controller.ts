@@ -1,25 +1,205 @@
 import { Router, Request, Response } from 'express';
-import { pageOf, pagingOf, sendPagingError } from '@qodalis/cli-server-abstractions';
+import { randomUUID } from 'crypto';
+import {
+    audienceAllows,
+    cliEventPatternMatches,
+    limitWireData,
+    matchesText,
+    pageOf,
+    pagingOf,
+    sendPagingError,
+    validateEventData,
+    type CliEvent,
+    type CliEventPrincipal,
+} from '@qodalis/cli-server-abstractions';
 import type { CliEventCatalog } from '../events/cli-event-catalog';
+import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
+import type { CliEventBus } from '../services/cli-event-bus';
+import type { CliEventConnection } from '../services/cli-event-socket-manager';
+
+export interface CliEventsControllerDeps {
+    catalog: CliEventCatalog;
+    bus: CliEventBus;
+    custom: CustomEventTypes;
+    /** Whether the caller holds the permission (every one on a server without sign-in, except admin ones for an anonymous caller). */
+    can(req: Request, permission: string): boolean;
+    /** The caller as an event audience sees it; undefined when anonymous. */
+    principal(req: Request): CliEventPrincipal | undefined;
+    /** True when the server has an auth provider (audiences that need a person then need a signed-in one). */
+    signInRequired(): boolean;
+    connections(): CliEventConnection[];
+    audit?(req: Request, event: string, details: string): void;
+}
+
+const READ = 'events:read';
+const PUBLISH = 'events:publish';
+const ADMIN = 'events:admin';
 
 /**
- * `/api/v1/qcli/events` (the gate requires `events:read`):
- * - `GET /catalog?q=&page=&size=` → `{ items: [{ type, description, group, source, permission?, schema?, sample? }], total }`,
- *   sorted by type; `q` matches the type and the description.
+ * `/api/v1/qcli/events` (the gate requires `events:read`; each route below checks its own permission):
+ * catalog, publish, custom types, transport, history, connections and dead letters (contract section 9).
  */
-export function createCliEventsController(catalog: CliEventCatalog): Router {
+export function createCliEventsController(deps: CliEventsControllerDeps): Router {
     const router = Router();
-
-    router.get('/catalog', (req: Request, res: Response) => {
-        let paging;
+    const refuse = (res: Response, permission: string): false => {
+        res.status(403).json({ error: `forbidden: missing permission ${permission}` });
+        return false;
+    };
+    const need = (req: Request, res: Response, permission: string): boolean => deps.can(req, permission) || refuse(res, permission);
+    const paging = (req: Request, res: Response) => {
         try {
-            paging = pagingOf(req.query);
+            return pagingOf(req.query);
         } catch (err) {
-            if (sendPagingError(err, res)) return;
+            if (sendPagingError(err, res)) return undefined;
             throw err;
         }
-        res.json(pageOf(catalog.search(req.query.q), paging));
+    };
+    const actorOf = (req: Request) => req.qcliServerAuth?.userName ?? 'anonymous';
+
+    router.get('/catalog', (req, res) => {
+        const p = paging(req, res);
+        if (!p) return;
+        const principal = deps.principal(req);
+        const source = typeof req.query.source === 'string' ? req.query.source : undefined;
+        const items = deps.catalog
+            .search(req.query.q)
+            .filter((e) => !source || e.source === source)
+            .map((e) => {
+                // A type whose audience the caller is not in is listed without its fields
+                const inAudience = deps.can(req, ADMIN) || audienceAllows(resolveSpec(e.audience), principal, deps.signInRequired());
+                const { schema: _schema, sample: _sample, ...rest } = e;
+                return inAudience ? e : rest;
+            });
+        res.json(pageOf(items, p));
     });
 
+    router.post('/publish', async (req, res) => {
+        if (!need(req, res, PUBLISH)) return;
+        const body = (req.body ?? {}) as { type?: unknown; data?: unknown };
+        if (typeof body.type !== 'string' || !/^[^\s:*]+:[^\s*]+$/.test(body.type)) return void res.status(400).json({ error: 'type is namespace:name', code: 'invalid_request' });
+        if (body.data !== undefined && (!body.data || typeof body.data !== 'object' || Array.isArray(body.data))) return void res.status(400).json({ error: 'data is an object', code: 'invalid_request' });
+        const data = (body.data ?? {}) as Record<string, unknown>;
+        const declared = deps.catalog.find(body.type);
+        if (declared && declared.publishable !== true) return void res.status(403).json({ error: `the event type ${body.type} belongs to the ${declared.source} plugin`, code: 'reserved_event_type' });
+        const issues = declared?.schema ? validateEventData(declared.schema, data) : [];
+        if (issues.length) return void res.status(400).json({ error: 'the data does not match the event type', code: 'invalid_data', issues });
+        const id = randomUUID();
+        await deps.bus.publish(body.type, data, req.qcliServerAuth ? { userId: req.qcliServerAuth.userId } : undefined, { source: 'manual', id });
+        deps.audit?.(req, 'events.publish', `${body.type} ${id}`);
+        res.status(201).json({ id, type: body.type });
+    });
+
+    router.get('/types', (req, res) => {
+        const p = paging(req, res);
+        if (!p) return;
+        res.json(pageOf(deps.custom.list().filter((e) => matchesText(req.query.q, e.type, e.description)), p));
+    });
+    const typeFailure = (err: unknown, res: Response): void => {
+        if (err instanceof CustomTypeError) return void res.status(err.status).json({ error: err.message, code: err.code, ...(err.issues.length ? { issues: err.issues } : {}) });
+        throw err;
+    };
+    router.post('/types', async (req, res) => {
+        if (!need(req, res, ADMIN)) return;
+        try {
+            const created = await deps.custom.create(req.body, actorOf(req));
+            res.status(201).json(created);
+        } catch (err) {
+            typeFailure(err, res);
+        }
+    });
+    router.put('/types/:type', async (req, res) => {
+        if (!need(req, res, ADMIN)) return;
+        try {
+            res.json(await deps.custom.update(req.params.type, req.body, actorOf(req)));
+        } catch (err) {
+            typeFailure(err, res);
+        }
+    });
+    router.delete('/types/:type', async (req, res) => {
+        if (!need(req, res, ADMIN)) return;
+        try {
+            await deps.custom.remove(req.params.type, actorOf(req));
+            res.status(204).end();
+        } catch (err) {
+            typeFailure(err, res);
+        }
+    });
+
+    router.get('/transport', async (_req, res) => {
+        const stats = await deps.bus.transportStats();
+        res.json({ name: stats.name, durable: stats.durable, instanceId: deps.bus.instanceId, ...(stats.instances !== undefined ? { instances: stats.instances } : {}), groups: stats.groups });
+    });
+
+    router.get('/history', (req, res) => {
+        const p = paging(req, res);
+        if (!p) return;
+        const admin = deps.can(req, ADMIN);
+        const principal = deps.principal(req);
+        const type = typeof req.query.type === 'string' && req.query.type ? req.query.type : undefined;
+        const correlationId = typeof req.query.correlationId === 'string' ? req.query.correlationId : undefined;
+        const items = deps
+            .bus.history()
+            .filter((e) => (!type || cliEventPatternMatches(e.type, type)) && (!correlationId || e.correlationId === correlationId) && matchesText(req.query.q, e.type, e.source))
+            .filter((e) => admin || (!e.audience.internal && audienceAllows(e.audience, principal, deps.signInRequired())))
+            .reverse()
+            .map((e) => historyItem(e, admin ? e.data : limitWireData(deps.catalog.find(e.type)?.schema, e.data)));
+        res.json(pageOf(items, p));
+    });
+
+    router.get('/connections', (req, res) => {
+        if (!need(req, res, ADMIN)) return;
+        const p = paging(req, res);
+        if (!p) return;
+        res.json(pageOf([...deps.connections()].sort((a, b) => (a.connectedAt < b.connectedAt ? 1 : -1)), p));
+    });
+
+    router.get('/dead-letters', async (req, res) => {
+        if (!need(req, res, ADMIN)) return;
+        const p = paging(req, res);
+        if (!p) return;
+        const group = typeof req.query.group === 'string' ? req.query.group : '';
+        if (!group) return void res.status(400).json({ error: 'group is required', code: 'group_required' });
+        if (!(await knownGroup(deps.bus, group))) return void res.status(404).json({ error: `unknown group ${group}`, code: 'unknown_group' });
+        res.json(await deps.bus.deadLetters(group, p.page, p.size));
+    });
+    for (const action of ['replay', 'discard'] as const) {
+        router.post(`/dead-letters/${action}`, async (req, res) => {
+            if (!need(req, res, ADMIN)) return;
+            const { group, ids } = (req.body ?? {}) as { group?: unknown; ids?: unknown };
+            if (typeof group !== 'string' || !group) return void res.status(400).json({ error: 'group is required', code: 'group_required' });
+            if (ids !== undefined && !(Array.isArray(ids) && ids.every((i) => typeof i === 'string'))) return void res.status(400).json({ error: 'ids is a list of ids', code: 'invalid_request' });
+            if (!(await knownGroup(deps.bus, group))) return void res.status(404).json({ error: `unknown group ${group}`, code: 'unknown_group' });
+            const count = action === 'replay' ? await deps.bus.replay(group, ids as string[] | undefined) : await deps.bus.discard(group, ids as string[] | undefined);
+            deps.audit?.(req, `events.${action}`, `${group} ${count}`);
+            res.json(action === 'replay' ? { replayed: count } : { discarded: count });
+        });
+    }
+
     return router;
+}
+
+async function knownGroup(bus: CliEventBus, group: string): Promise<boolean> {
+    return (await bus.transportStats()).groups.some((g) => g.group === group);
+}
+
+function historyItem(e: CliEvent, data: Record<string, unknown>) {
+    return {
+        id: e.id,
+        type: e.type,
+        timestamp: e.timestamp,
+        source: e.source,
+        ...(e.correlationId ? { correlationId: e.correlationId } : {}),
+        ...(e.causationId ? { causationId: e.causationId } : {}),
+        hops: e.hops,
+        data,
+    };
+}
+
+/** A declaration's audience as the resolved form `audienceAllows` reads (the declaration says who, the principal decides). */
+function resolveSpec(spec: unknown): { internal?: true; authenticated?: true; permission?: string; userId?: string } {
+    if (spec === 'internal') return { internal: true };
+    if (spec === 'authenticated') return { authenticated: true };
+    const s = spec as { permission?: string; user?: boolean } | undefined;
+    // `user: true` is a person's own events: listed in the catalog to anyone who is signed in
+    return { ...(s?.permission ? { permission: s.permission } : {}), ...(s?.user && !s.permission ? { authenticated: true as const } : {}) };
 }

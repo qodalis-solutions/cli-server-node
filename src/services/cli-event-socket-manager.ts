@@ -24,6 +24,19 @@ export interface CliWebSocketClientInfo {
     type: 'events';
 }
 
+/** One open events socket as `GET /events/connections` shows it. */
+export interface CliEventConnection {
+    id: string;
+    connectedAt: string;
+    protocol: 1 | 2;
+    userId?: string;
+    userName?: string;
+    address: string;
+    subscriptions: number;
+    sent: number;
+    dropped: number;
+}
+
 interface ClientEntry {
     id: string;
     connectedAt: Date;
@@ -42,6 +55,9 @@ interface ClientEntry {
     lagSince?: number;
     /** Times of the inbound frames of the last 10 s. */
     frames: number[];
+    /** Frames written, and events dropped for good (the queue was full), since the socket opened. */
+    sent: number;
+    droppedTotal: number;
 }
 
 /** Limits of the events sockets (contract 3A.4). */
@@ -308,6 +324,8 @@ export class CliEventSocketManager {
                 inflightBytes: 0,
                 dropped: 0,
                 frames: [],
+                sent: 0,
+                droppedTotal: 0,
             };
             this._clientMeta.set(ws, meta);
             this._sessionBound.bind(ws, auth, request);
@@ -342,10 +360,12 @@ export class CliEventSocketManager {
         const bytes = Buffer.byteLength(frame);
         if (!control && (meta.inflight >= this._limits.queueEvents || meta.inflightBytes + bytes > this._limits.queueBytes)) {
             meta.dropped++;
+            meta.droppedTotal++;
             meta.lagSince ??= Date.now();
             return false;
         }
         meta.inflight++;
+        meta.sent++;
         meta.inflightBytes += bytes;
         try {
             ws.send(frame, () => {
@@ -710,23 +730,38 @@ export class CliEventSocketManager {
         this._unsubscribeSessions = undefined;
     }
 
+    /** The open events sockets (`GET /events/connections`): protocol, who, where from (`X-Forwarded-For` only with `trustProxy`), subscriptions, frames sent and events dropped. */
+    getConnections(): CliEventConnection[] {
+        const out: CliEventConnection[] = [];
+        for (const ws of this._clients) {
+            const meta = this._clientMeta.get(ws);
+            if (!meta || ws.readyState !== WebSocket.OPEN) continue;
+            const forwarded = this._trustProxy ? String(meta.request.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : '';
+            out.push({
+                id: meta.id,
+                connectedAt: meta.connectedAt.toISOString(),
+                protocol: meta.v2 ? 2 : 1,
+                ...(meta.auth ? { userId: meta.auth.userId, userName: meta.auth.userName } : {}),
+                address: forwarded || meta.remoteAddress,
+                subscriptions: meta.v2 ? meta.subs.size : 1,
+                sent: meta.sent,
+                dropped: meta.droppedTotal,
+            });
+        }
+        return out;
+    }
+
     /**
      * Return information about all currently connected event clients.
      */
-    getClients(): CliWebSocketClientInfo[] {
-        const result: CliWebSocketClientInfo[] = [];
+    getClients(): Array<CliWebSocketClientInfo & CliEventConnection> {
+        const connections = new Map(this.getConnections().map((c) => [c.id, c]));
+        const result: Array<CliWebSocketClientInfo & CliEventConnection> = [];
         for (const ws of this._clients) {
-            if (ws.readyState === WebSocket.OPEN) {
-                const meta = this._clientMeta.get(ws);
-                if (meta) {
-                    result.push({
-                        id: meta.id,
-                        connectedAt: meta.connectedAt.toISOString(),
-                        remoteAddress: meta.remoteAddress,
-                        type: 'events',
-                    });
-                }
-            }
+            if (ws.readyState !== WebSocket.OPEN) continue;
+            const meta = this._clientMeta.get(ws);
+            const connection = meta && connections.get(meta.id);
+            if (meta && connection) result.push({ ...connection, remoteAddress: meta.remoteAddress, type: 'events' });
         }
         return result;
     }
