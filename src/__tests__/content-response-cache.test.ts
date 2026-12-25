@@ -34,10 +34,25 @@ describe('content public API and the response cache', () => {
             const bypass = await pub('/articles').set(headers);
             expect(bypass.headers['x-cache']).toBeUndefined();
         }
-        // the feeds and the sitemap too
-        await pub('/feed.xml');
-        await settle();
-        expect((await pub('/feed.xml')).headers['x-cache']).toBe('HIT');
+    });
+
+    it('the feeds and the sitemap hold the request\'s own address unless the server has a public URL: without one they are sent no-store, with one they are cached (contract 22)', async () => {
+        const without = await start();
+        for (const path of ['/feed.xml', '/atom.xml', '/sitemap.xml']) {
+            await without.pub(path);
+            await settle();
+            const again = await without.pub(path);
+            expect(again.headers['cache-control']).toBe('no-store');
+            expect(again.headers['x-cache']).not.toBe('HIT');
+        }
+        const h = await startContent('memory', { configure: (b) => b.cacheSeconds(90).publicBaseUrl('https://example.com/blog').publicApiBaseUrl('https://api.example.com') });
+        harnesses.push(h);
+        await request(h.cli.app).post(`${ADMIN}/articles`).send({ kind: 'article', status: 'published', title: 'First post', body: 'one' });
+        for (const path of ['/feed.xml', '/atom.xml', '/sitemap.xml']) {
+            await request(h.cli.app).get(`${PUBLIC}${path}`);
+            await settle();
+            expect((await request(h.cli.app).get(`${PUBLIC}${path}`)).headers['x-cache']).toBe('HIT');
+        }
     });
 
     it('a change drops the cached answers at once: a published article is in the next list and the one article page follows its edits', async () => {

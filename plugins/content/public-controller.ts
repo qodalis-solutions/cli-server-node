@@ -55,7 +55,9 @@ export function createPublicContentController(service: ContentService, options: 
     });
 
     const send = (req: Request, res: Response, contentType: string, body: string): void => {
-        void cliSendCached(req, res, { etag: cliEtag(body), cacheControl: `public, max-age=${maxAge}` }, () => res.status(200).type(contentType).send(body));
+        // An answer that holds the request's own scheme and host is shared only when the server has a public URL to build it from (contract 22)
+        const cacheControl = res.locals.requestDerived ? 'no-store' : `public, max-age=${maxAge}`;
+        void cliSendCached(req, res, { etag: cliEtag(body), cacheControl }, () => res.status(200).type(contentType).send(body));
     };
     const sendJson = (req: Request, res: Response, value: unknown) => send(req, res, 'application/json; charset=utf-8', JSON.stringify(value));
     // Anything else than a cached read is never cached
@@ -138,6 +140,7 @@ export function createPublicContentController(service: ContentService, options: 
     }));
 
     router.get('/feed.xml', wrap(async (req, res) => {
+        if (!options.publicBaseUrl || !options.publicApiBaseUrl) res.locals.requestDerived = true;
         const articles = await service.feedArticles(req.query);
         const names = await service.categoryNames();
         const self = selfOf(req);
@@ -161,6 +164,7 @@ export function createPublicContentController(service: ContentService, options: 
     }));
 
     router.get('/atom.xml', wrap(async (req, res) => {
+        if (!options.publicBaseUrl || !options.publicApiBaseUrl) res.locals.requestDerived = true;
         const articles = await service.feedArticles(req.query);
         const names = await service.categoryNames();
         const self = selfOf(req);
@@ -182,6 +186,7 @@ export function createPublicContentController(service: ContentService, options: 
     }));
 
     router.get('/sitemap.xml', wrap(async (req, res) => {
+        if (!options.publicBaseUrl) res.locals.requestDerived = true;
         const articles = await service.sitemapArticles();
         const urls = articles.map((a) => `<url><loc>${xml(linkOf(req, a))}</loc><lastmod>${a.updatedAt}</lastmod></url>`).join('');
         send(req, res, 'application/xml; charset=utf-8', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>\n`);
