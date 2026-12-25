@@ -56,6 +56,9 @@ interface ClientEntry {
     /** Events dropped since the queue last drained; when the drop began (a socket that stays full for 30 s is closed). */
     dropped: number;
     lagSince?: number;
+    /** The revalidation of the principal in progress (they run one at a time) and the number of the newest one asked for. */
+    revalidating?: Promise<void>;
+    revalidateWanted?: number;
     /** Times of the inbound frames of the last 10 s. */
     frames: number[];
     /** Frames written, and events dropped for good (the queue was full), since the socket opened. */
@@ -428,17 +431,38 @@ export class CliEventSocketManager {
     async principalChanged(userId?: string): Promise<void> {
         const auth = this._auth;
         if (!auth?.revalidate) return;
-        for (const [ws, meta] of [...this._clientMeta]) {
-            if (!meta.auth || (userId && meta.auth.userId !== userId) || ws.readyState !== WebSocket.OPEN) continue;
+        await Promise.all(
+            [...this._clientMeta]
+                .filter(([ws, meta]) => meta.auth && (!userId || meta.auth.userId === userId) && ws.readyState === WebSocket.OPEN)
+                .map(([ws, meta]) => this._revalidate(ws, meta)),
+        );
+    }
+
+    /**
+     * Resolves one socket's principal again. The runs of one socket go one at a time and a run that finds a newer request queued does not write
+     * its answer (the newest wins, so an older read never puts back permissions from before a change). A principal that cannot be resolved any
+     * more (user disabled or deleted, token revoked, session ended) closes the socket at once with 4401 (contract 21.1).
+     */
+    private _revalidate(ws: WebSocket, meta: ClientEntry): Promise<void> {
+        const auth = this._auth!;
+        const wanted = (meta.revalidateWanted = (meta.revalidateWanted ?? 0) + 1);
+        const run = async (): Promise<void> => {
+            if (ws.readyState !== WebSocket.OPEN || !meta.auth) return;
             try {
-                const fresh = await auth.revalidate(meta.auth, meta.request);
-                if (!fresh) continue;
+                const fresh = await auth.revalidate!(meta.auth, meta.request);
+                if (meta.revalidateWanted !== wanted) return;
+                if (!fresh) {
+                    ws.close(ShellCloseCodes.LoginRequired, closeReason('login required'));
+                    return;
+                }
                 meta.auth = { ...meta.auth, permissions: fresh.permissions };
                 if (auth.protectServer && !hasServerAccess(auth, fresh)) ws.close(ShellCloseCodes.LoginRequired, closeReason('permission removed'));
             } catch {
                 // an unreadable session is the session binding's to close
             }
-        }
+        };
+        meta.revalidating = (meta.revalidating ?? Promise.resolve()).then(run, run);
+        return meta.revalidating;
     }
 
     /**

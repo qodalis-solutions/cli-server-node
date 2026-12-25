@@ -727,7 +727,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
     eventBus.subscribe('*', (event) => eventSocketManager.deliverEvent(event));
     // A user, group or token changed: the sockets of that user resolve their permissions again now (and every 30 s anyway)
-    for (const pattern of ['user:*', 'group:*', 'token:*']) {
+    for (const pattern of ['user:*', 'group:*', 'token:*', 'session:*']) {
         eventBus.subscribe(pattern, (event) => void eventSocketManager.principalChanged(typeof event.data.userId === 'string' ? event.data.userId : undefined));
     }
     notificationBus = eventBus;
