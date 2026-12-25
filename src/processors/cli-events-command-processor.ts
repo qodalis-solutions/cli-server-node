@@ -22,6 +22,7 @@ import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types'
 import type { CliEventBus } from './../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
 import { getCliCaller } from '../auth/cli-caller';
+import type { CliServerAuthContext } from '../auth/cli-server-auth';
 
 const READ = 'events:read';
 const PUBLISH = 'events:publish';
@@ -200,15 +201,19 @@ class EventsListProcessor extends CliCommandProcessor {
     }
 }
 
-class EventsTailProcessor extends CliCommandProcessor implements ICliStreamCommandProcessor {
+export class EventsTailProcessor extends CliCommandProcessor implements ICliStreamCommandProcessor {
     command = 'tail';
     description = 'Prints events as they happen, until stopped (events tail [pattern...]; default every event the caller may see)';
     acceptsValue = true;
     requiredPermissions = [READ];
 
+    /** How often the tailing caller is resolved again (it also is on every user, group, token and session event): a session that ended, a user disabled or a permission removed reaches the stream by then. */
+    refreshMs = 60_000;
+
     constructor(
         private readonly catalog: CliEventCatalog,
         private readonly bus: () => CliEventBus | undefined,
+        private readonly revalidate?: () => ((ctx: CliServerAuthContext) => Promise<CliServerAuthContext | undefined>) | undefined,
     ) {
         super();
     }
@@ -226,19 +231,44 @@ class EventsTailProcessor extends CliCommandProcessor implements ICliStreamComma
         }
         const patterns = getPositionals(command).length ? getPositionals(command) : ['*'];
         // Who is tailing is fixed now: a handler runs in the publisher's context (or the transport's), so the ambient caller at delivery is someone else
-        const tailer = getCliCaller();
-        const admin = holds(ADMIN);
+        let tailer = getCliCaller();
+        let admin = holds(ADMIN);
         const offs = patterns.map((pattern) =>
             bus.subscribe(pattern, (event) => {
                 if (!visibleTo(event, tailer)) return;
                 emit({ type: 'text', value: line(event, admin ? event.data : limitWireData(this.catalog.find(event.type)?.schema, event.data)) });
             }),
         );
-        await new Promise<void>((resolve) => {
-            if (signal?.aborted) return resolve();
-            signal?.addEventListener('abort', () => resolve(), { once: true });
-        });
-        for (const off of offs) off();
+        let finish!: () => void;
+        const ended = new Promise<void>((resolve) => (finish = resolve));
+        if (signal?.aborted) finish();
+        signal?.addEventListener('abort', finish, { once: true });
+        const revalidate = this.revalidate?.();
+        let refreshing = false;
+        const refresh = async (): Promise<void> => {
+            if (!revalidate || !tailer || refreshing) return;
+            refreshing = true;
+            try {
+                const fresh = await revalidate(tailer);
+                if (!fresh) {
+                    emit({ type: 'text', value: 'Error: the session ended' });
+                    finish();
+                    return;
+                }
+                tailer = fresh;
+                admin = hasCliPermission(fresh.permissions, ADMIN);
+            } catch {
+                // a store that fails is tried again next time
+            } finally {
+                refreshing = false;
+            }
+        };
+        const timer = revalidate && tailer ? setInterval(() => void refresh(), this.refreshMs) : undefined;
+        timer?.unref?.();
+        const changes = revalidate ? ['user:*', 'group:*', 'token:*', 'session:*'].map((pattern) => bus.subscribe(pattern, () => void refresh())) : [];
+        await ended;
+        if (timer) clearInterval(timer);
+        for (const off of [...offs, ...changes]) off();
         return 0;
     }
 }
@@ -451,14 +481,20 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
     processors: ICliCommandProcessor[];
     private readonly list: EventsCatalogProcessor;
 
-    constructor(catalog: CliEventCatalog, bus: () => CliEventBus | undefined, custom: CustomEventTypes, connections: () => CliEventConnection[]) {
+    constructor(
+        catalog: CliEventCatalog,
+        bus: () => CliEventBus | undefined,
+        custom: CustomEventTypes,
+        connections: () => CliEventConnection[],
+        revalidate?: () => ((ctx: CliServerAuthContext) => Promise<CliServerAuthContext | undefined>) | undefined,
+    ) {
         super();
         this.list = new EventsCatalogProcessor(catalog);
         this.processors = [
             this.list,
             new EventsPublishProcessor(catalog, bus),
             new EventsListProcessor(catalog, bus),
-            new EventsTailProcessor(catalog, bus),
+            new EventsTailProcessor(catalog, bus, revalidate),
             new EventsTransportProcessor(bus),
             new EventsConnectionsProcessor(connections),
             new EventsTypesProcessor(custom),

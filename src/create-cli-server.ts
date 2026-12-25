@@ -1134,7 +1134,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         );
     }
     if (cliRoutes && !registry.findProcessor('events')) {
-        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections()));
+        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections(), () => eventSocketManager.revalidateCaller()));
     }
     // The server's own sources: the security warning, restart required (now and on every change)
     syncAnonymousAdminNotification(notifications, allowAnonymousAdmin);

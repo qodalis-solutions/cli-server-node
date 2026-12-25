@@ -223,3 +223,19 @@ describe('RabbitMQ details (review of the Python port)', () => {
         expect(nacks[0]).toBeGreaterThanOrEqual(70);
     });
 });
+
+describe('events tail follows its principal (contract 25)', () => {
+    it('resolves the caller again on the refresh and ends the stream with the session', async () => {
+        const { EventsTailProcessor } = await import('../processors/cli-events-command-processor');
+        const { runAsCliCaller } = await import('@qodalis/cli-server-abstractions');
+        const lines: string[] = [];
+        const answers: Array<unknown> = [undefined];
+        const tail = new EventsTailProcessor({ find: () => undefined } as never, () => ({ subscribe: () => () => undefined }) as never, () => async () => answers.shift() as never);
+        (tail as unknown as { refreshMs: number }).refreshMs = 20;
+        const ctrl = new AbortController();
+        const ctx = { userId: 'u1', userName: 'ann', permissions: ['events:read'] } as never;
+        const code = await runAsCliCaller(ctx, () => tail.handleStreamAsync({ command: 'tail', value: '', chainCommands: [], args: {} } as never, (o) => void lines.push(String((o as { value: string }).value)), ctrl.signal));
+        expect(code).toBe(0);
+        expect(lines.some((l) => l.includes('session ended'))).toBe(true);
+    });
+});

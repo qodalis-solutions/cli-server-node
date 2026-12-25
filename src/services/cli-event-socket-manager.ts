@@ -435,6 +435,12 @@ export class CliEventSocketManager {
      * A principal changed (a user, group, token or session of the users plugin): the sockets of `userId` (all when absent) resolve
      * their permissions again, so what they receive follows the change. Also runs every 30 seconds.
      */
+    /** Resolves a caller again with the auth provider (`undefined` when it cannot be resolved any more); for what streams with a caller, such as `events tail`. */
+    revalidateCaller(): ((ctx: CliServerAuthContext) => Promise<CliServerAuthContext | undefined>) | undefined {
+        const auth = this._auth;
+        return auth?.revalidate ? (ctx) => auth.revalidate!(ctx) : undefined;
+    }
+
     async principalChanged(userId?: string): Promise<void> {
         const auth = this._auth;
         if (!auth?.revalidate) return;
