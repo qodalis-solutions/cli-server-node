@@ -413,6 +413,8 @@ export interface FlowsStore {
 
     /** Ordered by `seq`. */
     listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>>;
+    /** Every step row of the run in one of these statuses, ordered by `seq` (a run with a loop has thousands of rows: nothing reads "the first page" to find a waiting one). */
+    stepsWithStatus(runId: string, statuses: readonly FlowRunStepRecord['status'][]): Promise<FlowRunStepRecord[]>;
     /** Deletes finished runs completed before `before`, and their steps, `batchSize` runs per transaction; how many runs. */
     pruneRuns(before: string, batchSize?: number): Promise<number>;
 }

@@ -745,7 +745,7 @@ export class FlowsService {
         if (run.status !== 'failed' && run.status !== 'timed_out') throw FlowsError.notRetryable();
         const flow = await this.store.getFlow(run.flowId);
         if (flow && !(await this.canRun(caller, flow.runners))) throw FlowsError.notRunner();
-        const failedStep = [...(await this.store.listSteps(id, { page: 1, size: 100, skip: 0 })).items].reverse().find((s) => s.status === 'failed');
+        const failedStep = (await this.store.stepsWithStatus(id, ['failed'])).pop();
         const nodeId = run.error?.nodeId ?? run.state.tokens[0]?.nodeId ?? failedStep?.nodeId;
         if (!nodeId) throw FlowsError.notRetryable();
         const steps = { ...run.state.steps };

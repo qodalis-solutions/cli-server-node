@@ -706,6 +706,23 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('stepsWithStatus answers every row of the run in those statuses, in seq order, past the first hundred', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+            const rows = Array.from({ length: 250 }, (_, i) => step(r.id, i + 1, { status: i === 149 || i === 249 ? 'waiting' : i === 3 ? 'failed' : 'completed' }));
+            await store.saveRun(mine, 'mine', { insert: rows });
+            expect((await store.stepsWithStatus(r.id, ['waiting'])).map((x) => x.seq)).toEqual([150, 250]);
+            expect((await store.stepsWithStatus(r.id, ['waiting', 'failed'])).map((x) => x.seq)).toEqual([4, 150, 250]);
+            expect(await store.stepsWithStatus(r.id, [])).toEqual([]);
+            expect(await store.stepsWithStatus(r.id, ['cancelled'])).toEqual([]);
+            expect(await store.stepsWithStatus('nope', ['waiting'])).toEqual([]);
+            await done();
+        });
+
         it('the last-run columns follow the newest run of a flow', async () => {
             await fresh();
             const f = flow();

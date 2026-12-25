@@ -115,8 +115,7 @@ export class EventWaiters {
         for (let page = 1; ; page++) {
             const runs = await store.listRuns({ status: 'waiting', paging: { page, size: 100, skip: (page - 1) * 100 } });
             for (const run of runs.items) {
-                const steps = await store.listSteps(run.id, { page: 1, size: 100, skip: 0 });
-                for (const row of steps.items) {
+                for (const row of await store.stepsWithStatus(run.id, ['waiting'])) {
                     if (row.type !== 'control.waitForEvent' || row.status !== 'waiting' || !row.output || typeof row.output !== 'object') continue;
                     const note = row.output as { event?: unknown; filter?: unknown; match?: unknown };
                     if (typeof note.event !== 'string') continue;

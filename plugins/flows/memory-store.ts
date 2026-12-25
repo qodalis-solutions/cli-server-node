@@ -534,6 +534,10 @@ export class MemoryFlowsStore implements FlowsStore {
         return page(rows, paging);
     }
 
+    async stepsWithStatus(runId: string, statuses: readonly FlowRunStepRecord['status'][]): Promise<FlowRunStepRecord[]> {
+        return [...(this.steps.get(runId)?.values() ?? [])].filter((r) => statuses.includes(r.status)).sort((a, b) => a.seq - b.seq).map(copy);
+    }
+
     async pruneRuns(before: string, _batchSize = PRUNE_BATCH_SIZE): Promise<number> {
         const old = [...this.runs.values()].filter((r) => FINISHED_RUN_STATUSES.includes(r.status) && r.completedAt !== null && r.completedAt < before);
         old.sort((a, b) => (a.completedAt as string).localeCompare(b.completedAt as string));

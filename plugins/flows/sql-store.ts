@@ -1230,32 +1230,36 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
+    private static stepRow(r: Row): FlowRunStepRecord {
+        return {
+            runId: String(r.RunId),
+            seq: num(r.Seq),
+            nodeId: String(r.NodeId),
+            type: String(r.Type),
+            status: String(r.Status) as FlowRunStepRecord['status'],
+            visit: num(r.Visit),
+            attempt: num(r.Attempt),
+            port: str(r.Port),
+            input: json<unknown>(r.InputJson, null),
+            output: json<unknown>(r.OutputJson, null),
+            error: json<FlowRunStepRecord['error']>(r.ErrorJson, null),
+            startedAt: iso(r.StartedAt) ?? '',
+            completedAt: iso(r.CompletedAt),
+        };
+    }
+
     async listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>> {
         return this.session(async (db, t, q) => {
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ?`, [runId]))[0]?.N);
             const p = SqlFlowsStore.paging(db.dialect, paging);
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ? ORDER BY ${q('Seq')}${p.sql}`, [runId, ...p.params]);
-            return {
-                items: rows.map(
-                    (r): FlowRunStepRecord => ({
-                        runId: String(r.RunId),
-                        seq: num(r.Seq),
-                        nodeId: String(r.NodeId),
-                        type: String(r.Type),
-                        status: String(r.Status) as FlowRunStepRecord['status'],
-                        visit: num(r.Visit),
-                        attempt: num(r.Attempt),
-                        port: str(r.Port),
-                        input: json<unknown>(r.InputJson, null),
-                        output: json<unknown>(r.OutputJson, null),
-                        error: json<FlowRunStepRecord['error']>(r.ErrorJson, null),
-                        startedAt: iso(r.StartedAt) ?? '',
-                        completedAt: iso(r.CompletedAt),
-                    }),
-                ),
-                total,
-            };
+            return { items: rows.map(SqlFlowsStore.stepRow), total };
         });
+    }
+
+    async stepsWithStatus(runId: string, statuses: readonly FlowRunStepRecord['status'][]): Promise<FlowRunStepRecord[]> {
+        if (statuses.length === 0) return [];
+        return this.session(async (db, t, q) => (await db.query<Row>(`SELECT * FROM ${t('FlowRunSteps')} WHERE ${q('RunId')} = ? AND ${q('Status')} IN (${marks(statuses.length)}) ORDER BY ${q('Seq')}`, [runId, ...statuses])).map(SqlFlowsStore.stepRow));
     }
 
     async pruneRuns(before: string, batchSize = PRUNE_BATCH_SIZE): Promise<number> {
