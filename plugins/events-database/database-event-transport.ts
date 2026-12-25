@@ -573,19 +573,24 @@ export class DatabaseEventTransport implements ICliEventTransport {
         }
         const targets = [...this.local.values()].filter((g) => (all || only.has(g.name)) && (g.instance || g.group));
         for (const g of targets) {
-            const capacity = g.group?.batch ? (g.running === 0 ? g.group.batch.maxBatch : 0) : Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
-            if (capacity <= 0) continue;
-            let claimed: Claimed[];
-            try {
-                claimed = await this.claim(g, capacity);
-                this.healthy(true);
-            } catch (err) {
-                this.healthy(false, `events database: ${(err as Error)?.message ?? err}`);
-                this.host?.log.warn(`reading the deliveries of ${g.name} failed`, err);
-                continue;
+            // A broadcast (an instance group) is never rationed: every pending one is taken at each poll, in pages, so a kick, a revocation or a cache
+            // drop is not delayed behind a backlog or a stuck handler (contract 22). A group is limited by `parallel`; a batch group has one call at a time.
+            for (;;) {
+                const capacity = g.instance ? CLAIM_MAX : g.group?.batch ? (g.running === 0 ? g.group.batch.maxBatch : 0) : Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
+                if (capacity <= 0) break;
+                let claimed: Claimed[];
+                try {
+                    claimed = await this.claim(g, capacity);
+                    this.healthy(true);
+                } catch (err) {
+                    this.healthy(false, `events database: ${(err as Error)?.message ?? err}`);
+                    this.host?.log.warn(`reading the deliveries of ${g.name} failed`, err);
+                    break;
+                }
+                if (claimed.length && g.group?.batch) this.runBatch(g, claimed);
+                else for (const c of claimed) this.run(g, c);
+                if (!g.instance || claimed.length < capacity) break;
             }
-            if (claimed.length && g.group?.batch) this.runBatch(g, claimed);
-            else for (const c of claimed) this.run(g, c);
         }
     }
 

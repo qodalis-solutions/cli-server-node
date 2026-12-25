@@ -86,12 +86,12 @@ function suite(name: string, backend: Backend): void {
         async function rig(extra: Partial<DatabaseEventTransportOptions> = {}) {
             const opened = await backend.open();
             cleanups.push(opened.cleanup);
-            const make = async (index: 0 | 1, id: string, options: Partial<DatabaseEventTransportOptions> = {}): Promise<Copy> => {
+            const make = async (index: 0 | 1, id: string, options: Partial<DatabaseEventTransportOptions> = {}, deliver?: CliEventTransportHost['deliverBroadcast']): Promise<Copy> => {
                 const transport = new DatabaseEventTransport({ connection: opened.connections[index], tablePrefix: opened.prefix, ...FAST, ...extra, ...options });
                 const copy: Copy = { transport, id, received: [], logs: [], health: [] };
                 const host: CliEventTransportHost = {
                     instanceId: id,
-                    deliverBroadcast: async (event) => void copy.received.push(event),
+                    deliverBroadcast: deliver ?? (async (event) => void copy.received.push(event)),
                     log: { warn: (m) => void copy.logs.push(`warn: ${m}`), error: (m) => void copy.logs.push(`error: ${m}`) },
                     health: { ok: () => void copy.health.push('ok'), failing: (m) => void copy.health.push(`failing: ${m}`) },
                 };
@@ -220,6 +220,21 @@ function suite(name: string, backend: Backend): void {
             await a.transport.publish(Array.from({ length: 40 }, (_, i) => event('w:n', i)));
             await until(() => finished === 40);
             expect(peak).toBeGreaterThan(20);
+        });
+
+        it('broadcasts are not rationed: a copy whose handlers are stuck still takes every pending broadcast (contract 22)', async () => {
+            const { make } = await rig();
+            const delivered: string[] = [];
+            let release!: () => void;
+            const stuck = new Promise<void>((r) => (release = r));
+            const a = await make(0, 'copy-a');
+            await make(1, 'copy-b', {}, async (e) => {
+                delivered.push(e.id);
+                await stuck; // every handler of the first ten never ends
+            });
+            await a.transport.publish(Array.from({ length: 40 }, (_, i) => event('b:n', i)));
+            await until(() => delivered.length === 40);
+            release();
         });
 
         it('a batch group gets what is claimed (at most maxBatch) in one call, one call at a time per copy; a failing call retries every event', async () => {
