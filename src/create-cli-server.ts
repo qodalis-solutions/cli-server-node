@@ -1009,6 +1009,18 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if (plugin.serverAuth && typeof (plugin as { requireHostToken?: unknown }).requireHostToken === 'function' && !builder.pluginServices.has('users')) {
             builder.pluginServices.set('users', plugin);
         }
+        // The databases of the databases plugin (the set `CliDatabasesBuilder.build()` returns), for the plugins that keep
+        // their tables in one (reports, messaging, content), however it was added
+        const databases = (plugin as { databases?: unknown }).databases;
+        if (databases && typeof (databases as { database?: unknown }).database === 'function' && !builder.pluginServices.has('databases')) {
+            builder.pluginServices.set('databases', databases);
+        }
+        // The services of messaging, content and reports, the ones their entries share (`messaging`, `content`, `reports`)
+        const sharedService = (plugin as { service?: unknown }).service;
+        const moduleName = plugin.module?.name;
+        if (sharedService && typeof sharedService === 'object' && (moduleName === 'messaging' || moduleName === 'content' || moduleName === 'reports') && !builder.pluginServices.has(moduleName)) {
+            builder.pluginServices.set(moduleName, sharedService);
+        }
         const installed = plugin.installedPlugin ?? installedPluginOf(plugin);
         if (installed) {
             builder.addInstalledPlugin(installed);
