@@ -145,7 +145,8 @@ export class CliEventBus implements ICliEventBus {
     }
 
     private _remember(event: CliEvent): void {
-        if (this._options.catalog?.()?.find(event.type)?.history === false) return;
+        // Contract 4.6/21.1: no local event and no type that opted out (`log:entry` would otherwise flood the ring)
+        if (event.local || this._options.catalog?.()?.find(event.type)?.history === false) return;
         this._history.push(event);
         if (this._history.length > EVENT_HISTORY_SIZE) this._history.splice(0, this._history.length - EVENT_HISTORY_SIZE);
     }

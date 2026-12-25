@@ -3,6 +3,7 @@ import {
     CliCommandProcessor,
     CliProcessCommand,
     audienceAllows,
+    resolveEventAudience,
     cliEventPatternMatches,
     col,
     getPositionals,
@@ -136,8 +137,7 @@ class EventsPublishProcessor extends CliCommandProcessor {
 }
 
 /** The events the calling terminal may see: its permissions against each event's audience (events:admin sees all). */
-function visibleTo(catalog: CliEventCatalog, event: CliEvent): boolean {
-    const caller = getCliCaller();
+function visibleTo(event: CliEvent, caller = getCliCaller()): boolean {
     if (!caller) return !event.audience.internal;
     if (hasCliPermission(caller.permissions, ADMIN)) return true;
     return !event.audience.internal && audienceAllows(event.audience, { userId: caller.userId, can: (p) => hasCliPermission(caller.permissions, p) }, true);
@@ -175,11 +175,11 @@ class EventsListProcessor extends CliCommandProcessor {
         const admin = holds(ADMIN);
         const all = bus
             .history()
-            .filter((e) => (!type || cliEventPatternMatches(e.type, type)) && (!correlation || e.correlationId === correlation) && (!q || `${e.type} ${e.source}`.toLowerCase().includes(q)) && visibleTo(this.catalog, e))
+            .filter((e) => (!type || cliEventPatternMatches(e.type, type)) && (!correlation || e.correlationId === correlation) && (!q || `${e.type} ${e.source}`.toLowerCase().includes(q)) && visibleTo(e))
             .reverse();
         const page = intArg(command, 'page', 1, 1, 1_000_000);
         const size = intArg(command, 'size', 20, 1, 100);
-        const items = all.slice((page - 1) * size, page * size).map((e) => ({ ...e, data: admin ? e.data : limitWireData(this.catalog.find(e.type)?.schema, e.data) }));
+        const items = all.slice((page - 1) * size, page * size).map(({ audience: _audience, local: _local, ...e }) => ({ ...e, data: admin ? e.data : limitWireData(this.catalog.find(e.type)?.schema, e.data) }));
         if (command.args?.json) {
             out.text(JSON.stringify({ items, total: all.length }, null, 2));
             return 0;
@@ -222,10 +222,12 @@ class EventsTailProcessor extends CliCommandProcessor implements ICliStreamComma
             return 1;
         }
         const patterns = getPositionals(command).length ? getPositionals(command) : ['*'];
+        // Who is tailing is fixed now: a handler runs in the publisher's context (or the transport's), so the ambient caller at delivery is someone else
+        const tailer = getCliCaller();
         const admin = holds(ADMIN);
         const offs = patterns.map((pattern) =>
             bus.subscribe(pattern, (event) => {
-                if (!visibleTo(this.catalog, event)) return;
+                if (!visibleTo(event, tailer)) return;
                 emit({ type: 'text', value: line(event, admin ? event.data : limitWireData(this.catalog.find(event.type)?.schema, event.data)) });
             }),
         );
@@ -319,7 +321,12 @@ class EventsTypesProcessor extends CliCommandProcessor {
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const [action, type] = getPositionals(command);
         if (!action) {
-            const items = this.custom.list();
+            const caller = getCliCaller();
+            const items = this.custom.list().map((e) => {
+                if (!caller || hasCliPermission(caller.permissions, ADMIN) || audienceAllows(resolveEventAudience(e.audience), { userId: caller.userId, can: (p) => hasCliPermission(caller.permissions, p) }, true)) return e;
+                const { schema: _schema, sample: _sample, ...rest } = e;
+                return rest;
+            });
             if (command.args?.json) {
                 out.text(JSON.stringify({ items, total: items.length }, null, 2));
                 return 0;

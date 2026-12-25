@@ -94,11 +94,12 @@ export function limitWireData(schema: Record<string, unknown> | undefined, data:
 export function resolveEventAudience(spec: CliEventAudienceSpec | undefined, published?: CliEventAudience): CliEventAudience {
     if (spec === undefined || spec === 'internal') return { internal: true };
     // The declaration is the outer limit; the publisher's audience can only narrow it (a person must be admitted by both)
-    const narrowUser = published?.userId && !(typeof spec === 'object' && spec.user) ? published.userId : undefined;
+    // A narrowing that is present but empty (`userId: ''`, `userIds: []`) narrows to nobody (contract 21.1): it never widens
+    const narrowUser = published?.userId !== undefined && !(typeof spec === 'object' && spec.user) ? published.userId : undefined;
     // A permission the declaration already requires narrows nothing
     const narrowPermission = published?.permission && !(typeof spec === 'object' && spec.permission === published.permission) ? published.permission : undefined;
-    const narrowUsers = published?.userIds?.length ? [...published.userIds] : undefined;
-    const narrow = narrowUser || narrowUsers || narrowPermission ? { narrow: { ...(narrowUser ? { userId: narrowUser } : {}), ...(narrowUsers ? { userIds: narrowUsers } : {}), ...(narrowPermission ? { permission: narrowPermission } : {}) } } : {};
+    const narrowUsers = published?.userIds ? [...published.userIds] : undefined;
+    const narrow = narrowUser !== undefined || narrowUsers || narrowPermission ? { narrow: { ...(narrowUser !== undefined ? { userId: narrowUser } : {}), ...(narrowUsers ? { userIds: narrowUsers } : {}), ...(narrowPermission ? { permission: narrowPermission } : {}) } } : {};
     if (spec === 'authenticated') return { authenticated: true, ...narrow };
     const user = spec.user && published?.userId ? published.userId : undefined;
     // `{ user: true }` without a user (and no permission) admits nobody

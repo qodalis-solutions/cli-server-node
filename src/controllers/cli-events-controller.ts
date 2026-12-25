@@ -92,7 +92,17 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
     router.get('/types', (req, res) => {
         const p = paging(req, res);
         if (!p) return;
-        res.json(pageOf(deps.custom.list().filter((e) => matchesText(req.query.q, e.type, e.description)), p));
+        const principal = deps.principal(req);
+        // Like the catalog: a type whose audience the caller is not in is listed without its fields
+        const items = deps.custom
+            .list()
+            .filter((e) => matchesText(req.query.q, e.type, e.description))
+            .map((e) => {
+                if (deps.can(req, ADMIN) || audienceAllows(resolveSpec(e.audience), principal, deps.signInRequired())) return e;
+                const { schema: _schema, sample: _sample, ...rest } = e;
+                return rest;
+            });
+        res.json(pageOf(items, p));
     });
     const typeFailure = (err: unknown, res: Response): void => {
         if (err instanceof CustomTypeError) return void res.status(err.status).json({ error: err.message, code: err.code, ...(err.issues.length ? { issues: err.issues } : {}) });
