@@ -109,6 +109,8 @@ export interface FlowRunToken {
     signal?: true;
     /** What `signalRun` delivered: the node completes with it when the run resumes. */
     result?: FlowSignalResult;
+    /** A debug run paused before this node (it has not run); the signal is the debugger's answer. */
+    pause?: true;
     /** The node the token came from and the port it left by (a loop tells its own body from the outside by them). */
     from?: string;
     via?: string;
@@ -122,8 +124,35 @@ export interface FlowRunState {
     steps: Record<string, { output?: unknown; error?: { code: string; message: string } }>;
     visits: Record<string, number>;
     stepCount: number;
+    /** Debug runs only: the pause rules, breakpoints and mocks. */
+    debug?: FlowDebugState;
     /** The last failure that was routed on (an error branch or `continue`): `run.error` in the context. */
     lastError?: { step: string; code: string; message: string };
+}
+
+/** What a run that is `queued` or `waiting` waits for (contract 23.1); `queue` and `worker` are worked out when the answer is built, the others are columns. */
+export type FlowWaitKind = 'task' | 'event' | 'timer' | 'retry' | 'subflow' | 'debugger' | 'queue' | 'worker';
+export const STORED_WAIT_KINDS: readonly FlowWaitKind[] = ['task', 'event', 'timer', 'retry', 'subflow', 'debugger'];
+
+/** What a debug run was started with, and what the debugger changed since (kept in the run's state). */
+export interface FlowDebugState {
+    pause?: 'first' | 'each';
+    breakpoints: string[];
+    mocks: Record<string, { port: string; output?: unknown }>;
+    /** After `step`: pause before the next step too. */
+    stepping?: boolean;
+    /** The step visit the debugger just released (`<node>:<visit>`): it does not pause there again. */
+    released?: string;
+}
+
+/** What the engine recorded for a step of a debug run (contract 23.2). */
+export interface FlowStepTrace {
+    evaluations: Array<{ path: string; source: string; value: unknown }>;
+    vars?: Record<string, unknown>;
+    decision?: { expression: string; value: unknown; port: string };
+    mocked: boolean;
+    events: Array<{ at: string; what: string; detail?: string }>;
+    truncated?: boolean;
 }
 
 export interface FlowRunError {
@@ -148,6 +177,14 @@ export interface FlowRunListRow {
     createdAt: string;
     startedAt: string | null;
     completedAt: string | null;
+    /** A debug run records a trace per step and can be paused (contract 23). */
+    debug?: boolean;
+    /** When a waiting run is due. */
+    wakeAt?: string | null;
+    /** What the run waits for since when: the columns written when it parks and cleared when it resumes (`queue` and `worker` are never stored). */
+    waitKind?: FlowWaitKind | null;
+    waitNodeId?: string | null;
+    waitSince?: string | null;
 }
 
 export interface FlowRunRecord extends FlowRunListRow {
@@ -180,6 +217,8 @@ export interface FlowRunStepRecord {
     error: { code: string; message: string } | null;
     startedAt: string;
     completedAt: string | null;
+    /** Only a debug run has one. */
+    trace?: FlowStepTrace | null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -201,6 +240,13 @@ export interface FlowRunQuery {
     /** ISO times on `createdAt` (`from` inclusive, `to` exclusive). */
     from?: string;
     to?: string;
+    /** Only runs that wait for one of these stored kinds. */
+    waitingFor?: FlowWaitKind[];
+    /** Only runs waiting since this time or before (ISO). */
+    waitingBefore?: string;
+    debug?: boolean;
+    /** `waiting`: the longest-waiting first. */
+    sort?: 'waiting';
     paging: PageRequest;
 }
 

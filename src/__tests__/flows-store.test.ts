@@ -763,6 +763,53 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('what a run waits for is a column set when it parks and cleared by the claim that resumes it; the list filters and sorts by it', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const a = run(f.id, { createdAt: at(1) });
+            const b = run(f.id, { createdAt: at(2) });
+            const c = run(f.id, { createdAt: at(3), debug: true });
+            await store.insertRuns([a, b, c]);
+            const all = await store.claimRuns(at(10), 10, claim('tk'), unlimited);
+            const park = async (id: string, kind: 'task' | 'timer', since: number) => {
+                const claimed = all.find((r) => r.id === id)!;
+                await store.saveRun({ ...claimed, status: 'waiting', wakeAt: at(5000), claimToken: null, leaseUntil: null, waitKind: kind, waitNodeId: 'review', waitSince: at(since) }, 'tk');
+            };
+            await park(a.id, 'task', 100);
+            await park(b.id, 'timer', 50);
+            await park(c.id, 'timer', 70);
+            expect((await store.getRun(a.id))).toMatchObject({ status: 'waiting', waitKind: 'task', waitNodeId: 'review', waitSince: at(100) });
+            const ids = async (q: object) => (await store.listRuns({ paging: paging(), ...q })).items.map((r) => r.id);
+            expect(await ids({ waitingFor: ['timer'], sort: 'waiting' })).toEqual([b.id, c.id]);
+            expect(await ids({ waitingFor: ['task', 'timer'], sort: 'waiting' })).toEqual([b.id, c.id, a.id]);
+            expect(await ids({ waitingBefore: at(70), sort: 'waiting' })).toEqual([b.id, c.id]);
+            expect(await ids({ debug: true })).toEqual([c.id]);
+            expect(await ids({ debug: false, waitingFor: ['timer'] })).toEqual([b.id]);
+            expect((await store.listRuns({ paging: paging() })).items.find((r) => r.id === a.id)).toMatchObject({ waitKind: 'task', wakeAt: at(5000), debug: false });
+            // the claim that resumes it clears the columns
+            const [again] = await store.claimRuns(at(6000), 10, claim('resume'), unlimited);
+            expect(again.waitKind ?? null).toBeNull();
+            expect(await store.getRun(again.id)).toMatchObject({ waitKind: null, waitNodeId: null, waitSince: null });
+            await done();
+        });
+
+        it('a step row keeps its trace', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            const [claimed] = await store.claimRuns(at(10), 1, claim('t'), unlimited);
+            const trace = { evaluations: [{ path: 'url', source: '{{ a }}', value: 1 }], mocked: false, events: [{ at: at(1), what: 'started' }] };
+            const step = { runId: r.id, seq: 1, nodeId: 'n', type: 'control.set', status: 'completed' as const, visit: 1, attempt: 1, port: 'out', input: null, output: null, error: null, startedAt: at(1), completedAt: at(2), trace };
+            await store.saveRun(claimed, 't', { insert: [step] });
+            expect((await store.listSteps(r.id, paging())).items[0].trace).toEqual(trace);
+            await store.saveRun(claimed, 't', { update: [{ ...step, trace: { ...trace, mocked: true } }] });
+            expect((await store.listSteps(r.id, paging())).items[0].trace?.mocked).toBe(true);
+            await done();
+        });
+
         it('the flow row is written when a run starts and when it ends, not at every checkpoint', async () => {
             await fresh();
             const f = flow();

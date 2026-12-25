@@ -30,6 +30,7 @@ import {
     MAX_NODES,
     TRIGGER_NODE_ID,
     canonicalize,
+    parseDuration,
     type FlowDefinition,
     type FlowIssue,
 } from './model';
@@ -43,9 +44,12 @@ import {
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
     FlowNameTakenError,
+    STORED_WAIT_KINDS,
+    type FlowWaitKind,
     type FlowLimitColumns,
     type FlowListRow,
     type FlowRecord,
+    type FlowRunListRow,
     type FlowRunRecord,
     type FlowRunState,
     type FlowRunStatus,
@@ -53,6 +57,7 @@ import {
     type FlowTrigger,
 } from './store';
 import { isValid, validateDefinition } from './validate';
+import { waitingFor, type FlowWaitingFor } from './waiting';
 
 /** Who is calling: a signed-in user with their permissions, or the system (sources, jobs, code), which may do everything. */
 export interface FlowsCaller {
@@ -139,6 +144,8 @@ export interface FlowView extends FlowListRow {
 }
 
 export interface FlowRunView extends Omit<FlowRunRecord, 'claimToken' | 'leaseUntil' | 'draftDefinition'> {
+    /** Why a queued or waiting run stands still (contract 23.1). */
+    waitingFor?: FlowWaitingFor;
     /** The definition the run executes: its version's, or its copy of the draft. */
     definition: FlowDefinition | null;
 }
@@ -218,6 +225,10 @@ export class FlowsService {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    private nowDate(): Date {
+        return (this.options.clock ?? (() => new Date()))();
+    }
 
     private now(): string {
         return (this.options.clock ?? (() => new Date()))().toISOString();
@@ -716,7 +727,29 @@ export class FlowsService {
             if (Number.isNaN(date.getTime())) throw FlowsError.invalidField(field, `${field} must be an ISO date and time`);
             return date.toISOString();
         };
-        return this.store.listRuns({ flowId, status, from: time('from'), to: time('to'), paging });
+        const kinds = typeof query.waitingFor === 'string' && query.waitingFor ? query.waitingFor.split(',') : [];
+        const known: readonly string[] = [...STORED_WAIT_KINDS, 'queue', 'worker'];
+        if (kinds.some((k) => !known.includes(k))) throw FlowsError.invalidField('waitingFor', `waitingFor must be some of ${known.join(', ')}`);
+        const stored = kinds.filter((k) => STORED_WAIT_KINDS.includes(k as FlowWaitKind)) as FlowWaitKind[];
+        const computed = kinds.some((k) => k === 'queue' || k === 'worker');
+        let waitingBefore: string | undefined;
+        if (typeof query.waitingOver === 'string' && query.waitingOver) {
+            const ms = parseDuration(query.waitingOver);
+            if (ms === undefined) throw FlowsError.invalidField('waitingOver', 'waitingOver must be a duration such as 30m, 1h or 2d');
+            waitingBefore = new Date(this.nowDate().getTime() - ms).toISOString();
+        }
+        const debugFilter = query.debug === 'true' || query.debug === true ? true : query.debug === 'false' || query.debug === false ? false : undefined;
+        if (query.sort !== undefined && query.sort !== '' && query.sort !== 'waiting') throw FlowsError.invalidField('sort', 'sort must be waiting');
+        // `queue` and `worker` are queued runs, never stored: asking for them reads the queued runs and keeps those the answer says wait for that
+        const effectiveStatus = computed && !stored.length && !status ? 'queued' : status;
+        const result = await this.store.listRuns({ flowId, status: effectiveStatus, from: time('from'), to: time('to'), waitingFor: stored.length && !computed ? stored : undefined, waitingBefore, debug: debugFilter, sort: query.sort === 'waiting' ? 'waiting' : undefined, paging });
+        const active = await this.store.activeRunCounts([...new Set(result.items.filter((r) => r.status === 'queued').map((r) => r.flowId))]);
+        const limits = new Map<string, number>();
+        for (const id of active.keys()) limits.set(id, (await this.store.getFlow(id))?.limits.maxConcurrentRuns ?? Infinity);
+        const ctx = { store: this.store, now: () => this.nowDate(), active, maxConcurrent: (id: string) => limits.get(id) ?? Infinity };
+        let items: Array<FlowRunListRow & { waitingFor?: FlowWaitingFor }> = await Promise.all(result.items.map(async (r) => ({ ...r, ...(await waitingFor(r, ctx).then((w) => (w ? { waitingFor: w } : {}))) })));
+        if (computed) items = items.filter((r) => (r.waitingFor !== undefined && kinds.includes(r.waitingFor.kind)) || (stored.length > 0 && r.waitKind && stored.includes(r.waitKind)));
+        return { items, total: computed ? items.length : result.total };
     }
 
     private async loadRun(id: string): Promise<FlowRunRecord> {
@@ -727,9 +760,13 @@ export class FlowsService {
 
     async run(caller: FlowsCaller, id: string): Promise<FlowRunView> {
         this.require(caller, FlowsPermissions.read);
-        const { claimToken: _token, leaseUntil: _lease, draftDefinition, ...run } = await this.loadRun(id);
+        const full = await this.loadRun(id);
+        const { claimToken: _token, leaseUntil: _lease, draftDefinition, ...run } = full;
         const definition = draftDefinition ?? (await this.store.getVersion(run.flowId, run.flowVersion))?.definition ?? null;
-        return { ...run, definition };
+        const active = run.status === 'queued' ? await this.store.activeRunCounts([run.flowId]) : undefined;
+        const limit = run.status === 'queued' ? (await this.store.getFlow(run.flowId))?.limits.maxConcurrentRuns : undefined;
+        const waiting = await waitingFor(run, { store: this.store, now: () => this.nowDate(), active, maxConcurrent: () => limit ?? Infinity }, full, definition);
+        return { ...run, definition, ...(waiting ? { waitingFor: waiting } : {}) };
     }
 
     async steps(caller: FlowsCaller, id: string, query: Record<string, unknown> = {}) {

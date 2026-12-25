@@ -226,6 +226,25 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                 await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.FlowRuns, schema)} DROP COLUMN ${quoteIdent(db.dialect, 'PendingJson')}`);
             },
         },
+        {
+            id: '7',
+            name: 'why a run waits, and debug runs',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const add = (table: string, name: string, type: string) => db.exec(`ALTER TABLE ${quoteTable(d, table, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, name)} ${type} NULL`);
+                await add(names.FlowRuns, 'Debug', t.int);
+                await add(names.FlowRuns, 'WaitKind', t.key);
+                await add(names.FlowRuns, 'WaitNodeId', t.key);
+                await add(names.FlowRuns, 'WaitSince', t.time);
+                await add(names.FlowRunSteps, 'TraceJson', t.long);
+            },
+            down: async (db) => {
+                const drop = (table: string, name: string) => db.exec(`ALTER TABLE ${quoteTable(db.dialect, table, schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
+                for (const name of ['Debug', 'WaitKind', 'WaitNodeId', 'WaitSince']) await drop(names.FlowRuns, name);
+                await drop(names.FlowRunSteps, 'TraceJson');
+            },
+        },
     ]);
 }
 
@@ -269,7 +288,7 @@ const FLOW_LIST_COLUMNS = [
     'ContentHash', 'Missing', 'EnabledBySource', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
-const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt'] as const;
+const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt', 'Debug', 'WaitKind', 'WaitNodeId', 'WaitSince', 'WakeAt'] as const;
 const VERSION_LIST_COLUMNS = ['FlowId', 'Version', 'Note', 'PublishedAt', 'PublishedBy'] as const;
 
 export interface SqlFlowsStoreOptions extends FlowsTableOptions {
@@ -863,6 +882,7 @@ export class SqlFlowsStore implements FlowsStore {
             ['StateJson', JSON.stringify(r.state)], ['OutputJson', stringify(r.output)], ['ErrorJson', stringify(r.error)], ['DraftDefinitionJson', stringify(r.draftDefinition)], ['CorrelationId', r.correlationId],
             ['Hops', r.hops], ['DedupKey', r.dedupKey], ['CancelRequested', bit(r.cancelRequested)], ['StartedBy', stringify(r.startedBy)], ['CreatedAt', r.createdAt], ['StartedAt', r.startedAt],
             ['CompletedAt', r.completedAt], ['WakeAt', r.wakeAt], ['ClaimToken', r.claimToken], ['LeaseUntil', r.leaseUntil],
+            ['Debug', bit(r.debug === true)], ['WaitKind', r.waitKind ?? null], ['WaitNodeId', r.waitNodeId ?? null], ['WaitSince', r.waitSince ?? null],
         ];
     }
 
@@ -881,6 +901,11 @@ export class SqlFlowsStore implements FlowsStore {
             createdAt: iso(r.CreatedAt) ?? '',
             startedAt: iso(r.StartedAt),
             completedAt: iso(r.CompletedAt),
+            debug: flag(r.Debug),
+            waitKind: str(r.WaitKind) as FlowRunListRow['waitKind'],
+            waitNodeId: str(r.WaitNodeId),
+            waitSince: iso(r.WaitSince),
+            wakeAt: iso(r.WakeAt),
         };
     }
 
@@ -1045,7 +1070,7 @@ export class SqlFlowsStore implements FlowsStore {
             if (picked.length === 0) return [];
             // One conditional update for all of them: a run another instance took meanwhile no longer matches
             await db.query(
-                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ? WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
+                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ?, ${q('WaitKind')} = NULL, ${q('WaitNodeId')} = NULL, ${q('WaitSince')} = NULL WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
                 [claim.token, claim.leaseUntil, ...picked, now, now],
             );
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('ClaimToken')} = ? AND ${q('Id')} IN (${marks(picked.length)}) ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [claim.token, ...picked]);
@@ -1136,7 +1161,7 @@ export class SqlFlowsStore implements FlowsStore {
     private static stepFields(s: FlowRunStepRecord): Array<[string, unknown]> {
         return [
             ['NodeId', s.nodeId], ['Type', s.type], ['Status', s.status], ['Visit', s.visit], ['Attempt', s.attempt], ['Port', s.port], ['InputJson', stringify(s.input)], ['OutputJson', stringify(s.output)],
-            ['ErrorJson', stringify(s.error)], ['StartedAt', s.startedAt], ['CompletedAt', s.completedAt],
+            ['ErrorJson', stringify(s.error)], ['StartedAt', s.startedAt], ['CompletedAt', s.completedAt], ['TraceJson', stringify(s.trace ?? null)],
         ];
     }
 
@@ -1188,9 +1213,12 @@ export class SqlFlowsStore implements FlowsStore {
             if (query.flowId) (where.push(`${q('FlowId')} = ?`), params.push(query.flowId));
             if (query.from) (where.push(`${q('CreatedAt')} >= ?`), params.push(query.from));
             if (query.to) (where.push(`${q('CreatedAt')} < ?`), params.push(query.to));
+            if (query.waitingFor?.length) (where.push(`${q('WaitKind')} IN (${marks(query.waitingFor.length)})`), params.push(...query.waitingFor));
+            if (query.waitingBefore) (where.push(`${q('WaitSince')} <= ?`), params.push(query.waitingBefore));
+            if (query.debug !== undefined) (where.push(query.debug ? `${q('Debug')} = 1` : `(${q('Debug')} IS NULL OR ${q('Debug')} = 0)`));
             const statuses = query.status === undefined ? [] : Array.isArray(query.status) ? query.status : [query.status];
             const p = SqlFlowsStore.paging(db.dialect, query.paging);
-            const order = `${q('CreatedAt')} DESC, ${q('Id')} DESC`;
+            const order = query.sort === 'waiting' ? `${q('WaitSince')} ASC, ${q('Id')} ASC` : `${q('CreatedAt')} DESC, ${q('Id')} DESC`;
             const cols = SqlFlowsStore.cols(q, RUN_LIST_COLUMNS);
             if (statuses.length >= 2) {
                 // One query per status, each on the (Status, CreatedAt) index and cut at what the page can need, then the cut of the
@@ -1286,6 +1314,7 @@ export class SqlFlowsStore implements FlowsStore {
             error: json<FlowRunStepRecord['error']>(r.ErrorJson, null),
             startedAt: iso(r.StartedAt) ?? '',
             completedAt: iso(r.CompletedAt),
+            trace: json<FlowRunStepRecord['trace']>(r.TraceJson, null),
         };
     }
 

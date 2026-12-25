@@ -6,7 +6,7 @@ import { SecretMasker, type FlowSecretResolver } from './secrets';
 import { checkRenderedConfig } from './steps/check-config';
 import type { FlowStepRegistry } from './steps/registry';
 import { missingPermissions } from '@qodalis/cli-server-abstractions';
-import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore } from './store';
+import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore, FlowWaitKind } from './store';
 
 /** Timers the engine uses (tests drive them with a fake clock). */
 export interface FlowTimer {
@@ -581,7 +581,11 @@ export class FlowEngine {
         // maxRunDays bounds every wait: a run is due at the latest the moment it is older than the days it may live (then it ends timed_out)
         const lifeEnd = this.iso(new Date(Date.parse(w.run.startedAt ?? this.iso()) + (this.options.settings.maxRunDays ?? DEFAULT_MAX_RUN_DAYS) * 86_400_000 + 1));
         if (lifeEnd < wakeAt) wakeAt = lifeEnd;
-        if (!(await this.checkpoint(w, { status: 'waiting', wakeAt, claimToken: null, leaseUntil: null }))) return false;
+        // What it waits for, written with the park and cleared by the claim that resumes it (contract 23.1)
+        const tok = w.state.tokens[0];
+        const waitType = tok ? w.graph.nodes.get(tok.nodeId)?.type : undefined;
+        const waitKind: FlowWaitKind = tok?.pause ? 'debugger' : !tok?.wait ? 'retry' : waitType === 'human.task' ? 'task' : waitType === 'control.waitForEvent' ? 'event' : waitType === 'control.subflow' ? 'subflow' : 'timer';
+        if (!(await this.checkpoint(w, { status: 'waiting', wakeAt, claimToken: null, leaseUntil: null, waitKind, waitNodeId: tok?.nodeId ?? null, waitSince: this.iso() }))) return false;
         await this.emit(w, 'flow:run-waiting');
         const delay = Date.parse(wakeAt) - this.now().getTime();
         // A signal wait may have been handed a signal that came before the park (the store did it in the checkpoint): look at once

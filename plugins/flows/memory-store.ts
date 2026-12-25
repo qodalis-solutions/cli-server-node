@@ -37,8 +37,8 @@ function listRow(flow: FlowRecord): FlowListRow {
 }
 
 function runListRow(run: FlowRunRecord): FlowRunListRow {
-    const { trigger: _t, input: _i, state: _s, output: _o, draftDefinition: _d, dedupKey: _k, wakeAt: _w, claimToken: _c, leaseUntil: _l, ...row } = copy(run);
-    return row;
+    const { trigger: _t, input: _i, state: _s, output: _o, draftDefinition: _d, dedupKey: _k, claimToken: _c, leaseUntil: _l, ...row } = copy(run);
+    return { ...row, debug: row.debug === true, waitKind: row.waitKind ?? null, waitNodeId: row.waitNodeId ?? null, waitSince: row.waitSince ?? null };
 }
 
 /**
@@ -434,6 +434,10 @@ export class MemoryFlowsStore implements FlowsStore {
             run.status = 'running';
             run.claimToken = claim.token;
             run.leaseUntil = claim.leaseUntil;
+            // The run resumes: it waits for nothing now
+            run.waitKind = null;
+            run.waitNodeId = null;
+            run.waitSince = null;
             return copy(run);
         });
     }
@@ -498,7 +502,14 @@ export class MemoryFlowsStore implements FlowsStore {
             .filter((r) => !statuses || statuses.includes(r.status))
             .filter((r) => !query.from || r.createdAt >= query.from)
             .filter((r) => !query.to || r.createdAt < query.to)
-            .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1))
+            .filter((r) => !query.waitingFor || (r.waitKind !== undefined && r.waitKind !== null && query.waitingFor.includes(r.waitKind)))
+            .filter((r) => !query.waitingBefore || (!!r.waitSince && r.waitSince <= query.waitingBefore))
+            .filter((r) => query.debug === undefined || (r.debug === true) === query.debug)
+            .sort((a, b) =>
+                query.sort === 'waiting'
+                    ? (a.waitSince ?? '9999') < (b.waitSince ?? '9999') ? -1 : (a.waitSince ?? '9999') > (b.waitSince ?? '9999') ? 1 : a.id < b.id ? -1 : 1
+                    : a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1,
+            )
             .map(runListRow);
         return page(rows, query.paging);
     }

@@ -4,7 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { FlowStepError, type FlowStepContext, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { CompiledCache } from '../../plugins/flows/compile';
 import { FlowEngine, retryDelayMs, type FlowStepExecutor, type FlowTimer } from '../../plugins/flows/engine';
+import Database from 'better-sqlite3';
+import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
+import { SqlFlowsStore } from '../../plugins/flows/sql-store';
+import { waitingFor } from '../../plugins/flows/waiting';
 import type { FlowDefinition } from '../../plugins/flows/model';
 import { validateDefinition } from '../../plugins/flows/validate';
 import { FlowsService, SYSTEM_CALLER } from '../../plugins/flows/service';
@@ -100,7 +104,7 @@ interface EnvOptions {
     maxParallelRuns?: number;
     secrets?: Record<string, string>;
     executors?: Record<string, FlowStepExecutor>;
-    store?: MemoryFlowsStore;
+    store?: FlowsStore;
     onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean }) => Promise<void> | void;
     register?: (registry: FlowStepRegistry) => void;
 }
@@ -154,6 +158,7 @@ function env(options: EnvOptions = {}) {
             missing: false,
             enabledBySource: false,
             lastRun: null,
+            limits: { maxConcurrentRuns: 10, overlap: 'queue', maxQueued: 1000 },
             createdAt: time.now().toISOString(),
             createdBy: null,
             updatedAt: time.now().toISOString(),
@@ -1151,5 +1156,88 @@ describe('flows secrets', () => {
         masker.add('pass');
         masker.add('password1');
         expect(masker.value({ a: 'my password1 and pass and abc', b: ['pass'], c: 5, d: null })).toEqual({ a: 'my *** and *** and abc', b: ['***'], c: 5, d: null });
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Why a run waits (contract 23.1), on the memory store and on SQL
+
+describe.each(['memory', 'sqlite'] as const)('flows engine: why a run waits (%s)', (kind) => {
+    const open = (): { store: FlowsStore; close: () => void } => {
+        if (kind === 'memory') return { store: new MemoryFlowsStore(), close: () => undefined };
+        const db = new Database(':memory:');
+        return { store: new SqlFlowsStore({ connection: sqliteConnection(db) }), close: () => db.close() };
+    };
+
+    it('a wait, a retry and an event wait say what they wait for when they park; the claim that resumes the run clears it', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            let fails = 0;
+            e.executors.flaky = async () => {
+                if (fails++ === 0) throw new FlowStepError('boom', 'it broke');
+                return { port: 'out', output: {} };
+            };
+            e.executors.ev = async (ctx) => ({ wait: { signal: true, until: new Date(ctx.now().getTime() + 3_600_000).toISOString(), note: { event: 'order:paid' } } });
+            const flow = await e.addFlow({
+                schema: 1,
+                nodes: [
+                    { id: 'trigger', type: 'trigger.manual', config: {} },
+                    { id: 'flaky', type: 'action.command', config: { command: 'x' }, policy: { retries: 2, retryDelay: '1m' } },
+                    { id: 'nap', type: 'control.wait', config: { duration: '10m' } },
+                    { id: 'ev', type: 'control.waitForEvent', config: { event: 'order:paid', timeout: '1h' } },
+                    { id: 'done', type: 'control.end', config: {} },
+                ],
+                edges: [
+                    { id: 'e1', from: 'trigger', to: 'flaky', port: 'out' },
+                    { id: 'e2', from: 'flaky', to: 'nap', port: 'out' },
+                    { id: 'e3', from: 'nap', to: 'ev', port: 'out' },
+                    { id: 'e4', from: 'ev', to: 'done', port: 'out' },
+                ],
+                permissions: ['commands:execute'],
+            });
+            const run = await e.addRun(flow);
+            const waitsAt = async () => {
+                await e.worker.tick();
+                await e.time.drive(e.worker.settle());
+                const r = (await e.raw.getRun(run.id))!;
+                return { kind: r.waitKind, node: r.waitNodeId, since: r.waitSince, status: r.status, wakeAt: r.wakeAt };
+            };
+            const t0 = e.time.now().toISOString();
+            expect(await waitsAt()).toMatchObject({ status: 'waiting', kind: 'retry', node: 'flaky', since: t0 });
+            e.time.ms = Date.parse((await e.raw.getRun(run.id))!.wakeAt!);
+            expect(await waitsAt()).toMatchObject({ status: 'waiting', kind: 'timer', node: 'nap' });
+            e.time.ms = Date.parse((await e.raw.getRun(run.id))!.wakeAt!);
+            const atEvent = await waitsAt();
+            expect(atEvent).toMatchObject({ status: 'waiting', kind: 'event', node: 'ev' });
+            // the answer for a record with its row: the event type and where it ends
+            const rec = (await e.raw.getRun(run.id))!;
+            const answer = await waitingFor(rec, { store: e.raw, now: e.time.now }, rec, flow.draft);
+            expect(answer).toMatchObject({ kind: 'event', nodeId: 'ev', ref: 'order:paid', until: atEvent.wakeAt });
+            // resuming (the timeout wakes it) clears the columns on the claim
+            e.time.ms = Date.parse(atEvent.wakeAt!);
+            const [claimed] = await e.raw.claimRuns(e.time.now().toISOString(), 1, { token: 'x', leaseUntil: '2999-01-01T00:00:00.000Z' }, () => 5);
+            expect(claimed.waitKind ?? null).toBeNull();
+            expect((await e.raw.getRun(run.id))!.waitKind ?? null).toBeNull();
+        } finally {
+            close();
+        }
+    });
+
+    it('queue and worker are worked out, not stored; a retry says the attempt and the error', async () => {
+        const { store, close } = open();
+        try {
+            const e = env({ store });
+            const flow = await e.addFlow(chain([['s', 'control.set', { values: { a: 1 } }]]));
+            const queued = await e.addRun(flow);
+            const ctx = (active: number, max: number) => ({ store: e.raw, now: e.time.now, active: new Map([[flow.id, active]]), maxConcurrent: () => max });
+            expect(await waitingFor(queued, ctx(0, 5))).toBeUndefined();
+            expect(await waitingFor(queued, ctx(3, 3))).toMatchObject({ kind: 'queue', detail: '3 of 3 runs of this flow are active' });
+            e.time.ms += 11_000;
+            expect(await waitingFor(queued, ctx(0, 5))).toMatchObject({ kind: 'worker', detail: 'no worker picked it up' });
+            expect(await waitingFor({ ...queued, status: 'completed' }, ctx(0, 5))).toBeUndefined();
+        } finally {
+            close();
+        }
     });
 });
