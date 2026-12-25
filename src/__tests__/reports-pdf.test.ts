@@ -46,7 +46,7 @@ function pool(settings: Partial<PdfSettings> = {}): { pool: BrowserPool; setting
 }
 afterAll(async () => {
     await Promise.all(pools.map((p) => p.close()));
-});
+}, 60_000); // closing Chromium takes longer than the 10 s hook default on a loaded machine
 
 describe('without a browser', () => {
     it('a chromiumPath that does not exist answers format_unavailable with the install help', async () => {
