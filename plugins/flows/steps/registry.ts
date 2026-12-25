@@ -297,8 +297,8 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         description: 'Publishes an event on the server\'s bus (source `flows`)',
         ports: ['out'],
         requiredPermissions: ['events:publish'],
-        configSchema: objectSchema({ event: str('Event', { format: 'event-type' }), data: { type: 'object', title: 'Data' } }, ['event']),
-        outputSchema: objectSchema({ id: { type: 'string' } }),
+        configSchema: objectSchema({ event: str('Event', { format: 'event-type' }), data: { type: 'object', title: 'Data' }, delaySeconds: { type: 'number', title: 'Delay (seconds)', description: 'Deliver the event after this many seconds, at most 7 days: it waits in the scheduled events store until it is due', minimum: 0, maximum: 604800 } }, ['event']),
+        outputSchema: objectSchema({ id: { type: 'string' }, notBefore: { type: 'string' } }),
     });
     registry.register({
         type: 'action.notify',

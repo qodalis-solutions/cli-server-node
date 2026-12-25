@@ -24,6 +24,7 @@ export {
     cliDatabaseName,
 } from './connection';
 export { quoteIdent, quoteTable, tableExists, columnExists, renameTable, renameColumn, adoptLegacyTable } from './dialects';
+export { DatabaseScheduledEventStore, createScheduledEventsTable, scheduledEventsMigrations, SCHEDULED_MIGRATION_SOURCE, type ScheduledTableOptions } from './scheduled-events';
 export { createDatabasesController, DatabasesPermissions } from './controller';
 export { CliDatabasesCommandProcessor } from './commands';
 export { DatabasesMcpToolProvider, DatabasesMcpTool } from './mcp';

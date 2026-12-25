@@ -4,6 +4,9 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
+import Database from 'better-sqlite3';
+import { DatabaseScheduledEventStore, createScheduledEventsTable, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { CliEventBus } from '../services/cli-event-bus';
 import { RabbitEventTransport, type RabbitEventTransportOptions } from '../../plugins/events-rabbitmq/rabbit-event-transport';
 
 const URL = process.env.QCLI_TEST_RABBITMQ;
@@ -144,5 +147,56 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
         failing = true;
         expect(await transport.discard('test.work', undefined, 3)).toBe(3);
         expect((await transport.stats()).groups[0].dead).toBe(1);
+    });
+
+    describe('delayed events (the table of a database; there is no broker-side delay)', () => {
+        const buses: CliEventBus[] = [];
+        const dbs: Database.Database[] = [];
+        afterEach(async () => {
+            for (const b of buses.splice(0)) await b.stop().catch(() => undefined);
+            for (const d of dbs.splice(0)) d.close();
+        });
+        async function store() {
+            const db = new Database(':memory:');
+            dbs.push(db);
+            const connection = sqliteConnection(db);
+            await connection.session((session) => createScheduledEventsTable(session, {}));
+            return new DatabaseScheduledEventStore(connection, {});
+        }
+        async function busCopy(id: string, exchange: string, scheduledEvents: DatabaseScheduledEventStore | undefined, sweepMs: number) {
+            const transport = new RabbitEventTransport({ url: URL!, secret: SECRET, exchange, stopWaitMs: 300, scheduledEvents });
+            const bus = new CliEventBus({ transport, instanceId: id, scheduledSweepMs: sweepMs });
+            const seen: CliEvent[] = [];
+            bus.subscribe('t:*', (e) => void seen.push(e));
+            const grouped: CliEvent[] = [];
+            bus.subscribe('t:*', (e) => void grouped.push(e), { group: 'test.work' });
+            await bus.start();
+            buses.push(bus);
+            return { bus, seen, grouped };
+        }
+
+        it('reaches the publishing copy and the other copy; the release time is the event time, so a request older than 5 minutes is not dropped as a replay', async () => {
+            const exchange = exchangeOf();
+            const shared = await store();
+            const a = await busCopy('a', exchange, shared, 3_600_000);
+            const b = await busCopy('b', exchange, shared, 50);
+            await a.bus.publish('t:later', { n: 1 }, undefined, { notBefore: new Date(Date.now() + 300).toISOString() });
+            await sleep(100);
+            expect([a.seen.length, b.seen.length]).toEqual([0, 0]);
+            await until(() => a.seen.length === 1 && b.seen.length === 1 && a.grouped.length + b.grouped.length === 1);
+            expect(a.seen[0].id).toBe(b.seen[0].id);
+            // a row asked for ten minutes ago and released now: the broadcast carries the release time and the request (qclirequestedat)
+            const old = new Date(Date.now() - 10 * 60_000).toISOString();
+            await shared.add({ id: 'c0ffee00-0000-4000-8000-000000000001', type: 't:old', data: {}, audience: {}, source: 'core', hops: 0, notBefore: old, requestedAt: old });
+            await until(() => a.seen.some((e) => e.type === 't:old') && b.seen.some((e) => e.type === 't:old'));
+            const received = a.seen.find((e) => e.type === 't:old')!;
+            expect(received.requestedAt).toBe(old);
+            expect(Date.now() - Date.parse(received.timestamp)).toBeLessThan(5_000);
+        });
+
+        it('without a database for it a delayed publish is refused: 409 delay_needs_database', async () => {
+            const a = await busCopy('a', exchangeOf(), undefined, 50);
+            await expect(a.bus.publishChecked('t:later', {}, undefined, { notBefore: new Date(Date.now() + 60_000).toISOString() })).rejects.toMatchObject({ status: 409, code: 'delay_needs_database' });
+        });
     });
 });

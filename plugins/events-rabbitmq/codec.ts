@@ -42,6 +42,7 @@ export function encodeEvent(event: CliEvent): Buffer {
     };
     if (event.correlationId) body.qclicorrelationid = event.correlationId;
     if (event.causationId) body.qclicausationid = event.causationId;
+    if (event.requestedAt) body.qclirequestedat = event.requestedAt;
     return Buffer.from(JSON.stringify(body), 'utf8');
 }
 

@@ -45,6 +45,8 @@ export interface EventHistoryAnswer {
 }
 export interface EventTypeStatsAnswer extends TypeStatsRow {
     enabled: true;
+    /** Delayed events of this type waiting for their time (contract 28.1). */
+    scheduled?: number;
     step: number;
     points: StatsPointJson[];
 }
@@ -166,13 +168,16 @@ export async function eventStats(ctx: StatsContext, query: { types?: unknown; su
     }
     const t = stats.totalsOf();
     const answer = statsAnswer(typeRows, rows, { types: nTypes, subscribers: nSubs });
+    // The delayed events waiting for their time (contract 28.1): per type, and in all
+    const scheduled = await ctx.bus.scheduledCounts().catch(() => ({}) as Record<string, number>);
+    const scheduledTotal = Object.values(scheduled).reduce((n, c) => n + c, 0);
     return {
         enabled: true,
         instanceId: ctx.bus.instanceId,
         instances,
         since: iso(stats.since),
-        totals: { published: t.published, delivered: t.delivered, failed: t.failed, ...totalGauges, socketsSent: stats.socketsSent, socketsDropped: stats.socketsDropped, connections: ctx.connections(), rates: t.rates },
-        types: answer.types,
+        totals: { published: t.published, delivered: t.delivered, failed: t.failed, ...totalGauges, socketsSent: stats.socketsSent, socketsDropped: stats.socketsDropped, connections: ctx.connections(), rates: t.rates, scheduled: scheduledTotal },
+        types: answer.types.map((row) => ({ ...row, scheduled: scheduled[row.type] ?? 0 })),
         subscribers: answer.subscribers,
     };
 }
@@ -198,7 +203,7 @@ export function eventStatsHistory(ctx: StatsContext, query: { from?: unknown; to
 }
 
 /** `GET /events/types/<type>/stats`. */
-export function eventTypeStats(ctx: StatsContext, type: string): EventTypeStatsAnswer | EventStatsDisabled {
+export async function eventTypeStats(ctx: StatsContext, type: string): Promise<EventTypeStatsAnswer | EventStatsDisabled> {
     const stats = ctx.bus.stats;
     if (!stats) return { enabled: false };
     const c = stats.typeCounter(type);
@@ -206,7 +211,8 @@ export function eventTypeStats(ctx: StatsContext, type: string): EventTypeStatsA
     const row: TypeStatsRow = c ? stats.typeRow(c) : { type, published: 0, delivered: 0, rate: 0 };
     const now = Math.floor((ctx.now?.() ?? Date.now()) / 1000);
     const points = stats.history('type', type, { from: now - 3600, to: now, step: 10 })?.map(pointJson) ?? [];
-    return { enabled: true, ...row, step: 10, points };
+    const scheduled = (await ctx.bus.scheduledCounts().catch(() => ({}) as Record<string, number>))[type] ?? 0;
+    return { enabled: true, ...row, scheduled, step: 10, points };
 }
 
 /** `GET /events/subscribers/<key>/stats`: the key as the list gives it (the raw path segment, or its decoded form). */

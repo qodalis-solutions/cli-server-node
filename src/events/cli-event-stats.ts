@@ -195,6 +195,8 @@ export interface StatsTotals {
     socketsSent: number;
     socketsDropped: number;
     connections: number;
+    /** Delayed events waiting for their time (contract 28.1). */
+    scheduled?: number;
     rates: { published: number; delivered: number; failed: number };
 }
 

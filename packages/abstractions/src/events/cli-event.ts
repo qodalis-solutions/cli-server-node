@@ -137,6 +137,12 @@ export interface ICliEventBus {
      * handlers still run (in subscription order); resolves when they all completed.
      */
     publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
+    /**
+     * Like `publish`, but rejects when the event is refused for good: a delay the server cannot keep (`options.notBefore` more than 7 days ahead, no store for
+     * delayed events on this transport, too many scheduled), a limit, the owner of the type. The HTTP route, the command and the `publish_event` step use it
+     * when they delay, so the person sees the refusal (the error has `status` and `code`). Servers before contract 28 leave it out.
+     */
+    publishChecked?(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
     /** Subscribes to `*`, `ns:*` or an exact type; returns the unsubscribe function. */
     subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void;
     /**
@@ -243,6 +249,7 @@ export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEv
 export function cliEventBusWithSource(bus: ICliEventBus, source: string): ICliEventBus {
     return {
         publish: (type, data, audience, options) => bus.publish(type, data, audience, { ...options, source }),
+        publishChecked: bus.publishChecked ? (type, data, audience, options) => bus.publishChecked!(type, data, audience, { ...options, source }) : undefined,
         subscribe: (pattern, handler, options) => bus.subscribe(pattern, handler, { ...options, source }),
         subscribeBatch: bus.subscribeBatch ? (pattern, handler, options) => bus.subscribeBatch!(pattern, handler, { ...options, source }) : undefined,
     };

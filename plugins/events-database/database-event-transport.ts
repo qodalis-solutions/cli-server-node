@@ -18,6 +18,8 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import {
     CliMigrationRunner,
+    DatabaseScheduledEventStore,
+    createScheduledEventsTable,
     codeSource,
     columnExists,
     quoteIdent,
@@ -115,6 +117,20 @@ export function eventsMigrations(options: EventsTableOptions = {}): CliMigration
                     const add = d === 'mssql' ? 'ADD' : 'ADD COLUMN';
                     await db.exec(`ALTER TABLE ${quoteTable(d, names.EventGroups, schema)} ${add} ${quoteIdent(d, 'State')} ${TYPES[d].key} NOT NULL DEFAULT 'running'`);
                 }
+            },
+            down: async () => undefined,
+        },
+        {
+            id: '3',
+            name: 'scheduled events and the time an event was asked for',
+            up: async (db) => {
+                const d = db.dialect;
+                // When a delayed event was asked for, kept on the released event (contract 28.1)
+                if (!(await columnExists(db, names.Events, 'RequestedAt', schema))) {
+                    const add = d === 'mssql' ? 'ADD' : 'ADD COLUMN';
+                    await db.exec(`ALTER TABLE ${quoteTable(d, names.Events, schema)} ${add} ${quoteIdent(d, 'RequestedAt')} ${TYPES[d].time} NULL`);
+                }
+                await createScheduledEventsTable(db, options);
             },
             down: async () => undefined,
         },
@@ -228,6 +244,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
     private readonly schema?: string;
     private readonly _ready: Promise<void>;
 
+    /** The delayed events of this database (contract 28.1): the bus keeps them here and releases them when due. */
+    readonly scheduledEvents: DatabaseScheduledEventStore;
     private host?: CliEventTransportHost;
     private started = false;
     private stopped = false;
@@ -264,6 +282,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
             if ('status' in run && run.status === 'failed') throw new Error(`events schema: ${run.error}`);
         });
         this._ready.catch(() => undefined);
+        this.scheduledEvents = new DatabaseScheduledEventStore(options.connection, options, this._ready, () => this.now());
     }
 
     ready(): Promise<void> {
@@ -550,14 +569,14 @@ export class DatabaseEventTransport implements ICliEventTransport {
                             deliveryRows.push([randomUUID(), event.id, g.name, 'pending', 0, now]);
                         }
                         // An event nobody takes is not stored
-                        if (any) eventRows.push([event.id, event.type, event.source, event.timestamp, JSON.stringify(event.data ?? {}), JSON.stringify(event.audience ?? {}), event.correlationId ?? null, event.causationId ?? null, event.hops ?? 0, now]);
+                        if (any) eventRows.push([event.id, event.type, event.source, event.timestamp, JSON.stringify(event.data ?? {}), JSON.stringify(event.audience ?? {}), event.correlationId ?? null, event.causationId ?? null, event.hops ?? 0, now, event.requestedAt ?? null]);
                     }
                     const insert = async (table: TableBase, columns: string[], rows: unknown[][]) => {
                         for (const part of chunks(rows, Math.max(1, Math.floor(1800 / columns.length)))) {
                             await db.query(`INSERT INTO ${t(table)} (${columns.map(q).join(', ')}) VALUES ${part.map(() => `(${marks(columns.length)})`).join(', ')}`, part.flat());
                         }
                     };
-                    await insert('Events', ['Id', 'Type', 'Source', 'Timestamp', 'DataJson', 'AudienceJson', 'CorrelationId', 'CausationId', 'Hops', 'CreatedAt'], eventRows);
+                    await insert('Events', ['Id', 'Type', 'Source', 'Timestamp', 'DataJson', 'AudienceJson', 'CorrelationId', 'CausationId', 'Hops', 'CreatedAt', 'RequestedAt'], eventRows);
                     await insert('EventDeliveries', ['Id', 'EventId', 'GroupName', 'Status', 'Attempts', 'AvailableAt'], deliveryRows);
                     return [...woken];
                 });
@@ -659,7 +678,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
             // One conditional update: a delivery another copy took meanwhile no longer matches; the claim counts as an attempt (a copy that dies mid-handler ends dead-lettered)
             await db.query(`UPDATE ${t('EventDeliveries')} SET ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ?, ${q('Attempts')} = ${q('Attempts')} + 1 WHERE ${q('Id')} IN (${marks(ids.length)}) AND ${due}`, [token, lease, ...ids, now, now]);
             const rows = await db.query<Row>(
-                `SELECT d.${q('Id')} AS ${q('DeliveryId')}, d.${q('Attempts')}, e.${q('Id')} AS ${q('EventId')}, e.${q('Type')}, e.${q('Source')}, e.${q('Timestamp')}, e.${q('DataJson')}, e.${q('AudienceJson')}, e.${q('CorrelationId')}, e.${q('CausationId')}, e.${q('Hops')} ` +
+                `SELECT d.${q('Id')} AS ${q('DeliveryId')}, d.${q('Attempts')}, e.${q('Id')} AS ${q('EventId')}, e.${q('Type')}, e.${q('Source')}, e.${q('Timestamp')}, e.${q('DataJson')}, e.${q('AudienceJson')}, e.${q('CorrelationId')}, e.${q('CausationId')}, e.${q('Hops')}, e.${q('RequestedAt')} ` +
                     `FROM ${t('EventDeliveries')} d INNER JOIN ${t('Events')} e ON e.${q('Id')} = d.${q('EventId')} WHERE d.${q('ClaimToken')} = ? AND d.${q('GroupName')} = ? ORDER BY d.${q('AvailableAt')}, d.${q('Id')}`,
                 [token, g.name],
             );
@@ -757,6 +776,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
             hops: num(r.Hops),
             ...(r.CorrelationId ? { correlationId: String(r.CorrelationId) } : {}),
             ...(r.CausationId ? { causationId: String(r.CausationId) } : {}),
+            ...(r.RequestedAt ? { requestedAt: String(r.RequestedAt) } : {}),
         };
     }
 
@@ -1020,7 +1040,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead'`, [group]))[0]?.N);
             const p = DatabaseEventTransport.paging(db.dialect, size, (Math.max(page, 1) - 1) * size);
             const rows = await db.query<Row>(
-                `SELECT d.${q('Attempts')}, d.${q('Error')}, d.${q('FailedAt')}, e.${q('Id')} AS ${q('EventId')}, e.${q('Type')}, e.${q('Source')}, e.${q('Timestamp')}, e.${q('DataJson')}, e.${q('AudienceJson')}, e.${q('CorrelationId')}, e.${q('CausationId')}, e.${q('Hops')} ` +
+                `SELECT d.${q('Attempts')}, d.${q('Error')}, d.${q('FailedAt')}, e.${q('Id')} AS ${q('EventId')}, e.${q('Type')}, e.${q('Source')}, e.${q('Timestamp')}, e.${q('DataJson')}, e.${q('AudienceJson')}, e.${q('CorrelationId')}, e.${q('CausationId')}, e.${q('Hops')}, e.${q('RequestedAt')} ` +
                     `FROM ${t('EventDeliveries')} d INNER JOIN ${t('Events')} e ON e.${q('Id')} = d.${q('EventId')} WHERE d.${q('GroupName')} = ? AND d.${q('Status')} = 'dead' ORDER BY d.${q('FailedAt')} DESC, d.${q('Id')}${p.sql}`,
                 [group, ...p.params],
             );

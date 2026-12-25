@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { qcliTableName, type CliEventAudience, type CliEventPublishOptions, type CliEventRelay } from '@qodalis/cli-server-abstractions';
+import { qcliTableName, resolveEventDelay, type CliEventAudience, type CliEventPublishOptions, type CliEventRelay } from '@qodalis/cli-server-abstractions';
 import type { CliSqlDialect, CliSqlSession } from './connection';
 import { acquireLock, quoteIdent, quoteTable, releaseLock, tableExists } from './dialects';
 import { CliMigrationRunner } from './runner';
@@ -44,7 +44,13 @@ export function outboxMigrations(options: TableOptions = {}): CliMigrationSource
 }
 
 /** What a caller may set on an outbox event besides its audience: the envelope fields and the source the event is published as. */
-export interface CliEventOutboxEnqueueOptions extends CliEventPublishOptions {}
+export interface CliEventOutboxEnqueueOptions extends CliEventPublishOptions {
+    /**
+     * Deliver the event after this many seconds (at most 7 days). The outbox stores the absolute time (`notBefore`, computed here), so an outage of the
+     * relay does not push the event later: a row relayed after its time is published at once; before it, the event waits in the scheduled events store (contract 28.1).
+     */
+    delaySeconds?: number;
+}
 
 export interface CliEventOutboxOptions {
     /** How often rows are relayed (default 1,000 ms). */
@@ -133,7 +139,13 @@ export class CliEventOutbox {
      */
     async enqueue(session: CliSqlSession, type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventOutboxEnqueueOptions): Promise<string> {
         const id = options?.id || randomUUID();
-        const { id: _id, ...rest } = options ?? {};
+        const { id: _id, delaySeconds, ...rest } = options ?? {};
+        if (delaySeconds !== undefined && rest.notBefore !== undefined) throw new Error('give notBefore or delaySeconds, not both');
+        // The absolute time and the time it was asked for are fixed now, in the caller's transaction
+        const delay = resolveEventDelay({ notBefore: rest.notBefore, delaySeconds }, Date.now());
+        if (!delay.ok) throw new Error(delay.message);
+        if (delay.notBefore) Object.assign(rest, { notBefore: delay.notBefore, requestedAt: new Date().toISOString() });
+        else delete rest.notBefore;
         const q = (name: string) => quoteIdent(session.dialect, name);
         await session.query(`INSERT INTO ${quoteTable(session.dialect, this.table, this.schema)} (${['Id', 'Type', 'DataJson', 'AudienceJson', 'OptionsJson', 'CreatedAt'].map(q).join(', ')}) VALUES (?, ?, ?, ?, ?, ?)`, [
             id,

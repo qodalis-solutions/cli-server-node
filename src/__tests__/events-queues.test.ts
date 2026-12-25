@@ -3,13 +3,16 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { EVENT_GROUP_DECLARATIONS, EventTokenBucket, type CliEventGroupStats, type CliEventTransportStats } from '@qodalis/cli-server-abstractions';
+import { EVENT_GROUP_DECLARATIONS, EventTokenBucket, releaseScheduledEvent, resolveEventDelay, type CliEvent, type CliEventGroupStats, type CliEventTransportStats } from '@qodalis/cli-server-abstractions';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { CliEventBus } from '../services/cli-event-bus';
 import { MemoryEventTransport } from '../events/memory-event-transport';
 import { CliFlowsBuilder } from '../../plugins/flows/index';
 import { CliJobsBuilder } from '../../plugins/jobs/index';
-import { V1, protect } from './command-test-helpers';
+import { V1, protect, runCommand } from './command-test-helpers';
+import Database from 'better-sqlite3';
+import { CliDatabases, CliMigrationRunner, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
+import { createPublishEventStep } from '../../plugins/flows/steps/publish-event';
 
 const E = `${V1}/events`;
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-queues-vectors.json'), 'utf8'));
@@ -36,6 +39,16 @@ describe('the vectors shared with the Python and .NET servers', () => {
                 if (s.msUntilToken !== undefined) expect(bucket.msUntilToken(s.at)).toBe(s.msUntilToken);
             }
         });
+    }
+    for (const c of vectors.scheduledValidation.cases as Array<{ name: string; input: { notBefore?: unknown; delaySeconds?: unknown }; expected: { ok: boolean; notBefore?: string; code?: string } }>) {
+        it(`scheduled validation: ${c.name}`, () => {
+            const got = resolveEventDelay(c.input, Date.parse(vectors.scheduledValidation.now));
+            expect(got).toMatchObject(c.expected);
+            if (c.expected.ok && !c.expected.notBefore) expect(got).not.toHaveProperty('notBefore');
+        });
+    }
+    for (const c of vectors.scheduledRelease.cases as Array<{ name: string; row: never; releasedAt: string; expected: unknown }>) {
+        it(`scheduled release: ${c.name}`, () => expect(releaseScheduledEvent(c.row, c.releasedAt)).toEqual(c.expected));
     }
     it('the system groups, with their purge flag and the sentence pausing them shows', () => {
         const declared = Object.entries(EVENT_GROUP_DECLARATIONS).map(([group, d]) => ({ group, ...d }));
@@ -365,5 +378,214 @@ describe('purge, replay all, discard all and the routes that operate a group', (
             ['events.group.replay-all', 'operator', 'w.work 0'],
             ['events.group.discard-all', 'operator', 'w.work 0'],
         ]);
+    });
+});
+
+describe('delayed events on the memory transport', () => {
+    afterEach(() => vi.useRealTimers());
+    const T0 = '2026-12-26T10:00:00.000Z';
+
+    it('nothing sees a delayed event before it is due; then it is an ordinary event: same id, timestamp = release time, requestedAt = the request', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(T0));
+        const bus = new CliEventBus();
+        const broadcast: CliEvent[] = [];
+        const grouped: CliEvent[] = [];
+        bus.subscribe('m:*', (e) => void broadcast.push(e));
+        bus.subscribe('m:*', (e) => void grouped.push(e), { group: 'm.work' });
+        await bus.start();
+        await bus.publish('m:later', { a: 1 }, undefined, { notBefore: '2026-12-26T10:00:03Z' });
+        expect(broadcast).toEqual([]);
+        expect(bus.history()).toEqual([]);
+        expect(grouped).toEqual([]);
+        const waiting = await bus.listScheduled('m:*', 1, 10);
+        expect(waiting).toMatchObject({ total: 1, items: [{ type: 'm:later', notBefore: '2026-12-26T10:00:03.000Z', requestedAt: T0, source: 'core', hops: 0, data: { a: 1 } }] });
+        expect(await bus.scheduledCounts()).toEqual({ 'm:later': 1 });
+        // due at 3 s, released by the sweep at 5 s: never early, at most one sweep late
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(broadcast).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(broadcast).toHaveLength(1);
+        expect(grouped).toHaveLength(1);
+        expect(broadcast[0]).toMatchObject({ id: waiting.items[0].id, type: 'm:later', timestamp: '2026-12-26T10:00:05.000Z', requestedAt: T0, data: { a: 1 } });
+        expect(bus.history().map((e) => e.id)).toEqual([waiting.items[0].id]);
+        expect((await bus.listScheduled(undefined, 1, 10)).total).toBe(0);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(broadcast).toHaveLength(1); // released once
+        await bus.stop();
+    });
+
+    it('a release long after the request carries the release time, so a broadcast over 5 minutes old would not be dropped', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(T0));
+        const bus = new CliEventBus();
+        const seen: CliEvent[] = [];
+        bus.subscribe('m:*', (e) => void seen.push(e));
+        await bus.start();
+        await bus.publish('m:later', {}, undefined, { notBefore: '2026-12-26T10:10:00Z' });
+        await vi.advanceTimersByTimeAsync(10 * 60_000 + 5_000);
+        expect(seen).toHaveLength(1);
+        expect(Date.parse(seen[0].timestamp) - Date.parse(seen[0].requestedAt!)).toBeGreaterThanOrEqual(600_000);
+        expect(Date.now() - Date.parse(seen[0].timestamp)).toBeLessThanOrEqual(5_000);
+        await bus.stop();
+    });
+
+    it('a row whose publish failed stays and is retried by the next sweep', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(T0));
+        let failures = 1;
+        class Flaky extends MemoryEventTransport {
+            async publish(events: CliEvent[]): Promise<void> {
+                if (failures-- > 0) throw new Error('the broker is away');
+                return super.publish(events);
+            }
+        }
+        const bus = new CliEventBus({ transport: new Flaky(), scheduledSweepMs: 1000 });
+        const seen: CliEvent[] = [];
+        bus.subscribe('m:*', (e) => void seen.push(e));
+        await bus.start();
+        await bus.publish('m:later', {}, undefined, { notBefore: '2026-12-26T10:00:01Z' });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(seen).toEqual([]);
+        expect((await bus.listScheduled(undefined, 1, 10)).total).toBe(1);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(seen).toHaveLength(1);
+        expect((await bus.listScheduled(undefined, 1, 10)).total).toBe(0);
+        await bus.stop();
+    });
+
+    it('refuses what it cannot keep: more than 7 days, a local event, a transport without a store, too many scheduled', async () => {
+        const bus = new CliEventBus();
+        await bus.start();
+        const future = (ms: number) => new Date(Date.now() + ms).toISOString();
+        await expect(bus.publishChecked('m:x', {}, undefined, { notBefore: future(8 * 86_400_000) })).rejects.toMatchObject({ status: 400, code: 'invalid_event' });
+        await expect(bus.publishChecked('m:x', {}, undefined, { notBefore: '2026-12-26T18:00:00' })).rejects.toMatchObject({ status: 400, code: 'invalid_event' });
+        await expect(bus.publishChecked('m:x', {}, undefined, { notBefore: future(60_000), local: true })).rejects.toMatchObject({ status: 400, code: 'invalid_event' });
+        const store = bus.scheduledStore!;
+        Object.assign(store, { limit: 2 });
+        await bus.publishChecked('m:x', {}, undefined, { notBefore: future(60_000) });
+        await bus.publishChecked('m:x', {}, undefined, { notBefore: future(60_000) });
+        await expect(bus.publishChecked('m:x', {}, undefined, { notBefore: future(60_000) })).rejects.toMatchObject({ status: 429, code: 'too_many_scheduled' });
+        // `publish` never rejects: the refusal is logged, nothing is scheduled
+        await expect(bus.publish('m:x', {}, undefined, { notBefore: future(60_000) })).resolves.toBeUndefined();
+        expect((await bus.listScheduled(undefined, 1, 10)).total).toBe(2);
+        await bus.stop();
+
+        class Durable extends MemoryEventTransport {
+            readonly durable = true as never;
+        }
+        const durable = new CliEventBus({ transport: new Durable() });
+        await durable.start();
+        await expect(durable.publishChecked('m:x', {}, undefined, { notBefore: future(60_000) })).rejects.toMatchObject({ status: 409, code: 'delay_needs_database' });
+        // a time that is not ahead is an ordinary publish, on any transport
+        await expect(durable.publishChecked('m:x', {}, undefined, { notBefore: '2020-01-01T00:00:00Z' })).resolves.toBeUndefined();
+        await durable.stop();
+    });
+
+    it('is counted as published when released, not when asked for', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(T0));
+        const bus = new CliEventBus();
+        await bus.start();
+        await bus.publish('m:later', {}, undefined, { notBefore: '2026-12-26T10:00:03Z' });
+        expect(bus.stats!.typeCounter('m:later')?.published ?? 0).toBe(0);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(bus.stats!.typeCounter('m:later')?.published).toBe(1);
+        await bus.stop();
+    });
+
+    it('the HTTP route: delaySeconds or notBefore, never both; list, cancel (events:operate) and a 404 for one that went out', async () => {
+        const cli = createCliServer({});
+        open.push(cli);
+        const audits: Array<{ event: string; details?: string }> = [];
+        cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
+        const { tokens } = await protect(cli, {
+            publisher: ['commands:execute', 'events:read', 'events:publish', 'events:admin'],
+            operator: ['commands:execute', 'events:read', 'events:publish', 'events:admin', 'events:operate'],
+        });
+        await cli.startEvents();
+        const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
+        const both = await request(cli.app).post(`${E}/publish`).set(bearer(tokens.publisher)).send({ type: 'm:later', delaySeconds: 30, notBefore: new Date(Date.now() + 60_000).toISOString() }).expect(400);
+        expect(both.body.code).toBe('invalid_event');
+        await request(cli.app).post(`${E}/publish`).set(bearer(tokens.publisher)).send({ type: 'm:later', delaySeconds: 99_999_999 }).expect(400);
+        const made = await request(cli.app).post(`${E}/publish`).set(bearer(tokens.publisher)).send({ type: 'm:later', data: { k: 1 }, delaySeconds: 3600 }).expect(201);
+        expect(made.body).toMatchObject({ type: 'm:later', notBefore: expect.any(String) });
+        const listed = (await request(cli.app).get(`${E}/scheduled?type=m:*`).set(bearer(tokens.publisher)).expect(200)).body;
+        expect(listed).toMatchObject({ total: 1, items: [{ id: made.body.id, type: 'm:later', source: 'manual', notBefore: made.body.notBefore, data: { k: 1 } }] });
+        expect((await request(cli.app).get(`${E}/scheduled?type=other:*`).set(bearer(tokens.publisher)).expect(200)).body.total).toBe(0);
+        await request(cli.app).delete(`${E}/scheduled/${made.body.id}`).set(bearer(tokens.publisher)).expect(403);
+        await request(cli.app).delete(`${E}/scheduled/${made.body.id}`).set(bearer(tokens.operator)).expect(204);
+        await request(cli.app).delete(`${E}/scheduled/${made.body.id}`).set(bearer(tokens.operator)).expect(404);
+        expect(audits.map((a) => a.event)).toEqual(expect.arrayContaining(['events.publish', 'events.scheduled.cancel']));
+        expect(audits.find((a) => a.event === 'events.publish')?.details).toContain('notBefore=');
+    });
+
+    it('the command: events publish --delay schedules, and a delay over 7 days is an error', async () => {
+        const cli = server();
+        await cli.startEvents();
+        const ok = await runCommand(cli, 'events publish m:later --delay 30');
+        expect(ok.exitCode).toBe(0);
+        expect(ok.plain).toContain('Scheduled m:later');
+        expect((await cli.eventBus.history?.length) ?? 0).toBe(0);
+        const bad = await runCommand(cli, 'events publish m:later --delay 99999999');
+        expect(bad.exitCode).toBe(1);
+        expect(bad.plain).toContain('7 days');
+    });
+
+    it('the publish_event step: delaySeconds becomes notBefore; a refusal fails the step with its code', async () => {
+        const bus = new CliEventBus();
+        await bus.start();
+        const step = createPublishEventStep({ eventBus: bus });
+        const ctx = (config: Record<string, unknown>) => ({ config, context: { run: { correlationId: 'run-1', hops: 0 }, trigger: null } }) as never;
+        const done = (await step(ctx({ event: 'm:later', delaySeconds: 30 }))) as { output: { id: string; notBefore: string } };
+        expect(done.output.notBefore).toEqual(expect.any(String));
+        const row = (await bus.listScheduled(undefined, 1, 10)).items[0];
+        expect(row).toMatchObject({ id: done.output.id, source: 'flows', correlationId: 'run-1', hops: 1 });
+        await expect(step(ctx({ event: 'm:later', delaySeconds: 99_999_999 }))).rejects.toMatchObject({ code: 'config_error' });
+        class Durable extends MemoryEventTransport {
+            readonly durable = true as never;
+        }
+        const durable = new CliEventBus({ transport: new Durable() });
+        await durable.start();
+        await expect(createPublishEventStep({ eventBus: durable })(ctx({ event: 'm:later', delaySeconds: 30 }))).rejects.toMatchObject({ code: 'delay_needs_database' });
+        await bus.stop();
+        await durable.stop();
+    });
+});
+
+describe('the outbox keeps the absolute time of a delayed event', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('delaySeconds is stored as notBefore when the row is written; a row relayed after its time goes out at once, one relayed before it is scheduled', async () => {
+        const bus = new CliEventBus();
+        await bus.start();
+        const seen: CliEvent[] = [];
+        bus.subscribe('o:*', (e) => void seen.push(e));
+        const db = new Database(':memory:');
+        const connection = sqliteConnection(db);
+        const databases = new CliDatabases();
+        databases.add(new CliMigrationRunner('main', { connection, tablePrefix: 'T' }));
+        databases.setEventRelay({ publish: (t, d, a, o) => bus.publishDurable(t, d, a, o) });
+        const outbox = databases.outbox('main', { relayMs: 3_600_000 });
+        await outbox.ready();
+        const enqueue = (type: string, options: object) => connection.session(async (session) => void (await outbox.enqueue(session, type, {}, {}, options)));
+        const before = Date.now();
+        await enqueue('o:soon', { delaySeconds: 0.05 }); // due almost at once
+        await enqueue('o:far', { delaySeconds: 3600 });
+        const rows = await connection.session((session) => session.query<{ Type: string; OptionsJson: string }>('SELECT "Type", "OptionsJson" FROM "TEventOutbox" ORDER BY "Type"'));
+        const far = JSON.parse(rows.find((r) => r.Type === 'o:far')!.OptionsJson);
+        expect(Date.parse(far.notBefore)).toBeGreaterThanOrEqual(before + 3_600_000);
+        expect(far.delaySeconds).toBeUndefined();
+        expect(Date.parse(far.requestedAt)).toBeGreaterThanOrEqual(before);
+        // the relay is late: the 0.05 s row is past its time and goes out at once; the other one waits in the scheduled events store
+        await new Promise((r) => setTimeout(r, 120));
+        expect(await outbox.relayOnce()).toBe(2);
+        expect(seen.map((e) => e.type)).toEqual(['o:soon']);
+        expect((await bus.listScheduled(undefined, 1, 10)).items.map((e) => e.type)).toEqual(['o:far']);
+        // and the type that is both is refused when the row is written
+        await expect(enqueue('o:bad', { delaySeconds: 5, notBefore: new Date(Date.now() + 9000).toISOString() })).rejects.toThrow(/not both/);
+        databases.dispose();
+        db.close();
+        await bus.stop();
     });
 });

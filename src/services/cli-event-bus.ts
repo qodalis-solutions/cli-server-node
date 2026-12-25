@@ -10,6 +10,13 @@ import {
     EVENT_GROUP_NAME,
     MIN_EVENT_RATE,
     MAX_EVENT_RATE,
+    SCHEDULED_CLAIM_MS,
+    SCHEDULED_SWEEP_MS,
+    resolveEventDelay,
+    releaseScheduledEvent,
+    type CliScheduledClaim,
+    type CliScheduledEvent,
+    type ICliScheduledEventStore,
     type CliEventGroupDeclaration,
     type CliEventDeadLetter,
     type CliEventGroup,
@@ -30,6 +37,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import type { CliCatalogEntry } from '../events/cli-event-catalog';
 import { MemoryEventTransport } from '../events/memory-event-transport';
+import { MemoryScheduledEventStore } from '../events/scheduled-events';
 import { CliEventStats, type GroupGauges, type SampleInput, type SubscriberMeta } from '../events/cli-event-stats';
 import { createLogger } from '../utils/logger';
 
@@ -46,6 +54,8 @@ export interface CliEventBusOptions {
     health?: { ok(): void; failing(message: string): void };
     /** Keep the event numbers (contract 27.1; default true). `false` turns the counters and the sampler off. */
     stats?: boolean;
+    /** How often this copy releases the scheduled events that are due (default 5,000 ms, contract 28.1). */
+    scheduledSweepMs?: number;
 }
 
 /** Events published before the bus attached to its transport are held, up to this many. */
@@ -68,6 +78,23 @@ export class CliEventRefusedError extends Error {
     constructor(reason: string) {
         super(`refused: ${reason}`);
         this.name = 'CliEventRefusedError';
+    }
+}
+
+/** A delayed publish the server refuses (contract 28.1): the route and the command answer with `status` and `code`. */
+export class CliEventScheduleError extends Error {
+    /** Retrying never helps (a bad time, a limit): the outbox relay removes such a row instead of keeping it for ever. */
+    get refused(): boolean {
+        return this.status === 400;
+    }
+
+    constructor(
+        readonly status: number,
+        readonly code: string,
+        message: string,
+    ) {
+        super(message);
+        this.name = 'CliEventScheduleError';
     }
 }
 
@@ -133,6 +160,9 @@ export class CliEventBus implements ICliEventBus {
     private _stopped = false;
     /** The event numbers of this copy; undefined when switched off. */
     readonly stats?: CliEventStats;
+    private readonly _memoryScheduled = new MemoryScheduledEventStore();
+    private _sweepTimer?: ReturnType<typeof setInterval>;
+    private _sweeping = false;
 
     constructor(private readonly _options: CliEventBusOptions = {}) {
         this.instanceId = _options.instanceId ?? randomUUID();
@@ -216,7 +246,10 @@ export class CliEventBus implements ICliEventBus {
     start(): Promise<void> {
         this._stopped = false;
         this.stats?.start(() => this.sampleInput());
-        return this._startTransport();
+        // Due scheduled events are released on a timer of their own, by whichever copy claims them (contract 28.1)
+        this._sweepTimer ??= setInterval(() => void this.sweepScheduled(), this._options.scheduledSweepMs ?? SCHEDULED_SWEEP_MS);
+        this._sweepTimer.unref?.();
+        return this._startTransport().then(() => void this.sweepScheduled());
     }
 
     private _startTransport(): Promise<void> {
@@ -239,6 +272,8 @@ export class CliEventBus implements ICliEventBus {
     async stop(): Promise<void> {
         this._stopped = true;
         this.stats?.stop();
+        if (this._sweepTimer) clearInterval(this._sweepTimer);
+        this._sweepTimer = undefined;
         if (!this._transportStarted) return;
         this._transportStarted = false;
         this._starting = undefined;
@@ -448,10 +483,135 @@ export class CliEventBus implements ICliEventBus {
         return event;
     }
 
-    async publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
-        const event = this._prepare(type, data, audience, options);
-        if (!event) return;
-        this.stats?.publish(type, Date.now());
+    /** The store the delayed events of this transport wait in: its own (the database transport's), else memory for a transport that is not durable; none otherwise. */
+    private _scheduledStore(): ICliScheduledEventStore | undefined {
+        return this._transport.scheduledEvents ?? (this._transport.durable ? undefined : this._memoryScheduled);
+    }
+
+    /** What the delayed events of this copy's transport wait in; undefined when it has none (a durable transport without a database). */
+    get scheduledStore(): ICliScheduledEventStore | undefined {
+        return this._scheduledStore();
+    }
+
+    /**
+     * Stores a delayed publish (`options.notBefore`, an ISO time at most 7 days ahead; earlier than now: published at once). The event waits in the
+     * scheduled events store and is published as an ordinary event when it is due: nothing sees it before (contract 28.1). Rejects with a
+     * {@link CliEventScheduleError}: 400 `invalid_event`, 409 `delay_needs_database`, 429 `too_many_scheduled`.
+     */
+    async scheduleEvent(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<{ id: string; notBefore?: string }> {
+        const { notBefore: asked, ...rest } = options ?? {};
+        const now = Date.now();
+        const delay = resolveEventDelay({ notBefore: asked }, now);
+        if (!delay.ok) throw new CliEventScheduleError(400, delay.code, delay.message);
+        let event: CliEvent | undefined;
+        try {
+            event = this._prepare(type, data, audience, rest, true);
+        } catch (err) {
+            if (err instanceof CliEventRefusedError) throw new CliEventScheduleError(400, 'invalid_event', err.message.replace(/^refused: /, ''));
+            throw err;
+        }
+        if (!event) throw new CliEventScheduleError(400, 'invalid_event', 'the event was dropped');
+        if (!delay.notBefore) {
+            // Not in the future: an ordinary publish
+            await this._publishPrepared(event);
+            return { id: event.id };
+        }
+        if (event.local) throw new CliEventScheduleError(400, 'invalid_event', 'a local event never leaves this process and cannot be delayed');
+        const store = this._scheduledStore();
+        if (!store) throw new CliEventScheduleError(409, 'delay_needs_database', `the ${this._transport.name} transport needs a database to hold delayed events (configure one for it)`);
+        if ((await store.count()) >= store.limit) throw new CliEventScheduleError(429, 'too_many_scheduled', `${store.limit.toLocaleString('en')} events are scheduled already`);
+        const asRequested = typeof rest.requestedAt === 'string' && Date.parse(rest.requestedAt) <= now ? rest.requestedAt : undefined;
+        await store.add({
+            id: event.id,
+            type: event.type,
+            data: event.data,
+            audience: event.audience as Record<string, unknown>,
+            source: event.source,
+            ...(event.correlationId ? { correlationId: event.correlationId } : {}),
+            ...(event.causationId ? { causationId: event.causationId } : {}),
+            hops: event.hops,
+            notBefore: delay.notBefore,
+            requestedAt: asRequested ?? new Date(now).toISOString(),
+        });
+        return { id: event.id, notBefore: delay.notBefore };
+    }
+
+    /** `publish`, but a refusal rejects (a delay the server cannot keep, a limit, the owner of the type), with `status` and `code` when it is a delay. */
+    async publishChecked(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
+        if (options?.notBefore !== undefined) {
+            await this.scheduleEvent(type, data, audience, options);
+            return;
+        }
+        let event: CliEvent | undefined;
+        try {
+            event = this._prepare(type, data, audience, options, true);
+        } catch (err) {
+            if (err instanceof CliEventRefusedError) throw new CliEventScheduleError(400, 'invalid_event', err.message.replace(/^refused: /, ''));
+            throw err;
+        }
+        if (event) await this._publishPrepared(event);
+    }
+
+    /** Lists the scheduled events (a bus pattern for the type), oldest due first. */
+    async listScheduled(pattern: string | undefined, page: number, size: number): Promise<{ items: CliScheduledEvent[]; total: number }> {
+        const store = this._scheduledStore();
+        if (!store) return { items: [], total: 0 };
+        return store.list({ ...(pattern ? { pattern } : {}), skip: (Math.max(page, 1) - 1) * size, take: size });
+    }
+
+    /** Cancels a scheduled event; false when it already went out (or was never there). */
+    async cancelScheduled(id: string): Promise<boolean> {
+        return (await this._scheduledStore()?.cancel(id)) ?? false;
+    }
+
+    /** Scheduled events per exact type, for the numbers of contract 27. */
+    async scheduledCounts(): Promise<Record<string, number>> {
+        return (await this._scheduledStore()?.countsByType()) ?? {};
+    }
+
+    /** Releases the scheduled events that are due: this copy claims them (a conditional update) and publishes each as an ordinary event. One sweep at a time. */
+    async sweepScheduled(): Promise<number> {
+        if (this._sweeping || this._stopped || !this._transportStarted) return 0;
+        const store = this._scheduledStore();
+        if (!store) return 0;
+        this._sweeping = true;
+        let released = 0;
+        try {
+            for (const claim of await store.claimDue(new Date(), 100, SCHEDULED_CLAIM_MS)) {
+                if (await this._release(store, claim)) released++;
+            }
+        } catch (err) {
+            this._logOnce('scheduled-sweep', `releasing scheduled events failed: ${(err as Error)?.message ?? err}`, true);
+        } finally {
+            this._sweeping = false;
+        }
+        return released;
+    }
+
+    /** One due row becomes an ordinary event: the same id, `timestamp` now, `requestedAt` the time it was asked for. A publish that fails leaves the row for the next sweep. */
+    private async _release(store: ICliScheduledEventStore, claim: CliScheduledClaim): Promise<boolean> {
+        const released = releaseScheduledEvent(claim.event, new Date().toISOString());
+        const event: CliEvent = { ...released, audience: released.audience as CliEventAudience };
+        try {
+            await this._transport.publish([event]);
+            this._options.health?.ok();
+        } catch (err) {
+            this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
+            this._logOnce('scheduled-release', `releasing the scheduled event ${event.type} failed, trying again: ${(err as Error)?.message ?? err}`, true);
+            await store.unclaim(claim).catch(() => undefined);
+            return false;
+        }
+        // Counted as published when it is released, not when it was asked for
+        this.stats?.publish(event.type, Date.now());
+        this._remember(event);
+        await this._runBroadcast(event);
+        await store.complete(claim).catch(() => undefined);
+        return true;
+    }
+
+    /** The rest of a publish once the event is built: this copy's subscribers, then the transport. */
+    private async _publishPrepared(event: CliEvent): Promise<void> {
+        this.stats?.publish(event.type, Date.now());
         this._remember(event);
         await this._runBroadcast(event);
         // A local event never leaves this copy: no group, no transport
@@ -467,12 +627,37 @@ export class CliEventBus implements ICliEventBus {
         await this._send([event]);
     }
 
+    async publish(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void> {
+        if (options?.notBefore !== undefined) {
+            // Never rejects: a delay the server refuses is logged (the checked variant tells the caller)
+            try {
+                await this.scheduleEvent(type, data, audience, options);
+            } catch (err) {
+                this._logOnce(`delay:${type.slice(0, 60)}`, `could not delay ${type.slice(0, 60)}: ${(err as Error)?.message ?? err}`, true);
+            }
+            return;
+        }
+        const event = this._prepare(type, data, audience, options);
+        if (event) await this._publishPrepared(event);
+    }
+
     /**
      * Publishes for a caller that must see a refusal (the outbox relay): the transport takes the event first, then this copy's
      * broadcast subscribers get it; when the transport refuses (or is not started) nothing is delivered and this rejects, so the
      * caller keeps the event and tries again. Not on the plugins' view of the bus.
      */
     async publishDurable(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions, strict = false): Promise<void> {
+        // A delayed publish is done when the row is stored; a row due already is published at once, below
+        if (options?.notBefore !== undefined) {
+            const delay = resolveEventDelay({ notBefore: options.notBefore }, Date.now());
+            if (!delay.ok) throw new CliEventScheduleError(400, delay.code, delay.message);
+            if (delay.notBefore) {
+                await this.scheduleEvent(type, data, audience, options);
+                return;
+            }
+            const { notBefore: _due, ...rest } = options;
+            options = rest;
+        }
         // `strict` (the outbox relay, the host's own reference only): the row is published as the source stamped when it was enqueued and bound by
         // ownership like any publish; an event the bus refuses for good (ownership, limits, hops) throws `CliEventRefusedError` instead of vanishing, so the relay can remove the row
         const event = this._prepare(type, data, audience, options, strict);
@@ -514,6 +699,7 @@ export class CliEventBus implements ICliEventBus {
     systemView(source: string): ICliEventBus {
         return {
             publish: (type, data, audience, options) => this.publish(type, data, audience, options),
+            publishChecked: (type, data, audience, options) => this.publishChecked(type, data, audience, options),
             subscribe: (pattern, handler, options) =>
                 options?.group !== undefined ? this.subscribe(pattern, handler, { ...options, source: options.source ?? source, system: true }) : this._subscribePlain(pattern, handler, { source: options?.source ?? source, title: options?.title, system: true }),
         };

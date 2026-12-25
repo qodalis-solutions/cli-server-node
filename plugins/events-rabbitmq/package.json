@@ -32,6 +32,7 @@
     },
     "dependencies": {
         "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29",
         "amqplib": "^2.4.5"
     },
     "devDependencies": {
@@ -43,6 +44,9 @@
         "plugin": "events-rabbitmq",
         "entry": "./dist/plugin.js",
         "order": 40,
+        "optional": {
+            "databases": "*"
+        },
         "title": "Events on RabbitMQ",
         "icon": "🐇",
         "config": {
@@ -75,6 +79,17 @@
                     "default": "qcli.events",
                     "validation": {
                         "max": 100
+                    },
+                    "requiresRestart": true
+                },
+                {
+                    "key": "scheduleDatabase",
+                    "label": "Database for delayed events",
+                    "description": "The name of a database of the databases plugin where delayed events (publish with a delay) wait until they are due. Without one, a delayed publish is refused (409 delay_needs_database)",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 64
                     },
                     "requiresRestart": true
                 },

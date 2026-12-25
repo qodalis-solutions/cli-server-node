@@ -9,8 +9,9 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
 import { postgresConnection, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
-import { DatabaseEventTransport, EVENTS_TABLES, type DatabaseEventTransportOptions } from '../../plugins/events-database/database-event-transport';
 import { CliEventBus } from '../services/cli-event-bus';
+import { DatabaseEventTransport, EVENTS_TABLES, type DatabaseEventTransportOptions } from '../../plugins/events-database/database-event-transport';
+
 
 const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
 
@@ -256,6 +257,87 @@ function suite(name: string, backend: Backend): void {
             await until(async () => (await a.transport.stats()).groups[0].dead === 12);
             expect(await a.transport.discard('test.work', undefined, 5)).toBe(5);
             expect((await a.transport.stats()).groups[0].dead).toBe(7);
+        });
+
+        describe('scheduled events', () => {
+            const buses: CliEventBus[] = [];
+            afterEach(async () => {
+                for (const b of buses.splice(0)) await b.stop().catch(() => undefined);
+            });
+            async function copyOf(r: Awaited<ReturnType<typeof rig>>, index: 0 | 1, id: string, sweepMs = 40) {
+                const transport = new DatabaseEventTransport({ connection: r.opened.connections[index], tablePrefix: r.opened.prefix, ...FAST });
+                const bus = new CliEventBus({ transport, instanceId: id, scheduledSweepMs: sweepMs });
+                const seen: CliEvent[] = [];
+                bus.subscribe('t:*', (e) => void seen.push(e));
+                const grouped: CliEvent[] = [];
+                bus.subscribe('t:*', (e) => void grouped.push(e), { group: 'test.work' });
+                await transport.ready();
+                await bus.start();
+                buses.push(bus);
+                return { bus, seen, grouped, transport };
+            }
+            const inMs = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+            for (const releaser of ['publisher', 'other'] as const) {
+                it(`a delayed event reaches the publishing copy and the other copy, once each, when ${releaser === 'publisher' ? 'the publishing copy releases it' : 'the other copy releases it'}`, async () => {
+                    const r = await rig();
+                    const a = await copyOf(r, 0, 'copy-a', releaser === 'publisher' ? 40 : 3_600_000);
+                    const b = await copyOf(r, 1, 'copy-b', releaser === 'publisher' ? 3_600_000 : 40);
+                    const requestedBefore = Date.now();
+                    await a.bus.publish('t:later', { n: 1 }, undefined, { notBefore: inMs(400) });
+                    // nothing is on the transport before it is due: no copy sees it, no delivery exists
+                    await sleep(150);
+                    expect([a.seen.length, b.seen.length, a.grouped.length + b.grouped.length]).toEqual([0, 0, 0]);
+                    expect(await r.count('EventDeliveries', ` WHERE "GroupName" = 'test.work'`)).toBe(0);
+                    expect(await a.bus.scheduledCounts()).toEqual({ 't:later': 1 });
+                    await until(() => a.seen.length === 1 && b.seen.length === 1 && a.grouped.length + b.grouped.length === 1);
+                    await sleep(200);
+                    expect([a.seen.length, b.seen.length, a.grouped.length + b.grouped.length]).toEqual([1, 1, 1]);
+                    expect(a.seen[0].id).toBe(b.seen[0].id);
+                    // the release time, not the time it was asked for; the request is kept
+                    expect(Date.parse(a.seen[0].timestamp)).toBeGreaterThanOrEqual(requestedBefore + 400);
+                    expect(Date.parse(b.seen[0].timestamp)).toBeGreaterThanOrEqual(requestedBefore + 400);
+                    expect(Date.parse(b.seen[0].requestedAt!)).toBeLessThan(requestedBefore + 300);
+                    expect(await a.bus.scheduledCounts()).toEqual({});
+                });
+            }
+
+            it('a copy that restarted or started after the request still gets the event: it is a row, fanned out at release', async () => {
+                const r = await rig();
+                const a = await copyOf(r, 0, 'copy-a', 3_600_000);
+                await a.bus.publish('t:later', {}, undefined, { notBefore: inMs(500) });
+                await a.bus.stop(); // the publishing copy goes away
+                const late = await copyOf(r, 1, 'copy-late');
+                await until(() => late.seen.length === 1 && late.grouped.length === 1);
+            });
+
+            it('cancel: 404 once a copy claimed the row; list by pattern; the limit is enforced', async () => {
+                const r = await rig();
+                const a = await copyOf(r, 0, 'copy-a', 3_600_000);
+                await a.bus.publish('t:first_one', {}, undefined, { notBefore: inMs(60_000) });
+                await a.bus.publish('t:second%x', {}, undefined, { notBefore: inMs(120_000) });
+                await a.bus.publish('other:thing', {}, undefined, { notBefore: inMs(1_000) });
+                expect((await a.bus.listScheduled('t:*', 1, 10)).items.map((e) => e.type)).toEqual(['t:first_one', 't:second%x']);
+                expect((await a.bus.listScheduled('t:first_one', 1, 10)).total).toBe(1);
+                expect((await a.bus.listScheduled('*', 1, 2)).items).toHaveLength(2);
+                const claimed = await a.bus.scheduledStore!.claimDue(new Date(Date.now() + 2_000), 10, 60_000);
+                expect(claimed.map((c) => c.event.type)).toEqual(['other:thing']);
+                expect(await a.bus.cancelScheduled(claimed[0].event.id)).toBe(false);
+                const first = (await a.bus.listScheduled('t:first_one', 1, 10)).items[0];
+                expect(await a.bus.cancelScheduled(first.id)).toBe(true);
+                expect(await a.bus.cancelScheduled(first.id)).toBe(false);
+                Object.assign(a.bus.scheduledStore!, { limit: 2 });
+                await expect(a.bus.publishChecked('t:x', {}, undefined, { notBefore: inMs(60_000) })).rejects.toMatchObject({ status: 429, code: 'too_many_scheduled' });
+            });
+
+            it('retention never deletes a scheduled event: it is not an event row until it is released', async () => {
+                const r = await rig();
+                const a = await copyOf(r, 0, 'copy-a', 3_600_000);
+                await a.bus.publish('t:later', {}, undefined, { notBefore: inMs(6 * 86_400_000) });
+                await a.transport.maintain({ retention: true });
+                expect((await a.bus.listScheduled(undefined, 1, 10)).total).toBe(1);
+                expect(await r.count('Events')).toBe(0);
+            });
         });
     });
 }

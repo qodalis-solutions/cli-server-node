@@ -11,6 +11,7 @@ import {
     hasCliPermission,
     limitWireData,
     queryEventSubscribers,
+    resolveEventDelay,
     validateEventData,
     type CliEvent,
     type CliStructuredOutput,
@@ -22,7 +23,7 @@ import type { CliEventCatalog } from '../events/cli-event-catalog';
 import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
 import { eventStats, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
-import type { CliEventBus } from './../services/cli-event-bus';
+import { CliEventScheduleError, type CliEventBus } from './../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
 import { getCliCaller } from '../auth/cli-caller';
 import type { CliServerAuthContext } from '../auth/cli-server-auth';
@@ -105,7 +106,10 @@ class EventsPublishProcessor extends CliCommandProcessor {
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [PUBLISH];
-    parameters = [new CliCommandParameterDescriptor('data', 'The event data, a JSON object', false, 'string')];
+    parameters = [
+        new CliCommandParameterDescriptor('data', 'The event data, a JSON object', false, 'string'),
+        new CliCommandParameterDescriptor('delay', 'Deliver after this many seconds (at most 7 days); the event waits in the scheduled events store', false, 'number'),
+    ];
 
     constructor(
         private readonly catalog: CliEventCatalog,
@@ -137,6 +141,20 @@ class EventsPublishProcessor extends CliCommandProcessor {
         if (issues.length) return fail(out, `the data does not match ${type}: ${issues.map((i) => i.message).join('; ')}`);
         const tooBig = cliEventLimitProblem(type, data);
         if (tooBig) return fail(out, `invalid_event: ${tooBig}`);
+        // `--delay <seconds>` becomes the absolute time the event is due (contract 28.1)
+        const rawDelay = command.args?.delay;
+        const delay = resolveEventDelay({ delaySeconds: rawDelay === undefined || rawDelay === true ? undefined : Number(rawDelay) }, Date.now());
+        if (!delay.ok) return fail(out, `${delay.code}: ${delay.message}`);
+        if (delay.notBefore) {
+            try {
+                await bus.publishChecked(type, data, undefined, { source: 'manual', notBefore: delay.notBefore });
+            } catch (err) {
+                if (err instanceof CliEventScheduleError) return fail(out, `${err.code}: ${err.message}`);
+                throw err;
+            }
+            out.success(`Scheduled ${type} for ${delay.notBefore}.`);
+            return 0;
+        }
         await bus.publish(type, data, undefined, { source: 'manual' });
         out.success(`Published ${type}.`);
         return 0;
@@ -405,7 +423,7 @@ class EventsStatsProcessor extends CliCommandProcessor {
         const subscriber = text(command, 'subscriber');
         const top = intArg(command, 'top', 10, 1, 100);
         try {
-            const answer = type ? eventTypeStats(ctx, type) : subscriber ? await eventSubscriberStats(ctx, subscriber) : await eventStats(ctx, { types: top, subscribers: top });
+            const answer = type ? await eventTypeStats(ctx, type) : subscriber ? await eventSubscriberStats(ctx, subscriber) : await eventStats(ctx, { types: top, subscribers: top });
             if (command.args?.json) {
                 out.text(JSON.stringify(answer, null, 2));
                 return 0;

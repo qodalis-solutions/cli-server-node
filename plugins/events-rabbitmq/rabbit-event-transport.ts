@@ -19,6 +19,7 @@ import {
     type CliEventTransportHost,
     type CliEventTransportStats,
     type ICliEventTransport,
+    type ICliScheduledEventStore,
 } from '@qodalis/cli-server-abstractions';
 import { ATTEMPTS_HEADER, CLOUDEVENTS_CONTENT_TYPE, ERROR_HEADER, FAILED_AT_HEADER, SIGNATURE_HEADER, bindingKey, decodeEvent, encodeEvent, routingKey, sign, validSignature } from './codec';
 
@@ -59,6 +60,8 @@ export interface RabbitEventTransportOptions {
     stopWaitMs?: number;
     /** A broadcast message older than this (by its signed `time`) is dropped (default 5 minutes): a replayed old message does nothing. */
     maxBroadcastAgeMs?: number;
+    /** Where delayed events wait (contract 28.1): a table of a database of the `databases` plugin. Without one a delayed publish is refused (409 `delay_needs_database`). */
+    scheduledEvents?: ICliScheduledEventStore;
     /** Where the paused groups are kept so they survive a restart and reach every copy (the config store); without one the pause lives in this process. Contract 28.2. */
     groupStates?: GroupStateStore;
     /** How often a copy reads the paused groups again, for the copy that missed `events:group-changed` (default 60 s). */
@@ -124,6 +127,10 @@ export class RabbitEventTransport implements ICliEventTransport {
     private connecting?: Promise<void>;
     /** Broadcast messages dropped for a bad signature (counted, never delivered). */
     droppedBroadcasts = 0;
+    /** The delayed events' store, when a database was configured for it. */
+    get scheduledEvents(): ICliScheduledEventStore | undefined {
+        return this.options.scheduledEvents;
+    }
     private readonly paused = new Set<string>();
     private stateTimer?: ReturnType<typeof setInterval>;
 

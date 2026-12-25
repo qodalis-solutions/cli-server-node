@@ -34,6 +34,7 @@ export function eventToCloudEvent(event: CliEvent): Record<string, unknown> {
         ...(event.correlationId ? { qclicorrelationid: event.correlationId } : {}),
         ...(event.causationId ? { qclicausationid: event.causationId } : {}),
         qclihops: event.hops,
+        ...(event.requestedAt ? { qclirequestedat: event.requestedAt } : {}),
     };
 }
 
@@ -68,6 +69,8 @@ export function cloudEventToEvent(doc: unknown): { ok: true; event: CliEvent } |
             ...(doc.qclicorrelationid ? { correlationId: doc.qclicorrelationid as string } : {}),
             ...(doc.qclicausationid ? { causationId: doc.qclicausationid as string } : {}),
             hops: (doc.qclihops as number | undefined) ?? 0,
+            // A delayed event released later: when it was asked for (contract 28.1); not an ISO time is left out
+            ...(text(doc.qclirequestedat) && isoTime(doc.qclirequestedat as string) ? { requestedAt: doc.qclirequestedat as string } : {}),
         },
     };
 }

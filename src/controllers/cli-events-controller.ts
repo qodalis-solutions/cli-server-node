@@ -9,6 +9,7 @@ import {
     matchesText,
     pageOf,
     pagingOf,
+    resolveEventDelay,
     sendPagingError,
     validateEventData,
     type CliEvent,
@@ -19,7 +20,7 @@ import type { CliEventSubscribersRegistry } from '../events/cli-event-subscriber
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
 import { StatsInputError } from '../events/cli-event-stats';
 import { eventStats, eventStatsHistory, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
-import { CliEventGroupError, type CliEventBus } from '../services/cli-event-bus';
+import { CliEventGroupError, CliEventScheduleError, type CliEventBus } from '../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
 
 export interface CliEventsControllerDeps {
@@ -83,7 +84,7 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
 
     router.post('/publish', async (req, res) => {
         if (!need(req, res, PUBLISH)) return;
-        const body = (req.body ?? {}) as { type?: unknown; data?: unknown };
+        const body = (req.body ?? {}) as { type?: unknown; data?: unknown; notBefore?: unknown; delaySeconds?: unknown };
         if (typeof body.type !== 'string' || !/^[^\s:*]+:[^\s*]+$/.test(body.type)) return void res.status(400).json({ error: 'type is namespace:name', code: 'invalid_request' });
         if (body.data !== undefined && (!body.data || typeof body.data !== 'object' || Array.isArray(body.data))) return void res.status(400).json({ error: 'data is an object', code: 'invalid_request' });
         const data = (body.data ?? {}) as Record<string, unknown>;
@@ -93,10 +94,53 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         if (issues.length) return void res.status(400).json({ error: 'the data does not match the event type', code: 'invalid_data', issues });
         const tooBig = cliEventLimitProblem(body.type, data);
         if (tooBig) return void res.status(400).json({ error: tooBig, code: 'invalid_event' });
+        // A delay (contract 28.1): `notBefore` or `delaySeconds`, not both; the event waits in the scheduled events store until it is due
+        const delay = resolveEventDelay({ notBefore: body.notBefore, delaySeconds: body.delaySeconds }, Date.now());
+        if (!delay.ok) return void res.status(400).json({ error: delay.message, code: delay.code });
         const id = randomUUID();
-        await deps.bus.publish(body.type, data, undefined, { source: 'manual', id });
-        deps.audit?.(req, 'events.publish', `${body.type} ${id}`);
-        res.status(201).json({ id, type: body.type });
+        try {
+            if (delay.notBefore) await deps.bus.publishChecked(body.type, data, undefined, { source: 'manual', id, notBefore: delay.notBefore });
+            else await deps.bus.publish(body.type, data, undefined, { source: 'manual', id });
+        } catch (err) {
+            if (err instanceof CliEventScheduleError) return void res.status(err.status).json({ error: err.message, code: err.code });
+            throw err;
+        }
+        deps.audit?.(req, 'events.publish', `${body.type} ${id}${delay.notBefore ? ` notBefore=${delay.notBefore}` : ''}`);
+        res.status(201).json({ id, type: body.type, ...(delay.notBefore ? { notBefore: delay.notBefore } : {}) });
+    });
+
+    // The delayed events waiting for their time (contract 28.1); the data is shown only to a caller inside the event's audience, like the history
+    router.get('/scheduled', async (req, res) => {
+        const p = paging(req, res);
+        if (!p) return;
+        const admin = deps.can(req, ADMIN);
+        const principal = deps.principal(req);
+        const pattern = typeof req.query.type === 'string' && req.query.type ? req.query.type : undefined;
+        const { items, total } = await deps.bus.listScheduled(pattern, p.page, p.size);
+        res.json({
+            total,
+            items: items.map((e) => {
+                const inside = admin || (!(e.audience as { internal?: boolean }).internal && audienceAllows(e.audience, principal, deps.signInRequired()));
+                return {
+                    id: e.id,
+                    type: e.type,
+                    source: e.source,
+                    notBefore: e.notBefore,
+                    requestedAt: e.requestedAt,
+                    ...(e.correlationId ? { correlationId: e.correlationId } : {}),
+                    ...(e.causationId ? { causationId: e.causationId } : {}),
+                    hops: e.hops,
+                    ...(inside ? { data: admin ? e.data : limitWireData(deps.catalog.find(e.type)?.schema, e.data) } : {}),
+                };
+            }),
+        });
+    });
+    router.delete('/scheduled/:id', async (req, res) => {
+        if (!need(req, res, OPERATE)) return;
+        const id = req.params.id;
+        if (!(await deps.bus.cancelScheduled(id))) return void res.status(404).json({ error: `no scheduled event ${id} (it may have gone out already)`, code: 'unknown_scheduled' });
+        deps.audit?.(req, 'events.scheduled.cancel', id);
+        res.status(204).end();
     });
 
     router.get('/types', (req, res) => {

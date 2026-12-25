@@ -47,3 +47,59 @@ export const MAX_DATABASE_SCHEDULED = 100_000;
 /** How often a copy looks for due scheduled events, and how long a claim on a row lasts. */
 export const SCHEDULED_SWEEP_MS = 5_000;
 export const SCHEDULED_CLAIM_MS = 60_000;
+
+const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+export type CliEventDelayResult = { ok: true; notBefore?: string } | { ok: false; code: 'invalid_event'; message: string };
+
+/**
+ * The time a delayed publish is due (contract 28.1), from `notBefore` (an ISO 8601 time with a zone) or `delaySeconds` (a number, fractions allowed),
+ * never both. At most 7 days ahead; a time that is not after `nowMs` (and a delay of 0) means "publish at once" and the answer has no `notBefore`.
+ * Shared as vectors with the Python and .NET servers.
+ */
+export function resolveEventDelay(input: { notBefore?: unknown; delaySeconds?: unknown }, nowMs: number): CliEventDelayResult {
+    const bad = (message: string): CliEventDelayResult => ({ ok: false, code: 'invalid_event', message });
+    const hasTime = input.notBefore !== undefined && input.notBefore !== null;
+    const hasDelay = input.delaySeconds !== undefined && input.delaySeconds !== null;
+    if (hasTime && hasDelay) return bad('give notBefore or delaySeconds, not both');
+    let dueMs: number;
+    if (hasDelay) {
+        const seconds = input.delaySeconds;
+        if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return bad('delaySeconds is a number of seconds, 0 or more');
+        if (seconds * 1000 > MAX_EVENT_DELAY_MS) return bad('an event can be delayed by at most 7 days');
+        dueMs = nowMs + Math.round(seconds * 1000);
+    } else if (hasTime) {
+        const text = input.notBefore;
+        if (typeof text !== 'string' || text.length > 40 || !ISO_WITH_ZONE.test(text) || Number.isNaN(Date.parse(text))) return bad('notBefore is an ISO 8601 time with a time zone, such as 2026-12-26T18:00:00Z');
+        dueMs = Date.parse(text);
+        if (dueMs - nowMs > MAX_EVENT_DELAY_MS) return bad('an event can be delayed by at most 7 days');
+    } else return { ok: true };
+    return dueMs <= nowMs ? { ok: true } : { ok: true, notBefore: new Date(dueMs).toISOString() };
+}
+
+/** The event a due row becomes (contract 28.1): the same id, `timestamp` the release time, `requestedAt` the time it was asked for. */
+export function releaseScheduledEvent(row: CliScheduledEvent, nowIso: string): {
+    id: string;
+    type: string;
+    timestamp: string;
+    requestedAt: string;
+    data: Record<string, unknown>;
+    audience: Record<string, unknown>;
+    source: string;
+    hops: number;
+    correlationId?: string;
+    causationId?: string;
+} {
+    return {
+        id: row.id,
+        type: row.type,
+        timestamp: nowIso,
+        requestedAt: row.requestedAt,
+        data: row.data,
+        audience: row.audience,
+        source: row.source,
+        hops: row.hops,
+        ...(row.correlationId ? { correlationId: row.correlationId } : {}),
+        ...(row.causationId ? { causationId: row.causationId } : {}),
+    };
+}
