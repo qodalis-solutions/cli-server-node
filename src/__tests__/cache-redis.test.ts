@@ -187,25 +187,47 @@ describe.skipIf(!URL)('hybrid: two copies on one Redis and one event transport',
             handles.forEach((h) => h.close());
             rmSync(dir, { recursive: true, force: true });
         });
-        const out: Array<{ cache: CliCache; front: MemoryCacheStore; bus: CliEventBus }> = [];
+        const out: Array<{ cache: CliCache; front: MemoryCacheStore; bus: CliEventBus; back: RedisCacheStore }> = [];
         for (let i = 0; i < 2; i++) {
             const connection = sqliteConnection(handles[i]);
             const transport = new DatabaseEventTransport({ connection, pollMs: 25, batchWindowMs: 5, groupCacheMs: 0, retryDelay: () => 30, stopWaitMs: 100 });
             await transport.ready();
             const bus = new CliEventBus({ transport, instanceId: `copy-${i}` });
             const front = new MemoryCacheStore({ maxEntries: 2000 });
-            const cache = new CliCache({ store: new HybridCacheStore(new RedisCacheStore({ url: URL, keyPrefix: prefix }), front) });
+            const back = new RedisCacheStore({ url: URL, keyPrefix: prefix });
+            const cache = new CliCache({ store: new HybridCacheStore(back, front, Date.now, [30, 30, 30, 30]) });
             await bus.start();
             await cache.start({ instanceId: `copy-${i}`, bus });
             cleanups.push(async () => {
                 await cache.stop();
                 await bus.stop();
             });
-            out.push({ cache, front, bus });
+            out.push({ cache, front, bus, back });
         }
         return out;
     }
     const inMemory = async (front: MemoryCacheStore, key: string) => !!(await front.get(key));
+
+    it('a failed Redis delete is announced as pending: every copy treats the key as missing until the retrying copy announces its success (contract 25)', async () => {
+        const [a, b] = await copies();
+        await a.cache.set('app:k', 'old');
+        expect(await b.cache.get('app:k')).toBe('old');
+        const realDelete = a.back.delete.bind(a.back);
+        a.back.delete = async () => {
+            throw new Error('redis refused');
+        };
+        await a.cache.delete('app:k');
+        await until(async () => !(await inMemory(b.front, 'app:k')));
+        // Redis still has it, but neither copy serves it and b's memory is not refilled from it
+        expect(await b.cache.get('app:k')).toBeUndefined();
+        expect(await inMemory(b.front, 'app:k')).toBe(false);
+        a.back.delete = realDelete;
+        // the retry succeeds, the follow-up announcement ends the pending state on b
+        await until(async () => (await a.back.get('app:k')) === undefined);
+        await sleep(100);
+        await a.cache.set('app:k', 'new');
+        await until(async () => (await b.cache.get('app:k')) === 'new');
+    });
 
     it('two-level mode lists main (redis) and memory (this copy); clearing memory acts on this copy only, clearing main empties Redis and every copy\'s memory (contract 24.1)', async () => {
         const [a, b] = await copies();
@@ -486,8 +508,11 @@ describe.skipIf(!URL)('hybrid announcements, failures and the history (contract 
         // the entry is still in Redis, but nothing reads it
         expect(await redis.get('app:k')).toBeDefined();
         expect(await cache.get('app:k')).toBeUndefined();
-        expect(announced).toEqual([{ origin: 'copy-0', keys: ['app:k'] }]);
+        expect(announced).toEqual([{ origin: 'copy-0', keys: ['app:k'], pending: true }]);
         await until(async () => (await redis.get('app:k')) === undefined);
+        // the retry that worked is announced again, without `pending`
+        await until(() => announced.length === 2);
+        expect(announced[1]).toEqual({ origin: 'copy-0', keys: ['app:k'] });
         expect(await cache.get('app:k')).toBeUndefined();
         // a new write of the key is readable again
         await cache.set('app:k', { v: 2 });

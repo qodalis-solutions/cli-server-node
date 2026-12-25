@@ -17,6 +17,9 @@ export const HYBRID_RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
  * succeeds, and the announcement goes out all the same. With the memory event transport other copies learn nothing and their memory is stale for
  * 30 seconds at most.
  */
+/** How long another copy's failed Redis delete is treated as missing here (contract 25). */
+const PENDING_REMOTE_MS = 60_000;
+
 export class HybridCacheStore implements ICliCacheStore {
     readonly name = 'hybrid';
     readonly shared = true;
@@ -38,6 +41,8 @@ export class HybridCacheStore implements ICliCacheStore {
     /** Deletes in progress (memory dropped, Redis not yet answered): a read meanwhile does not fill the memory. */
     private deleting = 0;
     private readonly pending = { keys: new Set<string>(), tags: new Set<string>(), prefixes: new Set<string>() };
+    /** Targets another copy's failed Redis delete announced (`pending: true`): missing here for 60 seconds, or until the follow-up announcement (contract 25). */
+    private readonly remotePending = { keys: new Map<string, number>(), tags: new Map<string, number>(), prefixes: new Map<string, number>() };
     private retryTimer?: ReturnType<typeof setTimeout>;
     private attempts = 0;
 
@@ -56,9 +61,21 @@ export class HybridCacheStore implements ICliCacheStore {
             if (event.data.origin === this.instanceId) return;
             const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
             this.drops++;
-            for (const key of list(event.data.keys)) await this.front.delete(key);
-            for (const tag of list(event.data.tags)) await this.front.deleteByTag(tag);
-            for (const prefix of list(event.data.prefixes)) await this.front.deleteByPrefix(prefix);
+            const pending = event.data.pending === true;
+            const until = this.now() + PENDING_REMOTE_MS;
+            const note = (map: Map<string, number>, target: string) => (pending ? map.set(target, until) : map.delete(target));
+            for (const key of list(event.data.keys)) {
+                note(this.remotePending.keys, key);
+                await this.front.delete(key);
+            }
+            for (const tag of list(event.data.tags)) {
+                note(this.remotePending.tags, tag);
+                await this.front.deleteByTag(tag);
+            }
+            for (const prefix of list(event.data.prefixes)) {
+                note(this.remotePending.prefixes, prefix);
+                await this.front.deleteByPrefix(prefix);
+            }
             this.drops++;
         });
     }
@@ -72,7 +89,7 @@ export class HybridCacheStore implements ICliCacheStore {
         await this.back.stop();
     }
 
-    private async announce(change: { keys?: string[]; tags?: string[]; prefixes?: string[] }): Promise<void> {
+    private async announce(change: { keys?: string[]; tags?: string[]; prefixes?: string[]; pending?: boolean }): Promise<void> {
         await this.bus?.publish(CACHE_INVALIDATED_EVENT, { origin: this.instanceId, ...change });
     }
 
@@ -80,6 +97,17 @@ export class HybridCacheStore implements ICliCacheStore {
         if (this.pending.keys.has(key)) return true;
         if (tags.some((t) => this.pending.tags.has(t))) return true;
         for (const prefix of this.pending.prefixes) if (key.startsWith(prefix)) return true;
+        // What another copy could not delete in Redis is missing here too, for a while
+        const now = this.now();
+        const live = (map: Map<string, number>, target: string): boolean => {
+            const until = map.get(target);
+            if (until === undefined) return false;
+            if (until <= now) map.delete(target);
+            return until > now;
+        };
+        if (live(this.remotePending.keys, key)) return true;
+        if (tags.some((t) => live(this.remotePending.tags, t))) return true;
+        for (const prefix of [...this.remotePending.prefixes.keys()]) if (key.startsWith(prefix) && live(this.remotePending.prefixes, prefix)) return true;
         return false;
     }
 
@@ -95,9 +123,10 @@ export class HybridCacheStore implements ICliCacheStore {
     }
 
     private async retry(): Promise<void> {
-        for (const key of [...this.pending.keys]) if (await this.back.delete(key).then(() => true, () => false)) this.pending.keys.delete(key);
-        for (const tag of [...this.pending.tags]) if (await this.back.deleteByTag(tag).then(() => true, () => false)) this.pending.tags.delete(tag);
-        for (const prefix of [...this.pending.prefixes]) if (await this.back.deleteByPrefix(prefix).then(() => true, () => false)) this.pending.prefixes.delete(prefix);
+        // A delete that went through is announced again without `pending`: the other copies read the target from Redis again
+        for (const key of [...this.pending.keys]) if (await this.back.delete(key).then(() => true, () => false)) (this.pending.keys.delete(key), await this.announce({ keys: [key] }).catch(() => undefined));
+        for (const tag of [...this.pending.tags]) if (await this.back.deleteByTag(tag).then(() => true, () => false)) (this.pending.tags.delete(tag), await this.announce({ tags: [tag] }).catch(() => undefined));
+        for (const prefix of [...this.pending.prefixes]) if (await this.back.deleteByPrefix(prefix).then(() => true, () => false)) (this.pending.prefixes.delete(prefix), await this.announce({ prefixes: [prefix] }).catch(() => undefined));
         if (this.pending.keys.size + this.pending.tags.size + this.pending.prefixes.size > 0) this.scheduleRetry();
         else this.attempts = 0;
     }
@@ -145,19 +174,21 @@ export class HybridCacheStore implements ICliCacheStore {
 
     async delete(key: string): Promise<boolean> {
         const existed = await this.drop(() => this.front.delete(key), () => this.back.delete(key), false, () => this.pending.keys.add(key));
-        await this.announce({ keys: [key] });
+        await this.announce({ keys: [key], ...(this.pending.keys.has(key) ? { pending: true } : {}) });
         return existed;
     }
 
     async deleteByTag(tag: string, quiet?: boolean): Promise<number> {
         const n = await this.drop(() => this.front.deleteByTag(tag), () => this.back.deleteByTag(tag), 0, () => this.pending.tags.add(tag));
-        if (!quiet) await this.announce({ tags: [tag] });
+        const pendingTag = this.pending.tags.has(tag);
+        if (!quiet || pendingTag) await this.announce({ tags: [tag], ...(pendingTag ? { pending: true } : {}) });
         return n;
     }
 
     async deleteByPrefix(prefix: string, quiet?: boolean): Promise<number> {
         const n = await this.drop(() => this.front.deleteByPrefix(prefix), () => this.back.deleteByPrefix(prefix), 0, () => this.pending.prefixes.add(prefix));
-        if (!quiet) await this.announce({ prefixes: [prefix] });
+        const pendingPrefix = this.pending.prefixes.has(prefix);
+        if (!quiet || pendingPrefix) await this.announce({ prefixes: [prefix], ...(pendingPrefix ? { pending: true } : {}) });
         return n;
     }
 
