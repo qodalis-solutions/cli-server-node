@@ -182,3 +182,14 @@ describe('a store that cannot be reached (23)', () => {
         expect(Date.now() - started).toBeLessThan(1000);
     });
 });
+
+describe('the attempts header of a message (contract 23)', () => {
+    it('a header that is not a whole number counts as 0, so the message is always settled', async () => {
+        const { attemptsOf } = await import('../../plugins/events-rabbitmq/rabbit-event-transport');
+        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': 'x' } } })).toBe(0);
+        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': 2.5 } } })).toBe(0);
+        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': -1 } } })).toBe(0);
+        expect(attemptsOf({ properties: { headers: { 'x-qcli-attempts': 3 } } })).toBe(3);
+        expect(attemptsOf({ properties: {} })).toBe(0);
+    });
+});

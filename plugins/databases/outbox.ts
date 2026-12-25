@@ -69,7 +69,10 @@ const stamp = (): string => {
 export class CliEventOutbox {
     private readonly table: string;
     private readonly schema?: string;
-    private readonly _ready: Promise<void>;
+    private _ready!: Promise<void>;
+    private readyFailed = false;
+    private makeReady!: () => Promise<void>;
+    private lastRelayError = 0;
     private timer?: ReturnType<typeof setInterval>;
     private relaying?: Promise<number>;
     /** Rows removed since the start because the bus refused them for good (the stamped source does not own the type, a limit, too many hops). */
@@ -91,10 +94,17 @@ export class CliEventOutbox {
             // already added
         }
         const own = new CliMigrationRunner(`${database}:outbox`, { connection: runner.connection, tablePrefix: runner.options.tablePrefix, schema: runner.options.schema, tables: runner.options.tables }).addSource(source);
-        this._ready = own.up({ trigger: 'startup', wait: true }).then((run) => {
-            if ('status' in run && run.status === 'failed') throw new Error(`event outbox schema: ${run.error}`);
-        });
-        this._ready.catch(() => undefined);
+        this.makeReady = () => {
+            const attempt = own.up({ trigger: 'startup', wait: true }).then((run) => {
+                if ('status' in run && run.status === 'failed') throw new Error(`event outbox schema: ${run.error}`);
+            });
+            attempt.catch(() => {
+                // A failed one-time setup is tried again by the next use, never remembered (contract 23)
+                if (this._ready === attempt) this.readyFailed = true;
+            });
+            return attempt;
+        };
+        this._ready = this.makeReady();
     }
 
     /**
@@ -110,6 +120,10 @@ export class CliEventOutbox {
     }
 
     ready(): Promise<void> {
+        if (this.readyFailed) {
+            this.readyFailed = false;
+            this._ready = this.makeReady();
+        }
         return this._ready;
     }
 
@@ -135,7 +149,18 @@ export class CliEventOutbox {
     /** Starts relaying every `relayMs`. */
     start(): void {
         if (this.timer) return;
-        this.timer = setInterval(() => void this.relayOnce().catch(() => undefined), this.options.relayMs ?? 1000);
+        // A cycle that fails is logged (once a minute) and tried again at the next tick: the relay never stops silently
+        this.timer = setInterval(
+            () =>
+                void this.relayOnce().catch((err) => {
+                    const now = Date.now();
+                    if (now - this.lastRelayError >= 60_000) {
+                        this.lastRelayError = now;
+                        this.options.onError?.(`the event outbox relay of ${this.database} failed, trying again: ${err instanceof Error ? err.message : String(err)}`, err);
+                    }
+                }),
+            this.options.relayMs ?? 1000,
+        );
         this.timer.unref?.();
     }
 
@@ -153,7 +178,7 @@ export class CliEventOutbox {
     }
 
     private async cycle(): Promise<number> {
-        await this._ready;
+        await this.ready();
         const relay = this.relay();
         if (!relay) return 0;
         const connection = this.runner.connection;

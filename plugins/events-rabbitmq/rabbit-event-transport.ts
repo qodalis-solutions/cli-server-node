@@ -63,6 +63,12 @@ interface Runtime {
 
 const cut = (text: unknown): string => String((text as Error)?.message ?? text).slice(0, MAX_ERROR_CHARS);
 
+/** The attempts a message has had; a header that is missing or not a whole number counts as 0 (the publisher may be hostile), so a message is always settled. */
+export function attemptsOf(msg: { properties: { headers?: Record<string, unknown> } }): number {
+    const n = Number(msg.properties.headers?.[ATTEMPTS_HEADER] ?? 0);
+    return Number.isInteger(n) && n >= 0 ? n : 0;
+}
+
 export class RabbitEventTransport implements ICliEventTransport {
     readonly name = 'rabbitmq';
     readonly durable = true;
@@ -474,7 +480,7 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     /** A failed delivery is republished (confirmed) to the retry queue of its attempt, or to the dead queue, then acknowledged. */
     private async failed(runtime: Runtime, channel: Channel, msg: ConsumeMessage, event: CliEvent, err: unknown): Promise<void> {
-        const attempts = Number(msg.properties.headers?.[ATTEMPTS_HEADER] ?? 0) + 1;
+        const attempts = attemptsOf(msg) + 1;
         const error = cut(err);
         const headers = { [ATTEMPTS_HEADER]: attempts, [ERROR_HEADER]: error, [FAILED_AT_HEADER]: new Date().toISOString() };
         const group = runtime.group;
@@ -495,7 +501,7 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     /** A message that is not ours to deliver goes to the group's dead queue with the reason. */
     private async deadRaw(runtime: Runtime, channel: Channel, msg: ConsumeMessage, error: string): Promise<void> {
-        const attempts = Number(msg.properties.headers?.[ATTEMPTS_HEADER] ?? 0);
+        const attempts = attemptsOf(msg);
         try {
             await this.toQueue(this.deadQueue(runtime.group.name), msg, { [ATTEMPTS_HEADER]: attempts, [ERROR_HEADER]: error, [FAILED_AT_HEADER]: new Date().toISOString() });
             this.safely(() => channel.ack(msg));

@@ -42,6 +42,32 @@ function suite(name: string, open: () => Promise<{ connections: CliSqlConnection
             return { opened, databases, outbox, rows, connection: opened.connections[which] };
         }
 
+        it('a failed schema check is tried again at the next use and a failing relay cycle is logged, the relay never stops for good', async () => {
+            const { outbox } = await rig({ publish: async () => undefined });
+            const o = outbox as unknown as { _ready: Promise<void>; readyFailed: boolean; makeReady: () => Promise<void>; cycle: () => Promise<number>; options: { onError?: (m: string) => void; relayMs?: number }; lastRelayError: number };
+            const failed = Promise.reject(new Error('blip'));
+            failed.catch(() => undefined);
+            o._ready = failed;
+            o.readyFailed = true;
+            await expect(outbox.ready()).resolves.toBeUndefined();
+            // a cycle that throws is logged by the interval's catch, and the next tick still runs
+            const messages: string[] = [];
+            o.options.onError = (m) => void messages.push(m);
+            o.options.relayMs = 15;
+            let calls = 0;
+            o.cycle = async () => {
+                calls++;
+                throw new Error('boom');
+            };
+            outbox.stop();
+            outbox.start();
+            await sleep(120);
+            outbox.stop();
+            expect(calls).toBeGreaterThan(2);
+            expect(messages).toHaveLength(1);
+            expect(messages[0]).toContain('boom');
+        });
+
         it('the event is published when the transaction commits and not when it rolls back; the row is deleted after', async () => {
             const bus = new CliEventBus();
             const seen: CliEvent[] = [];
