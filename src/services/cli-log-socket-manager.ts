@@ -3,6 +3,7 @@ import type { Server, IncomingMessage } from 'http';
 import { URL } from 'url';
 import { createLogger } from '../utils/logger';
 import { CliServerAuthContext, CliServerPermissions, ICliServerAuth } from '../auth/cli-server-auth';
+import type { HostPolicy } from '../auth/allowed-hosts';
 import { authorizeWsUpgrade, rejectUpgrade } from '../auth/ws-upgrade-auth';
 import { SessionBoundSockets } from './session-bound-sockets';
 
@@ -69,6 +70,7 @@ export class CliLogSocketManager {
     private _nextClientId = 1;
     private _auth?: ICliServerAuth;
     private _allowedOrigins?: string[];
+    private _hostPolicy?: HostPolicy;
     private readonly _trustProxy: boolean | number;
     private readonly _sessionBound: SessionBoundSockets;
     private readonly _cliRoutes: boolean;
@@ -79,13 +81,14 @@ export class CliLogSocketManager {
      * @param options.cliRoutes False on a server without CLI routes: `attach()` does nothing (default true).
      */
     constructor(
-        options: { allowedOrigins?: string[]; trustProxy?: boolean | number; sessionCheckIntervalMs?: number; cliRoutes?: boolean } = {},
+        options: { allowedOrigins?: string[]; trustProxy?: boolean | number; sessionCheckIntervalMs?: number; cliRoutes?: boolean; hostPolicy?: HostPolicy } = {},
     ) {
         this._sessionBound = new SessionBoundSockets({
             externalPermission: CliServerPermissions.LogsRead,
             sessionCheckIntervalMs: options.sessionCheckIntervalMs,
         });
         this._allowedOrigins = options.allowedOrigins;
+        this._hostPolicy = options.hostPolicy;
         this._trustProxy = options.trustProxy ?? false;
         this._cliRoutes = options.cliRoutes ?? true;
     }
@@ -160,6 +163,7 @@ export class CliLogSocketManager {
                 auth: this._auth,
                 allowedOrigins: this._allowedOrigins,
                 trustProxy: this._trustProxy,
+                hostPolicy: this._hostPolicy,
                 permission: CliServerPermissions.LogsRead,
             }).then(
                 (result) => {

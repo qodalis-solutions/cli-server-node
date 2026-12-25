@@ -8,6 +8,7 @@ import { CliShellAuthMode, CliShellOptions } from './cli-shell-options';
 import { createLogger } from '../utils/logger';
 import { authHasPermission, CliServerAuthContext, ICliServerAuth } from '../auth/cli-server-auth';
 import { hasServerAccess, SERVER_ACCESS_REFUSED } from '../auth/server-access';
+import type { HostPolicy } from '../auth/allowed-hosts';
 import { authorizeWsUpgrade, hostTokenRefusal, rejectUpgrade } from '../auth/ws-upgrade-auth';
 import { ShellCloseCodes, effectiveSessionCheckIntervalMs } from './cli-shell-options';
 import { closeReason } from './cli-shell-session-manager';
@@ -92,6 +93,8 @@ export interface CliEventSocketManagerOptions {
     trustProxy?: boolean | number;
     /** When set, every upgrade with an `Origin` header must come from one of these. */
     allowedOrigins?: string[];
+    /** The hosts a server without sign-in answers (contract 21.2). */
+    hostPolicy?: HostPolicy;
     /** False on a server without CLI routes (`createCliServer({ cliRoutes: false })`): `attach()` does nothing. Default true. */
     cliRoutes?: boolean;
     /** Limits of the events sockets (defaults: 20 per user, 1,000 in all, 1,000 queued events or 4 MB per socket). */
@@ -142,6 +145,7 @@ export class CliEventSocketManager {
     private _nextClientId = 1;
     private _auth?: ICliServerAuth;
     private _allowedOrigins?: string[];
+    private _hostPolicy?: HostPolicy;
     private readonly _trustProxy: boolean | number;
     private readonly _cliRoutes: boolean;
     private readonly _sessionBound: SessionBoundSockets;
@@ -166,6 +170,7 @@ export class CliEventSocketManager {
         this._limits = { ...DEFAULT_SOCKET_LIMITS, ...options.sockets };
         this.instanceId = options.instanceId ?? randomUUID();
         this._allowedOrigins = options.allowedOrigins;
+        this._hostPolicy = options.hostPolicy;
         this._cliRoutes = options.cliRoutes ?? true;
         this._trustProxy = options.trustProxy ?? false;
     }
@@ -263,7 +268,7 @@ export class CliEventSocketManager {
             const pathname = parsed.pathname;
 
             if (CliEventSocketManager.EVENT_PATHS.has(pathname)) {
-                authorizeWsUpgrade(request, parsed, { auth: this._auth, allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy, requireTicket: true }).then(
+                authorizeWsUpgrade(request, parsed, { auth: this._auth, allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy, hostPolicy: this._hostPolicy, requireTicket: true }).then(
                     (result) => {
                         if (!result.ok) {
                             rejectUpgrade(socket, result.status);
@@ -286,7 +291,7 @@ export class CliEventSocketManager {
             if (CliEventSocketManager.SHELL_PATHS.has(pathname)) {
                 // Origin rejection stays an HTTP 403; every other refusal is
                 // "accept, then close" with a code the browser can read (C5).
-                authorizeWsUpgrade(request, parsed, { allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy }).then((result) => {
+                authorizeWsUpgrade(request, parsed, { allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy, hostPolicy: this._hostPolicy }).then((result) => {
                     if (!result.ok) {
                         rejectUpgrade(socket, result.status);
                         return;
@@ -479,7 +484,7 @@ export class CliEventSocketManager {
      * auth provider's own 403 text). The endpoint's `permission` is checked on a protected server.
      */
     private _upgradePluginSocket(endpoint: CliPluginSocket, request: IncomingMessage, parsed: URL, socket: Duplex, head: Buffer): void {
-        authorizeWsUpgrade(request, parsed, { allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy }).then(
+        authorizeWsUpgrade(request, parsed, { allowedOrigins: this._allowedOrigins, trustProxy: this._trustProxy, hostPolicy: this._hostPolicy }).then(
             (origin) => {
                 if (!origin.ok) {
                     rejectUpgrade(socket, origin.status);

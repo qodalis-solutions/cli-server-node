@@ -7,6 +7,10 @@ import request from 'supertest';
 import { parseXml } from '../../plugins/content/index';
 import { ADMIN, PUBLIC, STORES, startContent, type Harness } from './content/content-test-helpers';
 
+// These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
+process.env.QCLI_ALLOWED_HOSTS = '*';
+
+
 const harnesses: Harness[] = [];
 afterEach(async () => {
     while (harnesses.length) await harnesses.pop()!.dispose();

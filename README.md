@@ -64,6 +64,7 @@ npx -p @qodalis/cli-server-node qodalis-cli-server
 |---|---|---|
 | `PORT` | `8047` | Listening port |
 | `QCLI_ALLOWED_ORIGINS` | none | Comma-separated origins allowed for CORS and WebSockets |
+| `QCLI_ALLOWED_HOSTS` | none | Comma-separated host names (`app.example.com`, `*.example.com`, `*` for every name; option `allowedHosts`) a server **without sign-in** answers besides `localhost`, `*.localhost` and IP addresses; any other domain `Host` gets 403 `host_not_allowed` on HTTP and socket upgrades (DNS rebinding makes any page "same origin" with a server it reaches by its own name). The host of an `allowedOrigins` entry counts too. A server with sign-in is not affected; at start an unprotected server logs how it can be reached |
 | `QCLI_SHELL_TOKEN` | none | Enables the remote shell in token mode |
 | `QCLI_INSTANCE_ID` | a UUID made at start | This copy's id (option `instanceId`); in `GET /status` (`instanceId`) and the v2 events `hello`; never in an event |
 | `QCLI_EVENTS_TRANSPORT` | the mounted transport plugin, else `memory` | `memory`, `database` or `rabbitmq` (option `events: { transport }`): `memory` ignores transport plugins, the others fail the start when their plugin is not mounted |

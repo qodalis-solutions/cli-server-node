@@ -22,6 +22,10 @@ import { DOCKER, startDocker, until, type DockerHarness, type DockerHarnessOptio
 import { protect, runCommand, ROOT_PASS, V1 } from './command-test-helpers';
 import { CliUsersBuilder } from '../../plugins/users/index';
 
+// These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
+process.env.QCLI_ALLOWED_HOSTS = '*';
+
+
 const harnesses: DockerHarness[] = [];
 const disposables: Array<() => void | Promise<void>> = [];
 afterEach(async () => {

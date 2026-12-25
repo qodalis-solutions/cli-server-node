@@ -21,6 +21,10 @@ import { DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-ser
 import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
 import { MCP_PROTOCOL_VERSIONS, MCP_SERVER_VERSION, McpToolProvider, mcpObjectSchema } from '../mcp';
 
+// These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
+process.env.QCLI_ALLOWED_HOSTS = '*';
+
+
 const MCP = '/api/qcli/mcp';
 const V1 = '/api/v1/qcli';
 const ROOT_PASS = 'rootpass1';

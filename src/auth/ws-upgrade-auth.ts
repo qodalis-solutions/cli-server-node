@@ -10,6 +10,7 @@ import {
     authHasPermission,
 } from './cli-server-auth';
 import { hasServerAccess } from './server-access';
+import type { HostPolicy } from './allowed-hosts';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('WsUpgradeAuth');
@@ -43,6 +44,8 @@ export interface WsUpgradeAuthOptions {
     allowedOrigins?: string[];
     /** Honour `X-Forwarded-Proto`/`X-Forwarded-Host` when deciding whether the Origin is the server's own. */
     trustProxy?: boolean | number;
+    /** The hosts a server without sign-in answers (contract 21.2): an upgrade to another name is refused (403). */
+    hostPolicy?: HostPolicy;
     /** Permission required on top of authentication (protected mode only). */
     permission?: string;
     /** With an auth provider the upgrade needs a ticket whether or not the provider protects the HTTP routes (events sockets). */
@@ -66,10 +69,11 @@ export async function authorizeWsUpgrade(
     url: URL,
     options: WsUpgradeAuthOptions,
 ): Promise<WsUpgradeAuthResult> {
+    if (options.hostPolicy && !options.hostPolicy.allowsRequest(request, options.trustProxy ?? false)) return { ok: false, status: 403 };
     const origin = request.headers.origin;
     // An upgrade that names an origin must come from the server's own or a listed one, with or without sign-in (a client without the header is not a browser)
     if (origin !== undefined) {
-        if (!isOriginAllowed(origin, options.allowedOrigins) && !isSameOrigin(origin, request, options.trustProxy ?? false)) {
+        if (!isOriginAllowed(origin, options.allowedOrigins) && !isSameOrigin(origin, request, options.trustProxy ?? false, options.hostPolicy)) {
             return { ok: false, status: 403 };
         }
     }

@@ -6,6 +6,10 @@ import { startMessaging, FakeProvider, type Harness as MessagingHarness } from '
 import { ADMIN, MCP, startReports, sampleReport, type Harness } from './reports/reports-test-helpers';
 import { runCommand } from './command-test-helpers';
 
+// These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
+process.env.QCLI_ALLOWED_HOSTS = '*';
+
+
 const harnesses: Harness[] = [];
 const messagings: MessagingHarness[] = [];
 afterEach(async () => {

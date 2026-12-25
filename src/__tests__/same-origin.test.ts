@@ -15,6 +15,10 @@ import { CliUsersBuilder, UsersPluginResult, User, AuthAdapter } from '../../plu
 import { isSameOrigin as usersIsSameOrigin } from '../../plugins/users/security';
 import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
 
+// These tests send domain Host headers to servers without sign-in: they accept every host name (the host rule has its own tests in allowed-hosts.test.ts)
+process.env.QCLI_ALLOWED_HOSTS = '*';
+
+
 const FRONTEND = 'http://localhost:4300';
 const SERVER_HOST = 'localhost:8047';
 const SERVER_ORIGIN = `http://${SERVER_HOST}`;

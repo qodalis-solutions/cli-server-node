@@ -146,14 +146,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * protection: allowed or same-origin, else 403) and the method (`POST` only,
  * else 405 with `Allow: POST`).
  */
-export function createMcpPreGate(options: Pick<McpControllerOptions, 'allowedOrigins' | 'trustProxy'>): RequestHandler {
+export function createMcpPreGate(options: Pick<McpControllerOptions, 'allowedOrigins' | 'trustProxy'> & { hostPolicy?: { knows(hostname: string): boolean } }): RequestHandler {
     return (req: Request, res: Response, next: NextFunction) => {
         if (req.path !== '/' && req.path !== '') {
             next();
             return;
         }
         const origin = req.headers.origin;
-        if (origin !== undefined && !isOriginAllowed(origin, options.allowedOrigins) && !isSameOrigin(origin, req, options.trustProxy)) {
+        if (origin !== undefined && !isOriginAllowed(origin, options.allowedOrigins) && !isSameOrigin(origin, req, options.trustProxy, options.hostPolicy)) {
             res.status(403).json({ error: 'forbidden: origin not allowed' });
             return;
         }

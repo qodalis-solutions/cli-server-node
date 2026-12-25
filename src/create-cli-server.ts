@@ -39,6 +39,7 @@ import {
     type ICliCache,
     type ICliCacheStore, DATA_EXPLORER_SERVICE, DataExplorerCaller, hasCliPermission, runWithRequestOrigin } from '@qodalis/cli-server-abstractions';
 import { requestOrigin } from './auth/cli-server-auth';
+import { HostPolicy, parseAllowedHosts } from './auth/allowed-hosts';
 import { anonymousAdminRefusal } from './auth/anonymous-admin';
 import { getCliCaller } from './auth/cli-caller';
 import { createServerAuthGate, isUnderPrefix, normalizePath, type CliRoutePermission } from './auth/cli-server-auth-gate';
@@ -282,6 +283,13 @@ export interface CliServerOptions {
      * matches any port). Every WS upgrade with an `Origin` header is checked.
      */
     allowedOrigins?: string[];
+    /**
+     * The host names a server without sign-in answers (env `QCLI_ALLOWED_HOSTS`, comma separated; `*.example.com` allowed). A request or socket upgrade
+     * whose `Host` is a domain name that is not listed (nor the host of an `allowedOrigins` entry) is refused with 403 `host_not_allowed`, because
+     * DNS rebinding makes any page "same origin" with a server it reaches by a name it controls. `localhost`, `*.localhost` and IP addresses are always
+     * accepted; a server with sign-in is not affected.
+     */
+    allowedHosts?: string[];
     /** Limits of the events sockets: `{ perUser: 20, total: 1000, queueEvents: 1000, queueBytes: 4 MB }` by default. */
     sockets?: Partial<CliSocketLimits>;
     /** The cache (contract section 11): `backend` is `memory`, `redis` or `hybrid` (default: the mounted store plugin, else memory; env `QCLI_CACHE_BACKEND`); `maxEntries`, `maxBytes`, `defaultTtl` (seconds) and `maxEntryBytes` also come from `QCLI_CACHE_MAX_ENTRIES`, `QCLI_CACHE_MAX_BYTES`, `QCLI_CACHE_DEFAULT_TTL`. */
@@ -487,6 +495,12 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const { basePath = '/api/qcli', cors: corsOption, configure, enableShell = false, shell, trustProxy = false } = options;
     // The live list of allowed origins (CORS, sockets, MCP, CSRF): the `cors` config provider changes its items
     const allowedOrigins: string[] = [...(options.allowedOrigins ?? [])];
+    // Which Host a server without sign-in answers (contract 21.2); `serverAuth` is set when a sign-in plugin mounts, so this reads it live
+    const listedHosts = parseAllowedHosts(options.allowedHosts, process.env.QCLI_ALLOWED_HOSTS);
+    const hostPolicy = new HostPolicy(
+        () => [...listedHosts, ...allowedOrigins],
+        () => !serverAuth?.protectServer,
+    );
     const corsMode: CliCorsMode = corsOption === true ? 'permissive' : corsOption && typeof corsOption === 'object' ? 'custom' : corsOption === false ? 'disabled' : 'origins';
     const cliRoutes = options.cliRoutes ?? true;
     if (shell && !enableShell) {
@@ -506,6 +520,11 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     if (proxyHops > 0) {
         app.set('trust proxy', proxyHops);
     }
+    // A server without sign-in answers only the hosts it knows (loopback names, IP addresses, the listed names): see `allowedHosts`
+    app.use((req, res, next) => {
+        if (hostPolicy.allowsRequest(req, trustProxy)) return next();
+        res.status(403).json({ error: 'forbidden: this host name is not allowed on a server without sign-in (set allowedHosts or QCLI_ALLOWED_HOSTS)', code: 'host_not_allowed' });
+    });
     // The request's origin for code without the request (terminal commands, MCP tools): getRequestOrigin()
     app.use((req, _res, next) => {
         const origin = requestOrigin(req);
@@ -523,7 +542,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         const originsCors = cors((req, callback) => {
             const origin = req.headers.origin;
             callback(null, {
-                origin: isOriginAllowed(origin, allowedOrigins) || isSameOrigin(origin, req as express.Request),
+                origin: isOriginAllowed(origin, allowedOrigins) || isSameOrigin(origin, req as express.Request, undefined, hostPolicy),
             });
         });
         // Only while origins are allowed (the list changes at runtime)
@@ -538,7 +557,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     }
     if (mcpOptions) {
         // DNS-rebinding protection and 405s come first, before authentication
-        app.use(mcpPath, createMcpPreGate({ allowedOrigins, trustProxy }));
+        app.use(mcpPath, createMcpPreGate({ allowedOrigins, trustProxy, hostPolicy }));
     }
 
     // The MCP endpoint reads its own body (JSON-RPC parse errors are JSON-RPC responses)
@@ -572,6 +591,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
 
     const registry = new CliCommandRegistry();
     const builder = new CliBuilder(registry);
+    // Once the sign-in plugins are mounted: a server still without sign-in says once how it can be reached
+    void Promise.resolve(builder.serverPlugins.authReady()).then(() => {
+        if (hostPolicy.enforcing) logger.info('no sign-in: this server answers localhost, IP addresses%s; add host names with allowedHosts or QCLI_ALLOWED_HOSTS', hostPolicy.names().length ? ` and ${hostPolicy.names().join(', ')}` : '');
+    });
     builder.appInfo = resolveAppInfo(options.app);
     const dataDir = resolveDataDir(options.dataDir);
     builder.useServerPlugins(new CliServerPlugins(dataDir, options.serverPlugins ?? {}));
@@ -653,7 +676,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const deploymentId = (options.deploymentId ?? process.env.QCLI_DEPLOYMENT_ID ?? '').trim();
     if (deploymentId && !DEPLOYMENT_ID.test(deploymentId)) throw new Error('deploymentId is letters, digits, - and _, at most 32 characters');
     builder.deploymentId = deploymentId || undefined;
-    const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, trustProxy, cliRoutes, sockets: options.sockets, instanceId });
+    const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, hostPolicy, trustProxy, cliRoutes, sockets: options.sockets, instanceId });
     const eventCatalog = new CliEventCatalog((message) => console.warn(`[events] ${message}`));
     eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
     // The service `events` appears in the health list only once the transport failed (and is ok again after it recovered)
@@ -763,6 +786,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     });
     const logSocketManager = new CliLogSocketManager({
         allowedOrigins,
+        hostPolicy,
         trustProxy,
         sessionCheckIntervalMs: shell?.sessionCheckIntervalMs,
         cliRoutes,

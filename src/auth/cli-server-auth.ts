@@ -300,7 +300,7 @@ export function requestOrigin(req: OriginCheckRequest, trustProxy?: boolean | nu
  * Console served by this server). Same-origin requests are not cross-site
  * and always pass Origin/CSRF checks. Case-insensitive; default ports normalized.
  */
-export function isSameOrigin(origin: string | undefined, req: OriginCheckRequest, trustProxy?: boolean | number): boolean {
+export function isSameOrigin(origin: string | undefined, req: OriginCheckRequest, trustProxy?: boolean | number, hosts?: { knows(hostname: string): boolean }): boolean {
     if (!origin || origin === 'null') return false;
     let o: string | undefined;
     try {
@@ -310,5 +310,7 @@ export function isSameOrigin(origin: string | undefined, req: OriginCheckRequest
         return false;
     }
     const own = requestOrigin(req, trustProxy);
+    // Whatever the Host header says is not proof of the server's own origin: on a server without sign-in the name must be a known one (contract 21.2)
+    if (hosts && !hosts.knows(new URL(origin).hostname)) return false;
     return !!o && !!own && o === own;
 }
