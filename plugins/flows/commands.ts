@@ -50,6 +50,41 @@ function pageQuery(page: { skip: number; take: number }): { page: number; size: 
 
 const json = (out: ICliOutput, value: unknown) => out.text(JSON.stringify(value, null, 2));
 
+/** A repeatable option: `--break a --break b`, or `--break a,b`. */
+const listArg = (command: CliProcessCommand, name: string): string[] => {
+    const v = command.args?.[name];
+    const items = Array.isArray(v) ? v : typeof v === 'string' ? [v] : [];
+    return items.flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean);
+};
+
+/** `--mock <step>=<port>[:<json>]`: the step is not executed, it ends by that port with that output. */
+function parseMocks(specs: string[]): Record<string, { port: string; output?: unknown }> {
+    const out: Record<string, { port: string; output?: unknown }> = {};
+    for (const spec of specs) {
+        const eq = spec.indexOf('=');
+        if (eq <= 0) throw new FlowsError(400, 'invalid_request', `--mock ${spec}: use <step>=<port>[:<json>]`);
+        const rest = spec.slice(eq + 1);
+        const colon = rest.indexOf(':');
+        const port = colon < 0 ? rest : rest.slice(0, colon);
+        let output: unknown;
+        if (colon >= 0) {
+            try {
+                output = JSON.parse(rest.slice(colon + 1));
+            } catch {
+                throw new FlowsError(400, 'invalid_request', `--mock ${spec}: the output after the colon must be JSON`);
+            }
+        }
+        out[spec.slice(0, eq)] = { port: port || 'out', ...(output !== undefined ? { output } : {}) };
+    }
+    return out;
+}
+
+/** What a run waits for, in words (23.1). */
+export function waitingText(w: { kind: string; nodeId?: string; since: string; until?: string; detail?: string }): string {
+    const names: Record<string, string> = { task: 'a person (task)', event: 'an event', timer: 'a timer', retry: 'its next attempt', subflow: 'a child run', debugger: 'the debugger', queue: 'a free slot', worker: 'a worker' };
+    return `waiting for ${names[w.kind] ?? w.kind}${w.nodeId ? ` at ${w.nodeId}` : ''} since ${w.since}${w.until ? `, until ${w.until}` : ''}${w.detail ? ` (${w.detail})` : ''}`;
+}
+
 /** Final answer of a run for the terminal: status, output or error; exit code 0 only for completed. */
 function printRun(out: ICliOutput, run: { id: string; status: string; output?: unknown; error?: { code: string; message: string; nodeId?: string } | null }): number {
     const text = `Run ${run.id}: ${run.status}`;
@@ -265,10 +300,20 @@ class DeleteProcessor extends FlowsProcessor {
 
 class RunProcessor extends FlowsProcessor {
     command = 'run';
-    description = 'Runs a flow by hand: --input <json>, --draft for the draft, --wait for the final status';
+    description = 'Runs a flow by hand: --input <json>, --draft for the draft, --wait for the final status; --debug to trace and pause it; `run show|trace|debug <id>`';
     acceptsValue = true;
     requiredPermissions = [FlowsPermissions.run];
+    processors: ICliCommandProcessor[];
+    constructor(service: FlowsService) {
+        super(service);
+        this.processors = [new RunShowProcessor(service), new RunTraceProcessor(service), new RunDebugProcessor(service)];
+    }
     parameters = [
+        new CliCommandParameterDescriptor('debug', 'A debug run: it records a trace per step and can be paused', false, 'boolean'),
+        new CliCommandParameterDescriptor('pause', 'Pause before the first step (first) or before every step (each)', false, 'string'),
+        new CliCommandParameterDescriptor('break', 'Pause before this step (repeat or comma separate)', false, 'string'),
+        new CliCommandParameterDescriptor('mock', 'Do not run a step: --mock <step>=<port>[:<json output>]', false, 'string'),
+        new CliCommandParameterDescriptor('from-run', 'Use the input and trigger payload of this run', false, 'string'),
         new CliCommandParameterDescriptor('input', "The input as JSON: --input '{\"name\":\"Ana\"}'", false, 'string'),
         new CliCommandParameterDescriptor('draft', 'Run the draft instead of the published version', false, 'boolean'),
         new CliCommandParameterDescriptor('wait', 'Wait for the run to finish (exit code 1 unless completed)', false, 'boolean'),
@@ -289,7 +334,23 @@ class RunProcessor extends FlowsProcessor {
                 }
             }
             const caller = terminalCaller();
-            const started = await this.service.startRun(name, { input, version: flag(command, 'draft') ? 'draft' : undefined }, caller);
+            const fromRun = arg(command, 'from-run') ?? arg(command, 'fromRun');
+            const breakpoints = listArg(command, 'break');
+            const mocks = parseMocks(listArg(command, 'mock'));
+            const debug = flag(command, 'debug');
+            const started = await this.service.startRun(
+                name,
+                {
+                    input,
+                    version: flag(command, 'draft') ? 'draft' : undefined,
+                    ...(fromRun ? { fromRun } : {}),
+                    ...(debug ? { debug: true } : {}),
+                    ...(arg(command, 'pause') ? { pause: arg(command, 'pause') as 'first' | 'each' } : {}),
+                    ...(breakpoints.length ? { breakpoints } : {}),
+                    ...(Object.keys(mocks).length ? { mocks } : {}),
+                },
+                caller,
+            );
             if (!flag(command, 'wait')) {
                 if (command.args?.json) json(out, started);
                 else out.success(`Run ${started.runId} is queued.`);
@@ -301,6 +362,91 @@ class RunProcessor extends FlowsProcessor {
                 return run.status === 'completed' ? 0 : 1;
             }
             return printRun(out, run);
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunShowProcessor extends FlowsProcessor {
+    command = 'show';
+    description = 'A run: its status and, when it is queued or waiting, what it waits for';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const id = positional(command)[0];
+            if (!id) return fail(out, 'name the run: flows run show <id>');
+            const run = await this.service.run(terminalCaller(), id);
+            if (command.args?.json) {
+                json(out, run);
+                return 0;
+            }
+            out.info(`Run ${run.id} of ${run.flowName}${run.debug ? ' (debug)' : ''}: ${run.status}`);
+            if (run.waitingFor) out.warning(`It is ${waitingText(run.waitingFor)}`);
+            if (run.error) out.error(`Error ${run.error.code}${run.error.nodeId ? ` at ${run.error.nodeId}` : ''}: ${run.error.message}`);
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunTraceProcessor extends FlowsProcessor {
+    command = 'trace';
+    description = 'The trace of a debug run: per step its evaluations, decision and events (--step <id> for one step)';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [new CliCommandParameterDescriptor('step', 'Only this step', false, 'string'), jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const id = positional(command)[0];
+            if (!id) return fail(out, 'name the run: flows run trace <id> [--step <id>]');
+            const only = arg(command, 'step');
+            const explained = (await this.service.explainRun(terminalCaller(), id)) as { debug: boolean; steps: Array<{ nodeId: string; visit: number; status: string; port: string | null; trace?: import('./store').FlowStepTrace }> };
+            const steps = explained.steps.filter((s) => !only || s.nodeId === only);
+            if (command.args?.json) {
+                json(out, steps);
+                return 0;
+            }
+            if (!explained.debug) out.warning('This is not a debug run: nothing was recorded. Start one with flows run <name> --debug.');
+            for (const s of steps) {
+                out.heading(`${s.nodeId} (visit ${s.visit}): ${s.status}${s.port ? ` by ${s.port}` : ''}`, { icon: 'file' });
+                const t = s.trace;
+                if (!t) continue;
+                for (const e of t.evaluations) out.text(`  ${e.path}: ${e.source}  ->  ${JSON.stringify(e.value)}`);
+                if (t.decision) out.text(`  decision: ${t.decision.expression} = ${JSON.stringify(t.decision.value)}, took ${t.decision.port}`);
+                if (t.mocked) out.text('  mocked: the step was not executed');
+                if (t.vars && Object.keys(t.vars).length) out.text(`  vars: ${JSON.stringify(t.vars)}`);
+                for (const e of t.events) out.text(`  ${e.at} ${e.what}${e.detail ? `: ${e.detail}` : ''}`);
+            }
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
+class RunDebugProcessor extends FlowsProcessor {
+    command = 'debug';
+    description = 'Answers a paused debug run: flows run debug <id> step|continue|stop';
+    acceptsValue = true;
+    requiredPermissions = [FlowsPermissions.run, FlowsPermissions.edit];
+    parameters = [new CliCommandParameterDescriptor('break', 'Replace the breakpoints (repeat or comma separate)', false, 'string'), new CliCommandParameterDescriptor('mock', 'Replace the mocks: <step>=<port>[:<json>]', false, 'string'), jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const [id, action] = positional(command);
+            if (!id || !action) return fail(out, 'usage: flows run debug <id> step|continue|stop');
+            const breakpoints = command.args?.break !== undefined ? listArg(command, 'break') : undefined;
+            const mocks = command.args?.mock !== undefined ? parseMocks(listArg(command, 'mock')) : undefined;
+            const answered = await this.service.debugAction(terminalCaller(), id, { action, breakpoints, mocks });
+            if (command.args?.json) json(out, answered);
+            else out.success(`Run ${answered.runId}: ${answered.action}.`);
+            return 0;
         } catch (err) {
             return fail(out, err);
         }
@@ -453,6 +599,9 @@ class RunsListProcessor extends FlowsProcessor {
     parameters = [
         new CliCommandParameterDescriptor('flow', 'Only runs of this flow', false, 'string'),
         new CliCommandParameterDescriptor('status', 'queued, running, waiting, completed, failed, cancelled, timed_out (a comma separated list)', false, 'string'),
+        new CliCommandParameterDescriptor('waiting-for', 'Only runs waiting for these kinds: task, event, timer, retry, subflow, debugger, queue, worker', false, 'string'),
+        new CliCommandParameterDescriptor('waiting-over', 'Only runs waiting longer than this (30m, 1h, 2d)', false, 'string'),
+        new CliCommandParameterDescriptor('debug', 'Only debug runs', false, 'boolean'),
         jsonParam,
         ...pagingParams(),
     ];
@@ -460,7 +609,7 @@ class RunsListProcessor extends FlowsProcessor {
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         try {
             const page = CliPaging.from(command);
-            const result = await this.service.runs(terminalCaller(), { flow: arg(command, 'flow'), status: arg(command, 'status'), ...pageQuery(page) });
+            const result = await this.service.runs(terminalCaller(), { flow: arg(command, 'flow'), status: arg(command, 'status'), waitingFor: arg(command, 'waiting-for') ?? arg(command, 'waitingFor'), waitingOver: arg(command, 'waiting-over') ?? arg(command, 'waitingOver'), ...(flag(command, 'debug') ? { debug: true } : {}), ...pageQuery(page) });
             if (command.args?.json) {
                 json(out, result);
                 return 0;
@@ -470,8 +619,8 @@ class RunsListProcessor extends FlowsProcessor {
                 return 0;
             }
             out.table(
-                result.items.map((r) => [r.id, r.flowName, r.status, r.startedBy?.userName ?? '', r.createdAt, r.completedAt ?? '']),
-                [col.code('Run'), col.text('Flow'), col.status('Status', RUN_TONES), col.text('Started by'), col.datetime('Created'), col.datetime('Completed')],
+                result.items.map((r) => [r.id, r.flowName + (r.debug ? ' (debug)' : ''), r.status, r.waitingFor ? waitingText(r.waitingFor) : '', r.startedBy?.userName ?? '', r.createdAt, r.completedAt ?? '']),
+                [col.code('Run'), col.text('Flow'), col.status('Status', RUN_TONES), col.text('Waiting for'), col.text('Started by'), col.datetime('Created'), col.datetime('Completed')],
                 { page, total: result.total, rowCommand: result.items.map((r) => `flows runs show ${r.id}`) },
             );
             return 0;

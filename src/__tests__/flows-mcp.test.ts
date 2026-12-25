@@ -28,7 +28,7 @@ afterEach(async () => {
     }
 });
 
-const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test', 'flows_tasks', 'flows_task_get', 'flows_task_complete'];
+const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_explain', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test', 'flows_tasks', 'flows_task_get', 'flows_task_complete'];
 
 async function start() {
     const cli = createCliServer({ allowAnonymousAdmin: true, mcp: true });
@@ -70,7 +70,7 @@ describe('flows MCP tools', () => {
         }
         const perm = Object.fromEntries(tools.map((t) => [t.name, t.requiredPermissions[0]]));
         expect(perm).toMatchObject({ flows_list: 'flows:read', flows_steps: 'flows:read', flows_save_draft: 'flows:edit', flows_publish: 'flows:publish', flows_set_enabled: 'flows:publish', flows_run: 'flows:run', flows_run_retry: 'flows:run', flows_run_cancel: 'flows:run', flows_run_get: 'flows:read', flows_sources: 'flows:admin' });
-        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_export', 'flows_validate', 'flows_runs', 'flows_run_get', 'flows_actions_list', 'flows_action_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
+        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_export', 'flows_validate', 'flows_runs', 'flows_run_get', 'flows_run_explain', 'flows_actions_list', 'flows_action_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
         expect(tools.find((t) => t.name === 'flows_save_draft')!.description).toMatch(/validate.*save the draft.*publish.*run/is);
         expect(tools.find((t) => t.name === 'flows_run')!.inputSchema.properties.wait).toMatchObject({ type: 'boolean' });
     });
@@ -81,8 +81,35 @@ describe('flows MCP tools', () => {
         const names = async (token: string) => (await rpc('tools/list', {}, token)).body.result.tools.map((t: any) => t.name).filter((n: string) => own.has(n));
         expect((await names(tokens.root)).sort()).toEqual([...TOOLS].sort());
         expect(await names(tokens.none)).toEqual([]);
-        expect((await names(tokens.reader)).sort()).toEqual(['flows_action_get', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run_get', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
-        expect((await names(tokens.runner)).sort()).toEqual(['flows_action_get', 'flows_action_test', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.reader)).sort()).toEqual(['flows_action_get', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run_explain', 'flows_run_get', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.runner)).sort()).toEqual(['flows_action_get', 'flows_action_test', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_explain', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
+    });
+
+    it('flows_run_explain answers why a run failed and where a run is stuck', async () => {
+        const { flows, call, tokens } = await start();
+        await flows.service.create(SYSTEM_CALLER, { name: 'boom', definition: boom });
+        await flows.service.publish(SYSTEM_CALLER, 'boom', {});
+        const failed = await call('flows_run', { name: 'boom', wait: true }, tokens.runner);
+        const why = await call('flows_run_explain', { id: failed.structuredContent.id }, tokens.reader);
+        expect(why.isError).toBe(false);
+        expect(why.structuredContent).toMatchObject({ status: 'failed', debug: false, error: { code: 'failed', nodeId: 'bad' }, failingStep: { nodeId: 'bad', status: 'failed', error: { message: 'no luck' } } });
+        // a debug run stopped at its first step: waitingFor says the debugger, and the steps carry their traces
+        await flows.service.create(SYSTEM_CALLER, { name: 'hello', definition: hello });
+        await flows.service.publish(SYSTEM_CALLER, 'hello', {});
+        const { runId } = await flows.service.startRun('hello', { debug: true, pause: 'first' }, SYSTEM_CALLER);
+        for (let i = 0; i < 100; i++) {
+            if ((await flows.service.run(SYSTEM_CALLER, runId)).status === 'waiting') break;
+            await new Promise((r) => setTimeout(r, 20));
+        }
+        const stuck = await call('flows_run_explain', { id: runId }, tokens.reader);
+        expect(stuck.structuredContent).toMatchObject({ status: 'waiting', debug: true, waitingFor: { kind: 'debugger', nodeId: 'set', detail: 'paused before set' } });
+        await flows.service.debugAction(SYSTEM_CALLER, runId, { action: 'continue' });
+        for (let i = 0; i < 100; i++) {
+            if ((await flows.service.run(SYSTEM_CALLER, runId)).status === 'completed') break;
+            await new Promise((r) => setTimeout(r, 20));
+        }
+        const done = await call('flows_run_explain', { id: runId }, tokens.reader);
+        expect(done.structuredContent.steps.find((x: any) => x.nodeId === 'set').trace.evaluations[0]).toMatchObject({ path: 'values.text', value: 'Hello, world!' });
     });
 
     it('save, validate, publish, run (queued and with wait), runs, run_get, retry, cancel, enable: they call the service', async () => {

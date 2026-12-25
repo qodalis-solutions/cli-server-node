@@ -52,6 +52,7 @@ import {
     type FlowRecord,
     type FlowRunListRow,
     type FlowRunRecord,
+    type FlowRunStepRecord,
     type FlowRunState,
     type FlowRunStatus,
     type FlowsStore,
@@ -852,6 +853,29 @@ export class FlowsService {
         const limit = run.status === 'queued' ? (await this.store.getFlow(run.flowId))?.limits.maxConcurrentRuns : undefined;
         const waiting = await waitingFor(run, { store: this.store, now: () => this.nowDate(), active, maxConcurrent: () => limit ?? Infinity }, full, definition);
         return { ...run, definition, ...(waiting ? { waitingFor: waiting } : {}) };
+    }
+
+    /** Why a run failed or where it is stuck (23.4, `flows_run_explain`): status, what it waits for, the failing step with its error and rendered input, and the trace of a debug run. */
+    async explainRun(caller: FlowsCaller, id: string): Promise<Record<string, unknown>> {
+        const run = await this.run(caller, id);
+        const rows: FlowRunStepRecord[] = [];
+        for (let page = 1; page <= 10; page++) {
+            const chunk = await this.store.listSteps(id, { page, size: 100, skip: (page - 1) * 100 });
+            rows.push(...chunk.items);
+            if (page * 100 >= chunk.total) break;
+        }
+        const failing = [...rows].reverse().find((r) => r.status === 'failed' || r.status === 'timed_out') ?? (run.error?.nodeId ? [...rows].reverse().find((r) => r.nodeId === run.error?.nodeId) : undefined);
+        return {
+            runId: run.id,
+            flow: run.flowName,
+            version: run.flowVersion,
+            status: run.status,
+            debug: run.debug === true,
+            ...(run.waitingFor ? { waitingFor: run.waitingFor } : {}),
+            ...(run.error ? { error: run.error } : {}),
+            ...(failing ? { failingStep: { nodeId: failing.nodeId, type: failing.type, status: failing.status, attempt: failing.attempt, error: failing.error, input: failing.input, output: failing.output } } : {}),
+            steps: rows.map((r) => ({ nodeId: r.nodeId, visit: r.visit, status: r.status, port: r.port, ...(r.trace ? { trace: r.trace } : {}) })),
+        };
     }
 
     async steps(caller: FlowsCaller, id: string, query: Record<string, unknown> = {}) {

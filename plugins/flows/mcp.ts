@@ -216,10 +216,10 @@ export class FlowsMcpToolProvider {
             {
                 name: 'flows_runs',
                 description: 'Lists runs, newest first, filtered by flow name or status (queued, running, waiting, completed, failed, cancelled, timed_out)',
-                inputSchema: schema({ flow: { type: 'string', description: 'A flow name' }, status: { type: 'string', description: 'One status or a comma separated list' }, ...paging }),
+                inputSchema: schema({ flow: { type: 'string', description: 'A flow name' }, status: { type: 'string', description: 'One status or a comma separated list' }, waitingFor: { type: 'string', description: 'Only runs that wait for these kinds (task, event, timer, retry, subflow, debugger, queue, worker; comma separated)' }, waitingOver: { type: 'string', description: 'Only runs waiting for longer than this duration (30m, 1h, 2d)' }, debug: { type: 'boolean', description: 'Only debug runs (true) or only ordinary ones (false)' }, ...paging }),
                 requiredPermissions: [FlowsPermissions.read],
                 annotations: { readOnlyHint: true },
-                call: guarded(async (args, caller) => json(await s.runs(caller, { flow: args.flow, status: args.status, page: args.page, size: args.size }))),
+                call: guarded(async (args, caller) => json(await s.runs(caller, { flow: args.flow, status: args.status, waitingFor: args.waitingFor, waitingOver: args.waitingOver, debug: args.debug, page: args.page, size: args.size }))),
             },
             {
                 name: 'flows_run_get',
@@ -233,6 +233,14 @@ export class FlowsMcpToolProvider {
                     const steps = await s.steps(caller, id, { size: 100 });
                     return json({ ...run, steps: steps.items, stepsTotal: steps.total });
                 }),
+            },
+            {
+                name: 'flows_run_explain',
+                description: 'Why a run failed or where it is stuck: its status, what it waits for (waitingFor: a task, an event, a timer, a retry, a child run, the debugger, a full queue or a missing worker), the failing step with its error and rendered input, and for a debug run the trace of every step (evaluations, variables, decision, events)',
+                inputSchema: schema({ id: { type: 'string', description: 'The run id' } }, ['id']),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json(await s.explainRun(caller, String(args.id ?? '')))),
             },
             {
                 name: 'flows_run_retry',

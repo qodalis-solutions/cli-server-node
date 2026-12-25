@@ -64,6 +64,33 @@ describe('flows commands', () => {
         expect((await run('flows show')).exitCode).toBe(1);
     });
 
+    it('debug runs from the terminal: run --debug --pause, run show, run debug step/continue, run trace, runs --waiting-for', async () => {
+        const { run, service, make } = await start();
+        await make('hello');
+        const started = JSON.parse((await run(`flows run hello --debug --pause first --break done --mock 'set=out:{"x":1}' --json`)).text);
+        const id = started.runId as string;
+        const status = async () => (await service.run(SYSTEM_CALLER, id)).status;
+        for (let i = 0; i < 100 && (await status()) !== 'waiting'; i++) await new Promise((r) => setTimeout(r, 20));
+        const shown = await run(`flows run show ${id}`);
+        expect(shown.text).toMatch(/\(debug\): waiting/);
+        expect(shown.text).toMatch(/waiting for the debugger at set/);
+        expect((JSON.parse((await run(`flows run show ${id} --json`)).text)).waitingFor).toMatchObject({ kind: 'debugger', nodeId: 'set' });
+        const listed = await run('flows runs --waiting-for debugger --debug --json');
+        expect(JSON.parse(listed.text).items.map((r: { id: string }) => r.id)).toEqual([id]);
+        expect((await run('flows runs --waiting-for debugger')).text).toContain('the debugger');
+        expect((await run(`flows run debug ${id} step`)).exitCode).toBe(0);
+        for (let i = 0; i < 100 && !(await service.run(SYSTEM_CALLER, id)).waitingFor?.nodeId?.startsWith('done'); i++) await new Promise((r) => setTimeout(r, 20));
+        expect((await run(`flows run debug ${id} continue`)).exitCode).toBe(0);
+        for (let i = 0; i < 100 && (await status()) !== 'completed'; i++) await new Promise((r) => setTimeout(r, 20));
+        const trace = await run(`flows run trace ${id} --step set`);
+        expect(trace.text).toContain('mocked');
+        expect(JSON.parse((await run(`flows run trace ${id} --json`)).text).map((s: { nodeId: string }) => s.nodeId)).toEqual(['set', 'done']);
+        // errors: not paused, a bad mock, not a debug flag on an ordinary run
+        expect((await run(`flows run debug ${id} step`)).exitCode).toBe(1);
+        expect((await run('flows run hello --debug --mock set')).exitCode).toBe(1);
+        expect((await run('flows run hello --pause each')).exitCode).toBe(1);
+    });
+
     it('output v2 blocks: a table for lists, key-value for a flow and a run', async () => {
         const { cli, service, make } = await start();
         await make('hello');
