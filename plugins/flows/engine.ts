@@ -6,6 +6,7 @@ import { SecretMasker, type FlowSecretResolver } from './secrets';
 import { checkRenderedConfig } from './steps/check-config';
 import type { FlowStepRegistry } from './steps/registry';
 import { missingPermissions } from '@qodalis/cli-server-abstractions';
+import { describeWait } from './waiting';
 import { DEBUG_PAUSE_MS, evaluationsOf, newTrace, sealTrace, MAX_TRACE_VARS_BYTES } from './trace';
 import type { FlowRunError, FlowRunRecord, FlowRunState, FlowRunStatus, FlowRunStepRecord, FlowRunToken, FlowsStore, FlowWaitKind, FlowDebugState, FlowStepTrace } from './store';
 
@@ -673,7 +674,10 @@ export class FlowEngine {
         const tok = w.state.tokens[0];
         const waitType = tok ? w.graph.nodes.get(tok.nodeId)?.type : undefined;
         const waitKind: FlowWaitKind = tok?.pause ? 'debugger' : !tok?.wait ? 'retry' : waitType === 'human.task' ? 'task' : waitType === 'control.waitForEvent' ? 'event' : waitType === 'control.subflow' ? 'subflow' : 'timer';
-        if (!(await this.checkpoint(w, { status: 'waiting', wakeAt, claimToken: null, leaseUntil: null, waitKind, waitNodeId: tok?.nodeId ?? null, waitSince: this.iso() }))) return false;
+        const waitNode = tok ? w.graph.nodes.get(tok.nodeId) : undefined;
+        const stepName = (w.graph.definition.nodes.find((n) => n.id === tok?.nodeId) as { title?: string } | undefined)?.title ?? tok?.nodeId ?? '';
+        const why = describeWait(waitKind, { row: tok ? w.rows.get(w.state.stepCount) : undefined, attempt: tok ? tok.attempt - 1 : undefined, retries: waitNode?.policy.retries, wakeAt, stepName });
+        if (!(await this.checkpoint(w, { status: 'waiting', wakeAt, claimToken: null, leaseUntil: null, waitKind, waitNodeId: tok?.nodeId ?? null, waitSince: this.iso(), waitRef: why.ref ?? null, waitDetail: why.detail ?? null }))) return false;
         await this.emit(w, 'flow:run-waiting');
         const delay = Date.parse(wakeAt) - this.now().getTime();
         // A signal wait may have been handed a signal that came before the park (the store did it in the checkpoint): look at once
@@ -749,6 +753,8 @@ export class FlowEngine {
             waitKind: null,
             waitNodeId: null,
             waitSince: null,
+            waitRef: null,
+            waitDetail: null,
             ...patch,
             claimToken: patch.claimToken !== undefined ? patch.claimToken : w.token,
             leaseUntil: patch.leaseUntil !== undefined ? patch.leaseUntil : status === 'running' ? this.iso(new Date(this.now().getTime() + LEASE_MS)) : null,

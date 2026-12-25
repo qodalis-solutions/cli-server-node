@@ -38,7 +38,7 @@ function listRow(flow: FlowRecord): FlowListRow {
 
 function runListRow(run: FlowRunRecord): FlowRunListRow {
     const { trigger: _t, input: _i, state: _s, output: _o, draftDefinition: _d, dedupKey: _k, claimToken: _c, leaseUntil: _l, ...row } = copy(run);
-    return { ...row, debug: row.debug === true, waitKind: row.waitKind ?? null, waitNodeId: row.waitNodeId ?? null, waitSince: row.waitSince ?? null };
+    return { ...row, debug: row.debug === true, waitKind: row.waitKind ?? null, waitNodeId: row.waitNodeId ?? null, waitSince: row.waitSince ?? null, waitRef: row.waitRef ?? null, waitDetail: row.waitDetail ?? null };
 }
 
 /**
@@ -438,6 +438,8 @@ export class MemoryFlowsStore implements FlowsStore {
             run.waitKind = null;
             run.waitNodeId = null;
             run.waitSince = null;
+            run.waitRef = null;
+            run.waitDetail = null;
             return copy(run);
         });
     }
@@ -495,14 +497,27 @@ export class MemoryFlowsStore implements FlowsStore {
         return run ? copy(run) : undefined;
     }
 
+    private waitMatches(r: FlowRunRecord, kinds: string[], workerBefore: string | undefined, atLimit: Set<string>): boolean {
+        if (r.waitKind && kinds.includes(r.waitKind)) return true;
+        if (r.status !== 'queued') return false;
+        if (kinds.includes('queue') && atLimit.has(r.flowId)) return true;
+        return kinds.includes('worker') && !atLimit.has(r.flowId) && (workerBefore === undefined || r.createdAt < workerBefore);
+    }
+
     async listRuns(query: FlowRunQuery): Promise<FlowPage<FlowRunListRow>> {
+        // The flows whose active runs fill their `maxConcurrentRuns` (for the kinds `queue` and `worker`)
+        const atLimit = new Set<string>();
+        if (query.waitingFor?.some((k) => k === 'queue' || k === 'worker')) {
+            const counts = await this.activeRunCounts();
+            for (const [id, n] of counts) if (n >= (this.flows.get(id)?.limits.maxConcurrentRuns ?? Infinity)) atLimit.add(id);
+        }
         const statuses = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
         const rows = [...this.runs.values()]
             .filter((r) => !query.flowId || r.flowId === query.flowId)
             .filter((r) => !statuses || statuses.includes(r.status))
             .filter((r) => !query.from || r.createdAt >= query.from)
             .filter((r) => !query.to || r.createdAt < query.to)
-            .filter((r) => !query.waitingFor || (r.waitKind !== undefined && r.waitKind !== null && query.waitingFor.includes(r.waitKind)))
+            .filter((r) => !query.waitingFor || this.waitMatches(r, query.waitingFor, query.workerBefore, atLimit))
             .filter((r) => !query.waitingBefore || (!!r.waitSince && r.waitSince <= query.waitingBefore))
             .filter((r) => query.debug === undefined || (r.debug === true) === query.debug)
             .sort((a, b) =>

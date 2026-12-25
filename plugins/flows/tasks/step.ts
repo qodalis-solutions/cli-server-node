@@ -32,7 +32,7 @@ export function createTaskStep(tasks: FlowTasksService): FlowStepType {
         outputSchema: { type: 'object', properties: { outcome: { type: 'string' }, values: { type: 'object' }, comment: { type: 'string' }, completedBy: { type: 'object' }, completedAt: { type: 'string' } } },
         async execute(ctx) {
             const task = await tasks.createForStep(ctx);
-            return { wait: { signal: true, ...(task.dueAt ? { until: task.dueAt } : {}) } };
+            return { wait: { signal: true, note: { taskId: task.id, title: task.title, actors: task.actors }, ...(task.dueAt ? { until: task.dueAt } : {}) } };
         },
     };
 }

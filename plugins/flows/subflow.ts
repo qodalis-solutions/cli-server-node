@@ -31,7 +31,7 @@ export class SubflowService {
                     throw err;
                 }
                 if (!wait) return { port: 'out', output: { runId } };
-                return { wait: { signal: true, note: { runId } } };
+                return { wait: { signal: true, note: { runId, flow } } };
             },
         };
     }

@@ -227,6 +227,20 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
             },
         },
         {
+            id: '8',
+            name: 'what a waiting run waits for, kept for the list',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                const add = (name: string, type: string) => db.exec(`ALTER TABLE ${quoteTable(d, names.FlowRuns, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, name)} ${type} NULL`);
+                await add('WaitRef', t.short);
+                await add('WaitDetail', t.title);
+            },
+            down: async (db) => {
+                for (const name of ['WaitRef', 'WaitDetail']) await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.FlowRuns, schema)} DROP COLUMN ${quoteIdent(db.dialect, name)}`);
+            },
+        },
+        {
             id: '7',
             name: 'why a run waits, and debug runs',
             up: async (db) => {
@@ -288,7 +302,7 @@ const FLOW_LIST_COLUMNS = [
     'ContentHash', 'Missing', 'EnabledBySource', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
-const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt', 'Debug', 'WaitKind', 'WaitNodeId', 'WaitSince', 'WakeAt'] as const;
+const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt', 'Debug', 'WaitKind', 'WaitNodeId', 'WaitSince', 'WakeAt', 'WaitRef', 'WaitDetail'] as const;
 const VERSION_LIST_COLUMNS = ['FlowId', 'Version', 'Note', 'PublishedAt', 'PublishedBy'] as const;
 
 export interface SqlFlowsStoreOptions extends FlowsTableOptions {
@@ -883,6 +897,7 @@ export class SqlFlowsStore implements FlowsStore {
             ['Hops', r.hops], ['DedupKey', r.dedupKey], ['CancelRequested', bit(r.cancelRequested)], ['StartedBy', stringify(r.startedBy)], ['CreatedAt', r.createdAt], ['StartedAt', r.startedAt],
             ['CompletedAt', r.completedAt], ['WakeAt', r.wakeAt], ['ClaimToken', r.claimToken], ['LeaseUntil', r.leaseUntil],
             ['Debug', bit(r.debug === true)], ['WaitKind', r.waitKind ?? null], ['WaitNodeId', r.waitNodeId ?? null], ['WaitSince', r.waitSince ?? null],
+            ['WaitRef', r.waitRef ?? null], ['WaitDetail', r.waitDetail ?? null],
         ];
     }
 
@@ -906,6 +921,8 @@ export class SqlFlowsStore implements FlowsStore {
             waitNodeId: str(r.WaitNodeId),
             waitSince: iso(r.WaitSince),
             wakeAt: iso(r.WakeAt),
+            waitRef: str(r.WaitRef),
+            waitDetail: str(r.WaitDetail),
         };
     }
 
@@ -1070,7 +1087,7 @@ export class SqlFlowsStore implements FlowsStore {
             if (picked.length === 0) return [];
             // One conditional update for all of them: a run another instance took meanwhile no longer matches
             await db.query(
-                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ?, ${q('WaitKind')} = NULL, ${q('WaitNodeId')} = NULL, ${q('WaitSince')} = NULL WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
+                `UPDATE ${t('FlowRuns')} SET ${q('Status')} = 'running', ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ?, ${q('WaitKind')} = NULL, ${q('WaitNodeId')} = NULL, ${q('WaitSince')} = NULL, ${q('WaitRef')} = NULL, ${q('WaitDetail')} = NULL WHERE ${q('Id')} IN (${marks(picked.length)}) AND ${SqlFlowsStore.dueCondition(q)}`,
                 [claim.token, claim.leaseUntil, ...picked, now, now],
             );
             const rows = await db.query<Row>(`SELECT * FROM ${t('FlowRuns')} WHERE ${q('ClaimToken')} = ? AND ${q('Id')} IN (${marks(picked.length)}) ORDER BY ${q('CreatedAt')}, ${q('Id')}`, [claim.token, ...picked]);
@@ -1213,7 +1230,18 @@ export class SqlFlowsStore implements FlowsStore {
             if (query.flowId) (where.push(`${q('FlowId')} = ?`), params.push(query.flowId));
             if (query.from) (where.push(`${q('CreatedAt')} >= ?`), params.push(query.from));
             if (query.to) (where.push(`${q('CreatedAt')} < ?`), params.push(query.to));
-            if (query.waitingFor?.length) (where.push(`${q('WaitKind')} IN (${marks(query.waitingFor.length)})`), params.push(...query.waitingFor));
+            if (query.waitingFor?.length) {
+                // Stored kinds, and the two read from the queued runs: the flows whose active runs fill their limit are found by one grouped count
+                const stored = query.waitingFor.filter((k) => k !== 'queue' && k !== 'worker');
+                const full = `${q('FlowId')} IN (SELECT ${q('Id')} FROM ${t('Flows')} f WHERE f.${q('MaxConcurrentRuns')} <= (SELECT COUNT(*) FROM ${t('FlowRuns')} a WHERE a.${q('FlowId')} = f.${q('Id')} AND a.${q('Status')} IN (${marks(SLOT_RUN_STATUSES.length)})))`;
+                const parts: string[] = [];
+                const ps: unknown[] = [];
+                if (stored.length) (parts.push(`${q('WaitKind')} IN (${marks(stored.length)})`), ps.push(...stored));
+                if (query.waitingFor.includes('queue')) (parts.push(`(${q('Status')} = 'queued' AND ${full})`), ps.push(...SLOT_RUN_STATUSES));
+                if (query.waitingFor.includes('worker')) (parts.push(`(${q('Status')} = 'queued' AND NOT ${full}${query.workerBefore ? ` AND ${q('CreatedAt')} < ?` : ''})`), ps.push(...SLOT_RUN_STATUSES, ...(query.workerBefore ? [query.workerBefore] : [])));
+                where.push(`(${parts.join(' OR ')})`);
+                params.push(...ps);
+            }
             if (query.waitingBefore) (where.push(`${q('WaitSince')} <= ?`), params.push(query.waitingBefore));
             if (query.debug !== undefined) (where.push(query.debug ? `${q('Debug')} = 1` : `(${q('Debug')} IS NULL OR ${q('Debug')} = 0)`));
             const statuses = query.status === undefined ? [] : Array.isArray(query.status) ? query.status : [query.status];

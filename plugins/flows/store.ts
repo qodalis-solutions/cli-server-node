@@ -185,6 +185,9 @@ export interface FlowRunListRow {
     waitKind?: FlowWaitKind | null;
     waitNodeId?: string | null;
     waitSince?: string | null;
+    /** What it waits for, written at the park so a list needs no lookup: the task id, the event type, the child run id; and the line that says it (at most 200 characters). */
+    waitRef?: string | null;
+    waitDetail?: string | null;
 }
 
 export interface FlowRunRecord extends FlowRunListRow {
@@ -240,8 +243,10 @@ export interface FlowRunQuery {
     /** ISO times on `createdAt` (`from` inclusive, `to` exclusive). */
     from?: string;
     to?: string;
-    /** Only runs that wait for one of these stored kinds. */
+    /** Only runs that wait for one of these kinds; `queue` (queued, the flow is at its `maxConcurrentRuns`) and `worker` (queued over `workerBefore`, the flow has room) are read from the queued runs. */
     waitingFor?: FlowWaitKind[];
+    /** The time before which a queued run counts as waiting for a worker. */
+    workerBefore?: string;
     /** Only runs waiting since this time or before (ISO). */
     waitingBefore?: string;
     debug?: boolean;

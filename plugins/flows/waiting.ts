@@ -1,6 +1,5 @@
 import { NO_DEADLINE } from './engine';
-import type { FlowDefinition } from './model';
-import type { FlowRunListRow, FlowRunRecord, FlowsStore, FlowWaitKind } from './store';
+import type { FlowRunListRow, FlowsStore, FlowWaitKind } from './store';
 
 /** What a `queued` or `waiting` run waits for (contract 23.1). */
 export interface FlowWaitingFor {
@@ -33,8 +32,32 @@ const actorsText = (actors: { users?: string[]; groups?: string[]; permission?: 
     return parts.join('; ');
 };
 
-/** The answer for one run. `record` (with its state) and `definition` fill in `ref` and `detail`; without them the answer has what the row says. */
-export async function waitingFor(run: FlowRunListRow, ctx: WaitingContext, record?: FlowRunRecord, definition?: FlowDefinition | null): Promise<FlowWaitingFor | undefined> {
+export const MAX_WAIT_DETAIL = 200;
+const cutDetail = (text: string): string => (text.length > MAX_WAIT_DETAIL ? `${text.slice(0, MAX_WAIT_DETAIL - 1)}…` : text);
+
+/** What the engine writes with a park (`WaitRef`, `WaitDetail`): the task, the event, the attempt and its error, the child's flow name, the step the debugger stands before. */
+export function describeWait(kind: FlowWaitKind, input: { row?: { output?: unknown; error?: { message: string } | null }; attempt?: number; retries?: number; wakeAt: string; stepName: string }): { ref?: string; detail?: string } {
+    const note = (input.row?.output ?? undefined) as Record<string, unknown> | undefined;
+    switch (kind) {
+        case 'task':
+            return typeof note?.taskId === 'string' ? { ref: note.taskId, detail: cutDetail(`${String(note.title ?? '')}: ${actorsText(note.actors as never)}`) } : {};
+        case 'event':
+            return typeof note?.event === 'string' ? { ref: note.event, detail: cutDetail(`${note.event}${note.match ? ` matching ${JSON.stringify(note.match)}` : ''}${note.filter ? ` where ${String(note.filter)}` : ''}`) } : {};
+        case 'timer':
+            return { detail: input.wakeAt === NO_DEADLINE ? 'until it is signalled' : `until ${input.wakeAt}` };
+        case 'retry':
+            return { detail: cutDetail(`attempt ${input.attempt ?? '?'}${input.retries !== undefined ? ` of ${input.retries + 1}` : ''}: ${input.row?.error?.message ?? 'the step failed'}`) };
+        case 'subflow':
+            return typeof note?.runId === 'string' ? { ref: note.runId, ...(typeof note.flow === 'string' ? { detail: cutDetail(note.flow) } : {}) } : {};
+        case 'debugger':
+            return { detail: cutDetail(`paused before ${input.stepName}`) };
+        default:
+            return {};
+    }
+}
+
+/** The answer for one run. `queue` and `worker` are built here; the stored kinds come from the row. `withChild` adds the child's status to a `subflow` wait. */
+export async function waitingFor(run: FlowRunListRow, ctx: WaitingContext, withChild = false): Promise<FlowWaitingFor | undefined> {
     if (run.status === 'queued') {
         const since = run.createdAt;
         const limit = ctx.maxConcurrent?.(run.flowId);
@@ -45,37 +68,10 @@ export async function waitingFor(run: FlowRunListRow, ctx: WaitingContext, recor
     }
     if (run.status !== 'waiting' || !run.waitKind || !run.waitSince) return undefined;
     const wake = run.wakeAt && run.wakeAt !== NO_DEADLINE && run.wakeAt !== EPOCH ? run.wakeAt : undefined;
-    const out: FlowWaitingFor = { kind: run.waitKind, ...(run.waitNodeId ? { nodeId: run.waitNodeId } : {}), since: run.waitSince, ...(wake ? { until: wake } : {}) };
-    if (run.waitKind === 'timer') out.detail = wake ? `until ${wake}` : 'until it is signalled';
-    if (!record || !run.waitNodeId) return out;
-    const tok = record.state.tokens[0];
-    const node = definition?.nodes.find((n) => n.id === run.waitNodeId) as { title?: string } | undefined;
-    const waiting = (await ctx.store.stepsWithStatus(run.id, ['waiting'])).find((s) => s.nodeId === run.waitNodeId);
-    switch (run.waitKind) {
-        case 'task': {
-            const task = tok ? await ctx.store.getTaskByVisit(run.id, run.waitNodeId, tok.visit) : undefined;
-            if (task) Object.assign(out, { ref: task.id, detail: `${task.title}: ${actorsText(task.actors)}` });
-            break;
-        }
-        case 'event': {
-            const note = waiting?.output as { event?: string; match?: unknown; filter?: string } | null | undefined;
-            if (note?.event) Object.assign(out, { ref: note.event, detail: `${note.event}${note.match ? ` matching ${JSON.stringify(note.match)}` : ''}${note.filter ? ` where ${note.filter}` : ''}` });
-            break;
-        }
-        case 'retry': {
-            const retries = (definition?.nodes.find((n) => n.id === run.waitNodeId) as { policy?: { retries?: number } } | undefined)?.policy?.retries;
-            out.detail = `attempt ${tok?.attempt ?? '?'}${retries !== undefined ? ` of ${retries + 1}` : ''}: ${waiting?.error?.message ?? 'the step failed'}`;
-            break;
-        }
-        case 'subflow': {
-            const childId = (waiting?.output as { runId?: string } | null | undefined)?.runId;
-            const child = childId ? await ctx.store.getRun(childId) : undefined;
-            if (childId) Object.assign(out, { ref: childId, detail: child ? `${child.flowName} (${child.status})` : 'the flow it started' });
-            break;
-        }
-        case 'debugger':
-            out.detail = `paused before ${node?.title ?? run.waitNodeId}`;
-            break;
+    const out: FlowWaitingFor = { kind: run.waitKind, ...(run.waitNodeId ? { nodeId: run.waitNodeId } : {}), since: run.waitSince, ...(wake ? { until: wake } : {}), ...(run.waitRef ? { ref: run.waitRef } : {}), ...(run.waitDetail ? { detail: run.waitDetail } : {}) };
+    if (withChild && run.waitKind === 'subflow' && run.waitRef) {
+        const child = await ctx.store.getRun(run.waitRef);
+        if (child) out.detail = `${run.waitDetail ?? child.flowName} (${child.status})`;
     }
     return out;
 }

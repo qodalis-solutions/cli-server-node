@@ -313,7 +313,7 @@ describe('flows service: publishing', () => {
         // park it as the engine would
         const run = (await t.store.getRun(runId))!;
         const [claimed] = await t.store.claimRuns('2999-01-01T00:00:00.000Z', 10, { token: 'k', leaseUntil: '2999-01-01T00:00:00.000Z' }, () => 10).then((all) => all.filter((r) => r.id === runId));
-        await t.store.saveRun({ ...claimed, status: 'waiting', wakeAt: '2999-01-01T00:00:00.000Z', claimToken: null, leaseUntil: null, waitKind: 'debugger', waitNodeId: 'set', waitSince: '2026-12-24T10:00:00.000Z', state: { ...run.state, tokens: [{ id: 't', nodeId: 'set', visit: 1, attempt: 1, wait: true, signal: true, pause: true }] } }, 'k');
+        await t.store.saveRun({ ...claimed, status: 'waiting', wakeAt: '2999-01-01T00:00:00.000Z', claimToken: null, leaseUntil: null, waitKind: 'debugger', waitNodeId: 'set', waitSince: '2026-12-24T10:00:00.000Z', waitDetail: 'paused before set', state: { ...run.state, tokens: [{ id: 't', nodeId: 'set', visit: 1, attempt: 1, wait: true, signal: true, pause: true }] } }, 'k');
         await fails(t.service.debugAction(user('flows:run'), runId, { action: 'step' }), 403, 'forbidden');
         await fails(t.service.debugAction(admin, runId, { action: 'jump' }), 400, 'invalid_request');
         await fails(t.service.debugAction(admin, runId, { action: 'step', breakpoints: ['nope'] }), 400, 'invalid_request');

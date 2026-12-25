@@ -353,9 +353,10 @@ output: result.body.id         # optional; default: the whole result
   `debugger`, `queue` (the flow has `maxConcurrentRuns` active runs) and `worker` (queued for more than 10 seconds for no other
   reason). The kind, the step and `since` are columns of the run row (`WaitKind`, `WaitNodeId`, `WaitSince`, migration 7),
   written when the run parks and cleared by the claim that resumes it; `queue` and `worker` are worked out when the answer is
-  built. The single run adds `ref` and `detail` (the task and its actors, the event type and match, the attempt and its error, the
-  child run); list items carry kind, step, `since` and `until`. `GET /runs` filters with `waitingFor=<kinds>` (comma separated;
-  `queue` and `worker` read the queued runs), `waitingOver=<duration>` and `debug=true|false`, and sorts the longest-waiting first
+  built. `ref` and `detail` (the task and its actors, the event type and match, the attempt and its error, the child run and its flow
+  name; at most 200 characters) are written with the park (`WaitRef`, `WaitDetail`, migration 8), so list items carry them too; the
+  single run adds the child's status. `GET /runs` filters with `waitingFor=<kinds>` (comma separated;
+  `queue` and `worker` are read from the queued runs inside the query, so the total is right for paging), `waitingOver=<duration>` and `debug=true|false`, and sorts the longest-waiting first
   with `sort=waiting`.
 - **Debug runs**: `POST /flows/{id}/run` with `debug: true` (needs `flows:edit` besides `flows:run`) makes a run that records a
   `trace` on each step row (column `TraceJson`, at most 64 KB; secrets masked): `evaluations` (each template or expression of the

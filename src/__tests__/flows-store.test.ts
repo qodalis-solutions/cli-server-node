@@ -794,6 +794,38 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('waitingFor=queue and worker are filtered in the query, with a right total for paging; ref and detail come with the row', async () => {
+            await fresh();
+            const full = flow({ id: 'full', name: 'full', limits: { maxConcurrentRuns: 1, overlap: 'queue', maxQueued: 100 } });
+            const roomy = flow({ id: 'roomy', name: 'roomy' });
+            await store.insertFlow(full);
+            await store.insertFlow(roomy);
+            const busy = run(full.id, { createdAt: at(1) });
+            const q1 = run(full.id, { createdAt: at(2) });
+            const q2 = run(full.id, { createdAt: at(3) });
+            const old = run(roomy.id, { createdAt: at(4) });
+            const fresh1 = run(roomy.id, { createdAt: at(90) });
+            await store.insertRuns([busy, q1, q2, old, fresh1]);
+            // `busy` takes the only slot of `full`
+            const [got] = (await store.claimRuns(at(5), 1, claim('k'), (id) => (id === 'full' ? 1 : 0))).filter((r) => r.id === busy.id);
+            await store.saveRun({ ...got, status: 'waiting', wakeAt: at(5000), claimToken: null, leaseUntil: null, waitKind: 'task', waitNodeId: 'review', waitSince: at(6), waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance' }, 'k');
+            const ids = async (kinds: string[], p = paging()) => store.listRuns({ waitingFor: kinds as never, workerBefore: at(60), sort: undefined, paging: p });
+            const queue = await ids(['queue']);
+            expect(queue.items.map((r) => r.id).sort()).toEqual([q1.id, q2.id].sort());
+            expect(queue.total).toBe(2);
+            const paged = await ids(['queue'], paging(2, 1));
+            expect([paged.items.length, paged.total]).toEqual([1, 2]);
+            expect((await ids(['worker'])).items.map((r) => r.id)).toEqual([old.id]);
+            const both = await ids(['worker', 'queue', 'task']);
+            expect(both.total).toBe(4);
+            expect((await store.getRun(busy.id))).toMatchObject({ waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance' });
+            expect((await store.listRuns({ waitingFor: ['task'], paging: paging() })).items[0]).toMatchObject({ waitRef: 'task-1', waitDetail: 'Finance reviews: groups finance' });
+            // the claim that resumes it clears them
+            const [again] = await store.claimRuns(at(6000), 1, claim('r'), () => 5);
+            expect(await store.getRun(again.id)).toMatchObject({ waitRef: null, waitDetail: null });
+            await done();
+        });
+
         it('a step row keeps its trace', async () => {
             await fresh();
             const f = flow();
