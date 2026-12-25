@@ -157,6 +157,7 @@ export interface CliServerPluginsHost {
         removeInstalledPlugin(id: string): boolean;
         addConfigProvider(provider: CliStoredConfigProvider): unknown;
         readonly pluginServices: ICliPluginServices;
+        readonly deploymentId?: string;
         readonly notifications?: ICliNotifications;
         readonly configRegistry: {
             readonly hasDefaultStore: boolean;
@@ -725,6 +726,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             serverDataDir: this.dataDir,
             eventBus: cliEventBusWithSource(host.eventBus, candidate.package),
             cache: host.cache.namespace(candidate.name),
+            ...(host.builder.deploymentId ? { deploymentId: host.builder.deploymentId } : {}),
             pluginSettingsStore: this.settingsFile(),
             restart: host.restart,
             ...(host.builder.notifications ? { notifications: host.builder.notifications } : {}),

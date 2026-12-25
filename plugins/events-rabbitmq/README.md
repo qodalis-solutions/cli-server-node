@@ -14,8 +14,12 @@ builder.addPlugin(eventsRabbitmqPluginEntry, { url: 'amqp://user:password@host:5
 |---|---|---|
 | `url` (secret) | `QCLI_RABBITMQ_URL` | `amqp://` or `amqps://` |
 | `secret` (secret) | `QCLI_EVENTS_SECRET` | signs every message (HMAC-SHA256); at least 32 characters, the same on every copy |
-| `exchange` | `qcli.events` | the topic exchange, and the prefix of the queues |
+| `exchange` | `qcli.events`, or `qcli.events.<id>` with a deployment id | the topic exchange, and the prefix of the queues |
 | `prefetch` | 10 | deliveries of a group one copy handles at once when the group sets no `parallel` |
+
+**Every deployment that shares a broker with another needs its own `deploymentId`** (option of `createCliServer` or `QCLI_DEPLOYMENT_ID`; letters,
+digits, `-` and `_`, at most 32), which becomes part of the default exchange: staging and production on one broker would otherwise share queues
+and act on each other's events (the signing secret keeps a message from another secret out, but not the queues).
 
 ## Topology (all durable except the instance queue)
 

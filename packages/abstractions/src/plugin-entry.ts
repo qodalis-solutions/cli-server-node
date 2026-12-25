@@ -228,6 +228,8 @@ export interface CliPluginContext {
     readonly eventBus: ICliEventBus;
     /** The server's cache, already the namespace of the plugin's id (the whole cache is the service `cache`). */
     readonly cache: ICliCache;
+    /** The id of this deployment (`deploymentId`, `QCLI_DEPLOYMENT_ID`), when set: part of the default Redis key prefix and RabbitMQ exchange of the plugins that share a service with other deployments. */
+    readonly deploymentId?: string;
     /**
      * The store of the plugins' settings file (`<serverDataDir>/plugin-settings.json`), the one instance the server
      * keeps the plugins' settings in while it keeps its own in memory. A plugin that keeps settings there on purpose

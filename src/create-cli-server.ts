@@ -260,6 +260,9 @@ export interface CliServerMcp {
 const logger = createLogger('Server');
 
 /** Options for creating a standalone CLI server instance. */
+/** A deployment id (contract 20.1). */
+const DEPLOYMENT_ID = /^[A-Za-z0-9_-]{1,32}$/;
+
 export interface CliServerOptions {
     /**
      * The app's name, version and build time, served by `GET /api/v1/qcli/status` (`app`) and printed by `admin status`.
@@ -287,6 +290,12 @@ export interface CliServerOptions {
     events?: { transport?: 'memory' | 'database' | 'rabbitmq' };
     /** The id of this server instance (default: a new UUID per start); sent in the v2 events `hello`. */
     instanceId?: string;
+    /**
+     * The id of this deployment (`QCLI_DEPLOYMENT_ID`; letters, digits, `-` and `_`, at most 32): part of `cache-redis`'s default key prefix
+     * (`qcli:cache:<id>:`) and of `events-rabbitmq`'s default exchange (`qcli.events.<id>`). Every deployment that shares a Redis or a broker
+     * with another needs its own.
+     */
+    deploymentId?: string;
     /**
      * Accept interactive shell WebSocket sessions (default false). When enabled,
      * access is decided by one mode: users plugin mounted (ticket +
@@ -641,6 +650,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // This copy's id: the option, else QCLI_INSTANCE_ID, else a UUID made now. It never goes into an event.
     const instanceId = options.instanceId ?? (process.env.QCLI_INSTANCE_ID?.trim() || randomUUID());
     builder.instanceId = instanceId;
+    const deploymentId = (options.deploymentId ?? process.env.QCLI_DEPLOYMENT_ID ?? '').trim();
+    if (deploymentId && !DEPLOYMENT_ID.test(deploymentId)) throw new Error('deploymentId is letters, digits, - and _, at most 32 characters');
+    builder.deploymentId = deploymentId || undefined;
     const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, trustProxy, cliRoutes, sockets: options.sockets, instanceId });
     const eventCatalog = new CliEventCatalog((message) => console.warn(`[events] ${message}`));
     eventCatalog.add('core', CORE_EVENT_DECLARATIONS);

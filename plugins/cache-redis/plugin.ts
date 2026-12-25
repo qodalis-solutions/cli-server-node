@@ -15,7 +15,7 @@ export const order = 40;
 
 export const settings: CliConfigSettingDefinition[] = [
     { key: 'url', label: 'Redis URL', description: 'redis://[:password@]host:6379/0 (rediss:// for TLS); kept as a secret, never returned. Default: the environment variable QCLI_CACHE_REDIS_URL', type: 'secret', required: true, requiresRestart: true },
-    { key: 'keyPrefix', label: 'Key prefix', description: 'Prepended to every key: <prefix><key>', type: 'string', default: DEFAULT_REDIS_CACHE_KEY_PREFIX, requiresRestart: true, validation: { max: 200 } },
+    { key: 'keyPrefix', label: 'Key prefix', description: 'Prepended to every key: <prefix><key>. Default qcli:cache:, or qcli:cache:<id>: with a deployment id (QCLI_DEPLOYMENT_ID). Every deployment that shares this Redis needs its own', type: 'string', default: DEFAULT_REDIS_CACHE_KEY_PREFIX, requiresRestart: true, validation: { max: 200 } },
     { key: 'mode', label: 'Mode', description: "`hybrid`: Redis with a small memory in front (other copies empty it through the event cache:invalidated); `redis`: Redis only. QCLI_CACHE_BACKEND overrides it", type: 'enum', default: 'hybrid', requiresRestart: true, validation: { options: ['hybrid', 'redis'] } },
 ];
 
@@ -32,6 +32,12 @@ export const CACHE_EVENTS: CliEventDeclaration[] = [
     },
 ];
 
+/** The key prefix: the setting when given, else `qcli:cache:` with the deployment id (`qcli:cache:<id>:`) when there is one. */
+export function cacheKeyPrefix(setting: string, deploymentId?: string): string {
+    if (setting && setting !== DEFAULT_REDIS_CACHE_KEY_PREFIX) return setting;
+    return deploymentId ? `${DEFAULT_REDIS_CACHE_KEY_PREFIX}${deploymentId}:` : DEFAULT_REDIS_CACHE_KEY_PREFIX;
+}
+
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
     const provider = await context.settings({ title: 'Cache on Redis', description: "Redis as the server's cache", settings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
@@ -43,7 +49,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     }
     const wanted = (process.env.QCLI_CACHE_BACKEND ?? '').trim().toLowerCase();
     const mode = wanted === 'redis' || wanted === 'hybrid' ? wanted : text('mode') === 'redis' ? 'redis' : 'hybrid';
-    const redis = new RedisCacheStore({ ...(client ? { client } : { url }), keyPrefix: text('keyPrefix') || DEFAULT_REDIS_CACHE_KEY_PREFIX });
+    const redis = new RedisCacheStore({ ...(client ? { client } : { url }), keyPrefix: cacheKeyPrefix(text('keyPrefix'), context.deploymentId) });
     const store = mode === 'redis' ? redis : new HybridCacheStore(redis, new MemoryCacheStore({ maxEntries: HYBRID_FRONT_ENTRIES }));
     // A result without routes: the server takes the store from it (`MountablePlugin.cacheStore`)
     return { prefix: '/cache-redis', router: Router(), cacheStore: store, events: CACHE_EVENTS } as unknown as CliPluginEntryResult;

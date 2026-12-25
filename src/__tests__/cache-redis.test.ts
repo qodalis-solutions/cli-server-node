@@ -12,6 +12,8 @@ import { join } from 'path';
 import { MemoryCacheStore, type CliCacheStored } from '@qodalis/cli-server-abstractions';
 import { sqliteConnection } from '@qodalis/cli-server-plugin-databases';
 import { HybridCacheStore, RedisCacheStore, cacheRedisPluginEntry } from '@qodalis/cli-server-plugin-cache-redis';
+import { cacheKeyPrefix } from '../../plugins/cache-redis/plugin';
+import { eventsExchange } from '../../plugins/events-rabbitmq/plugin';
 import { DatabaseEventTransport } from '../../plugins/events-database/database-event-transport';
 import { CliCache } from '../cache/cli-cache';
 import { CliEventBus } from '../services/cli-event-bus';
@@ -293,5 +295,45 @@ describe('the cache-redis entry in a server', () => {
                 else process.env.QCLI_CACHE_BACKEND = saved;
             }
         }
+    });
+});
+
+describe('the deployment id (contract 20.1)', () => {
+    it('is part of the default Redis key prefix and RabbitMQ exchange; an explicit setting wins; a bad id fails the start', () => {
+        expect(cacheKeyPrefix('', undefined)).toBe('qcli:cache:');
+        expect(cacheKeyPrefix('', 'prod')).toBe('qcli:cache:prod:');
+        expect(cacheKeyPrefix('qcli:cache:', 'prod')).toBe('qcli:cache:prod:');
+        expect(cacheKeyPrefix('mine:', 'prod')).toBe('mine:');
+        expect(eventsExchange('', undefined)).toBe('qcli.events');
+        expect(eventsExchange('qcli.events', 'prod')).toBe('qcli.events.prod');
+        expect(eventsExchange('custom', 'prod')).toBe('custom');
+        for (const bad of ['has space', 'a'.repeat(33), 'x:y', 'ü']) expect(() => createCliServer({ deploymentId: bad })).toThrow(/deploymentId/);
+        expect(() => createCliServer({ deploymentId: 'ok-1_x' })).not.toThrow();
+    });
+
+    it.skipIf(!URL)('two servers on one Redis with different deployment ids do not see each other\'s entries; with the same id they do', async () => {
+        const make = async (deploymentId: string) => {
+            const dir = mkdtempSync(join(tmpdir(), 'qcli-cache-dep-'));
+            cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+            const cli = createCliServer({ dataDir: dir, deploymentId });
+            cli.builder.addPlugin(cacheRedisPluginEntry, { url: URL });
+            await cli.serverPlugins.ready();
+            await cli.startEvents();
+            cleanups.push(async () => {
+                await cli.cache.stop();
+                await cli.eventBus.stop();
+                const redis = new Redis(URL!);
+                const keys = await redis.keys('qcli:cache:*');
+                if (keys.length) await redis.del(...keys);
+                redis.disconnect();
+            });
+            return cli;
+        };
+        const a = await make('staging');
+        const b = await make('prod');
+        const a2 = await make('staging');
+        await a.cache.set('shared:k', { from: 'a' }, { ttl: 30 });
+        expect(await b.cache.get('shared:k')).toBeUndefined();
+        expect(await a2.cache.get('shared:k')).toEqual({ from: 'a' });
     });
 });

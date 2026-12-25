@@ -20,7 +20,7 @@ builder.addPlugin(cacheRedisPluginEntry, { url: 'redis://localhost:6379' });
 | Setting | Default | |
 |---|---|---|
 | `url` (secret) | `QCLI_CACHE_REDIS_URL` | `redis://[:password@]host:6379/0`, `rediss://` for TLS |
-| `keyPrefix` | `qcli:cache:` | prepended to every key |
+| `keyPrefix` | `qcli:cache:`, or `qcli:cache:<id>:` with a deployment id | prepended to every key |
 | `mode` | `hybrid` | `hybrid` or `redis` (`QCLI_CACHE_BACKEND` overrides it) |
 
 From code, `client` (an ioredis client) replaces `url`; the plugin never closes a client it did not create.
@@ -36,3 +36,14 @@ From code, `client` (an ioredis client) replaces `url`; the plugin never closes 
   starting with `~` are refused: they would collide with the plugin's own keys.
 
 Tests need a Redis: `docker run --rm -d -p 56379:6379 redis:7` and `QCLI_TEST_REDIS=redis://localhost:56379 npm test`.
+
+## Security and sharing a Redis
+
+- **Every deployment that shares a Redis with another needs its own `deploymentId`** (option `deploymentId` of `createCliServer` or
+  `QCLI_DEPLOYMENT_ID`: letters, digits, `-` and `_`, at most 32), which becomes part of the default key prefix: staging and production on one
+  Redis would otherwise read each other's entries (answers, schemas, Plugin store lists).
+- **Whoever can write to the Redis can change what the server answers from it** (public answers, schemas, store lists). Give the Redis a
+  password, keep it on a private network, and do not share it with a less trusted deployment.
+- Who a caller is is never kept in Redis: the users plugin's principals live in each server's own memory (`cache.local`), so Redis cannot
+  sign anyone in or decide a permission.
+- Redis Cluster is not supported (the scripts touch keys beyond their arguments); use one Redis, or a primary with replicas.
