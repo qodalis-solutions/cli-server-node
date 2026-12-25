@@ -90,6 +90,11 @@ export class FlowWorker {
             const token = randomUUID();
             const wanted = Math.min(free, MAX_CLAIM_PER_TICK);
             const claimed = await this.options.store.claimRuns(now.toISOString(), wanted, { token, leaseUntil: new Date(now.getTime() + LEASE_MS).toISOString() }, this.options.limits);
+            // A claim that completes after shutdown began starts nothing and gives back what it took
+            if (this.draining) {
+                for (const run of claimed) await this.options.store.releaseClaim(run.id, token).catch((err) => this.logError(err, run.id));
+                return 0;
+            }
             for (const run of claimed) this.launch(run, token);
             this.backlog = claimed.length >= wanted;
             // A full batch with slots still free: claim again at once instead of waiting for the poll
@@ -129,6 +134,8 @@ export class FlowWorker {
         const flights = [...this.inFlight.values()];
         for (const flight of flights) flight.ctrl.abort();
         await Promise.all(flights.map((f) => f.done));
+        // A claim still in progress finishes (and releases its runs) before drain returns
+        while (this.ticking) await new Promise((r) => setTimeout(r, 1));
         for (const flight of flights) await this.options.store.releaseClaim(flight.runId, flight.token).catch((err) => this.logError(err, flight.runId));
     }
 

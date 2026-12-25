@@ -47,4 +47,23 @@ describe('worker', () => {
         await worker.tick();
         expect(worker.running).toBe(2);
     });
+
+    it('a claim that completes during shutdown starts nothing and releases what it claimed', async () => {
+        const t = fakeTimer();
+        let finish!: (runs: never[]) => void;
+        const released: string[] = [];
+        const started: string[] = [];
+        const store = { claimRuns: () => new Promise((r) => (finish = r as never)), releaseClaim: async (id: string) => void released.push(id) } as never;
+        const engine = { advance: async (r: { id: string }) => void started.push(r.id) } as never;
+        const worker = new FlowWorker({ store, engine, clock: t.now, settings: { workerIntervalMs: 1_000_000, maxParallelRuns: 5 }, limits: () => 1, timer: t.timer });
+        worker.start();
+        const ticking = worker.tick();
+        const draining = worker.drain();
+        finish([run('r1'), run('r2')] as never[]);
+        await ticking;
+        await draining;
+        expect(started).toEqual([]);
+        expect(released.sort()).toEqual(['r1', 'r2']);
+        expect(worker.running).toBe(0);
+    });
 });
