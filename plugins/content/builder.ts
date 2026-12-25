@@ -275,10 +275,25 @@ export class CliContentBuilder {
     }
 
     build(): CliContentPluginResult {
-        const store = this.store ?? new MemoryContentStore();
+        const baseStore = this.store ?? new MemoryContentStore();
         const notifications = this.notificationsFn;
         let bus: ICliEventBus | undefined;
         let cache: ICliCache | undefined;
+        // Cached public answers are dropped where the content changes, in the store's write path (imports and comments write no audit entry): this copy
+        // drops them before the write is reported done, and the event tells the other copies (contract 22)
+        const WRITES = new Set(['saveArticle', 'deleteArticle', 'saveCategory', 'deleteCategory', 'saveSource', 'deleteSource', 'saveComment', 'setCommentStatus', 'refreshCommentCount', 'addReport', 'setSettings']);
+        const store: ContentStore = new Proxy(baseStore, {
+            get(target, prop, receiver) {
+                const value = Reflect.get(target, prop, receiver);
+                if (typeof prop !== 'string' || !WRITES.has(prop) || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+                return async (...args: unknown[]) => {
+                    const result = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+                    await cache?.deleteByTag('content:articles').catch(() => undefined);
+                    void bus?.publish(CONTENT_CHANGED_EVENT, { kind: 'content', action: prop })?.catch?.(() => undefined);
+                    return result;
+                };
+            },
+        });
         const service = new ContentService({
             version: contentInstalledPlugin.version ?? '1.0.0',
             ...this.serviceOptions,
