@@ -29,6 +29,16 @@ import { HISTORY_PRUNE_JOB_ID, JobHistoryPruneJob } from './job-history-prune-jo
 /** Characters a job id may not have: it is part of the jobs API's URLs. */
 const UNSAFE_ID_CHARS = /[/\\?#]/;
 
+/** One attempt that ran but is not saved or announced yet. */
+interface ExecutedAttempt {
+    status: JobExecutionStatus;
+    executionId: string;
+    execution: JobExecution;
+    discarded: boolean;
+    duration: number;
+    error?: string;
+}
+
 /** A run of a job: it holds one of the job's `maxConcurrentRuns` slots, across its retries. */
 export interface JobRun {
     id: string;
@@ -1097,10 +1107,20 @@ export class CliJobScheduler implements ICliJobScheduler {
         reg.runs.set(run.id, run);
         this._syncCurrent(reg);
         // Runs synchronously up to its first await, so the run's execution id is set on return
-        return this._runWithRetriesAsync(reg, run).finally(() => {
-            this._releaseSlot(reg, run);
-            this._drainQueue(reg);
-        });
+        // The slot is released BEFORE the final attempt is saved and announced, so whoever hears that the run ended (a handler of
+        // `job:completed`, a waiter that reads the final status) can trigger the job again without the overlap policy skipping it
+        return this._runWithRetriesAsync(reg, run).then(
+            async (final) => {
+                this._releaseSlot(reg, run);
+                this._drainQueue(reg);
+                if (final) await this._finishAttemptAsync(reg, run, final);
+            },
+            (err) => {
+                this._releaseSlot(reg, run);
+                this._drainQueue(reg);
+                throw err;
+            },
+        );
     }
 
     private _releaseSlot(reg: JobRegistration, run: JobRun): void {
@@ -1133,12 +1153,13 @@ export class CliJobScheduler implements ICliJobScheduler {
     }
 
     /** One run: its first attempt and its retries. The slot is held during the retry delays too. */
-    private async _runWithRetriesAsync(reg: JobRegistration, run: JobRun): Promise<void> {
+    private async _runWithRetriesAsync(reg: JobRegistration, run: JobRun): Promise<ExecutedAttempt | undefined> {
         for (let retryAttempt = 0; ; retryAttempt++) {
             const outcome = await this._executeAttemptAsync(reg, run, retryAttempt);
-            if (outcome.status !== 'failed' || run.controller.signal.aborted) return;
             const maxRetries = reg.options.maxRetries ?? 1;
-            if (retryAttempt >= maxRetries) return;
+            // The last attempt is returned unsaved: the caller releases the slot first, then finishes it
+            if (outcome.status !== 'failed' || run.controller.signal.aborted || retryAttempt >= maxRetries) return outcome;
+            await this._finishAttemptAsync(reg, run, outcome);
 
             const baseDelay = parseInterval(reg.options.retryDelay ?? '5s') ?? 5000;
             const strategy = reg.options.retryStrategy ?? 'exponential';
@@ -1153,7 +1174,7 @@ export class CliJobScheduler implements ICliJobScheduler {
                 maxRetries,
                 delayMs: delay,
             });
-            if (!(await sleepUnlessAborted(delay, run.controller.signal))) return;
+            if (!(await sleepUnlessAborted(delay, run.controller.signal))) return undefined;
         }
     }
 
@@ -1161,7 +1182,7 @@ export class CliJobScheduler implements ICliJobScheduler {
         reg: JobRegistration,
         run: JobRun,
         retryAttempt: number,
-    ): Promise<{ status: JobExecutionStatus; executionId: string }> {
+    ): Promise<ExecutedAttempt> {
         const executionId = randomUUID();
         const abortController = new AbortController();
         // Cancelling the run (cancel, stop, the cancel policy) aborts its current attempt
@@ -1236,8 +1257,13 @@ export class CliJobScheduler implements ICliJobScheduler {
         execution.error = error;
         execution.logs = context.logEntries;
         execution.properties = { ...context.properties };
+        return { status: finalStatus, executionId, execution, discarded: context.discarded, duration, error };
+    }
 
-        await this._saveFinished(execution, context.discarded);
+    /** Saves the finished attempt, records it on the job and announces it. For the last attempt of a run it comes after the slot is released. */
+    private async _finishAttemptAsync(reg: JobRegistration, run: JobRun, attempt: ExecutedAttempt): Promise<void> {
+        const { execution, status: finalStatus, executionId, duration, error } = attempt;
+        await this._saveFinished(execution, attempt.discarded);
 
         // Executing no more: during a retry delay the run keeps its slot without an execution
         run.executionId = '';
@@ -1259,7 +1285,6 @@ export class CliJobScheduler implements ICliJobScheduler {
         } else if (finalStatus === 'timed_out') {
             this._broadcast({ type: 'job:timed_out', jobId: reg.id, executionId, timeout: reg.options.timeout });
         }
-        return { status: finalStatus, executionId };
     }
 
     private _stopTimer(reg: JobRegistration): void {
