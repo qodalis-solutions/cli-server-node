@@ -47,11 +47,11 @@
         "kind": "server",
         "plugin": "jobs",
         "entry": "./dist/plugin.js",
-        "title": "Jobs",
-        "icon": "⏱️",
         "optional": {
             "databases": "*"
         },
+        "title": "Jobs",
+        "icon": "⏱️",
         "config": {
             "entries": [
                 {

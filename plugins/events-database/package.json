@@ -42,6 +42,9 @@
         "plugin": "events-database",
         "entry": "./dist/plugin.js",
         "order": 40,
+        "optional": {
+            "databases": "*"
+        },
         "title": "Events on a database",
         "icon": "🗃️",
         "config": {
@@ -52,12 +55,12 @@
                     "description": "The name of a database of the databases plugin that keeps the events, groups and deliveries",
                     "type": "string",
                     "default": "main",
-                    "required": true,
-                    "requiresRestart": true,
                     "validation": {
                         "required": true,
                         "max": 64
-                    }
+                    },
+                    "required": true,
+                    "requiresRestart": true
                 },
                 {
                     "key": "pollMs",
@@ -65,11 +68,11 @@
                     "description": "How often a copy looks for events to deliver (a publish in the same process is delivered at once)",
                     "type": "number",
                     "default": 1000,
-                    "requiresRestart": true,
                     "validation": {
                         "min": 50,
                         "max": 60000
-                    }
+                    },
+                    "requiresRestart": true
                 },
                 {
                     "key": "retentionHours",
@@ -77,16 +80,13 @@
                     "description": "Events older than this that no group still has to deliver are deleted hourly",
                     "type": "number",
                     "default": 72,
-                    "requiresRestart": true,
                     "validation": {
                         "min": 1,
                         "max": 8760
-                    }
+                    },
+                    "requiresRestart": true
                 }
             ]
-        },
-        "optional": {
-            "databases": "*"
         }
     }
 }
