@@ -152,6 +152,19 @@ describe('publish and groups on the memory transport', () => {
     });
 });
 
+describe('parallel', () => {
+    it('is 1 to 100 (default 10) and reaches the transport with the group', async () => {
+        const transport = new FakeTransport();
+        const bus = busWith(transport);
+        await bus.start();
+        expect(() => bus.subscribe('a:*', () => undefined, { group: 'x.zero', parallel: 0 })).toThrow('parallel is 1 to 100');
+        expect(() => bus.subscribe('a:*', () => undefined, { group: 'x.big', parallel: 101 })).toThrow('parallel is 1 to 100');
+        bus.subscribe('a:*', () => undefined, { group: 'x.default' });
+        bus.subscribe('a:*', () => undefined, { group: 'x.wide', parallel: 100 });
+        expect(transport.groups.map((g) => [g.name, g.parallel])).toEqual([['x.default', 10], ['x.wide', 100]]);
+    });
+});
+
 describe('local events and history', () => {
     it('a local event (declared or by option) reaches this copy\'s broadcast subscribers and no group', async () => {
         const bus = busWith();

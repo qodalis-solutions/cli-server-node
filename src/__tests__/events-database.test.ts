@@ -198,6 +198,30 @@ function suite(name: string, backend: Backend): void {
             await until(async () => (await b.transport.stats()).groups[0].pending === 0);
         });
 
+        it('a copy runs at most `parallel` deliveries of a group at once (default 10)', async () => {
+            const { make } = await rig();
+            const a = await make(0, 'copy-a');
+            let active = 0;
+            let peak = 0;
+            let finished = 0;
+            const slow: CliEventGroup['handler'] = async () => {
+                peak = Math.max(peak, ++active);
+                await sleep(60);
+                active--;
+                finished++;
+            };
+            await a.transport.addGroup(group('test.default', 'p:*', slow));
+            await a.transport.publish(Array.from({ length: 40 }, (_, i) => event('p:n', i)));
+            await until(() => finished === 40);
+            expect(peak).toBe(10);
+            peak = 0;
+            finished = 0;
+            await a.transport.addGroup({ ...group('test.wide', 'w:*', slow), parallel: 40 });
+            await a.transport.publish(Array.from({ length: 40 }, (_, i) => event('w:n', i)));
+            await until(() => finished === 40);
+            expect(peak).toBeGreaterThan(20);
+        });
+
         it('publishing one id twice stores it once and delivers it once; an event no group takes is not stored', async () => {
             const { make, count } = await rig();
             const a = await make(0, 'copy-a');
@@ -253,6 +277,7 @@ function suite(name: string, backend: Backend): void {
             await a.transport.addGroup(group('test.dead', 'k:bad', () => { throw new Error('no'); }, 1));
             await a.transport.publish([event('k:ok'), event('k:bad')]);
             await until(async () => ok.length === 1 && (await a.transport.stats()).groups.find((g) => g.group === 'test.dead')!.dead === 1);
+            await a.transport.idle();
             expect(await count('Events')).toBe(2);
             nowMs += 71 * 3_600_000;
             await a.transport.retention();

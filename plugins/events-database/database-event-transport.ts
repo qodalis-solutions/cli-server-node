@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import {
     DEFAULT_EVENT_ATTEMPTS,
+    DEFAULT_EVENT_PARALLEL,
     EVENT_HANDLER_TIMEOUT_MS,
     cliEventPatternMatches,
     eventRetryDelay,
@@ -143,12 +144,14 @@ const str = (v: unknown): string | null => (v === null || v === undefined ? null
 const num = (v: unknown): number => Number(v) || 0;
 const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
 const MAX_ERROR_CHARS = 2000;
-const CLAIM_MAX = 50;
-const PARALLEL = 10;
+const CLAIM_MAX = 200;
 const IN_CHUNK = 400;
 const RETENTION_BATCH = 1000;
 const HOUR_MS = 3_600_000;
 const DELIVERED_AT_EVERY_MS = 5_000;
+const DONE_WINDOW_MS = 10;
+const DONE_BATCH = 200;
+const WAKE_FREE_SLOTS = 5;
 const INSTANCE_PREFIX = 'instance.';
 
 interface GroupRow {
@@ -221,6 +224,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
     private flushTimer?: ReturnType<typeof setTimeout>;
     private flushing: Promise<void> = Promise.resolve();
     private failing = false;
+    private readonly done: Array<{ id: string; group: LocalGroup; resolve: () => void; reject: (err: unknown) => void }> = [];
+    private doneTimer?: ReturnType<typeof setTimeout>;
 
     constructor(private readonly options: DatabaseEventTransportOptions) {
         this.connection = options.connection;
@@ -404,7 +409,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
             this.flushTimer = undefined;
             this.flushing = this.flushing.then(() => this.flush()).catch(() => undefined);
         }, delayMs);
-        this.flushTimer.unref?.();
+        // Not unref'd: a publish waiting for its batch must keep the process alive
     }
 
     /** One transaction for what was queued (at most `batchMax` events; the rest goes in the next). */
@@ -533,7 +538,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         }
         const targets = [...this.local.values()].filter((g) => (all || only.has(g.name)) && (g.instance || g.group));
         for (const g of targets) {
-            const capacity = Math.min(CLAIM_MAX, PARALLEL - g.running);
+            const capacity = Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
             if (capacity <= 0) continue;
             let claimed: Claimed[];
             try {
@@ -578,6 +583,11 @@ export class DatabaseEventTransport implements ICliEventTransport {
         });
     }
 
+    /** Deliveries of a group this copy runs at once: the group's `parallel` (a broadcast instance group: the default). */
+    private static parallelOf(g: LocalGroup): number {
+        return g.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
+    }
+
     private static eventOf(r: Row): CliEvent {
         const parse = <T>(text: unknown, fallback: T): T => {
             try {
@@ -610,6 +620,9 @@ export class DatabaseEventTransport implements ICliEventTransport {
                 failed = true;
                 failure = err;
             }
+            // The slot is free once the handler ended; the claim of more waits until a few slots are (fewer, larger claims)
+            g.running--;
+            if (g.running === 0 || DatabaseEventTransport.parallelOf(g) - g.running >= Math.min(WAKE_FREE_SLOTS, DatabaseEventTransport.parallelOf(g))) this.wake([g.name]);
             try {
                 if (!failed) await this.complete(g, c);
                 else await this.fail(g, c, failure);
@@ -617,12 +630,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
                 // The lease runs out and the delivery comes again
                 this.host?.log.warn(`recording the delivery of ${c.event.type} to ${g.name} failed`, err);
             }
-        })().finally(() => {
-            g.running--;
-            this.running.delete(job);
-            // There may be more to deliver for this group
-            this.wake([g.name]);
-        });
+        })().finally(() => this.running.delete(job));
         this.running.add(job);
     }
 
@@ -643,14 +651,45 @@ export class DatabaseEventTransport implements ICliEventTransport {
         }
     }
 
-    private async complete(g: LocalGroup, c: Claimed): Promise<void> {
-        await this.session((db, t, q) => db.query(`DELETE FROM ${t('EventDeliveries')} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [c.deliveryId, c.token]));
-        if (g.instance) return;
-        g.lastDeliveredAt = this.iso();
-        // The group's last delivery time, written at most every few seconds (it is for the stats, not the hot path)
-        if (Date.now() - g.deliveredWrittenAt >= DELIVERED_AT_EVERY_MS) {
-            g.deliveredWrittenAt = Date.now();
-            await this.session((db, t, q) => db.query(`UPDATE ${t('EventGroups')} SET ${q('DeliveredAt')} = ? WHERE ${q('Name')} = ?`, [g.lastDeliveredAt, g.name])).catch(() => undefined);
+    /** A delivery that was handled is deleted: with the others that finished within a few milliseconds, in one statement. */
+    private complete(g: LocalGroup, c: Claimed): Promise<void> {
+        if (!g.instance) g.lastDeliveredAt = this.iso();
+        return new Promise<void>((resolve, reject) => {
+            this.done.push({ id: c.deliveryId, group: g, resolve, reject });
+            if (this.done.length >= DONE_BATCH) this.flushDone(0);
+            else this.flushDone(DONE_WINDOW_MS);
+        });
+    }
+
+    private flushDone(delayMs: number): void {
+        if (this.doneTimer) {
+            if (delayMs > 0) return;
+            clearTimeout(this.doneTimer);
+        }
+        this.doneTimer = setTimeout(() => {
+            this.doneTimer = undefined;
+            void this.deleteDone();
+        }, delayMs);
+    }
+
+    private async deleteDone(): Promise<void> {
+        const batch = this.done.splice(0, DONE_BATCH);
+        if (batch.length === 0) return;
+        if (this.done.length) this.flushDone(0);
+        try {
+            await this.session(async (db, t, q) => {
+                const ids = batch.map((d) => d.id);
+                for (const part of chunks(ids, IN_CHUNK)) await db.query(`DELETE FROM ${t('EventDeliveries')} WHERE ${q('Id')} IN (${marks(part.length)})`, part);
+                // The group's last delivery time, written at most every few seconds (it is for the stats, not the hot path)
+                for (const g of new Set(batch.map((d) => d.group))) {
+                    if (g.instance || !g.lastDeliveredAt || Date.now() - g.deliveredWrittenAt < DELIVERED_AT_EVERY_MS) continue;
+                    g.deliveredWrittenAt = Date.now();
+                    await db.query(`UPDATE ${t('EventGroups')} SET ${q('DeliveredAt')} = ? WHERE ${q('Name')} = ?`, [g.lastDeliveredAt, g.name]).catch(() => undefined);
+                }
+            });
+            for (const d of batch) d.resolve();
+        } catch (err) {
+            for (const d of batch) d.reject(err);
         }
     }
 

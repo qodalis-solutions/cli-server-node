@@ -6,6 +6,8 @@ export interface CliEventSubscribeOptions {
     group?: string;
     /** Failed deliveries before the event is a dead letter of the group (default 5, 1 to 10). */
     maxAttempts?: number;
+    /** Deliveries of this group one copy runs at the same time on a durable transport (default 10, 1 to 100; the memory transport does not limit). A handler that waits for a batch needs more. */
+    parallel?: number;
     /** Stamped by the plugin's view of the bus (the id of the plugin that subscribes); a plugin cannot set it. */
     source?: string;
 }
@@ -15,6 +17,9 @@ export const EVENT_GROUP_NAME = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
 /** The fixed delays before the 2nd, 3rd, ... delivery of one event to one group; the last repeats. */
 export const EVENT_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 180_000, 1_080_000];
 export const DEFAULT_EVENT_ATTEMPTS = 5;
+/** Deliveries of one group one copy runs at the same time on a durable transport. */
+export const DEFAULT_EVENT_PARALLEL = 10;
+export const MAX_EVENT_PARALLEL = 100;
 /** A handler that runs longer than this is a failed delivery. */
 export const EVENT_HANDLER_TIMEOUT_MS = 60_000;
 
@@ -27,6 +32,8 @@ export interface CliEventGroup {
     name: string;
     pattern: string;
     maxAttempts: number;
+    /** Deliveries one copy runs at the same time (default 10). */
+    parallel?: number;
     /** The plugin that subscribed. */
     source: string;
     handler: CliEventHandler;

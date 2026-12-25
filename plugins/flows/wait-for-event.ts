@@ -86,7 +86,7 @@ export class EventWaiters {
     async start(): Promise<void> {
         if (this.disposed) return;
         // One handler of the group acts on each event, wherever it was published
-        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.collect(event), { group: WAITS_GROUP, maxAttempts: 5 });
+        this.unsubscribe = this.options.eventBus.subscribe('*', (event) => this.collect(event), { group: WAITS_GROUP, maxAttempts: 5, parallel: 100 });
         this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
         this.timer.unref?.();
     }

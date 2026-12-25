@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import {
     DEFAULT_EVENT_ATTEMPTS,
+    DEFAULT_EVENT_PARALLEL,
+    MAX_EVENT_PARALLEL,
     EVENT_GROUP_NAME,
     type CliEventDeadLetter,
     type CliEventGroup,
@@ -284,10 +286,13 @@ export class CliEventBus implements ICliEventBus {
         if (this._groups.has(name)) throw new Error(`the event group ${name} is already subscribed in this process`);
         const maxAttempts = options.maxAttempts ?? DEFAULT_EVENT_ATTEMPTS;
         if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new Error('maxAttempts is 1 to 10');
+        const parallel = options.parallel ?? DEFAULT_EVENT_PARALLEL;
+        if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_EVENT_PARALLEL) throw new Error(`parallel is 1 to ${MAX_EVENT_PARALLEL}`);
         const group: CliEventGroup = {
             name,
             pattern,
             maxAttempts,
+            parallel,
             source: options.source ?? 'core',
             // The handler runs inside the event's chain, so what it publishes is caused by it
             handler: (event) => this._chain.run(event, () => handler(event)) as Promise<void> | void,

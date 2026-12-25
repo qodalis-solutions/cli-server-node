@@ -6,7 +6,9 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { Router } from 'express';
+import { postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { DatabaseEventTransport, EVENTS_TABLES } from '../plugins/events-database/database-event-transport';
 import { createCliServer, type CliServerResult } from '../src/create-cli-server';
 import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../plugins/flows/index';
 
@@ -65,15 +67,57 @@ export interface FlowsRig extends Counter {
     publish(name: string, definition: object, enable?: boolean): Promise<{ id: string }>;
     /** Resolves when no run is queued, running or waiting; rejects after `timeoutMs`. */
     idle(timeoutMs?: number): Promise<void>;
+    /** Resolves when every group of the events transport delivered what it was given (a database transport's backlog; memory: at once). */
+    drain(timeoutMs?: number): Promise<void>;
+    /** The statements the events transport sent (database transport only). */
+    eventKinds: Record<string, number>;
     close(): Promise<void>;
 }
 
-export async function startFlowsRig(options: { maxParallelRuns?: number; workerIntervalMs?: number; keepStatements?: boolean; configure?: (b: CliFlowsBuilder) => void } = {}): Promise<FlowsRig> {
+export interface RigEvents {
+    /** The events transport: `memory` (default) or `database` on its own SQLite file or PostgreSQL (`url`). */
+    transport?: 'memory' | 'database';
+    dialect?: 'sqlite' | 'postgres';
+    url?: string;
+    /** The database transport's batch window in ms (default 20, the contract's). */
+    batchWindowMs?: number;
+}
+
+export async function startFlowsRig(options: { maxParallelRuns?: number; workerIntervalMs?: number; keepStatements?: boolean; configure?: (b: CliFlowsBuilder) => void; events?: RigEvents } = {}): Promise<FlowsRig> {
     const dir = mkdtempSync(join(tmpdir(), 'flows-rig-'));
     const db = new Database(join(dir, 'flows.db'));
     db.pragma('journal_mode = WAL');
     const rec = counting(sqliteConnection(db), options.keepStatements ?? true);
     const cli = createCliServer({ allowAnonymousAdmin: true });
+    // The events transport: memory, or a database of its own (its statements are counted apart from the flows')
+    const eventCounter = counting(sqliteConnection(new Database(':memory:')), false);
+    let closeEvents: () => Promise<void> = async () => undefined;
+    if (options.events?.transport === 'database') {
+        let inner: CliSqlConnection;
+        let prefix = 'Qcli';
+        if (options.events.dialect === 'postgres') {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { Pool } = require('pg') as typeof import('pg');
+            const pool = new Pool({ connectionString: options.events.url, max: 10 });
+            prefix = `S${Math.random().toString(36).slice(2, 8)}`;
+            inner = postgresConnection(pool as never);
+            closeEvents = async () => {
+                for (const table of [...EVENTS_TABLES].reverse().concat(['MigrationRuns', 'Migrations'] as never)) await pool.query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
+                await pool.end();
+            };
+        } else {
+            const events = new Database(join(dir, 'events.db'));
+            events.pragma('journal_mode = WAL');
+            inner = sqliteConnection(events);
+            closeEvents = async () => void events.close();
+        }
+        const counted = counting(inner, false);
+        Object.assign(eventCounter, { kinds: counted.kinds });
+        const transport = new DatabaseEventTransport({ connection: counted.connection, tablePrefix: prefix, ...(options.events.batchWindowMs !== undefined ? { batchWindowMs: options.events.batchWindowMs } : {}) });
+        await transport.ready();
+        cli.mountPlugin({ prefix: '/events-database', router: Router(), eventTransport: transport } as never);
+        await cli.startEvents();
+    }
     const b = new CliFlowsBuilder()
         .useConnection(rec.connection)
         .setConsoleDir(false)
@@ -89,6 +133,7 @@ export async function startFlowsRig(options: { maxParallelRuns?: number; workerI
         statements: rec.statements,
         timings: rec.timings,
         kinds: rec.kinds,
+        eventKinds: eventCounter.kinds,
         reset: rec.reset,
         async publish(name, definition, enable = true) {
             const flow = await flows.service.create(SYSTEM_CALLER, { name, definition });
@@ -106,15 +151,28 @@ export async function startFlowsRig(options: { maxParallelRuns?: number; workerI
                 await flows.triggers.flush();
                 // Counted on the raw database: the listing of runs by status is itself a query worth measuring, not one to poll with
                 const open = (db.prepare("SELECT COUNT(*) AS n FROM \"QcliFlowRuns\" WHERE \"Status\" IN ('queued', 'running')").get() as { n: number }).n;
-                if (open === 0 && flows.triggers.queuedStarts === 0) return;
+                // Over a database transport the events a group still has to deliver (the triggers of runs not started yet) count as open work
+                const undelivered = options.events?.transport === 'database' ? (await cli.eventBus.transportStats()).groups.filter((g) => g.group === 'flows.triggers').reduce((n, g) => n + g.pending + g.inFlight, 0) : 0;
+                if (open === 0 && flows.triggers.queuedStarts === 0 && undelivered === 0) return;
                 if (Date.now() > end) throw new Error(`still ${open} open runs`);
                 await new Promise((r) => setTimeout(r, 250));
             }
         },
+        async drain(timeoutMs = 600_000) {
+            const end = Date.now() + timeoutMs;
+            for (;;) {
+                const backlog = (await cli.eventBus.transportStats()).groups.reduce((n, g) => n + g.pending + g.inFlight, 0);
+                if (backlog === 0) return;
+                if (Date.now() > end) throw new Error(`still ${backlog} undelivered events`);
+                await new Promise((r) => setTimeout(r, 100));
+            }
+        },
         async close() {
             await flows.dispose();
+            await (cli.eventBus as unknown as { stop?(): Promise<void> }).stop?.();
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
+            await closeEvents();
             db.close();
             rmSync(dir, { recursive: true, force: true });
         },

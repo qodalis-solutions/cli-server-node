@@ -11,9 +11,15 @@ const arg = (name: string, fallback: number): number => {
     return i >= 0 ? Number(process.argv[i + 1]) : fallback;
 };
 const FLOWS = arg('flows', 200);
-const EVENTS = arg('events', 2000);
+const EVENT_COUNT = arg('events', 2000);
 const STEPS = arg('steps', 50);
 const RUNS = arg('runs', 500);
+// --events-transport database [--events-db sqlite|postgres] runs the bus over the database transport (postgres: the URL in QCLI_TEST_POSTGRES)
+const flagValue = (name: string): string | undefined => {
+    const i = process.argv.indexOf(`--${name}`);
+    return i >= 0 ? process.argv[i + 1] : undefined;
+};
+const EVENTS_OPTION = flagValue('events-transport') === 'database' ? ({ transport: 'database', dialect: flagValue('events-db') === 'postgres' ? 'postgres' : 'sqlite', url: process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG, ...(flagValue('events-batch-ms') !== undefined ? { batchWindowMs: Number(flagValue('events-batch-ms')) } : {}) } as const) : undefined;
 // --burst publishes every event without waiting (the start queue overflows and drops by design); the default paces the publisher
 const BURST = process.argv.includes('--burst');
 const mb = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
@@ -24,7 +30,7 @@ const memory = () => {
 };
 
 async function eventScenario(): Promise<void> {
-    const rig = await startFlowsRig({ maxParallelRuns: 20, keepStatements: false });
+    const rig = await startFlowsRig({ maxParallelRuns: 20, keepStatements: false, events: EVENTS_OPTION });
     try {
         const definition = (n: number) => ({
             schema: 1,
@@ -44,7 +50,7 @@ async function eventScenario(): Promise<void> {
         rig.reset();
         const started = process.hrtime.bigint();
         let peakWait = 0;
-        for (let i = 0; i < EVENTS; i++) {
+        for (let i = 0; i < EVENT_COUNT; i++) {
             // Paced: keep the start queue at half its bound, so nothing is dropped and the run rate is what the store sustains
             while (!BURST && rig.flows.triggers.queuedStarts > 5000) await new Promise((r) => setTimeout(r, 2));
             await rig.cli.eventBus.publish('smoke:ping', { i });
@@ -53,18 +59,22 @@ async function eventScenario(): Promise<void> {
         const publishMs = Number(process.hrtime.bigint() - started) / 1e6;
         await rig.idle(600_000);
         const totalMs = Number(process.hrtime.bigint() - started) / 1e6;
+        await rig.drain();
+        const drainedMs = Number(process.hrtime.bigint() - started) / 1e6;
         const runs = (await rig.flows.store.listRuns({ paging: { page: 1, size: 1, skip: 0 }, status: ['completed'] } as never)).total;
         const after = memory();
         const byKind = { ...rig.kinds };
         const statementCount = Object.values(byKind).reduce((a, b) => a + b, 0);
-        console.log(`\nScenario 1: ${FLOWS} flows on one event type, ${EVENTS} events -> ${FLOWS * EVENTS} runs expected`);
-        console.log(`  ${BURST ? 'burst publish loop (no waiting)' : 'paced publish loop (incl. waits)'}:  ${publishMs.toFixed(0)} ms for ${EVENTS} events`);
+        console.log(`\nScenario 1: ${FLOWS} flows on one event type, ${EVENT_COUNT} events -> ${FLOWS * EVENT_COUNT} runs expected`);
+        console.log(`  ${BURST ? 'burst publish loop (no waiting)' : 'paced publish loop (incl. waits)'}:  ${publishMs.toFixed(0)} ms for ${EVENT_COUNT} events`);
         console.log(`  all runs completed:               ${totalMs.toFixed(0)} ms, ${runs} completed, dropped ${rig.flows.triggers.dropped}`);
         console.log(`  throughput:                       ${((runs / totalMs) * 1000).toFixed(0)} runs/s`);
+        if (EVENTS_OPTION) console.log(`  events transport drained:         ${drainedMs.toFixed(0)} ms (every group delivered what it was given)`);
         console.log(`  statements:                       ${statementCount} total, ${(statementCount / Math.max(1, runs)).toFixed(2)} per run, by kind ${JSON.stringify(byKind)}`);
         const slowest = [...rig.timings.entries()].sort((a, b) => b[1].ms - a[1].ms).slice(0, 8);
         console.log('  time by statement (top 8): ' + slowest.map(([k, v]) => `${v.ms.toFixed(0)} ms / ${v.calls} calls: ${k}`).join('\n                             '));
         console.log(`  peak start queue:                 ${rig.flows.triggers.peakPending}`);
+        if (EVENTS_OPTION) console.log(`  events transport statements:      ${Object.values(rig.eventKinds).reduce((a, b) => a + b, 0)} by kind ${JSON.stringify(rig.eventKinds)}`);
         console.log(`  memory rss / heap:                ${mb(before.rss)} / ${mb(before.heap)} -> ${mb(after.rss)} / ${mb(after.heap)}`);
     } finally {
         await rig.close();
@@ -72,7 +82,7 @@ async function eventScenario(): Promise<void> {
 }
 
 async function inlineScenario(): Promise<void> {
-    const rig: FlowsRig = await startFlowsRig({ maxParallelRuns: 20, keepStatements: false });
+    const rig: FlowsRig = await startFlowsRig({ maxParallelRuns: 20, keepStatements: false, events: EVENTS_OPTION });
     try {
         const nodes: object[] = [{ id: 'trigger', type: 'trigger.manual', config: {} }];
         const edges: object[] = [];
@@ -105,7 +115,7 @@ async function inlineScenario(): Promise<void> {
 }
 
 (async () => {
-    console.log(`flows smoke measurement: SQLite file store (WAL), ${process.version}`);
+    console.log(`flows smoke measurement: SQLite file store (WAL), events transport ${EVENTS_OPTION ? `database on ${EVENTS_OPTION.dialect}` : 'memory'}, ${process.version}`);
     await eventScenario();
     await inlineScenario();
     process.exit(0);
