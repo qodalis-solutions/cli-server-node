@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import express, { Router } from 'express';
 import type { CliPluginLogger } from '@qodalis/cli-server-abstractions';
 import { FlowsError } from './errors';
@@ -127,7 +127,7 @@ export class FlowWebhooks {
             id: randomUUID(),
             flowId: flow.id,
             flowName: flow.name,
-            flowVersion: flow.publishedVersion,
+            flowVersion: flow.publishedVersion as number,
             status: 'queued',
             error: null,
             correlationId: randomUUID(),
@@ -177,7 +177,7 @@ export class FlowWebhooks {
         };
         router.post(
             '/:token',
-            (req: Request, res: Response, next) => {
+            (req: Request, res: Response, next: NextFunction) => {
                 this.admit(req.params.token).then(
                     (admitted) => {
                         if ('answer' in admitted) return void res.status(admitted.answer.status).json(admitted.answer.body);
