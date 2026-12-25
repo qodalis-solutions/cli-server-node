@@ -14,12 +14,13 @@ const FLOWS = arg('flows', 200);
 const EVENT_COUNT = arg('events', 2000);
 const STEPS = arg('steps', 50);
 const RUNS = arg('runs', 500);
+// --events-transport rabbitmq runs the bus over RabbitMQ (the broker URL in QCLI_TEST_RABBITMQ)
 // --events-transport database [--events-db sqlite|postgres] runs the bus over the database transport (postgres: the URL in QCLI_TEST_POSTGRES)
 const flagValue = (name: string): string | undefined => {
     const i = process.argv.indexOf(`--${name}`);
     return i >= 0 ? process.argv[i + 1] : undefined;
 };
-const EVENTS_OPTION = flagValue('events-transport') === 'database' ? ({ transport: 'database', dialect: flagValue('events-db') === 'postgres' ? 'postgres' : 'sqlite', url: process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG, ...(flagValue('events-batch-ms') !== undefined ? { batchWindowMs: Number(flagValue('events-batch-ms')) } : {}) } as const) : undefined;
+const EVENTS_OPTION = flagValue('events-transport') === 'rabbitmq' ? ({ transport: 'rabbitmq', dialect: 'sqlite', brokerUrl: process.env.QCLI_TEST_RABBITMQ } as const) : flagValue('events-transport') === 'database' ? ({ transport: 'database', dialect: flagValue('events-db') === 'postgres' ? 'postgres' : 'sqlite', url: process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG, ...(flagValue('events-batch-ms') !== undefined ? { batchWindowMs: Number(flagValue('events-batch-ms')) } : {}) } as const) : undefined;
 // --burst publishes every event without waiting (the start queue overflows and drops by design); the default paces the publisher
 const BURST = process.argv.includes('--burst');
 const mb = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
@@ -120,7 +121,7 @@ async function inlineScenario(): Promise<void> {
 }
 
 (async () => {
-    console.log(`flows smoke measurement: SQLite file store (WAL), events transport ${EVENTS_OPTION ? `database on ${EVENTS_OPTION.dialect}` : 'memory'}, ${process.version}`);
+    console.log(`flows smoke measurement: SQLite file store (WAL), events transport ${EVENTS_OPTION ? (EVENTS_OPTION.transport === 'rabbitmq' ? 'rabbitmq' : `database on ${EVENTS_OPTION.dialect}`) : 'memory'}, ${process.version}`);
     await eventScenario();
     await inlineScenario();
     process.exit(0);

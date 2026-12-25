@@ -20,6 +20,13 @@ jobs:
           - 5432
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+      # RabbitMQ for the events-rabbitmq tests (QCLI_TEST_RABBITMQ)
+      rabbitmq:
+        image: rabbitmq:4
+        ports:
+          - 5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 5s --health-timeout 10s --health-retries 20
 
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +76,7 @@ jobs:
           cd ../messaging-telegram && npx tsc
           cd ../flows && npx tsc
           cd ../events-database && npx tsc
+          cd ../events-rabbitmq && npx tsc
           cd ../filesystem-json && npx tsc
           cd ../filesystem-sqlite && npx tsc
           cd ../filesystem-s3 && npx tsc
@@ -103,3 +111,4 @@ jobs:
         run: npm test
         env:
           QCLI_TEST_POSTGRES: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/qcli_test
+          QCLI_TEST_RABBITMQ: amqp://guest:guest@localhost:${{ job.services.rabbitmq.ports['5672'] }}

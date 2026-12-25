@@ -795,6 +795,7 @@ databases plugin) keeps events, groups and deliveries in the database, so copies
 once across copies, with retries and dead letters that survive a restart. A group's `parallel` option (1 to 100, default 10) is how many
 of its deliveries one copy runs at once on a durable transport. The **outbox** (`databases.outbox(name).enqueue(session, type, data?,
 audience?, options?)`) writes an event in the transaction of a change and relays it afterwards, in order, from one copy at a time.
+The **RabbitMQ** transport (plugin `events-rabbitmq`, [`@qodalis/cli-server-plugin-events-rabbitmq`](plugins/events-rabbitmq/README.md), url and a signing secret of 32+ characters) does the same with the retry and dead queues in the broker; its messages are signed CloudEvents. A **batch group** (`bus.subscribeBatch(pattern, handler, { group, maxBatch?, maxAttempts? })`, `maxBatch` 1 to 200, default 50) gets a list of what is ready, one call at a time per copy, and succeeds or fails as a whole; `flows.waits` (200) and `flows.triggers` are batch groups.
 The existing subscribers are groups: `flows.triggers`, `flows.waits` (waits are rows of `QcliFlowEventWaits`), `jobs.events` and
 `identity.links`.
 

@@ -9,6 +9,7 @@ import { join } from 'path';
 import { Router } from 'express';
 import { postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import { DatabaseEventTransport, EVENTS_TABLES } from '../plugins/events-database/database-event-transport';
+import { RabbitEventTransport, RETRY_SUFFIXES } from '../plugins/events-rabbitmq/rabbit-event-transport';
 import { createCliServer, type CliServerResult } from '../src/create-cli-server';
 import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../plugins/flows/index';
 
@@ -76,9 +77,11 @@ export interface FlowsRig extends Counter {
 
 export interface RigEvents {
     /** The events transport: `memory` (default) or `database` on its own SQLite file or PostgreSQL (`url`). */
-    transport?: 'memory' | 'database';
+    transport?: 'memory' | 'database' | 'rabbitmq';
     dialect?: 'sqlite' | 'postgres';
     url?: string;
+    /** RabbitMQ: the broker url (QCLI_TEST_RABBITMQ). */
+    brokerUrl?: string;
     /** The database transport's batch window in ms (default 20, the contract's). */
     batchWindowMs?: number;
 }
@@ -118,6 +121,25 @@ export async function startFlowsRig(options: { maxParallelRuns?: number; workerI
         cli.mountPlugin({ prefix: '/events-database', router: Router(), eventTransport: transport } as never);
         await cli.startEvents();
     }
+    if (options.events?.transport === 'rabbitmq') {
+        const exchange = `smoke${Math.random().toString(36).slice(2, 8)}`;
+        const transport = new RabbitEventTransport({ url: options.events.brokerUrl!, secret: 'smoke-secret-that-is-at-least-32-characters', exchange });
+        cli.mountPlugin({ prefix: '/events-rabbitmq', router: Router(), eventTransport: transport } as never);
+        await cli.startEvents();
+        closeEvents = async () => {
+            const groups = (await transport.stats().catch(() => ({ groups: [] as Array<{ group: string }> }))).groups.map((g) => g.group);
+            await cli.eventBus.stop().catch(() => undefined);
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const amqp = require('amqplib') as typeof import('amqplib');
+            const connection = await amqp.connect(options.events!.brokerUrl!);
+            const channel = await connection.createChannel();
+            for (const g of groups) for (const q of [`${exchange}.${g}`, `${exchange}.${g}.dead`, ...RETRY_SUFFIXES.map((s) => `${exchange}.${g}.retry.${s}`)]) await channel.deleteQueue(q).catch(() => undefined);
+            await connection.close();
+            const again = await amqp.connect(options.events!.brokerUrl!);
+            await (await again.createChannel()).deleteExchange(exchange).catch(() => undefined);
+            await again.close();
+        };
+    }
     const b = new CliFlowsBuilder()
         .useConnection(rec.connection)
         .setConsoleDir(false)
@@ -155,7 +177,7 @@ export async function startFlowsRig(options: { maxParallelRuns?: number; workerI
                 // Counted on the raw database: the listing of runs by status is itself a query worth measuring, not one to poll with
                 const open = (db.prepare("SELECT COUNT(*) AS n FROM \"QcliFlowRuns\" WHERE \"Status\" IN ('queued', 'running')").get() as { n: number }).n;
                 // Over a database transport the events a group still has to deliver (the triggers of runs not started yet) count as open work
-                const undelivered = options.events?.transport === 'database' ? (await cli.eventBus.transportStats()).groups.filter((g) => g.group === 'flows.triggers').reduce((n, g) => n + g.pending + g.inFlight, 0) : 0;
+                const undelivered = options.events?.transport && options.events.transport !== 'memory' ? (await cli.eventBus.transportStats()).groups.filter((g) => g.group === 'flows.triggers').reduce((n, g) => n + g.pending + g.inFlight, 0) : 0;
                 if (open === 0 && flows.triggers.queuedStarts === 0 && undelivered === 0) return;
                 if (Date.now() > end) throw new Error(`still ${open} open runs`);
                 await new Promise((r) => setTimeout(r, 250));

@@ -1,0 +1,583 @@
+/**
+ * The RabbitMQ events transport (contract section 6, signed messages 3A.5): a topic exchange, a durable queue per group with
+ * retry queues (TTL and dead-lettering back to the group queue) and a dead queue, an exclusive queue per copy for the broadcast.
+ * Messages are CloudEvents 1.0 documents signed with an HMAC; an unsigned or foreign message is never delivered.
+ */
+import { randomUUID } from 'crypto';
+import type { Channel, ChannelModel, ConfirmChannel, ConsumeMessage, GetMessage, Options } from 'amqplib';
+import {
+    DEFAULT_EVENT_PARALLEL,
+    EVENT_HANDLER_TIMEOUT_MS,
+    EVENT_RETRY_DELAYS_MS,
+    cliEventPatternMatches,
+    type CliEvent,
+    type CliEventDeadLetter,
+    type CliEventGroup,
+    type CliEventGroupStats,
+    type CliEventTransportHost,
+    type CliEventTransportStats,
+    type ICliEventTransport,
+} from '@qodalis/cli-server-abstractions';
+import { ATTEMPTS_HEADER, CLOUDEVENTS_CONTENT_TYPE, ERROR_HEADER, FAILED_AT_HEADER, SIGNATURE_HEADER, bindingKey, decodeEvent, encodeEvent, routingKey, sign, validSignature } from './codec';
+
+/** The names of the four retry queues, by the delay they hold a failed delivery. */
+export const RETRY_SUFFIXES = ['5s', '30s', '3m', '18m'] as const;
+const MAX_LISTED_DEAD = 200;
+const MAX_ERROR_CHARS = 2000;
+
+/** The part of `amqplib` the transport uses, so a test may bring its own. */
+export interface AmqpDriver {
+    connect(url: string): Promise<ChannelModel>;
+}
+
+export interface RabbitEventTransportOptions {
+    url: string;
+    /** At least 32 characters (contract 3A.5). */
+    secret: string;
+    exchange?: string;
+    /** Unacknowledged messages per group consumer when the group sets no `parallel` (default 10). */
+    prefetch?: number;
+    /** The four retry delays (default 5 s, 30 s, 3 min, 18 min); tests shorten them, with queues of their own exchange. */
+    retryDelaysMs?: readonly [number, number, number, number];
+    handlerTimeoutMs?: number;
+    publishTimeoutMs?: number;
+    reconnectMinMs?: number;
+    reconnectMaxMs?: number;
+    driver?: AmqpDriver;
+}
+
+interface Runtime {
+    group: CliEventGroup;
+    channel?: Channel;
+    consumerTag?: string;
+    inFlight: number;
+    buffer: Array<{ msg: ConsumeMessage; event: CliEvent }>;
+    batchRunning: boolean;
+    drainScheduled: boolean;
+    lastDeliveredAt?: string;
+}
+
+const cut = (text: unknown): string => String((text as Error)?.message ?? text).slice(0, MAX_ERROR_CHARS);
+
+export class RabbitEventTransport implements ICliEventTransport {
+    readonly name = 'rabbitmq';
+    readonly durable = true;
+
+    private readonly exchange: string;
+    private readonly retryDelays: readonly number[];
+    private host?: CliEventTransportHost;
+    private connection?: ChannelModel;
+    private publisher?: ConfirmChannel;
+    private admin?: Channel;
+    private readonly channels = new Set<Channel>();
+    private readonly groups = new Map<string, Runtime>();
+    private readonly running = new Set<Promise<unknown>>();
+    private stopped = false;
+    private reconnectTimer?: ReturnType<typeof setTimeout>;
+    private backoff: number;
+    private connecting?: Promise<void>;
+    /** Broadcast messages dropped for a bad signature (counted, never delivered). */
+    droppedBroadcasts = 0;
+
+    constructor(private readonly options: RabbitEventTransportOptions) {
+        if (!options.url) throw new Error('events-rabbitmq: the broker url is required');
+        if (!options.secret || options.secret.length < 32) throw new Error('events-rabbitmq: the secret must be at least 32 characters');
+        this.exchange = options.exchange || 'qcli.events';
+        this.retryDelays = options.retryDelaysMs ?? EVENT_RETRY_DELAYS_MS;
+        this.backoff = options.reconnectMinMs ?? 1000;
+    }
+
+    // ------------------------------------------------------------------ names
+
+    private groupQueue = (group: string): string => `${this.exchange}.${group}`;
+    private retryQueue = (group: string, index: number): string => `${this.groupQueue(group)}.retry.${RETRY_SUFFIXES[index]}`;
+    private deadQueue = (group: string): string => `${this.groupQueue(group)}.dead`;
+    private instanceQueue = (): string => `${this.exchange}.instance.${this.host!.instanceId}`;
+
+    // ------------------------------------------------------------------ connection
+
+    async start(host: CliEventTransportHost): Promise<void> {
+        this.host = host;
+        this.stopped = false;
+        await this.connectOnce();
+    }
+
+    private async connectOnce(): Promise<void> {
+        if (this.connection || this.stopped) return;
+        this.connecting ??= this.open().finally(() => {
+            this.connecting = undefined;
+        });
+        await this.connecting;
+    }
+
+    private async open(): Promise<void> {
+        let connection: ChannelModel | undefined;
+        try {
+            const driver = this.options.driver ?? (require('amqplib') as AmqpDriver);
+            connection = await driver.connect(this.options.url);
+            connection.on('error', (err: Error) => this.host?.log.warn('the events broker connection failed', err));
+            connection.on('close', () => this.onClosed(connection!));
+            this.connection = connection;
+            this.publisher = await connection.createConfirmChannel();
+            this.watch(this.publisher);
+            this.admin = await connection.createChannel();
+            this.watch(this.admin);
+            await this.admin.assertExchange(this.exchange, 'topic', { durable: true });
+            await this.openInstanceQueue(connection);
+            for (const runtime of this.groups.values()) await this.attach(runtime);
+            this.backoff = this.options.reconnectMinMs ?? 1000;
+            this.host?.health.ok();
+        } catch (err) {
+            const message = `the events broker is not reachable: ${cut(err)}`;
+            this.host?.log.warn(message);
+            this.host?.health.failing(message);
+            this.teardown(connection);
+            this.scheduleReconnect();
+        }
+    }
+
+    /** A channel that fails takes the connection with it: everything is declared again on the next one. */
+    private watch(channel: Channel): void {
+        this.channels.add(channel);
+        channel.on('error', (err: Error) => this.host?.log.warn('an events broker channel failed', err));
+        channel.on('close', () => {
+            this.channels.delete(channel);
+            if (!this.stopped && this.connection && [this.publisher, this.admin].includes(channel as never)) void this.connection.close().catch(() => undefined);
+        });
+    }
+
+    private onClosed(connection: ChannelModel): void {
+        if (this.connection !== connection) return;
+        this.teardown(connection);
+        if (this.stopped) return;
+        this.host?.health.failing('the events broker connection closed');
+        this.scheduleReconnect();
+    }
+
+    private teardown(connection?: ChannelModel): void {
+        if (connection && this.connection === connection) this.connection = undefined;
+        this.publisher = undefined;
+        this.admin = undefined;
+        this.channels.clear();
+        for (const runtime of this.groups.values()) {
+            runtime.channel = undefined;
+            runtime.consumerTag = undefined;
+            runtime.buffer = [];
+        }
+        if (connection && this.connection === undefined) void connection.close().catch(() => undefined);
+    }
+
+    private scheduleReconnect(): void {
+        if (this.stopped || this.reconnectTimer) return;
+        const delay = this.backoff;
+        this.backoff = Math.min(this.backoff * 2, this.options.reconnectMaxMs ?? 30_000);
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = undefined;
+            void this.connectOnce();
+        }, delay);
+    }
+
+    private requireConnected(): { publisher: ConfirmChannel; admin: Channel } {
+        if (!this.connection || !this.publisher || !this.admin) throw new Error('the events broker is not connected');
+        return { publisher: this.publisher, admin: this.admin };
+    }
+
+    async stop(): Promise<void> {
+        this.stopped = true;
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = undefined;
+        for (const runtime of this.groups.values()) {
+            if (runtime.channel && runtime.consumerTag) await runtime.channel.cancel(runtime.consumerTag).catch(() => undefined);
+        }
+        await Promise.race([Promise.allSettled([...this.running]), new Promise((resolve) => setTimeout(resolve, 5000).unref?.())]);
+        const connection = this.connection;
+        this.connection = undefined;
+        this.publisher = undefined;
+        this.admin = undefined;
+        this.channels.clear();
+        for (const runtime of this.groups.values()) {
+            runtime.channel = undefined;
+            runtime.consumerTag = undefined;
+        }
+        await connection?.close().catch(() => undefined);
+    }
+
+    async idle(): Promise<void> {
+        while (this.running.size) await Promise.allSettled([...this.running]);
+    }
+
+    // ------------------------------------------------------------------ publishing
+
+    async publish(events: CliEvent[]): Promise<void> {
+        const { publisher } = this.requireConnected();
+        await Promise.all(
+            events.map((event) => {
+                const body = encodeEvent(event);
+                return this.confirm(publisher, this.exchange, routingKey(event.type), body, {
+                    persistent: true,
+                    messageId: event.id,
+                    appId: this.host!.instanceId,
+                    contentType: CLOUDEVENTS_CONTENT_TYPE,
+                    timestamp: Math.floor(Date.parse(event.timestamp) / 1000) || undefined,
+                    headers: { [SIGNATURE_HEADER]: sign(this.options.secret, body) },
+                });
+            }),
+        );
+    }
+
+    /** Publishes on the confirm channel; resolves on the broker's confirm, rejects on a nack or after 10 seconds. */
+    private confirm(channel: ConfirmChannel, exchange: string, key: string, body: Buffer, options: Options.Publish): Promise<void> {
+        const timeoutMs = this.options.publishTimeoutMs ?? 10_000;
+        return new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`the events broker did not confirm within ${timeoutMs / 1000} seconds`)), timeoutMs);
+            try {
+                channel.publish(exchange, key, body, options, (err) => {
+                    clearTimeout(timer);
+                    if (err) reject(err instanceof Error ? err : new Error('the events broker refused the message'));
+                    else resolve();
+                });
+            } catch (err) {
+                clearTimeout(timer);
+                reject(err);
+            }
+        });
+    }
+
+    /** A message to a queue through the default exchange (retry, dead, replay), keeping its body and signature. */
+    private async toQueue(queue: string, msg: { content: Buffer; properties: { messageId?: string; appId?: string; headers?: Record<string, unknown> } }, headers: Record<string, unknown>): Promise<void> {
+        const { publisher } = this.requireConnected();
+        await this.confirm(publisher, '', queue, msg.content, {
+            persistent: true,
+            messageId: msg.properties.messageId,
+            appId: msg.properties.appId,
+            contentType: CLOUDEVENTS_CONTENT_TYPE,
+            headers: { ...RabbitEventTransport.withoutDeathHistory(msg.properties.headers), ...headers },
+        });
+    }
+
+    /** The broker's own `x-death` bookkeeping of a retry round trip is not carried on. */
+    private static withoutDeathHistory(headers: Record<string, unknown> | undefined): Record<string, unknown> {
+        const out = { ...headers };
+        for (const key of Object.keys(out)) if (key === 'x-death' || key.startsWith('x-first-death') || key === 'x-last-death-reason') delete out[key];
+        return out;
+    }
+
+    // ------------------------------------------------------------------ the broadcast queue of this copy
+
+    private async openInstanceQueue(connection: ChannelModel): Promise<void> {
+        const channel = await connection.createChannel();
+        this.watch(channel);
+        const queue = this.instanceQueue();
+        await channel.assertQueue(queue, { exclusive: true, autoDelete: true, durable: false });
+        await channel.bindQueue(queue, this.exchange, '#');
+        await channel.consume(
+            queue,
+            (msg) => {
+                if (!msg || msg.properties.appId === this.host!.instanceId) return;
+                if (!validSignature(this.options.secret, msg.content, msg.properties.headers?.[SIGNATURE_HEADER])) {
+                    this.droppedBroadcasts++;
+                    this.host!.log.warn(`a broadcast event with a bad signature was dropped (${this.droppedBroadcasts} so far)`);
+                    return;
+                }
+                const event = decodeEvent(msg.content);
+                if (!event) return;
+                const job = this.host!.deliverBroadcast(event).catch((err) => this.host!.log.warn(`a broadcast subscriber failed for ${event.type}: ${cut(err)}`));
+                this.track(job);
+            },
+            { noAck: true },
+        );
+    }
+
+    private track<T>(promise: Promise<T>): void {
+        this.running.add(promise);
+        void promise.finally(() => this.running.delete(promise)).catch(() => undefined);
+    }
+
+    // ------------------------------------------------------------------ groups
+
+    async addGroup(group: CliEventGroup): Promise<void> {
+        const known = this.groups.get(group.name);
+        if (known) await this.detach(known);
+        const runtime: Runtime = { group, inFlight: 0, buffer: [], batchRunning: false, drainScheduled: false };
+        this.groups.set(group.name, runtime);
+        if (this.connection) await this.attach(runtime);
+    }
+
+    async removeGroup(name: string): Promise<void> {
+        const runtime = this.groups.get(name);
+        if (!runtime) return;
+        this.groups.delete(name);
+        await this.detach(runtime);
+    }
+
+    private async detach(runtime: Runtime): Promise<void> {
+        const { channel, consumerTag } = runtime;
+        runtime.channel = undefined;
+        runtime.consumerTag = undefined;
+        runtime.buffer = [];
+        if (channel && consumerTag) await channel.cancel(consumerTag).catch(() => undefined);
+        if (channel) await channel.close().catch(() => undefined);
+    }
+
+    /** Declares the queues of a group and starts consuming its queue. */
+    private async attach(runtime: Runtime): Promise<void> {
+        const { group } = runtime;
+        const { admin } = this.requireConnected();
+        const queue = this.groupQueue(group.name);
+        await admin.assertQueue(queue, { durable: true });
+        await admin.bindQueue(queue, this.exchange, bindingKey(group.pattern));
+        for (let i = 0; i < RETRY_SUFFIXES.length; i++) {
+            await admin.assertQueue(this.retryQueue(group.name, i), {
+                durable: true,
+                arguments: { 'x-message-ttl': this.retryDelays[i], 'x-dead-letter-exchange': '', 'x-dead-letter-routing-key': queue },
+            });
+        }
+        await admin.assertQueue(this.deadQueue(group.name), { durable: true });
+        const channel = await this.connection!.createChannel();
+        this.watch(channel);
+        runtime.channel = channel;
+        await channel.prefetch(group.batch ? group.batch.maxBatch : group.parallel ?? this.options.prefetch ?? DEFAULT_EVENT_PARALLEL);
+        const consumer = await channel.consume(queue, (msg) => (msg ? this.onGroupMessage(runtime, channel, msg) : this.onConsumerCancelled(runtime)), { noAck: false });
+        runtime.consumerTag = consumer.consumerTag;
+    }
+
+    /** The broker cancelled the consumer (the queue was deleted): start over on a new connection. */
+    private onConsumerCancelled(runtime: Runtime): void {
+        this.host?.log.warn(`the events broker cancelled the consumer of ${runtime.group.name}`);
+        if (!this.stopped) void this.connection?.close().catch(() => undefined);
+    }
+
+    private onGroupMessage(runtime: Runtime, channel: Channel, msg: ConsumeMessage): void {
+        if (!validSignature(this.options.secret, msg.content, msg.properties.headers?.[SIGNATURE_HEADER])) {
+            this.track(this.deadRaw(runtime, channel, msg, 'bad signature'));
+            return;
+        }
+        const event = decodeEvent(msg.content);
+        if (!event) {
+            this.track(this.deadRaw(runtime, channel, msg, 'not a CloudEvents message'));
+            return;
+        }
+        // A binding can match more than the pattern: what does not match is acknowledged and dropped
+        if (!cliEventPatternMatches(event.type, runtime.group.pattern)) {
+            this.safely(() => channel.ack(msg));
+            return;
+        }
+        if (runtime.group.batch) {
+            runtime.buffer.push({ msg, event });
+            this.scheduleDrain(runtime, channel);
+            return;
+        }
+        this.track(this.deliver(runtime, channel, msg, event));
+    }
+
+    private safely(action: () => void): void {
+        try {
+            action();
+        } catch {
+            // the channel is gone: the broker delivers the message again
+        }
+    }
+
+    private async withTimeout(call: () => void | Promise<void>): Promise<void> {
+        const timeoutMs = this.options.handlerTimeoutMs ?? EVENT_HANDLER_TIMEOUT_MS;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                Promise.resolve().then(call),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`the handler took more than ${timeoutMs / 1000} seconds`)), timeoutMs);
+                }),
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    private async deliver(runtime: Runtime, channel: Channel, msg: ConsumeMessage, event: CliEvent): Promise<void> {
+        runtime.inFlight++;
+        try {
+            await this.withTimeout(() => runtime.group.handler(event));
+            this.safely(() => channel.ack(msg));
+            runtime.lastDeliveredAt = new Date().toISOString();
+        } catch (err) {
+            await this.failed(runtime, channel, msg, event, err);
+        } finally {
+            runtime.inFlight--;
+        }
+    }
+
+    private scheduleDrain(runtime: Runtime, channel: Channel): void {
+        if (runtime.drainScheduled) return;
+        runtime.drainScheduled = true;
+        // What arrived in this turn is one batch; the handler never waits for more
+        setImmediate(() => {
+            runtime.drainScheduled = false;
+            this.track(this.drain(runtime, channel));
+        });
+    }
+
+    /** One call of a batch group's handler with what is ready (at most `maxBatch`); one at a time. */
+    private async drain(runtime: Runtime, channel: Channel): Promise<void> {
+        const batch = runtime.group.batch!;
+        if (runtime.batchRunning || runtime.buffer.length === 0) return;
+        const taken = runtime.buffer.splice(0, batch.maxBatch);
+        runtime.batchRunning = true;
+        runtime.inFlight += taken.length;
+        try {
+            await this.withTimeout(() => batch.handler(taken.map((t) => t.event)));
+            for (const t of taken) this.safely(() => channel.ack(t.msg));
+            runtime.lastDeliveredAt = new Date().toISOString();
+        } catch (err) {
+            // The call fails as a whole: every event of it goes to its retry queue, each counting an attempt
+            await Promise.all(taken.map((t) => this.failed(runtime, channel, t.msg, t.event, err)));
+        } finally {
+            runtime.batchRunning = false;
+            runtime.inFlight -= taken.length;
+            if (runtime.buffer.length) this.scheduleDrain(runtime, channel);
+        }
+    }
+
+    /** A failed delivery is republished (confirmed) to the retry queue of its attempt, or to the dead queue, then acknowledged. */
+    private async failed(runtime: Runtime, channel: Channel, msg: ConsumeMessage, event: CliEvent, err: unknown): Promise<void> {
+        const attempts = Number(msg.properties.headers?.[ATTEMPTS_HEADER] ?? 0) + 1;
+        const error = cut(err);
+        const headers = { [ATTEMPTS_HEADER]: attempts, [ERROR_HEADER]: error, [FAILED_AT_HEADER]: new Date().toISOString() };
+        const group = runtime.group;
+        try {
+            if (attempts >= group.maxAttempts) {
+                await this.toQueue(this.deadQueue(group.name), msg, headers);
+                this.host?.log.error(`event ${event.type} (${event.id}) is a dead letter of ${group.name}: ${error}`);
+            } else {
+                await this.toQueue(this.retryQueue(group.name, Math.min(attempts, RETRY_SUFFIXES.length) - 1), msg, headers);
+            }
+            this.safely(() => channel.ack(msg));
+        } catch (republishError) {
+            // The broker did not take it: it stays with the broker and is delivered again
+            this.host?.log.warn(`could not move the failed delivery of ${event.type} to its retry queue`, republishError);
+            this.safely(() => channel.nack(msg, false, true));
+        }
+    }
+
+    /** A message that is not ours to deliver goes to the group's dead queue with the reason. */
+    private async deadRaw(runtime: Runtime, channel: Channel, msg: ConsumeMessage, error: string): Promise<void> {
+        const attempts = Number(msg.properties.headers?.[ATTEMPTS_HEADER] ?? 0);
+        try {
+            await this.toQueue(this.deadQueue(runtime.group.name), msg, { [ATTEMPTS_HEADER]: attempts, [ERROR_HEADER]: error, [FAILED_AT_HEADER]: new Date().toISOString() });
+            this.safely(() => channel.ack(msg));
+            this.host?.log.warn(`a message for ${runtime.group.name} went to its dead queue: ${error}`);
+        } catch {
+            this.safely(() => channel.nack(msg, false, true));
+        }
+    }
+
+    // ------------------------------------------------------------------ stats and dead letters
+
+    async stats(): Promise<CliEventTransportStats> {
+        const groups: CliEventGroupStats[] = [];
+        for (const runtime of [...this.groups.values()].sort((a, b) => (a.group.name < b.group.name ? -1 : 1))) {
+            const { group } = runtime;
+            let pending = 0;
+            let dead = 0;
+            if (this.admin) {
+                try {
+                    pending = (await this.admin.checkQueue(this.groupQueue(group.name))).messageCount;
+                    for (let i = 0; i < RETRY_SUFFIXES.length; i++) pending += (await this.admin.checkQueue(this.retryQueue(group.name, i))).messageCount;
+                    dead = (await this.admin.checkQueue(this.deadQueue(group.name))).messageCount;
+                } catch (err) {
+                    this.host?.log.warn(`reading the queues of ${group.name} failed`, err);
+                }
+            }
+            groups.push({ group: group.name, pattern: group.pattern, source: group.source, pending, inFlight: runtime.inFlight, dead, ...(runtime.lastDeliveredAt ? { lastDeliveredAt: runtime.lastDeliveredAt } : {}) });
+        }
+        return { name: this.name, durable: true, groups };
+    }
+
+    /** The dead queue's messages, held unacknowledged on a channel of their own (closing it puts them back). */
+    private async holdDead(group: string, limit: number): Promise<{ channel: Channel; messages: GetMessage[]; total: number } | undefined> {
+        if (!this.connection) throw new Error('the events broker is not connected');
+        const channel = await this.connection.createChannel();
+        channel.on('error', () => undefined);
+        try {
+            const total = (await channel.checkQueue(this.deadQueue(group))).messageCount;
+            const messages: GetMessage[] = [];
+            while (messages.length < Math.min(total, limit)) {
+                const next = await channel.get(this.deadQueue(group), { noAck: false });
+                if (!next) break;
+                messages.push(next);
+            }
+            return { channel, messages, total };
+        } catch {
+            // the queue does not exist (no copy ever subscribed this group)
+            await channel.close().catch(() => undefined);
+            return undefined;
+        }
+    }
+
+    private static idOf(msg: GetMessage): string {
+        return decodeEvent(msg.content)?.id ?? msg.properties.messageId ?? '';
+    }
+
+    async deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }> {
+        const held = await this.holdDead(group, MAX_LISTED_DEAD);
+        if (!held) return { items: [], total: 0 };
+        try {
+            const letters = held.messages.map((msg): CliEventDeadLetter => {
+                const headers = msg.properties.headers ?? {};
+                const event = decodeEvent(msg.content) ?? { id: msg.properties.messageId || randomUUID(), type: 'unknown', source: 'unknown', timestamp: new Date().toISOString(), data: {}, audience: {}, hops: 0 };
+                return { id: event.id, group, event, attempts: Number(headers[ATTEMPTS_HEADER] ?? 0), error: String(headers[ERROR_HEADER] ?? ''), failedAt: String(headers[FAILED_AT_HEADER] ?? '') };
+            });
+            letters.sort((a, b) => (a.failedAt < b.failedAt ? 1 : a.failedAt > b.failedAt ? -1 : 0));
+            const from = Math.max(0, (page - 1) * size);
+            return { items: letters.slice(from, from + size), total: held.total };
+        } finally {
+            await held.channel.close().catch(() => undefined);
+        }
+    }
+
+    async replay(group: string, ids?: string[]): Promise<number> {
+        // A group queue that does not exist would swallow the message: look first
+        if (!this.connection) throw new Error('the events broker is not connected');
+        const probe = await this.connection.createChannel();
+        probe.on('error', () => undefined);
+        try {
+            await probe.checkQueue(this.groupQueue(group));
+        } catch {
+            return 0;
+        } finally {
+            await probe.close().catch(() => undefined);
+        }
+        return this.settle(group, ids, async (msg) => {
+            const headers: Record<string, unknown> = { ...msg.properties.headers, [ATTEMPTS_HEADER]: 0 };
+            delete headers[ERROR_HEADER];
+            delete headers[FAILED_AT_HEADER];
+            await this.toQueue(this.groupQueue(group), { content: msg.content, properties: { ...msg.properties, headers } }, { [ATTEMPTS_HEADER]: 0 });
+        });
+    }
+
+    async discard(group: string, ids?: string[]): Promise<number> {
+        return this.settle(group, ids, async () => undefined);
+    }
+
+    /** Takes the chosen dead letters (all when `ids` is omitted), does `act` for each and acknowledges it; the rest go back. */
+    private async settle(group: string, ids: string[] | undefined, act: (msg: GetMessage) => Promise<void>): Promise<number> {
+        const held = await this.holdDead(group, 10_000);
+        if (!held) return 0;
+        const wanted = ids ? new Set(ids) : undefined;
+        let done = 0;
+        try {
+            for (const msg of held.messages) {
+                if (wanted && !wanted.has(RabbitEventTransport.idOf(msg))) continue;
+                try {
+                    await act(msg);
+                    held.channel.ack(msg);
+                    done++;
+                } catch (err) {
+                    this.host?.log.warn(`could not settle a dead letter of ${group}`, err);
+                }
+            }
+        } finally {
+            await held.channel.close().catch(() => undefined);
+        }
+        return done;
+    }
+}

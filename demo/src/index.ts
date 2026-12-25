@@ -41,6 +41,7 @@ import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqlite
 import Database from 'better-sqlite3';
 import { Router } from 'express';
 import { DatabaseEventTransport } from '@qodalis/cli-server-plugin-events-database';
+import { RabbitEventTransport } from '@qodalis/cli-server-plugin-events-rabbitmq';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -553,6 +554,13 @@ if (process.env.QCLI_DEMO_EVENTS === 'database') {
         // already added
     }
     mountPlugin({ prefix: '/events-database', router: Router(), eventTransport: eventsTransport } as never);
+}
+
+// Events over RabbitMQ (QCLI_DEMO_EVENTS=rabbitmq, QCLI_RABBITMQ_URL e.g. amqp://guest:guest@localhost:5672 and QCLI_EVENTS_SECRET of 32+ characters):
+// the same as the database transport, with the retry and dead queues in the broker. `docker run --rm -d -p 5672:5672 -p 15672:15672 rabbitmq:4-management`.
+if (process.env.QCLI_DEMO_EVENTS === 'rabbitmq') {
+    const eventsTransport = new RabbitEventTransport({ url: process.env.QCLI_RABBITMQ_URL ?? 'amqp://guest:guest@localhost:5672', secret: process.env.QCLI_EVENTS_SECRET ?? 'demo-events-secret-of-at-least-32-characters' });
+    mountPlugin({ prefix: '/events-rabbitmq', router: Router(), eventTransport: eventsTransport } as never);
 }
 
 // -----------------------------------------------------------

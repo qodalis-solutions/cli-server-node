@@ -60,6 +60,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/events-database/index.ts',
             ),
+            '@qodalis/cli-server-plugin-events-rabbitmq': path.resolve(
+                __dirname,
+                'plugins/events-rabbitmq/index.ts',
+            ),
             '@qodalis/cli-server-plugin-flows': path.resolve(
                 __dirname,
                 'plugins/flows/index.ts',

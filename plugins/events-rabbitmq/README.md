@@ -1,0 +1,38 @@
+# @qodalis/cli-server-plugin-events-rabbitmq
+
+The server's events over RabbitMQ: every copy of the server sees the others' events (broadcast), and a **group** of copies acts once
+on each event, with retry queues and dead letters kept in the broker. Messages are CloudEvents 1.0 documents **signed** with an
+HMAC, so a copy never acts on a message it did not get from a copy of the server. Without the broker url and a secret of at least 32
+characters the plugin reports `needs-configuration` and the server stays on the memory transport.
+
+```ts
+builder.addPlugin(eventsRabbitmqPluginEntry, { url: 'amqp://user:password@host:5672', secret: process.env.QCLI_EVENTS_SECRET });
+// QCLI_EVENTS_TRANSPORT=rabbitmq makes the server fail the start without the plugin
+```
+
+| Setting | Default | |
+|---|---|---|
+| `url` (secret) | `QCLI_RABBITMQ_URL` | `amqp://` or `amqps://` |
+| `secret` (secret) | `QCLI_EVENTS_SECRET` | signs every message (HMAC-SHA256); at least 32 characters, the same on every copy |
+| `exchange` | `qcli.events` | the topic exchange, and the prefix of the queues |
+| `prefetch` | 10 | deliveries of a group one copy handles at once when the group sets no `parallel` |
+
+## Topology (all durable except the instance queue)
+
+- Topic exchange `<exchange>`; routing key of an event: its type with `:` replaced by `.`. A group's queue `<exchange>.<group>` is bound by
+  its pattern (`*` is `#`, `ns:*` is `ns.#`); a consumer checks each message against the pattern and drops what does not match.
+- Retry queues `<exchange>.<group>.retry.5s`, `.30s`, `.3m`, `.18m` (message TTL, dead-lettering back to the group queue) and the dead
+  queue `<exchange>.<group>.dead`. A failed delivery is acknowledged and republished with confirm to the retry queue of its attempt, or to
+  the dead queue after `maxAttempts`, with the headers `x-qcli-attempts`, `x-qcli-error`, `x-qcli-failed-at`.
+- Broadcast: an exclusive auto-delete queue `<exchange>.instance.<instanceId>` bound with `#`; messages of the copy itself are dropped.
+- **Batch groups** (`subscribeBatch`) consume with a prefetch of `maxBatch`; the handler gets what is ready, one call at a time, and a
+  failing call sends every event of it to its retry queue.
+- Messages: persistent, `message_id` = event id, `app_id` = instance id, `application/cloudevents+json`, header `x-qcli-signature`.
+  A bad signature or a body that is no CloudEvents document goes to the group's dead queue (`bad signature`, `not a CloudEvents message`);
+  a broadcast message with a bad signature is dropped and counted.
+- Publishing waits for the broker's confirm (10 s at most). The connection reconnects with backoff 1 s to 30 s and declares its topology
+  again; while it is down `publish` rejects and the health entry `events` is failing.
+- Dead letters: the first 200 can be listed; replay republishes to the group queue with no attempts, discard acknowledges. Stats list the
+  groups this copy subscribes (a broker cannot list the others without its management API).
+
+Tests need a broker: `docker run --rm -d -p 55672:5672 rabbitmq:4` and `QCLI_TEST_RABBITMQ=amqp://guest:guest@localhost:55672 npm test`.
