@@ -349,10 +349,13 @@ export interface FlowsStore {
      */
     retryRun(runId: string, state: FlowRunState): Promise<FlowRunRecord | undefined>;
     /**
-     * Delivers a result to a run that waits for a signal at `nodeId` and `visit`: the result goes into its token and the run is
-     * due at `wakeAt` (now). `delivered`; `not_waiting` when the run is not parked there (or is gone, or got a result already).
+     * Delivers a result to a run for the step at `nodeId` and `visit`. A run parked there on a signal: the result goes into its
+     * token and the run is due at `wakeAt` (now), `delivered`. A run whose token is on that step but not parked yet (the step
+     * made something answerable and is still executing): the signal is KEPT with the run (`recorded`), and `saveRun` hands it to
+     * the step when it parks, in the same transaction. `not_waiting` when the run is gone, finished, or its token is not on that
+     * visit of that node (or it got a result already). Kept signals are dropped with the run.
      */
-    signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'not_waiting'>;
+    signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'recorded' | 'not_waiting'>;
     // Tasks for people (contract section 7c)
     /** False when a task of that run, node and visit exists already (a step runs once per visit). */
     insertTask(task: FlowTaskRecord): Promise<boolean>;

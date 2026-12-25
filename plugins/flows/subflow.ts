@@ -10,7 +10,6 @@ export class SubflowService {
         private readonly service: () => FlowsService,
         private readonly store: FlowsStore,
         private readonly logger?: { warn(message: string): void },
-        private readonly retryMs: number[] = [0, 250, 1000, 3000, 10_000, 30_000],
     ) {}
 
     step(): Pick<FlowStepType, 'execute'> {
@@ -48,14 +47,8 @@ export class SubflowService {
             child.status === 'completed'
                 ? { port: 'out', output: child.output }
                 : { port: 'error', error: { code: 'subflow_failed', message: `the flow ${child.flowName} ${child.status === 'timed_out' ? 'timed out' : child.status}${child.error ? ` (${child.error.code}: ${child.error.message})` : ''}` } };
-        // The parent may still be parking its step when a quick child ends: try again a few times
-        for (const delay of this.retryMs) {
-            if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-            if (await this.service().signal(parent.runId, parent.nodeId, parent.visit, result)) return;
-            const run = await this.store.getRun(parent.runId);
-            if (!run || run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled' || run.status === 'timed_out') return;
-        }
-        this.logger?.warn(`flows: the run ${parent.runId} did not take the result of its subflow ${child.id}`);
+        // A parent that has not parked yet keeps the signal for its park (the store does it); false means the parent ended or moved on
+        await this.service().signal(parent.runId, parent.nodeId, parent.visit, result);
     }
 
     /** The child a step of this run waits for (its row is `waiting`, or closed with the run: `cancelled` or `timed_out`). */

@@ -15,7 +15,6 @@ interface Waiter {
     match?: Array<[string[], unknown]>;
     /** The deadline (ms since the epoch); after it the run leaves by `timeout` on its own and the waiter is dropped. */
     until: number;
-    tries: number;
 }
 
 const SWEEP_MS = 60_000;
@@ -31,7 +30,6 @@ function sameValue(a: unknown, b: unknown): boolean {
     if (a === null || b === null || typeof a === 'object' || typeof b === 'object') return a === b;
     return String(a) === String(b);
 }
-const RETRY_MS = [100, 500, 2000];
 
 /**
  * `control.waitForEvent` (contract section 7d): the waiting runs are indexed by event type in memory, so an event costs a map
@@ -65,7 +63,7 @@ export class EventWaiters {
                 if (ms > MAX_WAIT_MS) throw new FlowStepError('config_error', 'a wait is at most 30 days');
                 const filter = typeof c.filter === 'string' && c.filter.trim() ? c.filter : undefined;
                 const match = c.match && typeof c.match === 'object' && !Array.isArray(c.match) && Object.keys(c.match).length ? (c.match as Record<string, unknown>) : undefined;
-                this.add({ runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1, pattern, filter: filter ? parseExpression(filter) : undefined, match: match ? matchEntries(match) : undefined, until: ctx.now().getTime() + ms, tries: 0 });
+                this.add({ runId: ctx.runId, nodeId: ctx.nodeId, visit: ctx.visit ?? 1, pattern, filter: filter ? parseExpression(filter) : undefined, match: match ? matchEntries(match) : undefined, until: ctx.now().getTime() + ms });
                 return { wait: { signal: true, until: new Date(ctx.now().getTime() + ms).toISOString(), note: { event: pattern, ...(filter ? { filter } : {}), ...(match ? { match } : {}) } } };
             },
         };
@@ -125,7 +123,7 @@ export class EventWaiters {
                     const full = await store.getRun(run.id);
                     const until = full?.wakeAt ? Date.parse(full.wakeAt) : Number.NaN;
                     try {
-                        this.add({ runId: run.id, nodeId: row.nodeId, visit: row.visit, pattern: note.event, filter: typeof note.filter === 'string' ? parseExpression(note.filter) : undefined, match: note.match && typeof note.match === 'object' && !Array.isArray(note.match) ? matchEntries(note.match as Record<string, unknown>) : undefined, until: Number.isNaN(until) ? this.options.clock().getTime() + MAX_WAIT_MS : until, tries: 0 });
+                        this.add({ runId: run.id, nodeId: row.nodeId, visit: row.visit, pattern: note.event, filter: typeof note.filter === 'string' ? parseExpression(note.filter) : undefined, match: note.match && typeof note.match === 'object' && !Array.isArray(note.match) ? matchEntries(note.match as Record<string, unknown>) : undefined, until: Number.isNaN(until) ? this.options.clock().getTime() + MAX_WAIT_MS : until });
                     } catch (err) {
                         this.options.logger?.warn(`flows: not waiting for events in run ${run.id}: ${String(err)}`);
                     }
@@ -170,16 +168,6 @@ export class EventWaiters {
         void this.options
             .service()
             .signal(waiter.runId, waiter.nodeId, waiter.visit, { port: 'out', output })
-            .then(async (delivered) => {
-                if (delivered || this.disposed || waiter.tries >= RETRY_MS.length) return;
-                // The run may still be parking its step: try again shortly while it is alive
-                const run = await this.options.store.getRun(waiter.runId);
-                if (!run || ['completed', 'failed', 'cancelled', 'timed_out'].includes(run.status)) return;
-                const delay = RETRY_MS[waiter.tries++];
-                setTimeout(() => {
-                    if (!this.disposed) this.deliver(waiter, event);
-                }, delay).unref?.();
-            })
             .catch((err) => this.options.logger?.warn(`flows: delivering ${event.type} to run ${waiter.runId}: ${String(err)}`));
     }
 

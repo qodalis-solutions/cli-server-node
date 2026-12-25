@@ -47,6 +47,20 @@ const parkStep: FlowStepType = {
     },
 };
 
+/** Like `demo.park`, but the signal arrives while the step still executes (before the run is parked): the step signals itself. */
+let signalNow: ((ctx: { runId: string; nodeId: string; visit?: number }) => Promise<unknown>) | undefined;
+const parkEarlyStep: FlowStepType = {
+    type: 'demo.park_early',
+    title: 'Park after an early signal',
+    group: 'demo',
+    ports: ['out'],
+    configSchema: { type: 'object', properties: {} },
+    async execute(ctx) {
+        await signalNow?.(ctx as never);
+        return { wait: { signal: true, note: { parked: true } } };
+    },
+};
+
 export async function runVectorCase(c: VectorCase): Promise<Record<string, any>> {
     let skew = 0;
     const requests: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
@@ -82,10 +96,12 @@ export async function runVectorCase(c: VectorCase): Promise<Record<string, any>>
         .setTaskDirectory(() => ({ groupsOf: async (id) => c.people?.[id] ?? [] }))
         .setExecutor(() => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
         .addStep(parkStep)
+        .addStep(parkEarlyStep)
         .build();
     cli.mountPlugin(flows);
     await flows.ready;
     const service = flows.service;
+    signalNow = (ctx) => service.signal(ctx.runId, ctx.nodeId, ctx.visit ?? 1, { port: 'out', output: { early: true } });
     const flowName = c.flowName ?? 'subject';
     try {
         for (const a of c.actions ?? []) await flows.actions.create(SYSTEM_CALLER, { definition: a });

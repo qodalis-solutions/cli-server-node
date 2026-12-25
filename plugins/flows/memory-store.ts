@@ -50,6 +50,8 @@ export class MemoryFlowsStore implements FlowsStore {
     private readonly flows = new Map<string, FlowRecord>();
     private readonly versions = new Map<string, Map<number, FlowVersionRecord>>();
     private readonly runs = new Map<string, FlowRunRecord>();
+    /** Signals that came before their step parked (see `signalRun`). */
+    private readonly pendingSignals = new Map<string, Array<{ nodeId: string; visit: number; result: FlowSignalResult }>>();
     private readonly steps = new Map<string, Map<number, FlowRunStepRecord>>();
     private readonly dedup = new Map<string, string>();
     private readonly actions = new Map<string, FlowActionRecord>();
@@ -331,6 +333,7 @@ export class MemoryFlowsStore implements FlowsStore {
     }
 
     private removeRun(id: string): void {
+        this.pendingSignals.delete(id);
         const run = this.runs.get(id);
         if (run?.dedupKey) this.dedup.delete(run.dedupKey);
         this.runs.delete(id);
@@ -429,7 +432,21 @@ export class MemoryFlowsStore implements FlowsStore {
     async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {
         const current = this.runs.get(run.id);
         if (!current || current.claimToken !== claimToken) return false;
-        this.runs.set(run.id, { ...copy(run), cancelRequested: current.cancelRequested });
+        const saved: FlowRunRecord = { ...copy(run), cancelRequested: current.cancelRequested };
+        // A signal that came while the step executed is handed to it as it parks (one write, so no order loses it)
+        const kept = this.pendingSignals.get(run.id);
+        if (kept && FINISHED_RUN_STATUSES.includes(saved.status)) this.pendingSignals.delete(run.id);
+        else if (kept && saved.status === 'waiting') {
+            const tok = saved.state.tokens[0];
+            const at = tok?.signal && !tok.result ? kept.findIndex((k) => k.nodeId === tok.nodeId && k.visit === tok.visit) : -1;
+            if (at >= 0) {
+                tok.result = kept[at].result;
+                saved.wakeAt = '1970-01-01T00:00:00.000Z';
+                kept.splice(at, 1);
+                if (kept.length === 0) this.pendingSignals.delete(run.id);
+            }
+        }
+        this.runs.set(run.id, saved);
         if (current.dedupKey !== run.dedupKey) {
             if (current.dedupKey) this.dedup.delete(current.dedupKey);
             if (run.dedupKey) this.dedup.set(run.dedupKey, run.id);
@@ -493,13 +510,20 @@ export class MemoryFlowsStore implements FlowsStore {
         return copy(run);
     }
 
-    async signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'not_waiting'> {
+    async signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'recorded' | 'not_waiting'> {
         const run = this.runs.get(runId);
         const tok = run?.state.tokens[0];
-        if (!run || run.status !== 'waiting' || !tok || tok.nodeId !== nodeId || tok.visit !== visit || !tok.signal || tok.result) return 'not_waiting';
-        tok.result = copy(result);
-        run.wakeAt = wakeAt;
-        return 'delivered';
+        if (!run || FINISHED_RUN_STATUSES.includes(run.status) || !tok || tok.nodeId !== nodeId || tok.visit !== visit || tok.result) return 'not_waiting';
+        if (run.status === 'waiting' && tok.signal) {
+            tok.result = copy(result);
+            run.wakeAt = wakeAt;
+            return 'delivered';
+        }
+        if (tok.wait) return 'not_waiting';
+        const kept = this.pendingSignals.get(runId) ?? [];
+        if (!kept.some((k) => k.nodeId === nodeId && k.visit === visit)) kept.push({ nodeId, visit, result: copy(result) });
+        this.pendingSignals.set(runId, kept);
+        return 'recorded';
     }
 
     async listSteps(runId: string, paging: PageRequest): Promise<FlowPage<FlowRunStepRecord>> {

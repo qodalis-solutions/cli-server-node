@@ -722,12 +722,13 @@ export class FlowsService {
     /**
      * Delivers a result to a run that waits for a signal at `nodeId` and `visit` (a step that answered `{ wait: { signal: true } }`):
      * the run is due at once and the node completes by `result.port`. For plugins and the tasks of people, not an API route.
-     * False when the run is not parked there (finished, cancelled, already signalled, another visit).
+     * True when it was delivered or kept for the step to take as it parks; false when the run is finished, gone, past that step or already signalled.
      */
     async signal(runId: string, nodeId: string, visit: number, result: FlowSignalResult): Promise<boolean> {
-        const delivered = (await this.store.signalRun(runId, nodeId, visit, result, this.now())) === 'delivered';
-        if (delivered) this.options.onRunQueued?.();
-        return delivered;
+        const outcome = await this.store.signalRun(runId, nodeId, visit, result, this.now());
+        if (outcome === 'delivered') this.options.onRunQueued?.();
+        // `recorded`: the step has not parked yet; the store gives the signal to it as it parks
+        return outcome !== 'not_waiting';
     }
 
     async retry(caller: FlowsCaller, id: string): Promise<{ runId: string }> {

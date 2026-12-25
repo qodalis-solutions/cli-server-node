@@ -214,7 +214,25 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                 if (await tableExists(db, names.FlowHooks, schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names.FlowHooks, schema)}`);
             },
         },
+        {
+            id: '6',
+            name: 'signals that came before their step parked',
+            up: async (db) => {
+                const d = db.dialect;
+                const t = TYPES[d];
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.FlowRuns, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, 'PendingJson')} ${t.long} NULL`);
+            },
+            down: async (db) => {
+                await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.FlowRuns, schema)} DROP COLUMN ${quoteIdent(db.dialect, 'PendingJson')}`);
+            },
+        },
     ]);
+}
+
+interface PendingSignal {
+    nodeId: string;
+    visit: number;
+    result: FlowSignalResult;
 }
 
 const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
@@ -1025,10 +1043,26 @@ export class SqlFlowsStore implements FlowsStore {
     async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {
         return this.tx(async (db, t, q) => {
             const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
-            const held = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
+            const held = await db.query<Row>(`SELECT ${q('Id')}, ${q('PendingJson')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
             if (held.length === 0) return false;
+            // A signal that came while the step executed is handed to it as it parks, in this same write (one order of the two always sees the other);
+            // kept signals go with a finished run
+            const kept = json<PendingSignal[]>(held[0].PendingJson, []);
+            let pending: string | null | undefined;
+            if (kept.length > 0 && FINISHED_RUN_STATUSES.includes(run.status)) pending = null;
+            else if (kept.length > 0 && run.status === 'waiting') {
+                const tok = run.state.tokens[0];
+                const at = tok?.signal && !tok.result ? kept.findIndex((k) => k.nodeId === tok.nodeId && k.visit === tok.visit) : -1;
+                if (at >= 0) {
+                    tok.result = kept[at].result;
+                    run = { ...run, wakeAt: '1970-01-01T00:00:00.000Z' };
+                    kept.splice(at, 1);
+                    pending = kept.length ? JSON.stringify(kept) : null;
+                }
+            }
             // CancelRequested is written only by requestCancel: a cancel made while the run works is not overwritten
             const fields = SqlFlowsStore.runFields(run).filter(([n]) => n !== 'CancelRequested');
+            if (pending !== undefined) fields.push(['PendingJson', pending]);
             await db.query(`UPDATE ${t('FlowRuns')} SET ${fields.map(([n]) => `${q(n)} = ?`).join(', ')} WHERE ${q('Id')} = ?`, [...fields.map(([, v]) => v), run.id]);
             const inserts = steps?.insert ?? [];
             if (inserts.length) {
@@ -1157,17 +1191,25 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
-    async signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'not_waiting'> {
+    async signalRun(runId: string, nodeId: string, visit: number, result: FlowSignalResult, wakeAt: string): Promise<'delivered' | 'recorded' | 'not_waiting'> {
         return this.tx(async (db, t, q) => {
             const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
-            const row = (await db.query<Row>(`SELECT ${q('Status')}, ${q('StateJson')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ?${suffix}`, [runId]))[0];
-            if (!row || row.Status !== 'waiting') return 'not_waiting';
+            const row = (await db.query<Row>(`SELECT ${q('Status')}, ${q('StateJson')}, ${q('PendingJson')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ?${suffix}`, [runId]))[0];
+            if (!row || FINISHED_RUN_STATUSES.includes(String(row.Status) as FlowRunStatus)) return 'not_waiting';
             const state = json<FlowRunState>(row.StateJson, { tokens: [], vars: {}, steps: {}, visits: {}, stepCount: 0 });
             const tok = state.tokens[0];
-            if (!tok || tok.nodeId !== nodeId || tok.visit !== visit || !tok.signal || tok.result) return 'not_waiting';
-            tok.result = result;
-            await db.query(`UPDATE ${t('FlowRuns')} SET ${q('StateJson')} = ?, ${q('WakeAt')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'waiting'`, [JSON.stringify(state), wakeAt, runId]);
-            return 'delivered';
+            if (!tok || tok.nodeId !== nodeId || tok.visit !== visit || tok.result) return 'not_waiting';
+            if (row.Status === 'waiting' && tok.signal) {
+                tok.result = result;
+                await db.query(`UPDATE ${t('FlowRuns')} SET ${q('StateJson')} = ?, ${q('WakeAt')} = ? WHERE ${q('Id')} = ? AND ${q('Status')} = 'waiting'`, [JSON.stringify(state), wakeAt, runId]);
+                return 'delivered';
+            }
+            if (tok.wait) return 'not_waiting';
+            // The step made something answerable and has not parked yet: keep the signal for the park (saveRun hands it over)
+            const kept = json<PendingSignal[]>(row.PendingJson, []);
+            if (!kept.some((k) => k.nodeId === nodeId && k.visit === visit)) kept.push({ nodeId, visit, result });
+            await db.query(`UPDATE ${t('FlowRuns')} SET ${q('PendingJson')} = ? WHERE ${q('Id')} = ?`, [JSON.stringify(kept), runId]);
+            return 'recorded';
         });
     }
 

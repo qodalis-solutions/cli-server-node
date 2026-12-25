@@ -559,7 +559,8 @@ export class FlowEngine {
         if (!(await this.checkpoint(w, { status: 'waiting', wakeAt, claimToken: null, leaseUntil: null }))) return false;
         await this.emit(w, 'flow:run-waiting');
         const delay = Date.parse(wakeAt) - this.now().getTime();
-        if (this.options.wake && delay <= (this.options.settings.workerIntervalMs ?? 2000)) this.options.wake(Math.max(0, delay));
+        // A signal wait may have been handed a signal that came before the park (the store did it in the checkpoint): look at once
+        if (this.options.wake && (w.state.tokens[0]?.signal || delay <= (this.options.settings.workerIntervalMs ?? 2000))) this.options.wake(w.state.tokens[0]?.signal ? 0 : Math.max(0, delay));
         return false;
     }
 

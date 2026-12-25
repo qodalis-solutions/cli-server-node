@@ -211,6 +211,37 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('signalRun keeps a signal for a step that is still executing; saveRun hands it over as the run parks (or drops it with a finished run)', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const running = (id: string) => run(f.id, { id, status: 'running', claimToken: `c-${id}`, leaseUntil: at(100), state: { tokens: [{ id: 't', nodeId: 'ask', visit: 1, attempt: 1 }], vars: {}, steps: {}, visits: { ask: 1 }, stepCount: 1 } });
+            await store.insertRun(running('k1'));
+            await store.insertRun(running('k2'));
+            // the token is on the step but not parked: kept, once per visit; another node or visit is not kept
+            expect(await store.signalRun('k1', 'ask', 1, { port: 'approve', output: { by: 'ann' } }, at(50))).toBe('recorded');
+            expect(await store.signalRun('k1', 'ask', 1, { port: 'reject' }, at(51))).toBe('recorded');
+            expect(await store.signalRun('k1', 'other', 1, { port: 'approve' }, at(50))).toBe('not_waiting');
+            expect(await store.signalRun('k1', 'ask', 2, { port: 'approve' }, at(50))).toBe('not_waiting');
+            expect((await store.getRun('k1'))!.status).toBe('running');
+            // the park: the kept signal (the first one) is in the token and the run is due at once
+            const read = (await store.getRun('k1'))!;
+            const parkedRun = { ...read, status: 'waiting' as const, wakeAt: '9999-12-31T23:59:59.999Z', claimToken: null, leaseUntil: null, state: { ...read.state, tokens: [{ id: 't', nodeId: 'ask', visit: 1, attempt: 1, wait: true as const, signal: true as const }] } };
+            expect(await store.saveRun(parkedRun, 'c-k1')).toBe(true);
+            const after = (await store.getRun('k1'))!;
+            expect(after.status).toBe('waiting');
+            expect(after.state.tokens[0].result).toEqual({ port: 'approve', output: { by: 'ann' } });
+            expect(new Date(after.wakeAt!).getTime()).toBeLessThan(Date.parse(at(1)));
+            // taken once: a second signal finds the token with its result
+            expect(await store.signalRun('k1', 'ask', 1, { port: 'reject' }, at(60))).toBe('not_waiting');
+            // a run that ends with a kept signal drops it with the run
+            expect(await store.signalRun('k2', 'ask', 1, { port: 'approve' }, at(50))).toBe('recorded');
+            const k2 = (await store.getRun('k2'))!;
+            expect(await store.saveRun({ ...k2, status: 'failed', claimToken: null, leaseUntil: null, completedAt: at(70) }, 'c-k2')).toBe(true);
+            expect(await store.signalRun('k2', 'ask', 1, { port: 'approve' }, at(80))).toBe('not_waiting');
+            await done();
+        });
+
         it('signalRun delivers a result to a run parked for a signal, once, and makes it due', async () => {
             await fresh();
             const f = flow();
