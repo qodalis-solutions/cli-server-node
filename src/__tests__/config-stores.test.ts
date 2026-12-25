@@ -411,9 +411,10 @@ describe.skipIf(!PG)('CliDatabaseConfigStore (PostgreSQL)', () => {
     it('writes, reads and refuses a stale version', async () => {
         const { Pool } = await import('pg');
         const pool = new Pool({ connectionString: PG });
-        const table = `QcliConfigTest${Date.now()}`;
+        // A prefix of its own: the config table and the migration history tables are this test's and dropped at the end
+        const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
         try {
-            const store = new CliDatabaseConfigStore({ connection: postgresConnection(pool), tables: { Config: table } });
+            const store = new CliDatabaseConfigStore({ connection: postgresConnection(pool), tablePrefix: prefix });
             await store.ready;
             expect(await store.write('p', 's', { a: 1 })).toEqual({ values: { a: 1 }, version: 1 });
             await expect(store.write('p', 's', { a: 2 }, 0)).rejects.toBeInstanceOf(CliConfigConflictError);
@@ -423,7 +424,7 @@ describe.skipIf(!PG)('CliDatabaseConfigStore (PostgreSQL)', () => {
             expect(final.version).toBe(6);
             expect(Object.keys(final.values).sort()).toEqual(['a', 'k0', 'k1', 'k2', 'k3', 'k4']);
         } finally {
-            await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => undefined);
+            for (const table of ['Config', 'MigrationRuns', 'Migrations']) await pool.query(`DROP TABLE IF EXISTS "${prefix}${table}"`).catch(() => undefined);
             await pool.end();
         }
     });
