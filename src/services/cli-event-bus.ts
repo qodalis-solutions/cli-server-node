@@ -65,7 +65,8 @@ export class CliEventRefusedError extends Error {
 }
 
 export class CliEventBus implements ICliEventBus {
-    private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler; source: string; internal: boolean }> = [];
+    private readonly _handlers: Array<{ pattern: string; handler: CliEventHandler; source: string; title?: string; system: boolean; unlisted: boolean }> = [];
+    private readonly _groupMeta = new Map<string, { title?: string; system: boolean }>();
     private readonly _chain = new AsyncLocalStorage<CliEvent>();
     private readonly _loggedAt = new Map<string, number>();
     /**
@@ -309,35 +310,44 @@ export class CliEventBus implements ICliEventBus {
 
     subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void {
         if (options?.group !== undefined) return this._subscribeGroup(pattern, handler, options);
-        return this._subscribePlain(pattern, handler, options?.source ?? 'core', false);
+        return this._subscribePlain(pattern, handler, { source: options?.source ?? 'core', title: options?.title, system: this._mayBeSystem(options?.source ?? 'core') && options?.system === true });
+    }
+
+    /** `system` is for the core and the official plugins; any other plugin's claim is ignored. */
+    private _mayBeSystem(source: string): boolean {
+        return source === 'core' || source.startsWith('@qodalis/');
+    }
+
+    /** The single fan-out of every event to the sockets, and the tails of `events tail`: they work like any subscription but are not listed as handlers (the `socket` entries are the fan-out). Only the host's own reference has it. */
+    subscribeUnlisted(pattern: string, handler: CliEventHandler): () => void {
+        return this._subscribePlain(pattern, handler, { source: 'core', system: true, unlisted: true });
     }
 
     /**
-     * A subscription of the server's own plumbing (the fan-out to sockets, cache invalidation, reloads of its own tables, event tails):
-     * it works like any other but is not listed by {@link subscriptions}. Only the host's reference of the bus has it, not a plugin's view.
+     * The bus for a built-in service (the cache): its subscriptions are listed with `source` (or the `source` they name) and are system plumbing.
+     * Only the host has it, never a plugin.
      */
-    subscribeInternal(pattern: string, handler: CliEventHandler): () => void {
-        return this._subscribePlain(pattern, handler, 'core', true);
-    }
-
-    /** This bus as an `ICliEventBus` whose plain subscriptions are plumbing (not listed): for the cache, which subscribes through the bus it is given. */
-    internalView(): ICliEventBus {
+    systemView(source: string): ICliEventBus {
         return {
             publish: (type, data, audience, options) => this.publish(type, data, audience, options),
-            subscribe: (pattern, handler, options) => (options?.group !== undefined ? this.subscribe(pattern, handler, options) : this.subscribeInternal(pattern, handler)),
+            subscribe: (pattern, handler, options) =>
+                options?.group !== undefined ? this.subscribe(pattern, handler, { ...options, source: options.source ?? source, system: true }) : this._subscribePlain(pattern, handler, { source: options?.source ?? source, title: options?.title, system: true }),
         };
     }
 
-    /** What is subscribed through this bus, for `GET /events/subscribers`: plain handlers and groups (the plumbing is left out), with their source and group. */
-    subscriptions(): Array<{ pattern: string; source: string; group?: string }> {
+    /** What is subscribed through this bus, for `GET /events/subscribers`: plain handlers and groups, with their source, title, group and whether they are system plumbing. */
+    subscriptions(): Array<{ pattern: string; source: string; group?: string; title?: string; system?: boolean }> {
         return [
-            ...this._handlers.filter((h) => !h.internal).map((h) => ({ pattern: h.pattern, source: h.source })),
-            ...[...this._groups.values()].map((g) => ({ pattern: g.pattern, source: g.source, group: g.name })),
+            ...this._handlers.filter((h) => !h.unlisted).map((h) => ({ pattern: h.pattern, source: h.source, ...(h.title ? { title: h.title } : {}), ...(h.system ? { system: true } : {}) })),
+            ...[...this._groups.values()].map((g) => {
+                const meta = this._groupMeta.get(g.name);
+                return { pattern: g.pattern, source: g.source, group: g.name, ...(meta?.title ? { title: meta.title } : {}), ...(meta?.system ? { system: true } : {}) };
+            }),
         ];
     }
 
-    private _subscribePlain(pattern: string, handler: CliEventHandler, source: string, internal: boolean): () => void {
-        const entry = { pattern, handler, source, internal };
+    private _subscribePlain(pattern: string, handler: CliEventHandler, o: { source: string; title?: string; system?: boolean; unlisted?: boolean }): () => void {
+        const entry = { pattern, handler, source: o.source, ...(o.title ? { title: o.title } : {}), system: o.system === true, unlisted: o.unlisted === true };
         this._handlers.push(entry);
         return () => {
             const i = this._handlers.indexOf(entry);
@@ -373,10 +383,12 @@ export class CliEventBus implements ICliEventBus {
             ...(batch ? { batch: { maxBatch: options.maxBatch!, handler: (events: CliEvent[]) => this._chain.run(events[0], () => batch(events)) as Promise<void> | void } } : {}),
         };
         this._groups.set(name, group);
+        this._groupMeta.set(name, { ...(options.title ? { title: options.title } : {}), system: options.system === true && this._mayBeSystem(options.source ?? 'core') });
         if (this._transportStarted) void this._transport.addGroup(group).catch((err) => logger.error('adding the event group %s failed: %s', name, (err as Error)?.message ?? err));
         return () => {
             if (this._groups.get(name) !== group) return;
             this._groups.delete(name);
+            this._groupMeta.delete(name);
             if (this._transportStarted) void this._transport.removeGroup(name).catch(() => undefined);
         };
     }

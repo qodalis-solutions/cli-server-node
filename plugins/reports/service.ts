@@ -1415,7 +1415,7 @@ export class ReportsService implements ICliReports {
     attachEventBus(bus: ICliEventBus): void {
         this.unsubscribe?.();
         if (!this.options.scheduler || this.options.background === false) return;
-        this.unsubscribe = bus.subscribe(SCHEDULES_CHANGED_EVENT, () => void this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)));
+        this.unsubscribe = bus.subscribe(SCHEDULES_CHANGED_EVENT, () => void this.syncJobs().catch((err) => this.warn('reloading schedules failed', err)), { title: 'Reloads the report schedules', system: true });
     }
 
     dispose(): void {

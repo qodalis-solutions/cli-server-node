@@ -76,7 +76,7 @@ export class CliCache implements ICliCache {
     /** Until when a failed stale-while-revalidate refresh of a key is not tried again. */
     private readonly refreshBackoff = new Map<string, number>();
     private bus?: ICliEventBus;
-    private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; off?: () => void }> = [];
+    private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; title?: string; off?: () => void }> = [];
     private failing = false;
     /** Raised by every delete, tag delete, prefix delete and clear: a value read before a change is not stored after it (contract 20.1). */
     private readonly generations = new Map<string, number>();
@@ -146,7 +146,7 @@ export class CliCache implements ICliCache {
     attachBus(bus: ICliEventBus): void {
         this.bus = bus;
         this.local?.attachBus(bus);
-        for (const sub of this.subscriptions) if (!sub.off) sub.off = bus.subscribe(sub.pattern, sub.handler);
+        for (const sub of this.subscriptions) if (!sub.off) sub.off = bus.subscribe(sub.pattern, sub.handler, { title: sub.title });
     }
 
     // ------------------------------------------------------------------ reading
@@ -421,7 +421,12 @@ export class CliCache implements ICliCache {
         return new CliCacheView(this, `${name}:`);
     }
 
-    invalidateOn(pattern: string, tags: (event: CliEvent) => string[], prefix = ''): () => void {
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[], options?: { title?: string }): () => void {
+        return this.invalidateTagsOn(pattern, tags, '', options?.title);
+    }
+
+    /** `invalidateOn` of a view: the tags are under `prefix`. */
+    invalidateTagsOn(pattern: string, tags: (event: CliEvent) => string[], prefix: string, title?: string): () => void {
         const handler = (event: CliEvent): void => {
             let list: string[];
             try {
@@ -431,8 +436,8 @@ export class CliCache implements ICliCache {
             }
             for (const tag of list) void this.deleteTag(`${prefix}${tag}`, true).catch(() => undefined);
         };
-        const sub: { pattern: string; handler: (event: CliEvent) => void; off?: () => void } = { pattern, handler };
-        if (this.bus) sub.off = this.bus.subscribe(pattern, handler);
+        const sub: { pattern: string; handler: (event: CliEvent) => void; title?: string; off?: () => void } = { pattern, handler, title: title ?? `Drops cached entries${prefix ? ` of ${prefix.replace(/:$/, '')}` : ''} when this event happens` };
+        if (this.bus) sub.off = this.bus.subscribe(pattern, handler, { title: sub.title });
         this.subscriptions.push(sub);
         return () => {
             sub.off?.();
@@ -442,7 +447,12 @@ export class CliCache implements ICliCache {
     }
 
     /** Deletes the entries under the prefixes an event names (the views prepend their own). */
-    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[], base = ''): () => void {
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[], options?: { title?: string }): () => void {
+        return this.invalidatePrefixesOn(pattern, prefixes, '', options?.title);
+    }
+
+    /** `invalidatePrefixOn` of a view: the prefixes are under `base`. */
+    invalidatePrefixesOn(pattern: string, prefixes: (event: CliEvent) => string[], base: string, title?: string): () => void {
         const handler = (event: CliEvent): void => {
             let list: string[];
             try {
@@ -452,8 +462,8 @@ export class CliCache implements ICliCache {
             }
             for (const prefix of list) void this.deletePrefix(`${base}${prefix}`, true).catch(() => undefined);
         };
-        const sub: { pattern: string; handler: (event: CliEvent) => void; off?: () => void } = { pattern, handler };
-        if (this.bus) sub.off = this.bus.subscribe(pattern, handler);
+        const sub: { pattern: string; handler: (event: CliEvent) => void; title?: string; off?: () => void } = { pattern, handler, title: title ?? `Drops cached entries${base ? ` of ${base.replace(/:$/, '')}` : ''} when this event happens` };
+        if (this.bus) sub.off = this.bus.subscribe(pattern, handler, { title: sub.title });
         this.subscriptions.push(sub);
         return () => {
             sub.off?.();
@@ -618,12 +628,12 @@ class CliCacheView implements ICliCache {
         return new CliCacheView(this.root, `${this.prefix}${name}:`);
     }
 
-    invalidateOn(pattern: string, tags: (event: CliEvent) => string[]): () => void {
-        return this.root.invalidateOn(pattern, tags, this.prefix);
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[], options?: { title?: string }): () => void {
+        return this.root.invalidateTagsOn(pattern, tags, this.prefix, options?.title);
     }
 
-    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[]): () => void {
-        return this.root.invalidatePrefixOn(pattern, prefixes, this.prefix);
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[], options?: { title?: string }): () => void {
+        return this.root.invalidatePrefixesOn(pattern, prefixes, this.prefix, options?.title);
     }
 
     get local(): ICliCache {
@@ -685,12 +695,12 @@ export class CliCachePluginService implements ICliCache {
         return this.target.namespace(name);
     }
 
-    invalidateOn(pattern: string, tags: (event: CliEvent) => string[]): () => void {
-        return this.target.invalidateOn(pattern, tags);
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[], options?: { title?: string }): () => void {
+        return this.target.invalidateOn(pattern, tags, options);
     }
 
-    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[]): () => void {
-        return this.target.invalidatePrefixOn(pattern, prefixes);
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[], options?: { title?: string }): () => void {
+        return this.target.invalidatePrefixOn(pattern, prefixes, options);
     }
 
     get local(): ICliCache {

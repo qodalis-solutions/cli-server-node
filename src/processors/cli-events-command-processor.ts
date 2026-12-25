@@ -236,7 +236,7 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
         let tailer = getCliCaller();
         let admin = holds(ADMIN);
         const offs = patterns.map((pattern) =>
-            bus.subscribeInternal(pattern, (event) => {
+            bus.subscribeUnlisted(pattern, (event) => {
                 if (!visibleTo(event, tailer)) return;
                 emit({ type: 'text', value: line(event, admin ? event.data : limitWireData(this.catalog.find(event.type)?.schema, event.data)) });
             }),
@@ -267,7 +267,7 @@ export class EventsTailProcessor extends CliCommandProcessor implements ICliStre
         };
         const timer = revalidate && tailer ? setInterval(() => void refresh(), this.refreshMs) : undefined;
         timer?.unref?.();
-        const changes = revalidate ? ['user:*', 'group:*', 'token:*', 'session:*'].map((pattern) => bus.subscribeInternal(pattern, () => void refresh())) : [];
+        const changes = revalidate ? ['user:*', 'group:*', 'token:*', 'session:*'].map((pattern) => bus.subscribeUnlisted(pattern, () => void refresh())) : [];
         await ended;
         if (timer) clearInterval(timer);
         for (const off of [...offs, ...changes]) off();

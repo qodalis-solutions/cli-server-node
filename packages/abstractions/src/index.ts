@@ -204,6 +204,7 @@ export {
     EVENTS_SUBSCRIBERS_SERVICE,
     EVENT_SUBSCRIBER_KINDS,
     queryEventSubscribers,
+    eventSubscriberKey,
     type CliEventSubscriberKind,
     type CliEventSubscriber,
     type CliEventSubscriberDraft,

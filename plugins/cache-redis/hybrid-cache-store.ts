@@ -77,7 +77,7 @@ export class HybridCacheStore implements ICliCacheStore {
                 await this.front.deleteByPrefix(prefix);
             }
             this.drops++;
-        });
+        }, { source: 'cache-redis', title: 'Drops the entries another copy invalidated' });
     }
 
     async stop(): Promise<void> {

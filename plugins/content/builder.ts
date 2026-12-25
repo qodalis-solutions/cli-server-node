@@ -434,7 +434,7 @@ export class CliContentBuilder {
             setCache: (c) => {
                 cache = c;
                 // Any change drops every cached public answer (they all carry the tag `content:articles`)
-                c.invalidateOn(CONTENT_CHANGED_EVENT, () => ['content:articles']);
+                c.invalidateOn(CONTENT_CHANGED_EVENT, () => ['content:articles'], { title: 'Drops the cached public answers' });
             },
             events: [{ type: CONTENT_CHANGED_EVENT, description: 'Content changed (an article, category or comment): cached public answers are dropped', group: 'Content', audience: 'internal', triggers: false, sample: { kind: 'article', action: 'publish', slug: 'hello' }, schema: eventFields({ kind: 'string', action: 'string', slug: 'string' }) }],
             dispose: () => {

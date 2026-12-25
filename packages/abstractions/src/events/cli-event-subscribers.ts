@@ -25,16 +25,20 @@ export interface CliEventSubscriber {
     group?: string;
     /** `flow-wait`: the waiting runs; `socket`: the connections that hold this pattern. */
     count?: number;
+    /** A `handler` that is plumbing of the server (the cache, the sign-in cache, custom types, ...), not a reaction a person set up. */
+    system?: boolean;
+    /** A stable, URL-safe id of the subscriber (a handler: its group, else `<source>~<pattern>`; `flow~<id>`; `flow-wait~<flowId>~<type>`; `job~<id>`; `socket~<pattern>`). Absent on a flow or job the caller may not read. */
+    key?: string;
 }
 
 /** What a plugin's provider returns: a subscriber without its source (the server stamps it). */
-export interface CliEventSubscriberDraft extends Omit<CliEventSubscriber, 'source'> {
+export interface CliEventSubscriberDraft extends Omit<CliEventSubscriber, 'source' | 'key'> {
     /** The permission that lets a caller see `id`, `title` and `link` (the plugin's own read permission); without it the entry is listed without them. */
     readPermission?: string;
 }
 
 /** A subscriber as the server holds it before a caller sees it: the draft's read permission stays. */
-export type CliEventSubscriberEntry = CliEventSubscriber & { readPermission?: string };
+export type CliEventSubscriberEntry = Omit<CliEventSubscriber, 'key'> & { readPermission?: string };
 
 export type CliEventSubscribersProvider = () => CliEventSubscriberDraft[] | Promise<CliEventSubscriberDraft[]>;
 
@@ -55,6 +59,27 @@ export interface CliEventSubscribersQuery {
     size: number;
 }
 
+const part = (text: string): string => encodeURIComponent(text).replace(/[*~!'()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+
+/** The stable key of a subscriber (see {@link CliEventSubscriber.key}); nothing for a flow or job without an id. */
+export function eventSubscriberKey(s: Pick<CliEventSubscriberEntry, 'kind' | 'pattern' | 'source' | 'id' | 'group'>): string | undefined {
+    switch (s.kind) {
+        case 'flow':
+        case 'job':
+            return s.id === undefined ? undefined : `${s.kind}~${part(s.id)}`;
+        case 'flow-wait':
+            return s.id === undefined ? undefined : `flow-wait~${part(s.id)}~${part(s.pattern)}`;
+        case 'socket':
+            return `socket~${part(s.pattern)}`;
+        default:
+            return s.group ? part(s.group) : `${part(s.source)}~${part(s.pattern)}`;
+    }
+}
+const keyOf = (s: Parameters<typeof eventSubscriberKey>[0]): { key?: string } => {
+    const key = eventSubscriberKey(s);
+    return key === undefined ? {} : { key };
+};
+
 /**
  * The list of `GET /events/subscribers` over entries already collected (contract 26.2): an entry whose flow or job the caller may not read loses
  * `id`, `title` and `link` first (so nothing hidden can be searched or ordered by); then `type` (the bus's matching rule), `kind` and `q`
@@ -68,7 +93,8 @@ export function queryEventSubscribers(
     const needle = query.q?.trim().toLowerCase() ?? '';
     const visible: CliEventSubscriber[] = entries.map((entry) => {
         const { readPermission, ...rest } = entry;
-        if (readPermission === undefined || can(readPermission)) return rest;
+        if (readPermission === undefined || can(readPermission)) return { ...rest, ...keyOf(rest) };
+        // Without the right to read the flow or job there is nothing to identify it by
         const { id: _id, title: _title, link: _link, ...hidden } = rest;
         return hidden;
     });

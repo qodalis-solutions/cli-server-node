@@ -281,12 +281,12 @@ export class AuthService {
         if (!local) return;
         const one = (prefix: string, id: unknown) => (typeof id === 'string' && id ? [`${prefix}:${id}`] : []);
         this.principalOffs.push(
-            local.invalidateOn('user:*', (e) => one('user', e.data.userId)),
-            local.invalidateOn('session:*', (e) => [...one('session', e.data.sessionId), ...one('user', e.data.userId)]),
-            local.invalidateOn('token:*', (e) => [...one('token', e.data.tokenId), ...one('user', e.data.userId)]),
+            local.invalidateOn('user:*', (e) => one('user', e.data.userId), { title: 'Forgets cached sign-ins' }),
+            local.invalidateOn('session:*', (e) => [...one('session', e.data.sessionId), ...one('user', e.data.userId)], { title: 'Forgets cached sign-ins' }),
+            local.invalidateOn('token:*', (e) => [...one('token', e.data.tokenId), ...one('user', e.data.userId)], { title: 'Forgets cached sign-ins' }),
             // An event naming no user, and a group's permissions or members changing, may touch everyone
-            local.invalidatePrefixOn('group:*', () => ['principal:']),
-            local.invalidatePrefixOn('user:*', (e) => (typeof e.data.userId === 'string' && e.data.userId ? [] : ['principal:'])),
+            local.invalidatePrefixOn('group:*', () => ['principal:'], { title: 'Forgets cached sign-ins' }),
+            local.invalidatePrefixOn('user:*', (e) => (typeof e.data.userId === 'string' && e.data.userId ? [] : ['principal:']), { title: 'Forgets cached sign-ins' }),
         );
     }
 

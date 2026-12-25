@@ -29,10 +29,10 @@ export interface ICliCache {
     deleteByPrefix(prefix: string): Promise<number>;
     /** A view whose keys, prefixes and tags are prefixed with `name:`. */
     namespace(name: string): ICliCache;
-    /** Deletes tags when an event arrives (a broadcast subscription); returns the unsubscribe function. */
-    invalidateOn(pattern: string, tags: (event: CliEvent) => string[]): () => void;
+    /** Deletes tags when an event arrives (a broadcast subscription; `title` says what it does in `GET /events/subscribers`); returns the unsubscribe function. */
+    invalidateOn(pattern: string, tags: (event: CliEvent) => string[], options?: { title?: string }): () => void;
     /** Deletes the entries under these prefixes (of this view) when an event arrives; returns the unsubscribe function. */
-    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[]): () => void;
+    invalidatePrefixOn(pattern: string, prefixes: (event: CliEvent) => string[], options?: { title?: string }): () => void;
     /**
      * The same namespace in the server's process-memory cache, whatever store is mounted (contract 20.1): never shared with another copy,
      * never listed or read through the API, the command or MCP. Used for what must not come from a shared store (who a caller is).

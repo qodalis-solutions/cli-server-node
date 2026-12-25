@@ -10,7 +10,7 @@ interface Registration {
 }
 
 export interface CliEventSubscribersBusView {
-    subscriptions(): Array<{ pattern: string; source: string; group?: string }>;
+    subscriptions(): Array<{ pattern: string; source: string; group?: string; title?: string; system?: boolean }>;
 }
 
 /**
@@ -48,7 +48,11 @@ export class CliEventSubscribersRegistry {
                 if (registration.group) replaced.add(registration.group);
                 try {
                     const drafts = await this.ask(registration);
-                    for (const draft of drafts) entries.push({ ...draft, source: registration.source });
+                    for (const draft of drafts) {
+                        const { system, ...rest } = draft;
+                        // `system` is for the core and the official plugins, as for a subscription
+                        entries.push({ ...rest, source: registration.source, ...(system && (registration.source === 'core' || registration.source.startsWith('@qodalis/')) ? { system: true } : {}) });
+                    }
                 } catch (err) {
                     incomplete = true;
                     this.log.warn(`events: the subscribers of ${registration.source}${registration.group ? ` (${registration.group})` : ''} are left out: ${(err as Error)?.message ?? err}`);
@@ -57,7 +61,7 @@ export class CliEventSubscribersRegistry {
         );
         for (const sub of this.bus().subscriptions()) {
             if (sub.group && replaced.has(sub.group)) continue;
-            entries.push({ kind: 'handler', pattern: sub.pattern, source: sub.source, ...(sub.group ? { group: sub.group } : {}) });
+            entries.push({ kind: 'handler', pattern: sub.pattern, source: sub.source, ...(sub.group ? { group: sub.group } : {}), ...(sub.title ? { title: sub.title } : {}), ...(sub.system ? { system: true } : {}) });
         }
         // Sockets: connections per pattern, never who. A version-1 socket receives everything it may see: pattern `*`
         const perPattern = new Map<string, number>();

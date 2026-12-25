@@ -10,6 +10,10 @@ export interface CliEventSubscribeOptions {
     maxBatch?: number;
     /** Deliveries of this group one copy runs at the same time on a durable transport (default 10, 1 to 100; the memory transport does not limit). A handler that waits for a batch needs more. */
     parallel?: number;
+    /** What the subscription does, in a few words (`Drops the entries another copy invalidated`): shown by `GET /events/subscribers`. */
+    title?: string;
+    /** The subscription is plumbing of the server (not a reaction a person set up). Honoured only for the core and the official `@qodalis/` plugins; the bus decides, a third-party plugin cannot claim it. */
+    system?: boolean;
     /** Stamped by the plugin's view of the bus (the id of the plugin that subscribes); a plugin cannot set it. */
     source?: string;
 }

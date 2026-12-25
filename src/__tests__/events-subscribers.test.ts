@@ -26,8 +26,12 @@ interface Item {
     link?: string;
     group?: string;
     count?: number;
+    system?: boolean;
+    key?: string;
 }
 const list = async (cli: CliServerResult, query = '') => (await request(cli.app).get(`${E}/subscribers${query}`).expect(200)).body as { items: Item[]; total: number; incomplete?: boolean };
+/** Without the server's own plumbing (`system`), which every server has. */
+const own = (items: Item[]) => items.filter((i) => !i.system);
 const registrar = (cli: CliServerResult, source: string) => cli.builder.pluginServices.get<CliEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!.forSource(source);
 
 const open: Array<{ cli: CliServerResult; flows?: CliFlowsPluginResult }> = [];
@@ -64,16 +68,28 @@ describe('GET /events/subscribers', () => {
         cli.eventBus.subscribe('demo:one', () => undefined, { group: 'demo.worker' });
         cli.eventBus.subscribe('*', () => undefined, { group: 'plug.catchall', source: 'plug' });
         const before = await list(cli);
-        // the plumbing (fan-out to sockets, reloads, cache invalidation) is not listed
         expect(before.items.every((i) => i.kind === 'handler')).toBe(true);
-        expect(before.items.map((i) => [i.pattern, i.source, i.group])).toEqual([
+        // the server's own subscriptions are listed too, as system, with what they do (contract 26.1)
+        const system = before.items.filter((i) => i.system);
+        expect(system.map((i) => [i.pattern, i.title])).toEqual(
+            expect.arrayContaining([
+                ['events:types-changed', 'Reloads the custom event types'],
+                ['user:*', 'Makes the events sockets check again who they belong to'],
+                ['group:*', 'Makes the events sockets check again who they belong to'],
+                ['server:restart-required', 'Shows or clears the restart notice'],
+            ]),
+        );
+        expect(system.every((i) => i.source === 'core' && i.title)).toBe(true);
+        // the single fan-out of every event to the sockets is not a handler: the socket entries are that fan-out
+        expect(before.items.some((i) => i.pattern === '*' && i.source === 'core')).toBe(false);
+        expect(own(before.items).map((i) => [i.pattern, i.source, i.group])).toEqual([
             ['*', 'plug', 'plug.catchall'],
             ['demo:*', 'core', undefined],
             ['demo:one', 'core', 'demo.worker'],
         ]);
         registrar(cli, 'plug').register('plug.catchall', () => [{ kind: 'job', pattern: 'x:y', id: 'j1', title: 'J' }]);
         const after = await list(cli);
-        expect(after.items.map((i) => [i.kind, i.pattern, i.source, i.group])).toEqual([
+        expect(own(after.items).map((i) => [i.kind, i.pattern, i.source, i.group])).toEqual([
             ['job', 'x:y', 'plug', undefined],
             ['handler', 'demo:*', 'core', undefined],
             ['handler', 'demo:one', 'core', 'demo.worker'],
@@ -83,7 +99,7 @@ describe('GET /events/subscribers', () => {
     it('the source is the registrar handle\'s, never the provider\'s', async () => {
         const cli = server();
         registrar(cli, 'honest').register(undefined, () => [{ kind: 'handler', pattern: 'a:b', source: 'forged' } as never]);
-        expect((await list(cli)).items).toEqual([{ kind: 'handler', pattern: 'a:b', source: 'honest' }]);
+        expect(own((await list(cli)).items)).toEqual([{ kind: 'handler', pattern: 'a:b', source: 'honest', key: 'honest~a%3Ab' }]);
     });
 
     it('type uses the bus rule (exact, ns:*, *); kind, q, paging and the order', async () => {
@@ -97,21 +113,22 @@ describe('GET /events/subscribers', () => {
             { kind: 'job', pattern: 'user:created', id: 'def:j', title: 'Job' },
             { kind: 'flow', pattern: 'user:created', id: 'f', title: 'Flow' },
         ]);
-        expect((await list(cli, '?type=user:created')).items.map((i) => [i.kind, i.pattern, i.title])).toEqual([
+        expect(own((await list(cli, '?type=user:created')).items).map((i) => [i.kind, i.pattern, i.title])).toEqual([
             ['flow', 'user:created', 'Flow'],
             ['job', 'user:created', 'Job'],
             ['handler', '*', 'c'],
             ['handler', 'user:*', 'b'],
             ['handler', 'user:created', 'a'],
         ]);
-        expect((await list(cli, '?type=order:paid')).items.map((i) => i.pattern)).toEqual(['*', 'order:paid']);
+        expect(own((await list(cli, '?type=order:paid')).items).map((i) => i.pattern)).toEqual(['*', 'order:paid']);
         expect((await list(cli, '?kind=job')).total).toBe(1);
         expect((await list(cli, '?q=p.all')).items.map((i) => i.title)).toEqual(['c']);
+        const everything = await list(cli, '?size=500');
         const page = await list(cli, '?size=2&page=2');
-        expect(page.total).toBe(6);
-        expect(page.items.map((i) => i.kind)).toEqual(['handler', 'handler']);
+        expect(page.total).toBe(everything.total);
+        expect(page.items).toEqual(everything.items.slice(2, 4));
         await request(cli.app).get(`${E}/subscribers?size=501`).expect(400);
-        expect((await list(cli, '?size=500')).total).toBe(6);
+        expect(everything.total).toBeGreaterThan(6);
     });
 
     it('needs events:admin', async () => {
@@ -134,7 +151,7 @@ describe('GET /events/subscribers', () => {
         try {
             const answer = await list(cli);
             expect(answer.incomplete).toBe(true);
-            expect(answer.items).toEqual([{ kind: 'handler', pattern: 'g:*', source: 'good' }]);
+            expect(own(answer.items)).toEqual([{ kind: 'handler', pattern: 'g:*', source: 'good', key: 'good~g%3A%2A' }]);
             expect(warn.mock.calls.some((c) => String(c[0]).includes('boom'))).toBe(true);
         } finally {
             warn.mockRestore();
@@ -157,7 +174,7 @@ describe('GET /events/subscribers', () => {
             await vi.advanceTimersByTimeAsync(2);
             const { entries, incomplete } = await pending;
             expect(incomplete).toBe(true);
-            expect(entries.map((e) => e.source)).toEqual(['fast']);
+            expect(entries.filter((e) => !e.system).map((e) => e.source)).toEqual(['fast']);
         } finally {
             vi.useRealTimers();
             warn.mockRestore();
@@ -182,7 +199,8 @@ describe('GET /events/subscribers', () => {
             await vi.advanceTimersByTimeAsync(2100);
             const res = await pending;
             expect(res.status).toBe(200);
-            expect(res.body).toEqual({ items: [{ kind: 'handler', pattern: 'f:*', source: 'fast' }], total: 1, incomplete: true });
+            expect(res.body.incomplete).toBe(true);
+            expect(own(res.body.items)).toEqual([{ kind: 'handler', pattern: 'f:*', source: 'fast', key: 'fast~f%3A%2A' }]);
         } finally {
             vi.useRealTimers();
             warn.mockRestore();
@@ -214,11 +232,11 @@ describe('GET /events/subscribers', () => {
             await sleep(200);
             const sock = (await list(cli, '?kind=socket')).items;
             expect(sock).toEqual([
-                { kind: 'socket', pattern: '*', source: 'core', count: 1 },
-                { kind: 'socket', pattern: 'demo:*', source: 'core', count: 3 },
-                { kind: 'socket', pattern: 'user:created', source: 'core', count: 2 },
+                { kind: 'socket', pattern: '*', source: 'core', count: 1, key: 'socket~%2A' },
+                { kind: 'socket', pattern: 'demo:*', source: 'core', count: 3, key: 'socket~demo%3A%2A' },
+                { kind: 'socket', pattern: 'user:created', source: 'core', count: 2, key: 'socket~user%3Acreated' },
             ]);
-            expect(Object.keys(sock[0]).sort()).toEqual(['count', 'kind', 'pattern', 'source']);
+            expect(Object.keys(sock[0]).sort()).toEqual(['count', 'key', 'kind', 'pattern', 'source']);
         } finally {
             for (const ws of sockets) ws.close();
             cli.eventSocketManager.dispose();
@@ -233,6 +251,7 @@ describe('GET /events/subscribers', () => {
         expect(got).toBeDefined();
         got!.register(undefined, () => [{ kind: 'handler', pattern: 'm:*' }]);
         const item = (await list(cli)).items.find((i) => i.pattern === 'm:*');
+        expect(item?.system).toBeUndefined();
         expect(item?.source).toBe('/api/v1/demo-sub');
     });
 });
@@ -270,10 +289,12 @@ describe('flows and jobs', () => {
         for (let i = 0; i < 100 && (await (flows as unknown as { store: { eventWaitCounts(n: number): Promise<unknown[]> } }).store.eventWaitCounts(10)).length === 0; i++) await sleep(20);
         const res = await list(cli);
         const byKind = (k: string) => res.items.filter((i) => i.kind === k);
-        expect(byKind('flow')).toEqual([{ kind: 'flow', pattern: 'user:*', source: expect.any(String), id: welcome.id, title: 'welcome', link: `/flows/${welcome.id}` }]);
-        expect(byKind('flow-wait')).toEqual([{ kind: 'flow-wait', pattern: 'acme:ping', source: expect.any(String), id: waiter.id, title: 'waiter', link: `/flows/${waiter.id}`, count: 1 }]);
+        expect(byKind('flow')).toEqual([{ kind: 'flow', pattern: 'user:*', source: expect.any(String), id: welcome.id, title: 'welcome', link: `/flows/${welcome.id}`, key: `flow~${welcome.id}` }]);
+        expect(byKind('flow-wait')).toEqual([{ kind: 'flow-wait', pattern: 'acme:ping', source: expect.any(String), id: waiter.id, title: 'waiter', link: `/flows/${waiter.id}`, count: 1, key: `flow-wait~${waiter.id}~acme%3Aping` }]);
         // the catch-all groups of flows are not handler entries any more
         expect(res.items.filter((i) => i.group === 'flows.triggers' || i.group === 'flows.waits')).toEqual([]);
+        // flows' own bookkeeping (the steps and sources other plugins share) is a titled system handler of the flows plugin
+        expect(byKind('handler').find((i) => i.pattern === 'server:plugins-changed')).toMatchObject({ system: true, title: expect.any(String), source: byKind('flow')[0].source });
         expect(byKind('flow')[0].source).toBe(byKind('flow-wait')[0].source);
         expect(res.incomplete).toBeUndefined();
     });
@@ -283,6 +304,7 @@ describe('flows and jobs', () => {
         const flow = await create('secret-flow', triggered('user:*'));
         const as = async (who: string) => (await request(cli.app).get(`${E}/subscribers?kind=flow`).set(bearer(tokens[who])).expect(200)).body.items as Item[];
         expect(await as('admin')).toEqual([{ kind: 'flow', pattern: 'user:*', source: expect.any(String) }]);
+        expect(JSON.stringify(await as('admin'))).not.toContain(flow.id);
         expect((await as('both'))[0]).toMatchObject({ id: flow.id, title: 'secret-flow', link: `/flows/${flow.id}` });
         // what is hidden cannot be searched for
         const hidden = await request(cli.app).get(`${E}/subscribers?q=secret-flow`).set(bearer(tokens.admin)).expect(200);
@@ -295,7 +317,7 @@ describe('flows and jobs', () => {
         await jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: { name: 'nightly', title: 'Nightly', permissions: ['commands:execute'], onEvent: 'order:*', run } });
         await jobs.definitions.create(SYSTEM_JOBS_CALLER, { definition: { name: 'asleep', permissions: ['commands:execute'], onEvent: 'order:paid', enabled: false, run } });
         const as = async (who: string) => (await request(cli.app).get(`${E}/subscribers?kind=job`).set(bearer(tokens[who])).expect(200)).body.items as Item[];
-        expect(await as('jr')).toEqual([{ kind: 'job', pattern: 'order:*', source: expect.any(String), id: 'def:nightly', title: 'Nightly', link: '/jobs/def%3Anightly' }]);
+        expect(await as('jr')).toEqual([{ kind: 'job', pattern: 'order:*', source: expect.any(String), id: 'def:nightly', title: 'Nightly', link: '/jobs/def%3Anightly', key: 'job~def%3Anightly' }]);
         expect(await as('admin')).toEqual([{ kind: 'job', pattern: 'order:*', source: expect.any(String) }]);
     });
 });
@@ -327,5 +349,32 @@ describe('events subscribers (command)', () => {
         const denied = await runCommand(cli, 'events subscribers', tokens.reader);
         expect(denied.plain + JSON.stringify(denied.body)).toMatch(/events:admin|forbidden|permission/i);
         expect(denied.exitCode).not.toBe(0);
+    });
+});
+
+describe('system subscriptions (contract 26.1)', () => {
+    it('system is honoured for the core and @qodalis plugins only; a title is kept for anyone', async () => {
+        const cli = server();
+        const view = (source: string) => ({ subscribe: (p: string, h: () => void, o?: object) => cli.eventBus.subscribe(p, h, { ...o, source }) });
+        view('@qodalis/cli-server-plugin-x').subscribe('a:*', () => undefined, { system: true, title: 'Official bookkeeping' });
+        view('third-party').subscribe('b:*', () => undefined, { system: true, title: 'Claims to be system' });
+        const items = (await list(cli)).items;
+        expect(items.find((i) => i.pattern === 'a:*')).toMatchObject({ system: true, title: 'Official bookkeeping' });
+        expect(items.find((i) => i.pattern === 'b:*')).toMatchObject({ title: 'Claims to be system' });
+        expect(items.find((i) => i.pattern === 'b:*')?.system).toBeUndefined();
+    });
+
+    it('the sign-in cache and the cache listeners are listed with their titles; their internal event types are in the catalog for an events:admin caller', async () => {
+        const cli = createCliServer({});
+        open.push({ cli });
+        const { tokens } = await protect(cli, { admin: ['events:read', 'events:admin'] });
+        // the cache listeners attach to the bus when the server starts its events
+        await cli.startEvents();
+        const items = (await request(cli.app).get(`${E}/subscribers?kind=handler&size=500`).set(bearer(tokens.admin)).expect(200)).body.items as Item[];
+        const cache = items.filter((i) => i.source === 'cache' && i.system);
+        expect(cache.map((i) => [i.pattern, i.title])).toEqual(expect.arrayContaining([['user:*', 'Forgets cached sign-ins'], ['group:*', 'Forgets cached sign-ins'], ['session:*', 'Forgets cached sign-ins'], ['token:*', 'Forgets cached sign-ins']]));
+        // an internal type is listed by the catalog (without its fields for a caller outside its audience); events:admin sees the whole declaration
+        const catalog = (await request(cli.app).get(`${E}/catalog?q=events:types-changed`).set(bearer(tokens.admin)).expect(200)).body.items as Array<{ type: string; audience: unknown }>;
+        expect(catalog).toEqual([expect.objectContaining({ type: 'events:types-changed', audience: 'internal' })]);
     });
 });

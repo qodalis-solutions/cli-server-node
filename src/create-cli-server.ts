@@ -707,7 +707,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // A type changed on any copy is read again by every copy at once, and every copy reads them once a minute anyway
     const reloadCustomTypes = () => void builder.config.ready().then(() => customEventTypes.load()).catch((err) => console.warn(`[events] reading the custom event types failed: ${(err as Error)?.message ?? err}`));
     customEventTypes.onChanged = () => void eventBus.publish('events:types-changed', {}).catch(() => undefined);
-    eventBus.subscribeInternal('events:types-changed', () => reloadCustomTypes());
+    eventBus.subscribe('events:types-changed', () => reloadCustomTypes(), { title: 'Reloads the custom event types', system: true });
     setInterval(reloadCustomTypes, 60_000).unref?.();
     // The cache: memory by default; a store plugin (cache-redis) replaces the store while mounting
     const envNumber = (name: string): number | undefined => {
@@ -755,14 +755,14 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if ((wantedCacheBackend === 'redis' || wantedCacheBackend === 'hybrid') && cache.store.name !== wantedCacheBackend) {
             throw new Error(`cache.backend is ${wantedCacheBackend} but no plugin provides that store: mount the cache-redis plugin`);
         }
-        await cache.start({ instanceId, bus: eventBus.internalView() });
+        await cache.start({ instanceId, bus: eventBus.systemView('cache') });
     };
     eventSocketManager.setEventBus(eventBus);
     eventSocketManager.setSchemaLookup((type) => eventCatalog.find(type)?.schema);
-    eventBus.subscribeInternal('*', (event) => eventSocketManager.deliverEvent(event));
+    eventBus.subscribeUnlisted('*', (event) => eventSocketManager.deliverEvent(event));
     // A user, group or token changed: the sockets of that user resolve their permissions again now (and every 30 s anyway)
     for (const pattern of ['user:*', 'group:*', 'token:*', 'session:*']) {
-        eventBus.subscribeInternal(pattern, (event) => void eventSocketManager.principalChanged(typeof event.data.userId === 'string' ? event.data.userId : undefined));
+        eventBus.subscribe(pattern, (event) => void eventSocketManager.principalChanged(typeof event.data.userId === 'string' ? event.data.userId : undefined), { title: 'Makes the events sockets check again who they belong to', system: true });
     }
     notificationBus = eventBus;
     builder.pluginServices.set(EVENTS_CATALOG_SERVICE, eventCatalog);
@@ -1152,7 +1152,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // The server's own sources: the security warning, restart required (now and on every change)
     syncAnonymousAdminNotification(notifications, allowAnonymousAdmin);
     syncRestartNotification(notifications, restart.pending());
-    eventBus.subscribeInternal(CLI_SERVER_RESTART_REQUIRED_EVENT, () => syncRestartNotification(notifications, restart.pending()));
+    eventBus.subscribe(CLI_SERVER_RESTART_REQUIRED_EVENT, () => syncRestartNotification(notifications, restart.pending()), { title: 'Shows or clears the restart notice', system: true });
     if (mcpOptions) {
         mcpFeatureProviders.push(new ConfigMcpToolProvider(builder.config, () => serverAuth, anonymousRefusal));
         mcpFeatures.add('config');

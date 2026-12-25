@@ -535,7 +535,7 @@ export class CliFlowsBuilder {
                     unsubscribePlugins = lazyBus.subscribe('server:plugins-changed', () => {
                         pluginSteps.collect();
                         void sources.collectPluginSources().catch((err) => this.loggerRef?.warn(`flows: collecting definition sources: ${String(err)}`));
-                    });
+                    }, { title: 'Collects the steps and definition sources other plugins share', system: true });
                 })
                 .catch((err) => {
                     // Never silent: the worker and the triggers did not start
