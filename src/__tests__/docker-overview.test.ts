@@ -248,12 +248,12 @@ describe('overview events', () => {
 
     it('events are counted between ticks, once', async () => {
         const { get, service, setSeconds } = await start();
-        setSeconds(1796379120); // exactly the time of the `die`
+        setSeconds(1796379121); // reads up to 1796379120, the second of the `die`
         await service.sampleTick();
         let summary = (await get('/events/summary?hours=3')).body;
         expect(summary).toMatchObject({ host: 'local', hours: 3, from: HOUR - 7200, to: HOUR + 3600, step: 3600, actions: ['start', 'stop', 'die', 'oom', 'restart', 'health_status'] });
         expect(summary.buckets.map((b: any) => [b.t - HOUR, b.start, b.die, b.health_status])).toEqual([[-7200, 0, 0, 0], [-3600, 1, 0, 0], [0, 1, 1, 0]]);
-        setSeconds(T0); // reads since 1796379120: the die is returned again and not counted twice; the health_status is new
+        setSeconds(T0); // reads 1796379121 .. T0 - 1: the die is not read again; the health_status is new
         await service.sampleTick();
         summary = (await get('/events/summary?hours=3')).body;
         expect(summary.buckets.map((b: any) => [b.start, b.die, b.health_status])).toEqual([[0, 0, 0], [1, 0, 0], [1, 1, 1]]);
@@ -284,6 +284,35 @@ describe('overview events', () => {
         const wide = await start({ settings: { statsHistoryHours: 48 } });
         expect((await wide.get('/events/summary?hours=48')).body.buckets).toHaveLength(48);
         expect((await wide.get('/events/summary')).body.hours).toBe(24);
+    });
+});
+
+describe('overview robustness', () => {
+    it('a settings read that throws never throws out of the sampler or its start; it starts once the setting is readable', async () => {
+        const { h, service } = await start();
+        let broken = false;
+        const probe = new (service.constructor as any)({
+            settings: () => {
+                if (broken) throw new Error('bad configuration');
+                return h.settings;
+            },
+        }) as typeof service;
+        broken = true;
+        expect(() => probe.startSampler()).not.toThrow();
+        expect(probe.samplerTimers()).toEqual([]);
+        expect(() => (probe as any).syncSampler()).not.toThrow();
+        broken = false;
+        (probe as any).syncSampler();
+        expect(probe.samplerTimers()).toEqual(['local']);
+        probe.stopSampler();
+        expect(probe.samplerTimers()).toEqual([]);
+    });
+
+    it('an invalid hosts setting is ignored by the sampler and fixed later', async () => {
+        const { h, get, service } = await start({ testing: { sampler: true } });
+        h.settings.hosts = 'not an object' as any;
+        expect((await get('/stats/history')).status).toBe(200);
+        expect(service.samplerTimers()).toEqual(['local']);
     });
 });
 

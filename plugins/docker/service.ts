@@ -826,6 +826,17 @@ export class DockerService {
 
     /** Applies a change of `statsIntervalSeconds`, `statsHistoryHours` or of the hosts: empty buffers, new timers. */
     private syncSampler(): void {
+        try {
+            this.applySampler();
+        } catch {
+            // a bad configuration (hosts, endpoint): no timers until a later sync succeeds
+            for (const state of this.samplers.values()) if (state.timer) clearInterval(state.timer);
+            this.samplers.clear();
+            this.samplerKey = '';
+        }
+    }
+
+    private applySampler(): void {
         const interval = this.statsInterval;
         const hosts = Array.from(this.hostConfigs().keys());
         const key = JSON.stringify([interval, this.historyHours, hosts]);
@@ -890,13 +901,15 @@ export class DockerService {
 
     /** Reads the engine's events after the previous tick and counts them (a failure leaves them for the next tick). */
     private async countEvents(h: HostContext, state: HostSampler, t: number): Promise<void> {
-        const since = state.lastEvents ?? t - this.historyHours * 3600;
+        // the seconds after the previous read up to t - 1: the tick's own second is read by the next tick
+        const since = (state.lastEvents ?? t - this.historyHours * 3600 - 1) + 1;
+        const until = t - 1;
+        if (until < since) return;
         try {
-            const events = await this.readCountedEvents(h, since, t);
-            // `since` is inclusive and the previous tick read up to and including its own second: that second is not counted twice
-            state.counter.add(events.events.filter((e) => state.lastEvents === undefined || e.time > state.lastEvents), events.hidden);
+            const events = await this.readCountedEvents(h, since, until);
+            state.counter.add(events.events, events.hidden);
             state.counter.drop(t);
-            state.lastEvents = t;
+            state.lastEvents = until;
         } catch {
             // the next tick reads from the same `since`
         }
