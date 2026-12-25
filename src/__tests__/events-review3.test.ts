@@ -239,3 +239,31 @@ describe('events tail follows its principal (contract 25)', () => {
         expect(lines.some((l) => l.includes('session ended'))).toBe(true);
     });
 });
+
+describe('the memory transport (review of the Python port)', () => {
+    it('delivers thousands of waiting entries to a synchronous handler without recursing', async () => {
+        const { CliEventBus } = await import('../services/cli-event-bus');
+        const bus = new CliEventBus();
+        const seen: string[] = [];
+        let first = true;
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        bus.subscribe(
+            'm:*',
+            (event) => {
+                if (first) {
+                    first = false;
+                    return gate;
+                }
+                seen.push(event.id);
+            },
+            { group: 't.mem', parallel: 1 },
+        );
+        await bus.start();
+        for (let i = 0; i < 5000; i++) await bus.publish('m:one', { i });
+        release();
+        for (let i = 0; i < 200 && seen.length < 4999; i++) await new Promise((r) => setTimeout(r, 20));
+        expect(seen).toHaveLength(4999);
+        await bus.stop();
+    });
+});

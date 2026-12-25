@@ -42,6 +42,8 @@ interface GroupState {
     batchRunning: boolean;
     /** A plain group: the deliveries over its `parallel` limit wait here, oldest first. */
     waiting: Entry[];
+    /** `pump` is running (a handler that ends at once does not start another pump inside it). */
+    pumping?: boolean;
     /** Events of a group this copy does not consume: they wait without timers (at most 10,000, the oldest dropped). */
     held: Entry[];
     inFlight: number;
@@ -54,6 +56,8 @@ const MAX_ERROR_CHARS = 2000;
 const MAX_DEAD_LETTERS = 1000;
 /** Events kept for a group nobody consumes in this process. */
 const MAX_HELD_EVENTS = 10_000;
+/** Deliveries a group holds for a slow handler (waiting or queued for a batch); beyond it the oldest becomes a dead letter. */
+const MAX_PENDING_EVENTS = 100_000;
 
 /**
  * The default transport: one process. Groups deliver in memory with the contract's retries and dead letters; nothing survives a
@@ -96,6 +100,7 @@ export class MemoryEventTransport implements ICliEventTransport {
                 }
                 if (state.group.batch) {
                     state.queue.push({ event, attempts: 0, error: '' });
+                    this.limitPending(state, state.queue);
                     touched.add(state);
                     continue;
                 }
@@ -186,6 +191,7 @@ export class MemoryEventTransport implements ICliEventTransport {
         // `parallel` deliveries of the group at once; the rest wait their turn
         if (state.inFlight >= (group.parallel ?? DEFAULT_EVENT_PARALLEL)) {
             state.waiting.push(entry);
+            this.limitPending(state, state.waiting);
             return;
         }
         state.inFlight++;
@@ -298,11 +304,29 @@ export class MemoryEventTransport implements ICliEventTransport {
         this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
     }
 
-    /** Starts the waiting deliveries of a plain group while it has room under `parallel`. */
+    /**
+     * Starts the waiting deliveries of a plain group while it has room under `parallel`. Not re-entered: a handler that ends at once would otherwise nest one
+     * call per waiting entry (a stack overflow past a few thousand).
+     */
     private pump(state: GroupState): void {
-        const limit = state.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
-        while (!this.stopped && state.group && !state.group.batch && state.waiting.length && state.inFlight < limit) {
-            void this.deliver(state, state.waiting.shift()!);
+        if (state.pumping) return;
+        state.pumping = true;
+        try {
+            const limit = state.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
+            while (!this.stopped && state.group && !state.group.batch && state.waiting.length && state.inFlight < limit) {
+                void this.deliver(state, state.waiting.shift()!);
+            }
+        } finally {
+            state.pumping = false;
+        }
+    }
+
+    /** A handler slower than the publishers must not grow memory for ever: past the bound the oldest delivery is dead-lettered. */
+    private limitPending(state: GroupState, queue: Entry[]): void {
+        while (queue.length > MAX_PENDING_EVENTS) {
+            const entry = queue.shift()!;
+            entry.error = "the group's queue is full: the handler is slower than the events";
+            this.bury(state, entry);
         }
     }
 
