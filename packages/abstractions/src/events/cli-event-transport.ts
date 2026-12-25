@@ -83,4 +83,6 @@ export interface ICliEventTransport {
     /** Ids omitted: every dead letter of the group. Answers how many were put back. */
     replay(group: string, ids?: string[]): Promise<number>;
     discard(group: string, ids?: string[]): Promise<number>;
+    /** Resolves when no delivery of this copy is running (tests; a retry waiting for its delay does not count). */
+    idle?(): Promise<void>;
 }

@@ -81,6 +81,10 @@ export class MemoryEventTransport implements ICliEventTransport {
         }
     }
 
+    async idle(): Promise<void> {
+        while (this.running.size) await Promise.allSettled([...this.running]);
+    }
+
     async addGroup(group: CliEventGroup): Promise<void> {
         const known = this.groups.get(group.name);
         if (known) {

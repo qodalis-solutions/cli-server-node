@@ -130,6 +130,28 @@ describe('groups', () => {
     });
 });
 
+describe('publish and groups on the memory transport', () => {
+    it('publish awaits the broadcast subscribers in order, then starts each group without waiting for it; idle() waits for the groups', async () => {
+        const bus = busWith();
+        const order: string[] = [];
+        bus.subscribe('a:*', async () => {
+            await sleep(10);
+            order.push('broadcast-1');
+        });
+        bus.subscribe('a:*', () => void order.push('broadcast-2'));
+        bus.subscribe('a:*', () => void order.push('group-sync'), { group: 'test.sync' });
+        bus.subscribe('a:*', async () => {
+            await sleep(30);
+            order.push('group-async');
+        }, { group: 'test.async' });
+        await bus.publish('a:one');
+        // the sync group has finished, the async one has started
+        expect(order).toEqual(['broadcast-1', 'broadcast-2', 'group-sync']);
+        await bus.idle();
+        expect(order).toEqual(['broadcast-1', 'broadcast-2', 'group-sync', 'group-async']);
+    });
+});
+
 describe('local events and history', () => {
     it('a local event (declared or by option) reaches this copy\'s broadcast subscribers and no group', async () => {
         const bus = busWith();

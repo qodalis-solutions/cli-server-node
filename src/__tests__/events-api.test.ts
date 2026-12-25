@@ -187,7 +187,7 @@ describe('dead letters', () => {
             if (fail) throw new Error('boom');
         }, { group: 'demo.worker', maxAttempts: 1 });
         await cli.eventBus.publish('demo:open', { n: 1 });
-        await sleep(20);
+        await cli.eventBus.idle();
         return { heal: () => (fail = false) };
     }
 

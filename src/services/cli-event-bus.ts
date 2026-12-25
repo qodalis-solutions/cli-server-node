@@ -160,6 +160,12 @@ export class CliEventBus implements ICliEventBus {
         }
     }
 
+    /** Resolves when no group delivery of this copy is running (a retry waiting for its delay is not): tests use it instead of sleeping. */
+    async idle(): Promise<void> {
+        await this._starting;
+        await this._transport.idle?.();
+    }
+
     async transportStats(): Promise<CliEventTransportStats> {
         return this._transport.stats();
     }
