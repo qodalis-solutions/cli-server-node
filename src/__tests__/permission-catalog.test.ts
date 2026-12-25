@@ -31,6 +31,8 @@ const CORE_NAMES = [
     'audit:clear',
     'events:read',
     'events:publish',
+    'cache:read',
+    'cache:manage',
     'events:admin',
 ];
 

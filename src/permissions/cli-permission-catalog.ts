@@ -48,6 +48,8 @@ export const CORE_PERMISSIONS: readonly CliPermissionInput[] = [
     { name: 'audit:clear', description: 'Clear the audit log', group: 'Audit' },
     { name: 'events:read', description: 'See the events page: the catalog, history and transport', group: 'Events' },
     { name: 'events:publish', description: 'Publish an event on the server (events publish)', group: 'Events' },
+    { name: 'cache:read', description: 'See the cache: its size, counters and keys', group: 'Cache' },
+    { name: 'cache:manage', description: 'See cache values and clear cache entries', group: 'Cache' },
     { name: 'events:admin', description: 'Dead letters, replay and discard, connections, custom event types and internal events in the history', group: 'Events' },
 ];
 

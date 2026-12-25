@@ -10,6 +10,8 @@ import { DATA_EXPLORER_POLICY_SERVICE, DATA_EXPLORER_SAVED_QUERIES_SERVICE, type
 import { createCliController } from './controllers/cli-controller';
 import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
+import { createCliCacheController } from './controllers/cli-cache-controller';
+import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
 import { CliCache } from './cache/cli-cache';
 import { MemoryCacheStore } from './cache/memory-cache-store';
 import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
@@ -984,6 +986,24 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             }),
         );
 
+        // The cache: stats and keys need cache:read; values and clearing cache:manage (checked per route)
+        routePermissions.push({ path: '/api/v1/qcli/cache', read: 'cache:read' });
+        app.use(
+            '/api/v1/qcli/cache',
+            createCliCacheController({
+                cache,
+                can: (req, permission) => {
+                    const ctx = req.qcliServerAuth;
+                    if (ctx && serverAuth) return authHasPermission(serverAuth, ctx, permission);
+                    return !anonymousRefusal([permission]);
+                },
+                audit: (req, event, details) => {
+                    const actor = req.qcliServerAuth?.userName ?? 'anonymous';
+                    void builder.auditSink?.({ timestamp: Date.now(), event, username: actor, actor, details });
+                },
+            }),
+        );
+
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
         app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, extraCapabilities, eventBus, prompts }));
@@ -1059,6 +1079,14 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     }
     if (cliRoutes && !registry.findProcessor('notifications')) {
         builder.addProcessor(new CliNotificationsCommandProcessor(notifications, () => notificationViewer(getCliCaller())));
+    }
+    if (cliRoutes && !registry.findProcessor('cache')) {
+        builder.addProcessor(
+            new CliCacheCommandProcessor(cache, (details) => {
+                const actor = getCliCaller()?.userName ?? 'anonymous';
+                void builder.auditSink?.({ timestamp: Date.now(), event: 'cache.clear', username: actor, actor, details });
+            }),
+        );
     }
     if (cliRoutes && !registry.findProcessor('events')) {
         builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections()));

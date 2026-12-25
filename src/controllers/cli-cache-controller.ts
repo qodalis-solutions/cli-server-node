@@ -1,0 +1,97 @@
+import { Router, type Request, type Response } from 'express';
+import { pagingOf, sendPagingError } from '@qodalis/cli-server-abstractions';
+import type { CliCache } from '../cache/cli-cache';
+
+export interface CliCacheControllerDeps {
+    cache: CliCache;
+    /** Whether the caller holds the permission (every one on a server without sign-in, except admin ones for an anonymous caller). */
+    can(req: Request, permission: string): boolean;
+    audit?(req: Request, event: string, details: string): void;
+}
+
+const READ = 'cache:read';
+const MANAGE = 'cache:manage';
+const MAX_VALUE_CHARS = 4096;
+
+/**
+ * `/api/v1/qcli/cache` (contract section 14; the gate requires `cache:read`): stats, keys, one entry (`cache:manage`, it shows values)
+ * and clearing (`cache:manage`, audited).
+ */
+export function createCliCacheController(deps: CliCacheControllerDeps): Router {
+    const router = Router();
+    const need = (req: Request, res: Response, permission: string): boolean => {
+        if (deps.can(req, permission)) return true;
+        res.status(403).json({ error: `forbidden: missing permission ${permission}` });
+        return false;
+    };
+
+    router.get('/stats', async (req, res) => {
+        if (!need(req, res, READ)) return;
+        res.json(await deps.cache.statistics());
+    });
+
+    router.get('/keys', async (req, res) => {
+        if (!need(req, res, READ)) return;
+        let paging;
+        try {
+            paging = pagingOf(req.query);
+        } catch (err) {
+            if (sendPagingError(err, res)) return;
+            throw err;
+        }
+        const namespace = typeof req.query.namespace === 'string' && req.query.namespace ? req.query.namespace : undefined;
+        const q = typeof req.query.q === 'string' ? req.query.q : '';
+        const page = await deps.cache.keys(namespace, q, paging.page, paging.size);
+        res.json(page);
+    });
+
+    router.get('/entry', async (req, res) => {
+        if (!need(req, res, MANAGE)) return;
+        const key = typeof req.query.key === 'string' ? req.query.key : '';
+        if (!key) return void res.status(400).json({ error: 'key is required', code: 'invalid_request' });
+        let entry;
+        try {
+            entry = await deps.cache.entry(key);
+        } catch (err) {
+            return void res.status(400).json({ error: (err as Error).message, code: 'invalid_request' });
+        }
+        if (!entry) return void res.status(404).json({ error: 'cache entry not found', code: 'not_found' });
+        const truncated = entry.value.length > MAX_VALUE_CHARS;
+        res.json({ ...entry, value: truncated ? entry.value.slice(0, MAX_VALUE_CHARS) : entry.value, ...(truncated ? { truncated: true } : {}) });
+    });
+
+    router.post('/clear', async (req, res) => {
+        if (!need(req, res, MANAGE)) return;
+        const body = (req.body ?? {}) as { key?: unknown; tag?: unknown; namespace?: unknown; all?: unknown };
+        const given = (['key', 'tag', 'namespace', 'all'] as const).filter((k) => body[k] !== undefined);
+        const invalid = (message: string) => res.status(400).json({ error: message, code: 'invalid_request' });
+        if (given.length !== 1) return void invalid('give exactly one of key, tag, namespace and all');
+        let deleted: number;
+        let what: string;
+        try {
+            if (given[0] === 'key') {
+                if (typeof body.key !== 'string') return void invalid('key is text');
+                deleted = (await deps.cache.delete(body.key)) ? 1 : 0;
+                what = `key ${body.key}`;
+            } else if (given[0] === 'tag') {
+                if (typeof body.tag !== 'string') return void invalid('tag is text');
+                deleted = await deps.cache.deleteByTag(body.tag);
+                what = `tag ${body.tag}`;
+            } else if (given[0] === 'namespace') {
+                if (typeof body.namespace !== 'string' || !body.namespace) return void invalid('namespace is text');
+                deleted = await deps.cache.clearNamespace(body.namespace);
+                what = `namespace ${body.namespace}`;
+            } else {
+                if (body.all !== true) return void invalid('all is true');
+                deleted = await deps.cache.clearAll();
+                what = 'everything';
+            }
+        } catch (err) {
+            return void invalid((err as Error).message);
+        }
+        deps.audit?.(req, 'cache.clear', `${what}: ${deleted} deleted`);
+        res.json({ deleted });
+    });
+
+    return router;
+}

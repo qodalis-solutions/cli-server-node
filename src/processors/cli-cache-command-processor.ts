@@ -1,0 +1,172 @@
+import {
+    CliCommandParameterDescriptor,
+    CliCommandProcessor,
+    CliProcessCommand,
+    col,
+    getPositionals,
+    hasCliPermission,
+    type ICliCommandProcessor,
+    type ICliOutput,
+} from '@qodalis/cli-server-abstractions';
+import type { CliCache } from '../cache/cli-cache';
+import { getCliCaller } from '../auth/cli-caller';
+
+const READ = 'cache:read';
+const MANAGE = 'cache:manage';
+
+const fail = (out: ICliOutput, message: string): number => {
+    out.error(`Error: ${message}`);
+    return 1;
+};
+const text = (command: CliProcessCommand, name: string): string | undefined => (typeof command.args?.[name] === 'string' && command.args[name] ? (command.args[name] as string) : undefined);
+const intArg = (command: CliProcessCommand, name: string, fallback: number, max: number): number => {
+    const raw = command.args?.[name];
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+    return Number.isInteger(n) && n >= 1 && n <= max ? n : fallback;
+};
+const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+const holds = (permission: string): boolean => {
+    const caller = getCliCaller();
+    return !caller || hasCliPermission(caller.permissions, permission);
+};
+const namespaceParam = new CliCommandParameterDescriptor('namespace', 'Only this namespace (the text of a key before the first `:`)', false, 'string');
+const percent = (hits: number, misses: number): string => (hits + misses === 0 ? '' : `${Math.round((hits / (hits + misses)) * 100)}%`);
+
+class CacheStatsProcessor extends CliCommandProcessor {
+    command = 'stats';
+    description = 'The cache: backend, size and the counters of each namespace';
+    requiredPermissions = [READ];
+    parameters = [namespaceParam];
+    constructor(private readonly cache: CliCache) {
+        super();
+    }
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const stats = await this.cache.statistics();
+        const only = text(command, 'namespace');
+        out.info(`Backend ${stats.backend} (${stats.shared ? 'shared by the copies' : 'this copy only'}), ${stats.entries} entries, ${stats.bytes} bytes${stats.maxEntries ? `, limits ${stats.maxEntries} entries / ${stats.maxBytes} bytes` : ''}, default ttl ${stats.defaultTtl} s`);
+        const rows = stats.namespaces.filter((n) => !only || n.name === only);
+        if (rows.length) {
+            out.table(
+                rows.map((n) => [n.name, n.entries, n.bytes, n.hits, n.misses, percent(n.hits, n.misses), n.sets, n.evictions, n.rejected]),
+                [col.code('Namespace'), col.number('Entries'), col.number('Bytes'), col.number('Hits'), col.number('Misses'), col.text('Hit rate'), col.number('Sets'), col.number('Evictions'), col.number('Rejected')],
+            );
+        }
+        return 0;
+    }
+}
+
+class CacheKeysProcessor extends CliCommandProcessor {
+    command = 'keys';
+    description = 'Lists cache keys (sorted, paged)';
+    requiredPermissions = [READ];
+    parameters = [
+        namespaceParam,
+        new CliCommandParameterDescriptor('q', 'Only keys containing this text', false, 'string'),
+        new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1),
+        new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20),
+    ];
+    constructor(private readonly cache: CliCache) {
+        super();
+    }
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const page = intArg(command, 'page', 1, 1_000_000);
+        const size = intArg(command, 'size', 20, 100);
+        const result = await this.cache.keys(text(command, 'namespace'), text(command, 'q') ?? '', page, size);
+        if (!result.items.length) {
+            out.info(this.cache.store.lists ? 'No keys.' : `The ${this.cache.store.name} backend cannot list keys.`);
+            return 0;
+        }
+        out.table(
+            result.items.map((k) => [printable(k.key), k.bytes, k.expiresAt, k.tags.map(printable).join(', ')]),
+            [col.code('Key'), col.number('Bytes'), col.text('Expires'), col.text('Tags')],
+        );
+        out.info(`${result.total} key(s), page ${page}`);
+        return 0;
+    }
+}
+
+class CacheGetProcessor extends CliCommandProcessor {
+    command = 'get';
+    description = 'Shows one cache entry with its value (needs cache:manage)';
+    requiredPermissions = [MANAGE];
+    parameters = [new CliCommandParameterDescriptor('key', 'The key', true, 'string')];
+    constructor(private readonly cache: CliCache) {
+        super();
+    }
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const key = text(command, 'key') ?? getPositionals(command)[0];
+        if (!key) return fail(out, 'usage: cache get <key>');
+        let entry;
+        try {
+            entry = await this.cache.entry(key);
+        } catch (err) {
+            return fail(out, (err as Error).message);
+        }
+        if (!entry) return fail(out, `no cache entry ${printable(key)}`);
+        out.info(`${printable(entry.key)}: ${entry.bytes} bytes, expires ${entry.expiresAt}${entry.tags.length ? `, tags ${entry.tags.map(printable).join(', ')}` : ''}`);
+        out.text(printable(entry.value.length > 4096 ? `${entry.value.slice(0, 4096)} ...` : entry.value));
+        return 0;
+    }
+}
+
+class CacheClearProcessor extends CliCommandProcessor {
+    command = 'clear';
+    description = 'Deletes cache entries: one key, a tag, a namespace or everything';
+    requiredPermissions = [MANAGE];
+    parameters = [
+        new CliCommandParameterDescriptor('key', 'One key', false, 'string'),
+        new CliCommandParameterDescriptor('tag', 'Every entry with this tag', false, 'string'),
+        new CliCommandParameterDescriptor('namespace', 'Every entry of this namespace', false, 'string'),
+        new CliCommandParameterDescriptor('all', 'Everything', false, 'boolean'),
+        new CliCommandParameterDescriptor('yes', 'Confirm', false, 'boolean', ['y']),
+    ];
+    constructor(
+        private readonly cache: CliCache,
+        private readonly audit: (details: string) => void,
+    ) {
+        super();
+    }
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const key = text(command, 'key');
+        const tag = text(command, 'tag');
+        const namespace = text(command, 'namespace');
+        const all = command.args?.all === true;
+        if ([key, tag, namespace, all || undefined].filter((v) => v !== undefined).length !== 1) return fail(out, 'give exactly one of --key, --tag, --namespace and --all');
+        if (!command.args?.yes) return fail(out, 'this deletes cache entries: add --yes to confirm');
+        let deleted: number;
+        let what: string;
+        try {
+            if (key) [deleted, what] = [(await this.cache.delete(key)) ? 1 : 0, `key ${key}`];
+            else if (tag) [deleted, what] = [await this.cache.deleteByTag(tag), `tag ${tag}`];
+            else if (namespace) [deleted, what] = [await this.cache.clearNamespace(namespace), `namespace ${namespace}`];
+            else [deleted, what] = [await this.cache.clearAll(), 'everything'];
+        } catch (err) {
+            return fail(out, (err as Error).message);
+        }
+        this.audit(`${what}: ${deleted} deleted`);
+        out.success(`Deleted ${deleted} cache entr${deleted === 1 ? 'y' : 'ies'} (${printable(what)}).`);
+        return 0;
+    }
+}
+
+/** `cache`: stats, keys, get and clear (contract section 14). Reading needs `cache:read`, `get` and `clear` need `cache:manage`. */
+export class CliCacheCommandProcessor extends CliCommandProcessor {
+    command = 'cache';
+    description = 'The server cache: size and counters, keys, one entry, clearing';
+    module = 'cache';
+    icon = '🗄️';
+    processors: ICliCommandProcessor[];
+    private readonly stats: CacheStatsProcessor;
+
+    constructor(cache: CliCache, audit: (details: string) => void) {
+        super();
+        this.stats = new CacheStatsProcessor(cache);
+        this.processors = [this.stats, new CacheKeysProcessor(cache), new CacheGetProcessor(cache), new CacheClearProcessor(cache, audit)];
+    }
+
+    /** Without a sub-command: the stats (the root has no permission of its own, so it is checked here). */
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        if (!holds(READ)) return fail(out, `forbidden: missing permission ${READ}`);
+        return this.stats.handleOutputAsync(command, out);
+    }
+}
