@@ -34,6 +34,7 @@ const CORE_NAMES = [
     'cache:read',
     'cache:manage',
     'events:admin',
+    'events:operate',
 ];
 
 describe('permission catalog', () => {

@@ -15,7 +15,13 @@ builder.addPlugin(eventsRabbitmqPluginEntry, { url: 'amqp://user:password@host:5
 | `url` (secret) | `QCLI_RABBITMQ_URL` | `amqp://` or `amqps://` |
 | `secret` (secret) | `QCLI_EVENTS_SECRET` | signs every message (HMAC-SHA256); at least 32 characters, the same on every copy |
 | `exchange` | `qcli.events.<id>` (the deployment id is `default` when not set) | the topic exchange, and the prefix of the queues |
+| `scheduleDatabase` | none | a database of the `databases` plugin where delayed events wait (`QcliScheduledEvents`); without it a delayed publish is 409 `delay_needs_database` (there is no broker-side delay) |
 | `prefetch` | 10 | deliveries of a group one copy handles at once when the group sets no `parallel` |
+
+Pause, resume, purge and the rate limit of a group (`ratePerSecond`) work as the server README says: a paused group's consumer is cancelled and what it
+held unstarted goes back to the queue without counting an attempt; the paused groups live in the plugin's settings store (`durable: false` when that store
+is in memory), are announced with `events:group-changed` and re-read every 60 s; purge empties the group queue and its four retry queues; under a rate limit
+the prefetch is `min(parallel, ceil(rate))`.
 
 **Every deployment that shares a broker with another needs its own `deploymentId`** (option of `createCliServer` or `QCLI_DEPLOYMENT_ID`; letters,
 digits, `-` and `_`, at most 32), which becomes part of the default exchange: staging and production on one broker would otherwise share queues

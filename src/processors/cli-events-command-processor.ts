@@ -23,7 +23,7 @@ import type { CliEventCatalog } from '../events/cli-event-catalog';
 import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
 import { eventStats, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
 import { CustomEventTypes, CustomTypeError } from '../events/custom-event-types';
-import { CliEventScheduleError, type CliEventBus } from './../services/cli-event-bus';
+import { CliEventGroupError, CliEventScheduleError, type CliEventBus } from './../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
 import { getCliCaller } from '../auth/cli-caller';
 import type { CliServerAuthContext } from '../auth/cli-server-auth';
@@ -31,6 +31,7 @@ import type { CliServerAuthContext } from '../auth/cli-server-auth';
 const READ = 'events:read';
 const PUBLISH = 'events:publish';
 const ADMIN = 'events:admin';
+const OPERATE = 'events:operate';
 const TYPE_RE = /^[^\s:*]+:[^\s*]+$/;
 
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the result as JSON', false, 'boolean');
@@ -598,6 +599,182 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
     }
 }
 
+/** The queues: the groups with their state, depth and limits (contract 28.3). */
+class EventsGroupsProcessor extends CliCommandProcessor {
+    command = 'groups';
+    description = 'The event groups, which are the queues: state, depth and limits';
+    requiredPermissions = [ADMIN];
+    parameters = [new CliCommandParameterDescriptor('q', 'Text in the group, pattern or title', false, 'string'), ...pageParams, jsonParam];
+
+    constructor(private readonly bus: () => CliEventBus | undefined) {
+        super();
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const bus = this.bus();
+        if (!bus) return fail(out, 'the event bus is not available');
+        const q = text(command, 'q')?.toLowerCase();
+        const page = intArg(command, 'page', 1, 1, 1_000_000);
+        const size = intArg(command, 'size', 20, 1, 100);
+        const all = (await bus.listGroups()).filter((g) => !q || `${g.group} ${g.pattern} ${g.title ?? ''} ${g.source}`.toLowerCase().includes(q)).sort((a, b) => a.group.localeCompare(b.group));
+        const items = all.slice((page - 1) * size, page * size);
+        if (command.args?.json) {
+            out.text(JSON.stringify({ items, total: all.length }, null, 2));
+            return 0;
+        }
+        if (!items.length) {
+            out.info('No groups.');
+            return 0;
+        }
+        out.table(
+            items.map((g) => [g.group, g.pattern, g.state + (g.state === 'paused' && !g.durable ? ' (this copy only)' : ''), g.pending, g.inFlight, g.dead, g.ratePerSecond ?? '', g.parallel, g.system ? 'system' : '']),
+            [col.code('Group'), col.code('Pattern'), col.text('State'), col.number('Pending'), col.number('In flight'), col.number('Dead'), col.number('Rate /s'), col.number('Parallel'), col.text('')],
+            { page: { skip: (page - 1) * size, take: size }, total: all.length },
+        );
+        return 0;
+    }
+}
+
+/** `events group pause|resume|purge|replay-all|discard-all <group> [--confirm <group>]` (events:operate; a system group needs its name in --confirm). */
+class EventsGroupActionProcessor extends CliCommandProcessor {
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [OPERATE];
+    parameters = [new CliCommandParameterDescriptor('confirm', 'The group name again: a system group (flows, jobs, identity) needs it', false, 'string')];
+
+    constructor(
+        readonly command: 'pause' | 'resume' | 'purge' | 'replay-all' | 'discard-all',
+        readonly description: string,
+        private readonly bus: () => CliEventBus | undefined,
+        private readonly audit?: (event: string, details: string) => void,
+    ) {
+        super();
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const bus = this.bus();
+        if (!bus) return fail(out, 'the event bus is not available');
+        const [group] = getPositionals(command);
+        if (!group) return fail(out, `usage: events group ${this.command} <group> [--confirm <group>]`);
+        const confirm = text(command, 'confirm');
+        try {
+            let audit: string;
+            if (this.command === 'pause' || this.command === 'resume') {
+                const info = await bus.requireGroup(group);
+                const done = await bus.setGroupState(group, this.command === 'pause' ? 'paused' : 'running', { confirm });
+                out.success(`${group} is ${done.state === 'paused' ? 'paused' : 'running'}${done.state === 'paused' && !done.durable ? ' (on this copy only, until it restarts)' : ''}.`);
+                if (done.state === 'paused' && info.pauseEffect) out.warning(info.pauseEffect);
+                audit = `${done.previous} -> ${done.state}`;
+            } else if (this.command === 'purge') {
+                const done = await bus.purgeGroup(group, { confirm });
+                out.success(`Purged ${done.purged} pending event(s) of ${group}.`);
+                audit = String(done.purged);
+            } else {
+                const action = this.command === 'replay-all' ? 'replay' : 'discard';
+                const done = await bus.actOnAllDeadLetters(group, action, { confirm });
+                out.success(`${action === 'replay' ? 'Replayed' : 'Discarded'} ${done.count} dead letter(s) of ${group}${done.more ? '; more are left: run it again' : ''}.`);
+                audit = `${done.count}${done.more ? '+' : ''}`;
+            }
+            this.audit?.(`events.group.${this.command}`, `${group} ${audit}`);
+            return 0;
+        } catch (err) {
+            if (err instanceof CliEventGroupError) return fail(out, `${err.code}: ${err.message}`);
+            throw err;
+        }
+    }
+}
+
+class EventsGroupProcessor extends CliCommandProcessor {
+    command = 'group';
+    description = 'Operate an event group: pause, resume, purge, replay-all, discard-all (events group <action> <group>)';
+    processors: ICliCommandProcessor[];
+
+    constructor(bus: () => CliEventBus | undefined, audit?: (event: string, details: string) => void) {
+        super();
+        this.processors = [
+            new EventsGroupActionProcessor('pause', 'Stops a group from starting new deliveries; what runs finishes', bus, audit),
+            new EventsGroupActionProcessor('resume', 'Lets a paused group start deliveries again', bus, audit),
+            new EventsGroupActionProcessor('purge', "Drops a group's pending deliveries (not the ones in flight, the dead letters or the events)", bus, audit),
+            new EventsGroupActionProcessor('replay-all', 'Puts up to 500 dead letters of a group back for delivery', bus, audit),
+            new EventsGroupActionProcessor('discard-all', 'Deletes up to 500 dead letters of a group', bus, audit),
+        ];
+    }
+
+    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        out.info('events group pause|resume|purge|replay-all|discard-all <group> [--confirm <group>]');
+        return 0;
+    }
+}
+
+/** The delayed events waiting for their time (contract 28.1). */
+class EventsScheduledProcessor extends CliCommandProcessor {
+    command = 'scheduled';
+    description = 'The delayed events waiting for their time (events scheduled [--type <pattern>])';
+    requiredPermissions = [READ];
+    parameters = [new CliCommandParameterDescriptor('type', 'An event type, `ns:*` or `*`', false, 'string'), ...pageParams, jsonParam];
+
+    constructor(
+        private readonly catalog: CliEventCatalog,
+        private readonly bus: () => CliEventBus | undefined,
+    ) {
+        super();
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const bus = this.bus();
+        if (!bus) return fail(out, 'the event bus is not available');
+        const page = intArg(command, 'page', 1, 1, 1_000_000);
+        const size = intArg(command, 'size', 20, 1, 100);
+        const admin = holds(ADMIN);
+        const { items, total } = await bus.listScheduled(text(command, 'type'), page, size);
+        // The data is shown only to a caller inside the event's audience (events:admin sees every one), like the history
+        const shown = items.map((e) => {
+            const inside = visibleTo({ ...e, timestamp: e.requestedAt, audience: e.audience as CliEvent['audience'] });
+            return { id: e.id, type: e.type, source: e.source, notBefore: e.notBefore, requestedAt: e.requestedAt, ...(inside ? { data: admin ? e.data : limitWireData(this.catalog.find(e.type)?.schema, e.data) } : {}) };
+        });
+        if (command.args?.json) {
+            out.text(JSON.stringify({ items: shown, total }, null, 2));
+            return 0;
+        }
+        if (!shown.length) {
+            out.info('Nothing is scheduled.');
+            return 0;
+        }
+        out.table(
+            shown.map((e) => [e.id, e.type, e.notBefore, e.requestedAt, e.source]),
+            [col.code('Id'), col.code('Type'), col.text('Due'), col.text('Asked'), col.text('Source')],
+            { page: { skip: (page - 1) * size, take: size }, total },
+        );
+        return 0;
+    }
+}
+
+class EventsCancelProcessor extends CliCommandProcessor {
+    command = 'cancel';
+    description = 'Cancels a scheduled event (events cancel <id>)';
+    acceptsValue = true;
+    valueRequired = true;
+    requiredPermissions = [OPERATE];
+
+    constructor(
+        private readonly bus: () => CliEventBus | undefined,
+        private readonly audit?: (event: string, details: string) => void,
+    ) {
+        super();
+    }
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const bus = this.bus();
+        if (!bus) return fail(out, 'the event bus is not available');
+        const [id] = getPositionals(command);
+        if (!id) return fail(out, 'usage: events cancel <id>');
+        if (!(await bus.cancelScheduled(id))) return fail(out, `no scheduled event ${id} (it may have gone out already)`);
+        this.audit?.('events.scheduled.cancel', id);
+        out.success(`Cancelled ${id}.`);
+        return 0;
+    }
+}
+
 /**
  * `events`: the catalog, history, publishing, tailing, transport, connections, custom types and dead letters. Reading needs
  * `events:read`, `publish` needs `events:publish`, connections, type changes, dead letters, replay and discard need `events:admin`.
@@ -617,6 +794,7 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
         connections: () => CliEventConnection[],
         revalidate?: () => ((ctx: CliServerAuthContext) => Promise<CliServerAuthContext | undefined>) | undefined,
         subscribers?: CliEventSubscribersRegistry,
+        audit?: (event: string, details: string) => void,
     ) {
         super();
         this.list = new EventsCatalogProcessor(catalog);
@@ -632,6 +810,10 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
             new EventsDeadLettersProcessor(bus),
             new EventsDeadLetterActionProcessor('replay', 'Puts dead letters of a group back for delivery (--id <id>... or --all)', bus),
             new EventsDeadLetterActionProcessor('discard', 'Deletes dead letters of a group (--id <id>... or --all, with --yes)', bus),
+            new EventsGroupsProcessor(bus),
+            new EventsGroupProcessor(bus, audit),
+            new EventsScheduledProcessor(catalog, bus),
+            new EventsCancelProcessor(bus, audit),
         ];
     }
 

@@ -589,3 +589,54 @@ describe('the outbox keeps the absolute time of a delayed event', () => {
         await bus.stop();
     });
 });
+
+describe('commands', () => {
+    it('events groups, group pause/resume/purge with --confirm, scheduled and cancel', async () => {
+        const cli = server();
+        cli.eventBus.subscribe('w:*', () => undefined, { group: 'w.work', title: 'Does work', pauseEffect: 'No work is done' });
+        cli.eventBus.subscribe('j:*', () => undefined, { group: 'jobs.events', system: true });
+        await cli.startEvents();
+        const groups = await runCommand(cli, 'events groups');
+        expect(groups.exitCode).toBe(0);
+        expect(groups.plain).toContain('w.work');
+        expect(groups.plain).toContain('jobs.events');
+        const paused = await runCommand(cli, 'events group pause w.work');
+        expect(paused.exitCode).toBe(0);
+        expect(paused.plain).toContain('w.work is paused');
+        expect(paused.plain).toContain('No work is done');
+        expect((await runCommand(cli, 'events groups --json')).plain).toContain('"state": "paused"');
+        expect((await runCommand(cli, 'events group resume w.work')).exitCode).toBe(0);
+        const needs = await runCommand(cli, 'events group purge jobs.events');
+        expect(needs.exitCode).toBe(1);
+        expect(needs.plain).toContain('confirm_required');
+        expect((await runCommand(cli, 'events group purge jobs.events --confirm jobs.events')).plain).toContain('Purged 0');
+        expect((await runCommand(cli, 'events group pause instance.abc')).plain).toContain('unknown_group');
+        // scheduled
+        await runCommand(cli, 'events publish w:later --delay 600');
+        const scheduled = await runCommand(cli, 'events scheduled --json');
+        const { items } = JSON.parse(scheduled.plain.slice(scheduled.plain.indexOf('{')));
+        expect(items).toHaveLength(1);
+        expect((await runCommand(cli, `events cancel ${items[0].id}`)).plain).toContain('Cancelled');
+        expect((await runCommand(cli, `events cancel ${items[0].id}`)).exitCode).toBe(1);
+        expect((await runCommand(cli, 'events scheduled')).plain).toContain('Nothing is scheduled');
+    });
+
+    it('the operating commands need events:operate; reading groups needs events:admin', async () => {
+        const cli = createCliServer({});
+        open.push(cli);
+        cli.eventBus.subscribe('w:*', () => undefined, { group: 'w.work' });
+        const { tokens } = await protect(cli, {
+            reader: ['commands:execute', 'events:read'],
+            admin: ['commands:execute', 'events:read', 'events:admin'],
+            operator: ['commands:execute', 'events:read', 'events:admin', 'events:operate'],
+        });
+        await cli.startEvents();
+        expect((await runCommand(cli, 'events groups', tokens.reader)).exitCode).not.toBe(0);
+        expect((await runCommand(cli, 'events groups', tokens.admin)).exitCode).toBe(0);
+        for (const line of ['events group pause w.work', 'events group purge w.work', 'events cancel x']) {
+            const denied = await runCommand(cli, line, tokens.admin);
+            expect(`${denied.status}:${denied.exitCode}:${denied.plain}`, line).toMatch(/events:operate|403|forbidden/);
+        }
+        expect((await runCommand(cli, 'events group pause w.work', tokens.operator)).exitCode).toBe(0);
+    });
+});

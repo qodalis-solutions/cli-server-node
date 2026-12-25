@@ -70,9 +70,9 @@ describe('GET /permissions', () => {
         expect(names((await request(cli.app).get(`${BASE}/permissions`).set(auth(bob.token))).body)).toEqual(['users:read']);
         const all = await request(cli.app).get(`${BASE}/permissions?all=true`).set(auth(bob.token));
         expect(all.status).toBe(200);
-        expect(all.body).toHaveLength(38);
+        expect(all.body).toHaveLength(39);
         const rootAll = await request(cli.app).get(`${BASE}/permissions?all=true`).set(auth((await login(cli.app, 'root', ROOT_PASS)).token));
-        expect(rootAll.body).toHaveLength(38);
+        expect(rootAll.body).toHaveLength(39);
     });
 
     it('?all=<other> → 400; anonymous → 401', async () => {
@@ -111,7 +111,7 @@ describe('GET /permissions', () => {
         const { cli, plugin } = await startServer();
         cli.setAuth(undefined);
         cli.setAuth(plugin.serverAuth);
-        expect(cli.builder.permissions.all()).toHaveLength(38);
+        expect(cli.builder.permissions.all()).toHaveLength(39);
         expect(plugin.authService.permissionCatalog()).toBe(cli.builder.permissions);
     });
 
@@ -135,7 +135,7 @@ describe('GET /permissions', () => {
         cli.setAuth(undefined);
         expect(() => cli.setAuth(plugin.serverAuth)).not.toThrow();
         expect(() => plugin.serverAuth.attachToServer({ broadcast: () => undefined, permissions: cli.builder.permissions })).not.toThrow();
-        expect(cli.builder.permissions.all()).toHaveLength(38);
+        expect(cli.builder.permissions.all()).toHaveLength(39);
         expect(cli.builder.permissions.find('users:read')?.surface).toBe('cli');
     });
 });

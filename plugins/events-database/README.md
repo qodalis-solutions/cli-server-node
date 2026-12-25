@@ -32,6 +32,12 @@ builder.addPlugin(eventsDatabasePluginEntry, { database: 'main' });   // QCLI_EV
   `parallel` (default 10) run at once per group. A claim counts as an attempt, so a copy that dies mid-handler ends dead-lettered after
   `maxAttempts`. Success deletes the delivery; failure retries after 5 s, 30 s, 3 min, 18 min, 18 min; then it is **dead** and kept with
   its event. Replay puts a dead delivery back to `pending` with no attempts, discard deletes it.
+- **Rate, pause, purge**: a group with `ratePerSecond` claims only `min(free slots, whole tokens)` deliveries, so a low rate never costs an attempt for work that did not
+  start. `QcliEventGroups.State` (`running` or `paused`, migration `2`) is read by every copy with its poll; a pause releases claims that did not start (`ClaimToken` and
+  `LeaseUntil` cleared, `Attempts` as before). Purge deletes the group's `pending` deliveries that are not under a live lease (retries waiting included), in pages of 1,000.
+- **Scheduled events** (migration `3`): `QcliScheduledEvents` (`Id` = the event id, `Type`, `Source`, `DataJson`, `AudienceJson`, `CorrelationId`, `CausationId`, `Hops`,
+  `NotBefore`, `RequestedAt`, `ClaimToken`, `LeaseUntil`, `CreatedAt`; index on `NotBefore`; at most 100,000 rows). A delayed event is a row here, not an event, so retention never
+  touches it and nothing is fanned out before it is due; any copy claims a due row, publishes it as an ordinary event (`QcliEvents.RequestedAt` keeps the request time) and deletes the row.
 - **Stats**: counts by group and status; `instances` is the number of live copies.
 
 The events API and commands (`events transport`, `events dead-letters`, `events replay`, `events discard`) work as on the memory

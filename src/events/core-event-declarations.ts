@@ -28,6 +28,14 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         history: false,
     },
     {
+        type: 'events:group-changed',
+        description: 'An event group was paused or resumed (RabbitMQ): the other copies read the group states again at once',
+        group: 'Events',
+        audience: 'internal',
+        triggers: false,
+        history: false,
+    },
+    {
         type: 'config:changed',
         description: 'A setting changed (API, config command or MCP)',
         group: 'Config',

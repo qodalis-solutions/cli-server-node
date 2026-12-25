@@ -1152,7 +1152,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         );
     }
     if (cliRoutes && !registry.findProcessor('events')) {
-        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections(), () => eventSocketManager.revalidateCaller(), eventSubscribers));
+        builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections(), () => eventSocketManager.revalidateCaller(), eventSubscribers, (event, details) => {
+            const actor = getCliCaller()?.userName ?? 'anonymous';
+            void builder.auditSink?.({ timestamp: Date.now(), event, username: actor, actor, details });
+        }));
     }
     // The server's own sources: the security warning, restart required (now and on every change)
     syncAnonymousAdminNotification(notifications, allowAnonymousAdmin);
