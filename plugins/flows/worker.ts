@@ -29,9 +29,12 @@ interface InFlight {
  */
 export class FlowWorker {
     private readonly timer: FlowTimer;
+    /** The runs this worker advances, by `<claim token>:<run id>`: a run claimed again under another token never shadows the earlier flight. */
     private readonly inFlight = new Map<string, InFlight>();
     private interval: unknown;
     private wakeHandle: unknown;
+    /** When the pending wake-up fires (ms): a later request never replaces a nearer one. */
+    private wakeAtMs = Infinity;
     private started = false;
     private draining = false;
     private ticking = false;
@@ -62,9 +65,16 @@ export class FlowWorker {
     /** Looks for work now (after `afterMs`): a run was queued, or a wait is due soon. Coalesced. */
     wake(afterMs = 0): void {
         if (!this.started || this.draining) return;
-        if (this.wakeHandle !== undefined) this.timer.clear(this.wakeHandle);
+        const at = this.options.clock().getTime() + afterMs;
+        if (this.wakeHandle !== undefined) {
+            // A wake-up that is already pending and no later than this one stays; a nearer request replaces it
+            if (this.wakeAtMs <= at) return;
+            this.timer.clear(this.wakeHandle);
+        }
+        this.wakeAtMs = at;
         this.wakeHandle = this.timer.set(() => {
             this.wakeHandle = undefined;
+            this.wakeAtMs = Infinity;
             void this.tick().catch((err) => this.logError(err));
         }, afterMs);
     }
@@ -96,11 +106,11 @@ export class FlowWorker {
             .advance(run, token, ctrl.signal)
             .catch((err) => this.logError(err, run.id))
             .finally(() => {
-                this.inFlight.delete(run.id);
+                this.inFlight.delete(`${token}:${run.id}`);
                 // A slot is free and the last claim found more work than it could take: refill it without waiting for the poll
                 if (this.backlog) this.wake(0);
             });
-        this.inFlight.set(run.id, { runId: run.id, token, ctrl, done });
+        this.inFlight.set(`${token}:${run.id}`, { runId: run.id, token, ctrl, done });
     }
 
     /** Resolves when the runs in flight have stopped (tests and shutdown). */
@@ -115,6 +125,7 @@ export class FlowWorker {
         this.timer.clear(this.interval);
         if (this.wakeHandle !== undefined) this.timer.clear(this.wakeHandle);
         this.wakeHandle = undefined;
+        this.wakeAtMs = Infinity;
         const flights = [...this.inFlight.values()];
         for (const flight of flights) flight.ctrl.abort();
         await Promise.all(flights.map((f) => f.done));
