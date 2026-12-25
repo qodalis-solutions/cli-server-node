@@ -808,6 +808,14 @@ export class DatabaseEventTransport implements ICliEventTransport {
                 await this.register();
             } else if (names.length) {
                 await this.session((db, t, q) => db.query(`UPDATE ${t('EventGroups')} SET ${q('SeenAt')} = ? WHERE ${q('Name')} IN (${marks(names.length)})`, [this.iso(), ...names]));
+                // Another copy removes the instance group of a copy it thought dead (a stall of more than the ttl), and the retention a group nobody
+                // subscribed for long: the update above then touches no row. Registered again at once, or this copy would get no broadcast ever again
+                const present = await this.session((db, t, q) => db.query<Row>(`SELECT ${q('Name')} FROM ${t('EventGroups')} WHERE ${q('Name')} IN (${marks(names.length)})`, names));
+                if (present.length < names.length) {
+                    this.registered = false;
+                    this.healthy(false, 'events database: this copy was removed by another copy; registering again');
+                    await this.register();
+                }
             }
             await this.removeDeadCopies();
             if (options.retention || this.now().getTime() >= this.nextRetentionAt) {

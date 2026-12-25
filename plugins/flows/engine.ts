@@ -58,7 +58,7 @@ export interface FlowEngineOptions {
      * Everything a run's end owes others: closing its tasks, cancelling its children, telling its parent. Awaited before the final save and
      * idempotent, so a crash in between repeats it when the run is claimed again; a failure stops the end (the run is retried).
      */
-    onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean }) => Promise<void> | void;
+    onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean; eventWait: boolean }) => Promise<void> | void;
     /** Resolves `secrets.<NAME>` while a step's config is rendered. */
     secrets?: FlowSecretResolver;
     /** Test hook: a scripted executor for a node id, used instead of its step type's `execute`. */
@@ -125,12 +125,12 @@ export function retryDelayMs(strategy: string, delayMs: number, attempt: number)
 export const NO_DEADLINE = '9999-12-31T23:59:59.999Z';
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const kindsOf = new WeakMap<object, { task: boolean; subflow: boolean }>();
-const nodeKinds = (graph: CompiledGraph): { task: boolean; subflow: boolean } => {
+const kindsOf = new WeakMap<object, { task: boolean; subflow: boolean; eventWait: boolean }>();
+const nodeKinds = (graph: CompiledGraph): { task: boolean; subflow: boolean; eventWait: boolean } => {
     let known = kindsOf.get(graph);
     if (!known) {
         const types = new Set([...graph.nodes.values()].map((n) => n.type));
-        known = { task: types.has('human.task'), subflow: types.has('control.subflow') };
+        known = { task: types.has('human.task'), subflow: types.has('control.subflow'), eventWait: types.has('control.waitForEvent') };
         kindsOf.set(graph, known);
     }
     return known;
@@ -695,7 +695,7 @@ export class FlowEngine {
         if (this.options.onRunEnd && !w.lost) {
             const flags = nodeKinds(w.graph);
             const child = isObject(w.run.trigger) && (w.run.trigger as { kind?: unknown }).kind === 'flow';
-            if (flags.task || flags.subflow || child) await this.options.onRunEnd({ ...w.run, status, output: result.output ?? null, error, completedAt, state: w.state }, flags);
+            if (flags.task || flags.subflow || flags.eventWait || child) await this.options.onRunEnd({ ...w.run, status, output: result.output ?? null, error, completedAt, state: w.state }, flags);
         }
         const ok = await this.checkpoint(w, { status, output: result.output ?? null, error, completedAt, wakeAt: null, claimToken: null, leaseUntil: null });
         if (ok) await this.emit(w, status === 'timed_out' ? 'flow:run-failed' : `flow:run-${status}`);

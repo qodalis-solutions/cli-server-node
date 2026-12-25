@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'crypto';
-import type { CliEvent } from '@qodalis/cli-server-abstractions';
+import { cloudEventToEvent, type CliEvent } from '@qodalis/cli-server-abstractions';
 
 /** The header that carries the signature: hex HMAC-SHA256 of the message body (contract 3A.5). */
 export const SIGNATURE_HEADER = 'x-qcli-signature';
@@ -45,26 +45,17 @@ export function encodeEvent(event: CliEvent): Buffer {
     return Buffer.from(JSON.stringify(body), 'utf8');
 }
 
-/** The event of a message body; undefined when it is not a CloudEvents document of ours. */
+/**
+ * The event of a message body; undefined when it is not a CloudEvents document of ours. Strict, as the contract's section 6 says (the same
+ * rules as `cloudEventToEvent`): a `time`, a source that starts with `qcli/`, a whole `qclihops` of 0 or more.
+ */
 export function decodeEvent(body: Buffer): CliEvent | undefined {
-    let doc: Record<string, unknown>;
+    let doc: unknown;
     try {
-        doc = JSON.parse(body.toString('utf8')) as Record<string, unknown>;
+        doc = JSON.parse(body.toString('utf8'));
     } catch {
         return undefined;
     }
-    if (!doc || typeof doc !== 'object' || doc.specversion !== '1.0' || typeof doc.id !== 'string' || typeof doc.type !== 'string' || typeof doc.source !== 'string') return undefined;
-    const data = doc.data && typeof doc.data === 'object' && !Array.isArray(doc.data) ? (doc.data as Record<string, unknown>) : {};
-    const audience = doc.qcliaudience && typeof doc.qcliaudience === 'object' ? (doc.qcliaudience as CliEvent['audience']) : {};
-    return {
-        id: doc.id,
-        type: doc.type,
-        source: doc.source.startsWith('qcli/') ? doc.source.slice(5) : doc.source,
-        timestamp: typeof doc.time === 'string' ? doc.time : new Date().toISOString(),
-        data,
-        audience,
-        hops: typeof doc.qclihops === 'number' ? doc.qclihops : 0,
-        ...(typeof doc.qclicorrelationid === 'string' ? { correlationId: doc.qclicorrelationid } : {}),
-        ...(typeof doc.qclicausationid === 'string' ? { causationId: doc.qclicausationid } : {}),
-    };
+    const decoded = cloudEventToEvent(doc);
+    return decoded.ok ? decoded.event : undefined;
 }

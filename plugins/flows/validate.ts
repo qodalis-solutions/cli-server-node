@@ -220,6 +220,9 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         if (node.type === 'action.publishEvent' && typeof config.event === 'string' && !config.event.includes('{{') && context.reservedEventType?.(config.event)) {
             out.push(problem('reserved_event_type', `${config.event} is an event of another plugin: a flow cannot publish it`, { nodeId: node.id, field: 'event' }));
         }
+        if (node.type === 'control.waitForEvent' && typeof config.event === 'string' && config.event.includes('*')) {
+            out.push(problem('invalid_field', 'event is one event type, not a pattern', { nodeId: node.id, field: 'event' }));
+        }
         if ((node.type === 'trigger.event' || node.type === 'control.waitForEvent') && typeof config.event === 'string' && !config.event.includes('{{') && !config.event.includes('*')) {
             const refused = context.eventTrigger?.(config.event, definition.permissions ?? []);
             if (refused) out.push(problem(refused.code, refused.message, { nodeId: node.id, field: 'event' }));

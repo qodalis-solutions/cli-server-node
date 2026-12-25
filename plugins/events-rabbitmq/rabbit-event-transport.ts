@@ -43,6 +43,10 @@ export interface RabbitEventTransportOptions {
     publishTimeoutMs?: number;
     reconnectMinMs?: number;
     reconnectMaxMs?: number;
+    /** How long `stop` waits for running handlers (default 10 s, contract 4.3). */
+    stopWaitMs?: number;
+    /** A broadcast message older than this (by its signed `time`) is dropped (default 5 minutes): a replayed old message does nothing. */
+    maxBroadcastAgeMs?: number;
     driver?: AmqpDriver;
 }
 
@@ -137,13 +141,28 @@ export class RabbitEventTransport implements ICliEventTransport {
     }
 
     /** A channel that fails takes the connection with it: everything is declared again on the next one. */
-    private watch(channel: Channel): void {
+    private watch(channel: Channel, lost?: () => void): void {
         this.channels.add(channel);
         channel.on('error', (err: Error) => this.host?.log.warn('an events broker channel failed', err));
         channel.on('close', () => {
             this.channels.delete(channel);
-            if (!this.stopped && this.connection && [this.publisher, this.admin].includes(channel as never)) void this.connection.close().catch(() => undefined);
+            if (this.stopped || !this.connection) return;
+            if ([this.publisher, this.admin].includes(channel as never)) void this.connection.close().catch(() => undefined);
+            else lost?.();
         });
+    }
+
+    /** A consumer channel that closed alone (a channel-level error of the broker): opened again with its consumer, after a moment. */
+    private restoreLater(what: string, restore: () => Promise<void>): void {
+        this.host?.log.warn(`the events broker closed the channel of ${what}: opening it again`);
+        const timer = setTimeout(() => {
+            if (this.stopped || !this.connection) return;
+            restore().catch((err) => {
+                this.host?.log.warn(`opening the channel of ${what} again failed`, err);
+                this.restoreLater(what, restore);
+            });
+        }, this.options.reconnectMinMs ?? 1000);
+        timer.unref?.();
     }
 
     private onClosed(connection: ChannelModel): void {
@@ -189,7 +208,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         for (const runtime of this.groups.values()) {
             if (runtime.channel && runtime.consumerTag) await runtime.channel.cancel(runtime.consumerTag).catch(() => undefined);
         }
-        await Promise.race([Promise.allSettled([...this.running]), new Promise((resolve) => setTimeout(resolve, 5000).unref?.())]);
+        await Promise.race([Promise.allSettled([...this.running]), new Promise((resolve) => setTimeout(resolve, this.options.stopWaitMs ?? 10_000).unref?.())]);
         const connection = this.connection;
         this.connection = undefined;
         this.publisher = undefined;
@@ -266,7 +285,7 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     private async openInstanceQueue(connection: ChannelModel): Promise<void> {
         const channel = await connection.createChannel();
-        this.watch(channel);
+        this.watch(channel, () => this.restoreLater('the broadcast queue', () => this.openInstanceQueue(this.connection!)));
         const queue = this.instanceQueue();
         await channel.assertQueue(queue, { exclusive: true, autoDelete: true, durable: false });
         await channel.bindQueue(queue, this.exchange, '#');
@@ -281,6 +300,13 @@ export class RabbitEventTransport implements ICliEventTransport {
                 }
                 const event = decodeEvent(msg.content);
                 if (!event) return;
+                // The signature covers the body, including its `time`, and nothing else is fresh: a signed message older than 5 minutes is a replay
+                const age = Date.now() - Date.parse(event.timestamp);
+                if (!(age <= (this.options.maxBroadcastAgeMs ?? 5 * 60_000))) {
+                    this.droppedBroadcasts++;
+                    this.host!.log.warn(`a broadcast event older than ${(this.options.maxBroadcastAgeMs ?? 5 * 60_000) / 1000} seconds was dropped (${this.droppedBroadcasts} dropped so far)`);
+                    return;
+                }
                 const job = this.host!.deliverBroadcast(event).catch((err) => this.host!.log.warn(`a broadcast subscriber failed for ${event.type}: ${cut(err)}`));
                 this.track(job);
             },
@@ -334,7 +360,16 @@ export class RabbitEventTransport implements ICliEventTransport {
         }
         await admin.assertQueue(this.deadQueue(group.name), { durable: true });
         const channel = await this.connection!.createChannel();
-        this.watch(channel);
+        this.watch(channel, () => {
+            // Still this runtime's channel (not replaced or detached): the consumer is gone with it
+            if (runtime.channel !== channel || this.groups.get(group.name) !== runtime) return;
+            runtime.channel = undefined;
+            runtime.consumerTag = undefined;
+            runtime.buffer = [];
+            this.restoreLater(`the group ${group.name}`, async () => {
+                if (this.groups.get(group.name) === runtime && !runtime.channel) await this.attach(runtime);
+            });
+        });
         runtime.channel = channel;
         await channel.prefetch(group.batch ? group.batch.maxBatch : group.parallel ?? this.options.prefetch ?? DEFAULT_EVENT_PARALLEL);
         const consumer = await channel.consume(queue, (msg) => (msg ? this.onGroupMessage(runtime, channel, msg) : this.onConsumerCancelled(runtime)), { noAck: false });

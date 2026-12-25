@@ -48,13 +48,24 @@ describe('event waits are rows of the store', () => {
         await put('plain', 'acme:go', {}, 'a');
         await put('match-no', 'acme:go', { match: { 'data.shop': 'south' } }, 'b');
         await put('match-yes', 'acme:go', { match: { 'data.shop': 'north' } }, 'c');
-        await put('filter-yes', 'acme:*', { filter: 'data.n > 1' }, 'd');
+        await put('filter-yes', 'acme:go', { filter: 'data.n > 1' }, 'd');
         await put('expired', 'acme:go', { until: Date.parse(T) - 1 }, 'e');
         const event = { id: 'e1', type: 'acme:go', timestamp: T, data: { shop: 'north', n: 2 }, audience: {}, source: 'x', hops: 0 };
         await (waiters as unknown as { process(e: unknown[]): Promise<void> }).process([event]);
         expect(signals.map((s) => s[1]).sort()).toEqual(['a', 'c', 'd']);
         // the delivered and the expired are gone; the one that did not match stays
         expect((await store.eventWaitsOfTypes(['acme:go', 'acme:*'])).map((w) => w.id)).toEqual(['match-no']);
+    });
+
+    it('a row is deleted by whichever process ends the run (by run id), also one that never wrote it', async () => {
+        const store = await seeded(3, 3);
+        const writer = new EventWaiters({ service: () => ({}) as never, store, eventBus: bus, clock: () => new Date(T) });
+        const other = new EventWaiters({ service: () => ({}) as never, store, eventBus: bus, clock: () => new Date(T) });
+        await store.insertEventWait({ id: 'w1', runId: 'r1', stepId: 'a', tokenId: '1', type: 'acme:go', matchJson: JSON.stringify({ until: Date.parse(T) + 3600_000 }), createdAt: T });
+        await store.insertEventWait({ id: 'w2', runId: 'r2', stepId: 'a', tokenId: '1', type: 'acme:go', matchJson: JSON.stringify({ until: Date.parse(T) + 3600_000 }), createdAt: T });
+        void writer;
+        await other.runEnded('r1');
+        expect((await store.eventWaitsOfTypes(['acme:go'])).map((w) => w.id)).toEqual(['w2']);
     });
 });
 

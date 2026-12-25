@@ -47,8 +47,6 @@ export class EventWaiters {
     /** Events skipped for lack of a permission (counted, each run and type warned once). */
     skipped = 0;
     private readonly warned = new Set<string>();
-    /** Runs of this process that wrote a wait: only they pay a delete when they end (a leftover of another copy goes by expiry). */
-    private readonly writers = new Set<string>();
 
     constructor(
         private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; events?: { find(type: string): CliNormalizedDeclaration | undefined } },
@@ -59,6 +57,8 @@ export class EventWaiters {
             execute: async (ctx) => {
                 const c = ctx.config;
                 const pattern = typeof c.event === 'string' ? c.event : '';
+                // One event type: a wait row is found by the type of the event that arrives, so a pattern could never be satisfied
+                if (pattern.includes('*')) throw new FlowStepError('config_error', `event is one event type, not a pattern (${pattern})`);
                 const ms = parseDuration(c.timeout);
                 if (ms === undefined) throw new FlowStepError('config_error', 'timeout must be a duration such as 30s, 5m or 2d');
                 if (ms > MAX_WAIT_MS) throw new FlowStepError('config_error', 'a wait is at most 30 days');
@@ -66,7 +66,6 @@ export class EventWaiters {
                 if (filter) parseExpression(filter);
                 const match = c.match && typeof c.match === 'object' && !Array.isArray(c.match) && Object.keys(c.match).length ? (c.match as Record<string, unknown>) : undefined;
                 const stored: StoredMatch = { ...(match ? { match } : {}), ...(filter ? { filter } : {}), until: ctx.now().getTime() + ms, permissions: [...(ctx.caller.permissions ?? [])] };
-                this.writers.add(ctx.runId);
                 await this.options.store.insertEventWait({ id: randomUUID(), runId: ctx.runId, stepId: ctx.nodeId, tokenId: String(ctx.visit ?? 1), type: pattern, matchJson: JSON.stringify(stored), createdAt: ctx.now().toISOString() });
                 return { wait: { signal: true, until: new Date(ctx.now().getTime() + ms).toISOString(), note: { event: pattern, ...(filter ? { filter } : {}), ...(match ? { match } : {}) } } };
             },
@@ -93,9 +92,8 @@ export class EventWaiters {
         this.timer = undefined;
     }
 
-    /** Drops the waits of a run that ended. */
+    /** Drops the waits of a run that ended, by its id: whichever process ends the run (the one that wrote the row, another copy, a restarted one) does it. */
     async runEnded(runId: string): Promise<void> {
-        if (!this.writers.delete(runId)) return;
         await this.options.store.deleteEventWaits({ runId });
     }
 
@@ -121,20 +119,14 @@ export class EventWaiters {
     }
 
     private async process(events: CliEvent[]): Promise<void> {
-        const types = new Set<string>();
-        for (const e of events) {
-            types.add(e.type);
-            const colon = e.type.indexOf(':');
-            if (colon > 0) types.add(`${e.type.slice(0, colon + 1)}*`);
-        }
+        const types = new Set<string>(events.map((e) => e.type));
         const rows = await this.options.store.eventWaitsOfTypes([...types]);
         if (rows.length === 0) return;
         const now = this.options.clock().getTime();
         const done = new Set<string>();
         for (const event of events) {
-            const namespace = event.type.indexOf(':') > 0 ? `${event.type.slice(0, event.type.indexOf(':') + 1)}*` : undefined;
             for (const row of rows) {
-                if (done.has(row.id) || (row.type !== event.type && row.type !== namespace)) continue;
+                if (done.has(row.id) || row.type !== event.type) continue;
                 let stored: StoredMatch;
                 try {
                     stored = JSON.parse(row.matchJson) as StoredMatch;

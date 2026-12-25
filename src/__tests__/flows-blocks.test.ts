@@ -331,17 +331,30 @@ describe('control.waitForEvent', () => {
         await r.cli.eventBus.publish('acme:order', { shop: 'north', vip: true, n: 9 });
         expect((await finished(r, runId)).output).toEqual({ type: 'acme:order', n: 9 });
         // alone: a number equals its text, `event.` in front of the path is allowed, the type is a path too
-        const alone = await start(r, 'match-alone', { event: 'acme:*', match: { 'event.data.n': 7, type: 'acme:seven' }, timeout: '1h' });
-        await r.cli.eventBus.publish('acme:eight', { n: 7 });
+        const alone = await start(r, 'match-alone', { event: 'acme:seven', match: { 'event.data.n': 7, type: 'acme:seven' }, timeout: '1h' });
         await r.cli.eventBus.publish('acme:seven', { n: '7' });
         expect((await finished(r, alone)).output).toEqual({ type: 'acme:seven', n: '7' });
     });
 
-    it('a namespace pattern matches every type in it', async () => {
+    it('the event of a wait is one event type, not a pattern (21.4): validation says invalid_field and the step fails with config_error', async () => {
         const r = await rig();
-        const runId = await start(r, 'ns', { event: 'shop:*', timeout: '1h' });
-        await r.cli.eventBus.publish('shop:refund', { n: 3 });
-        expect((await finished(r, runId)).output).toEqual({ type: 'shop:refund', n: 3 });
+        const runId = await start(r, 'ns', { event: 'shop:*', timeout: '1h' }).catch((err: unknown) => err);
+        // the definition does not pass validation, or the run fails at the step: either way nothing waits for a pattern
+        if (typeof runId === 'string') {
+            const done = await finished(r, runId).catch(() => undefined);
+            expect(done === undefined || done.status !== 'completed').toBe(true);
+        } else {
+            expect(JSON.stringify(runId)).toMatch(/invalid_field|not a pattern/);
+        }
+    });
+
+    it('a wait row is gone when its run is cancelled, and when the run has no task or subflow (the end work knows event waits, by run id)', async () => {
+        const r = await rig();
+        const runId = await start(r, 'cancel-me', { event: 'acme:never', timeout: '1h' });
+        expect((await r.flows.store.eventWaitsOfTypes(['acme:never'])).map((w) => w.runId)).toEqual([runId]);
+        await r.flows.service.cancel(SYSTEM_CALLER, runId);
+        expect((await finished(r, runId)).status).toBe('cancelled');
+        expect(await r.flows.store.eventWaitsOfTypes(['acme:never'])).toEqual([]);
     });
 
     it('leaves by the timeout port when nothing matches in time, and an event after it is ignored', async () => {

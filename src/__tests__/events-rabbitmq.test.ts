@@ -48,6 +48,20 @@ describe('events-rabbitmq codec', () => {
         expect(validSignature(SECRET, body, undefined)).toBe(false);
     });
 
+    it('decodes strictly (contract section 6): a time, a source of ours and a whole hop count are required', () => {
+        const base = { specversion: '1.0', id: 'e1', type: 'a:b', source: 'qcli/test', time: '2026-01-01T00:00:00.000Z', data: {} };
+        const decode = (doc: Record<string, unknown>) => decodeEvent(Buffer.from(JSON.stringify(doc)));
+        expect(decode(base)).toMatchObject({ id: 'e1', source: 'test', hops: 0 });
+        expect(decode({ ...base, time: undefined })).toBeUndefined();
+        expect(decode({ ...base, source: 'somebody-else' })).toBeUndefined();
+        expect(decode({ ...base, source: 'qcli/' })).toBeUndefined();
+        expect(decode({ ...base, qclihops: 1.5 })).toBeUndefined();
+        expect(decode({ ...base, qclihops: -1 })).toBeUndefined();
+        expect(decode({ ...base, qclihops: '2' })).toBeUndefined();
+        expect(decode({ ...base, qclihops: 2 })).toMatchObject({ hops: 2 });
+        expect(decode({ ...base, data: [1] })).toBeUndefined();
+    });
+
     it('the transport refuses a short secret, and publish rejects at once while the broker is down', async () => {
         expect(() => new RabbitEventTransport({ url: 'amqp://x', secret: 'short' })).toThrow('at least 32');
         const health: string[] = [];
@@ -275,6 +289,42 @@ describe.skipIf(!URL)('events-rabbitmq transport (QCLI_TEST_RABBITMQ)', () => {
         await a.transport.publish([event('t:up')]);
         await until(() => handled.length === 1);
         expect(handled).toEqual(['t:up']);
+    });
+
+    it('a group consumer channel that closes alone is opened again with its consumer', async () => {
+        fresh();
+        const a = await make('copy-a');
+        const handled: string[] = [];
+        await a.transport.addGroup(group('test.channel', 't:*', (e) => void handled.push(e.type)));
+        await a.transport.publish([event('t:before')]);
+        await until(() => handled.length === 1);
+        // the broker closes the channel of the group (a channel-level error): the connection stays
+        const runtime = (a.transport as unknown as { groups: Map<string, { channel: { close(): Promise<void> } }> }).groups.get('test.channel')!;
+        await runtime.channel.close();
+        await sleep(300);
+        await a.transport.publish([event('t:after')]);
+        await until(() => handled.length === 2);
+        expect(handled).toEqual(['t:before', 't:after']);
+    });
+
+    it('a signed broadcast older than 5 minutes is dropped and counted; a fresh one arrives', async () => {
+        fresh();
+        const b = await make('copy-b', { maxBroadcastAgeMs: 5 * 60_000 });
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const amqp = require('amqplib') as typeof import('amqplib');
+        const connection = await amqp.connect(URL!);
+        const channel = await connection.createConfirmChannel();
+        const send = (type: string, time: string) =>
+            new Promise<void>((resolve, reject) => {
+                const body = encodeEvent(createCliEvent(type, { timestamp: time, n: 1 }, {}, { source: 'test' }));
+                channel.publish(exchange, routingKey(type), body, { persistent: true, messageId: type, appId: 'copy-x', contentType: 'application/cloudevents+json', headers: { [SIGNATURE_HEADER]: sign(SECRET, body) } }, (err) => (err ? reject(err) : resolve()));
+            });
+        await send('t:old', new Date(Date.now() - 6 * 60_000).toISOString());
+        await send('t:fresh', new Date().toISOString());
+        await until(() => b.received.length === 1);
+        expect(b.received[0].type).toBe('t:fresh');
+        expect(b.transport.droppedBroadcasts).toBe(1);
+        await connection.close();
     });
 
     it('the bus over the RabbitMQ transport: a group acts once across two buses, and the broadcast reaches the other bus', async () => {

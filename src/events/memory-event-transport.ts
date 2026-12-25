@@ -1,5 +1,6 @@
 import {
     DEFAULT_EVENT_ATTEMPTS,
+    DEFAULT_EVENT_PARALLEL,
     EVENT_HANDLER_TIMEOUT_MS,
     eventRetryDelay,
     cliEventPatternMatches,
@@ -39,12 +40,20 @@ interface GroupState {
     /** Batch group: the events ready to be handed over, oldest first. */
     queue: Entry[];
     batchRunning: boolean;
+    /** A plain group: the deliveries over its `parallel` limit wait here, oldest first. */
+    waiting: Entry[];
+    /** Events of a group this copy does not consume: they wait without timers (at most 10,000, the oldest dropped). */
+    held: Entry[];
     inFlight: number;
     dead: Map<string, CliEventDeadLetter>;
     lastDeliveredAt?: string;
 }
 
 const MAX_ERROR_CHARS = 2000;
+/** Dead letters kept per group, the oldest dropped (contract 4.5). */
+const MAX_DEAD_LETTERS = 1000;
+/** Events kept for a group nobody consumes in this process. */
+const MAX_HELD_EVENTS = 10_000;
 
 /**
  * The default transport: one process. Groups deliver in memory with the contract's retries and dead letters; nothing survives a
@@ -78,7 +87,12 @@ export class MemoryEventTransport implements ICliEventTransport {
         const touched = new Set<GroupState>();
         for (const event of events) {
             for (const state of this.groups.values()) {
-                if (!state.group || !cliEventPatternMatches(event.type, state.pattern)) continue;
+                if (!cliEventPatternMatches(event.type, state.pattern)) continue;
+                if (!state.group) {
+                    // Nobody consumes the group here (unsubscribed): the event waits for a subscriber, as it does on a durable transport
+                    this.hold(state, { event, attempts: 0, error: '' });
+                    continue;
+                }
                 if (state.group.batch) {
                     state.queue.push({ event, attempts: 0, error: '' });
                     touched.add(state);
@@ -101,24 +115,30 @@ export class MemoryEventTransport implements ICliEventTransport {
         if (known) {
             if (known.pattern !== group.pattern) this.host?.log.warn(`event group ${group.name} is subscribed with the pattern ${group.pattern} here and ${known.pattern} before`);
             known.group = group;
+            this.release(known);
+            this.pump(known);
             void this.drainBatch(known);
             known.pattern = group.pattern;
             known.source = group.source;
             known.maxAttempts = group.maxAttempts;
             return;
         }
-        this.groups.set(group.name, { name: group.name, group, pattern: group.pattern, source: group.source, maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS, pending: new Set(), queue: [], batchRunning: false, inFlight: 0, dead: new Map() });
+        this.groups.set(group.name, { name: group.name, group, pattern: group.pattern, source: group.source, maxAttempts: group.maxAttempts || DEFAULT_EVENT_ATTEMPTS, pending: new Set(), queue: [], batchRunning: false, waiting: [], held: [], inFlight: 0, dead: new Map() });
     }
 
     async removeGroup(name: string): Promise<void> {
         const state = this.groups.get(name);
-        if (state) state.group = undefined;
+        if (!state) return;
+        state.group = undefined;
+        // What waited for a free slot waits for a subscriber now
+        state.held.push(...state.waiting.splice(0, state.waiting.length));
+        if (state.held.length > MAX_HELD_EVENTS) state.held.splice(0, state.held.length - MAX_HELD_EVENTS);
     }
 
     async stats(): Promise<CliEventTransportStats> {
         const groups: CliEventGroupStats[] = [...this.groups.values()]
             .sort((a, b) => a.name.localeCompare(b.name))
-            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length, inFlight: s.inFlight, dead: s.dead.size, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
+            .map((s) => ({ group: s.name, pattern: s.pattern, source: s.source, pending: s.pending.size + s.queue.length + s.waiting.length + s.held.length, inFlight: s.inFlight, dead: s.dead.size, ...(s.lastDeliveredAt ? { lastDeliveredAt: s.lastDeliveredAt } : {}) }));
         return { name: this.name, durable: this.durable, instances: 1, groups };
     }
 
@@ -158,8 +178,13 @@ export class MemoryEventTransport implements ICliEventTransport {
     private deliver(state: GroupState, entry: Entry): Promise<void> | void {
         const group = state.group;
         if (!group) {
-            // Not consumed here: it waits (another copy, or this one after a restart, continues)
-            this.schedule(state, entry, 1000);
+            // Not consumed here: it waits, without a timer, until a subscriber comes (another copy, or this one after a restart, continues)
+            this.hold(state, entry);
+            return;
+        }
+        // `parallel` deliveries of the group at once; the rest wait their turn
+        if (state.inFlight >= (group.parallel ?? DEFAULT_EVENT_PARALLEL)) {
+            state.waiting.push(entry);
             return;
         }
         state.inFlight++;
@@ -170,8 +195,7 @@ export class MemoryEventTransport implements ICliEventTransport {
             entry.attempts++;
             entry.error = String((err as Error)?.message ?? err).slice(0, MAX_ERROR_CHARS);
             if (entry.attempts >= state.maxAttempts) {
-                state.dead.set(entry.event.id, { id: entry.event.id, group: state.name, event: entry.event, attempts: entry.attempts, error: entry.error, failedAt: new Date().toISOString() });
-                this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
+                this.bury(state, entry);
             } else if (!this.stopped) {
                 this.schedule(state, entry, (this.options.retryDelay ?? eventRetryDelay)(entry.attempts));
             }
@@ -182,11 +206,13 @@ export class MemoryEventTransport implements ICliEventTransport {
         } catch (err) {
             failed(err);
             state.inFlight--;
+            this.pump(state);
             return;
         }
         if (!result || typeof (result as Promise<void>).then !== 'function') {
             succeeded();
             state.inFlight--;
+            this.pump(state);
             return;
         }
         const timeoutMs = this.options.handlerTimeoutMs ?? EVENT_HANDLER_TIMEOUT_MS;
@@ -200,6 +226,7 @@ export class MemoryEventTransport implements ICliEventTransport {
         ]).then(succeeded, failed).finally(() => {
             if (timer) clearTimeout(timer);
             state.inFlight--;
+            this.pump(state);
         });
         this.running.add(run);
         void run.finally(() => this.running.delete(run));
@@ -227,8 +254,7 @@ export class MemoryEventTransport implements ICliEventTransport {
                 entry.attempts++;
                 entry.error = String((err as Error)?.message ?? err).slice(0, MAX_ERROR_CHARS);
                 if (entry.attempts >= state.maxAttempts) {
-                    state.dead.set(entry.event.id, { id: entry.event.id, group: state.name, event: entry.event, attempts: entry.attempts, error: entry.error, failedAt: new Date().toISOString() });
-                    this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
+                    this.bury(state, entry);
                 } else if (!this.stopped) {
                     this.scheduleBatchRetry(state, entry, (this.options.retryDelay ?? eventRetryDelay)(entry.attempts));
                 }
@@ -262,6 +288,36 @@ export class MemoryEventTransport implements ICliEventTransport {
         this.running.add(run);
         void run.finally(() => this.running.delete(run));
         return run;
+    }
+
+    /** A failed event out of attempts becomes a dead letter; a group keeps at most 1,000, the oldest dropped. */
+    private bury(state: GroupState, entry: Entry): void {
+        state.dead.set(entry.event.id, { id: entry.event.id, group: state.name, event: entry.event, attempts: entry.attempts, error: entry.error, failedAt: new Date().toISOString() });
+        while (state.dead.size > MAX_DEAD_LETTERS) state.dead.delete(state.dead.keys().next().value as string);
+        this.host?.log.error(`event ${entry.event.type} (${entry.event.id}) is a dead letter of ${state.name}: ${entry.error}`);
+    }
+
+    /** Starts the waiting deliveries of a plain group while it has room under `parallel`. */
+    private pump(state: GroupState): void {
+        const limit = state.group?.parallel ?? DEFAULT_EVENT_PARALLEL;
+        while (!this.stopped && state.group && !state.group.batch && state.waiting.length && state.inFlight < limit) {
+            void this.deliver(state, state.waiting.shift()!);
+        }
+    }
+
+    /** An event of a group nobody consumes here waits for a subscriber; at most 10,000 wait, the oldest dropped. */
+    private hold(state: GroupState, entry: Entry): void {
+        state.held.push(entry);
+        if (state.held.length > MAX_HELD_EVENTS) state.held.splice(0, state.held.length - MAX_HELD_EVENTS);
+    }
+
+    /** A subscriber came back: what waited for it is delivered. */
+    private release(state: GroupState): void {
+        const held = state.held.splice(0, state.held.length);
+        for (const entry of held) {
+            if (state.group?.batch) state.queue.push(entry);
+            else void this.deliver(state, entry);
+        }
     }
 
     private scheduleBatchRetry(state: GroupState, entry: Entry, delayMs: number): void {

@@ -404,3 +404,69 @@ describe('batch groups on the memory transport', () => {
         expect((await bus.transportStats()).groups[0].dead).toBe(2);
     });
 });
+
+describe('the memory transport keeps the contract of a group (21.4)', () => {
+    const memoryGroup = (over: Partial<CliEventGroup> & { name: string; handler: CliEventGroup['handler'] }): CliEventGroup => ({ pattern: 'a:*', maxAttempts: 1, source: 'test', ...over });
+    const event = (n: number): CliEvent => ({ id: `e${n}`, type: 'a:one', timestamp: new Date().toISOString(), source: 'test', data: { n }, audience: {}, hops: 0 });
+
+    it('honours `parallel`: never more deliveries of a group at once than that, and all of them finish', async () => {
+        const transport = new MemoryEventTransport();
+        await transport.start({ instanceId: 'x', deliverBroadcast: async () => undefined, log: { warn: () => undefined, error: () => undefined }, health: { ok: () => undefined, failing: () => undefined } });
+        let running = 0;
+        let peak = 0;
+        let done = 0;
+        await transport.addGroup(
+            memoryGroup({
+                name: 'p.work',
+                parallel: 2,
+                handler: async () => {
+                    running++;
+                    peak = Math.max(peak, running);
+                    await sleep(15);
+                    running--;
+                    done++;
+                },
+            }),
+        );
+        await transport.publish(Array.from({ length: 12 }, (_, i) => event(i)));
+        await waitFor(() => done === 12);
+        expect(peak).toBe(2);
+        await transport.stop();
+    });
+
+    it('keeps at most 1,000 dead letters per group, the oldest dropped', async () => {
+        const transport = new MemoryEventTransport();
+        await transport.start({ instanceId: 'x', deliverBroadcast: async () => undefined, log: { warn: () => undefined, error: () => undefined }, health: { ok: () => undefined, failing: () => undefined } });
+        await transport.addGroup(memoryGroup({ name: 'p.fail', handler: () => { throw new Error('no'); } }));
+        await transport.publish(Array.from({ length: 1100 }, (_, i) => event(i)));
+        const dead = await transport.deadLetters('p.fail', 1, 2000);
+        expect(dead.total).toBe(1000);
+        const ids = new Set(dead.items.map((d) => d.id));
+        expect(ids.has('e0')).toBe(false);
+        expect(ids.has('e99')).toBe(false);
+        expect(ids.has('e100')).toBe(true);
+        expect(ids.has('e1099')).toBe(true);
+        await transport.stop();
+    });
+
+    it('a group nobody consumes here keeps its events without timers (at most 10,000, the oldest dropped) and delivers them when a subscriber comes', async () => {
+        const transport = new MemoryEventTransport();
+        await transport.start({ instanceId: 'x', deliverBroadcast: async () => undefined, log: { warn: () => undefined, error: () => undefined }, health: { ok: () => undefined, failing: () => undefined } });
+        const received: string[] = [];
+        await transport.addGroup(memoryGroup({ name: 'p.gone', handler: () => void received.push('first') }));
+        await transport.removeGroup('p.gone');
+        const timers = vi.spyOn(globalThis, 'setTimeout');
+        await transport.publish(Array.from({ length: 10_005 }, (_, i) => event(i)));
+        // a failed delivery that comes due while nobody consumes does not loop on a timer either
+        expect(timers).not.toHaveBeenCalled();
+        timers.mockRestore();
+        expect((await transport.stats()).groups[0].pending).toBe(10_000);
+        const ids: string[] = [];
+        await transport.addGroup(memoryGroup({ name: 'p.gone', parallel: 100, handler: (e) => void ids.push(e.id) }));
+        await waitFor(() => ids.length === 10_000, 10_000);
+        expect(ids[0]).toBe('e5');
+        expect(ids).not.toContain('e4');
+        expect((await transport.stats()).groups[0].pending).toBe(0);
+        await transport.stop();
+    });
+});

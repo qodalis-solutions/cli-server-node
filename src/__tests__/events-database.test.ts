@@ -411,3 +411,43 @@ describe('one bad event never costs a batch its delivery (contract 21.3)', () =>
         }
     });
 });
+
+describe('a copy another copy declared dead (contract 21.4)', () => {
+    it('notices its instance group is gone at its next heartbeat and registers again: it gets broadcasts again, and the health entry fails meanwhile', async () => {
+        const opened = await sqliteBackend.open();
+        const stops: Array<() => Promise<void>> = [];
+        try {
+            const make = async (index: 0 | 1, id: string) => {
+                const received: string[] = [];
+                const health: string[] = [];
+                const transport = new DatabaseEventTransport({ connection: opened.connections[index], tablePrefix: opened.prefix, ...FAST });
+                await transport.ready();
+                await transport.start({
+                    instanceId: id,
+                    deliverBroadcast: async (e) => void received.push(e.type),
+                    log: { warn: () => undefined, error: () => undefined },
+                    health: { ok: () => void health.push('ok'), failing: (m) => void health.push(`failing: ${m}`) },
+                });
+                stops.push(() => transport.stop());
+                return { transport, received, health };
+            };
+            const a = await make(0, 'copy-a');
+            const b = await make(1, 'copy-b');
+            await b.transport.publish([createCliEvent('t:before', {}, {}, { source: 'test' })]);
+            await until(() => a.received.length === 1);
+            // The other copy removed A's instance group (and its deliveries) while A stalled
+            await opened.connections[1].session((db) => db.query(`DELETE FROM "${opened.prefix}EventGroups" WHERE "Kind" = 'instance' AND "Name" LIKE '%copy-a%'`));
+            await b.transport.publish([createCliEvent('t:lost', {}, {}, { source: 'test' })]);
+            await sleep(150);
+            expect(a.received).toEqual(['t:before']);
+            await a.transport.maintain();
+            expect(a.health.some((h) => h.startsWith('failing') && h.includes('registering again'))).toBe(true);
+            expect(a.health[a.health.length - 1]).toBe('ok');
+            await b.transport.publish([createCliEvent('t:after', {}, {}, { source: 'test' })]);
+            await until(() => a.received.includes('t:after'));
+        } finally {
+            for (const stop of stops) await stop().catch(() => undefined);
+            await opened.cleanup();
+        }
+    });
+});
