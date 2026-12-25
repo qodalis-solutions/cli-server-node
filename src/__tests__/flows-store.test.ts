@@ -531,6 +531,22 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await done();
         });
 
+        it('a run parked as waiting while its cancel is requested is due at once (the cancel is never lost)', async () => {
+            await fresh();
+            const f = flow();
+            await store.insertFlow(f);
+            const r = run(f.id);
+            await store.insertRun(r);
+            const [mine] = await store.claimRuns(at(10), 5, claim('mine'), unlimited);
+            await store.requestCancel(r.id);
+            // The step parks (a signal wait with no deadline) after the cancel was asked for
+            expect(await store.saveRun({ ...mine, status: 'waiting', wakeAt: '9999-12-31T00:00:00.000Z', claimToken: null, leaseUntil: null }, 'mine')).toBe(true);
+            expect((await store.getRun(r.id))?.wakeAt).toBe('1970-01-01T00:00:00.000Z');
+            const claimed = await store.claimRuns(at(20), 5, claim('next'), unlimited);
+            expect(claimed.map((c) => c.id)).toEqual([r.id]);
+            await done();
+        });
+
         it('runCounts answers queued and held runs of the given flows only, finished ones not', async () => {
             await fresh();
             const a = flow({ name: 'a' });

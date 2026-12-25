@@ -434,6 +434,8 @@ export class MemoryFlowsStore implements FlowsStore {
         const current = this.runs.get(run.id);
         if (!current || current.claimToken !== claimToken) return false;
         const saved: FlowRunRecord = { ...copy(run), cancelRequested: current.cancelRequested };
+        // A cancel asked for while the step ran: a run that parks is due at once, whatever it waits for
+        if (saved.status === 'waiting' && current.cancelRequested) saved.wakeAt = '1970-01-01T00:00:00.000Z';
         // A signal that came while the step executed is handed to it as it parks (one write, so no order loses it)
         const kept = this.pendingSignals.get(run.id);
         if (kept && FINISHED_RUN_STATUSES.includes(saved.status)) this.pendingSignals.delete(run.id);

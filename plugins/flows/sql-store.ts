@@ -1052,14 +1052,16 @@ export class SqlFlowsStore implements FlowsStore {
 
     /** `queued`, `waiting` and due, or `running` with an expired or released lease (parameters: now, now). */
     private static dueCondition(q: Quote): string {
-        return `(${q('Status')} = 'queued' OR (${q('Status')} = 'waiting' AND ${q('WakeAt')} <= ?) OR (${q('Status')} = 'running' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)) OR (${q('CancelRequested')} = 1 AND ${q('Status')} = 'waiting'))`;
+        return `(${q('Status')} = 'queued' OR (${q('Status')} = 'waiting' AND ${q('WakeAt')} <= ?) OR (${q('Status')} = 'running' AND (${q('LeaseUntil')} IS NULL OR ${q('LeaseUntil')} < ?)))`;
     }
 
     async saveRun(run: FlowRunRecord, claimToken: string, steps?: { insert?: FlowRunStepRecord[]; update?: FlowRunStepRecord[] }): Promise<boolean> {
         return this.tx(async (db, t, q) => {
             const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
-            const held = await db.query<Row>(`SELECT ${q('Id')}, ${q('PendingJson')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
+            const held = await db.query<Row>(`SELECT ${q('Id')}, ${q('PendingJson')}, ${q('CancelRequested')} FROM ${t('FlowRuns')}${hint} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?${suffix}`, [run.id, claimToken]);
             if (held.length === 0) return false;
+            // A cancel asked for while the step ran: a run that parks is due at once (the epoch), whatever it waits for
+            if (run.status === 'waiting' && flag(held[0].CancelRequested)) run = { ...run, wakeAt: '1970-01-01T00:00:00.000Z' };
             // A signal that came while the step executed is handed to it as it parks, in this same write (one order of the two always sees the other);
             // kept signals go with a finished run
             const kept = json<PendingSignal[]>(held[0].PendingJson, []);
