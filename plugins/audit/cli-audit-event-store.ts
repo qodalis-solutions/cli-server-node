@@ -27,7 +27,7 @@ export function publishAuditEntries(store: ICliAuditStore): (eventBus: ICliEvent
             // The id is set here so the event names the entry the store keeps
             const stored: AuditEntry = { ...entry, id: entry.id ?? randomUUID(), timestamp: entry.timestamp ?? Date.now() };
             await log(stored);
-            await current.eventBus?.publish('audit:recorded', { ...stored }, { permission: AuditPermissions.Read });
+            await current.eventBus?.publish('audit:recorded', { ...stored });
         };
     }
     const bound = state;

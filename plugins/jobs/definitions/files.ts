@@ -160,7 +160,7 @@ export class JobFileSources {
         } catch (err) {
             this.options.logger?.warn(`jobs: raising the notification of source ${source}: ${err instanceof Error ? err.message : String(err)}`);
         }
-        void Promise.resolve(this.options.eventBus?.()?.publish(JOB_SOURCE_ERROR_EVENT, { source, message, startup }, { permission: 'jobs:manage' })).catch(() => undefined);
+        void Promise.resolve(this.options.eventBus?.()?.publish(JOB_SOURCE_ERROR_EVENT, { source, message, startup })).catch(() => undefined);
     }
 
     private async resolve(context: { source: { id: string }; items: FileItem[]; ownerOf(key: string): { source: string; detail?: string } | undefined }): Promise<Array<ResolvedDefinition<JobDefinition>>> {

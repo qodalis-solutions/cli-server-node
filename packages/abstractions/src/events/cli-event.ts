@@ -152,9 +152,9 @@ function toIsoTimestamp(value: unknown): string {
 
 /**
  * A bus for plugins built with a raw broadcast function instead of the server's bus:
- * each event goes to `broadcast` as its flat wire message (the audience is dropped;
- * `CliEventSocketManager.broadcastMessage` applies its per-type defaults), then to
- * the bus's own subscribers.
+ * each event goes to `broadcast` as its flat wire message, then to the bus's own subscribers.
+ * The server's `broadcastMessage` publishes it on the server bus, so the catalog decides who receives it
+ * (an undeclared type reaches nobody).
  */
 export function cliEventBusFromBroadcast(broadcast: CliEventBroadcastFn): ICliEventBus {
     const handlers: Array<{ pattern: string; handler: CliEventHandler }> = [];

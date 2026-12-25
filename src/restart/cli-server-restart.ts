@@ -285,7 +285,7 @@ export class CliServerRestart implements ICliServerRestart {
     }
 
     private publishPending(): void {
-        void this.services.eventBus?.()?.publish(CLI_SERVER_RESTART_REQUIRED_EVENT, { pending: this.pending() }, { permission: ADMIN_ACCESS });
+        void this.services.eventBus?.()?.publish(CLI_SERVER_RESTART_REQUIRED_EVENT, { pending: this.pending() });
     }
 
     async restart(request: CliServerRestartRequest = {}): Promise<{ restarting: true; pending: string[] }> {

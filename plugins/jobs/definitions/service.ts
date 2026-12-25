@@ -128,7 +128,7 @@ export class JobDefinitionsService {
 
     private async publish(type: string, data: Record<string, unknown>): Promise<void> {
         try {
-            await this.options.eventBus()?.publish(type, data, { permission: JobsPermissions.read });
+            await this.options.eventBus()?.publish(type, data);
         } catch {
             // an event nobody hears is not a failure
         }

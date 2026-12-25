@@ -331,7 +331,7 @@ export class CliAdminBuilder {
         const broadcast: (msg: Record<string, unknown>) => void =
             broadcastFn
             ?? (eventBus
-                ? ({ type, ...data }) => void eventBus.publish(String(type), data, { permission: 'logs:read' })
+                ? ({ type, ...data }) => void eventBus.publish(String(type), data)
                 : (msg) => eventSocketManager.broadcastMessage(msg));
         logBuffer.setBroadcastFn(broadcast);
         logBuffer.interceptConsole();
@@ -412,12 +412,12 @@ export class CliAdminBuilder {
                 serverPlugins: () => builder.installedPlugins ?? [],
                 audit: () => builder.auditSink,
                 publish: (type, data) => {
-                    if (bus) void bus.publish(type, data, { permission: 'admin:access' });
+                    if (bus) void bus.publish(type, data);
                     else eventSocketManager.broadcastMessage({ type, ...data });
                     updates?.refreshInstalled();
                 },
                 publishConfigChanged: (data) => {
-                    if (bus) void bus.publish(CLI_CONFIG_CHANGED_EVENT, data, { permission: CliConfigPermissions.Read });
+                    if (bus) void bus.publish(CLI_CONFIG_CHANGED_EVENT, data);
                     else eventSocketManager.broadcastMessage({ type: CLI_CONFIG_CHANGED_EVENT, ...data });
                 },
             });
@@ -442,7 +442,7 @@ export class CliAdminBuilder {
                 restart: builder.restart,
                 audit: () => builder.auditSink,
                 publish: (type, data) => {
-                    if (bus) void bus.publish(type, data, { permission: 'admin:access' });
+                    if (bus) void bus.publish(type, data);
                     else eventSocketManager.broadcastMessage({ type, ...data });
                     updates?.refreshInstalled();
                 },

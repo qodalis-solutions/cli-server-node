@@ -174,7 +174,7 @@ export class FlowActionsService {
     }
 
     private async emit(type: string, data: Record<string, unknown>): Promise<void> {
-        await this.bus.publish(type, data, { permission: 'flows:read' });
+        await this.bus.publish(type, data);
     }
 
     private paging(query: Record<string, unknown>): PageRequest {

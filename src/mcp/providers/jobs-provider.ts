@@ -38,7 +38,7 @@ export class JobsMcpToolProvider implements McpToolProvider {
 
     private publish(type: string, data: Record<string, unknown>, context: McpToolCallContext): Promise<void> {
         const actor = context.auth?.userName;
-        return this.eventBus?.publish(type, { ...data, ...(actor ? { actor } : {}) }, { permission: CliEventPermissions.JobsRead }) ?? Promise.resolve();
+        return this.eventBus?.publish(type, { ...data, ...(actor ? { actor } : {}) }) ?? Promise.resolve();
     }
 
     getTools(): McpTool[] {

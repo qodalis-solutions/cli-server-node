@@ -268,7 +268,7 @@ export class FlowsService {
     }
 
     private async emit(type: string, flow: { id: string; name: string }, extra: Record<string, unknown> = {}): Promise<void> {
-        await this.bus.publish(type, { flowId: flow.id, name: flow.name, ...extra }, { permission: FlowsPermissions.read });
+        await this.bus.publish(type, { flowId: flow.id, name: flow.name, ...extra });
     }
 
     private paging(query: Record<string, unknown>): PageRequest {

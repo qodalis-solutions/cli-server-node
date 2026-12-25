@@ -409,7 +409,7 @@ export class CliJobScheduler implements ICliJobScheduler {
      * `job:triggered`, `job:updated` and `job:runs-deleted` through it.
      */
     publishEvent(type: string, data: Record<string, unknown>): Promise<void> {
-        return this._eventBus?.publish(type, data, { permission: CliEventPermissions.JobsRead }) ?? Promise.resolve();
+        return this._eventBus?.publish(type, data) ?? Promise.resolve();
     }
 
     /**

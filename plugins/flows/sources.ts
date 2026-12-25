@@ -268,7 +268,7 @@ export class FlowSources {
         } catch (err) {
             this.options.logger?.warn(`flows: raising the notification of source ${source}: ${err instanceof Error ? err.message : String(err)}`);
         }
-        void Promise.resolve(this.options.publish(SOURCE_ERROR_EVENT, { source, message, startup }, { permission: 'flows:admin' })).catch(() => undefined);
+        void Promise.resolve(this.options.publish(SOURCE_ERROR_EVENT, { source, message, startup })).catch(() => undefined);
     }
 
     // ------------------------------------------------------------ reading and applying

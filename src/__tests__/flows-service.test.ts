@@ -649,7 +649,7 @@ describe('flows service: permissions', () => {
 });
 
 describe('flows service: events and audit', () => {
-    it('every change publishes its flow:* event (source flows, audience flows:read) and writes its audit entry', async () => {
+    it('every change publishes its flow:* event (source flows; the catalog gives the audience) and writes its audit entry', async () => {
         const t = setup();
         const { service, events, audits } = t;
         const created = await service.create(admin, { name: 'orders', definition: simple() });
@@ -663,7 +663,6 @@ describe('flows service: events and audit', () => {
         await service.cancel(admin, runId);
         await service.remove(admin, 'orders', { force: true });
         expect(events.map((e) => e.type)).toEqual(['flow:created', 'flow:updated', 'flow:published', 'flow:enabled', 'flow:disabled', 'flow:updated', 'flow:created', 'flow:deleted']);
-        for (const e of events) expect(e.audience).toEqual({ permission: 'flows:read' });
         expect(events[0].data).toEqual({ flowId: created.id, name: 'orders' });
         expect(events[2].data).toEqual({ flowId: created.id, name: 'orders', version: 1 });
         expect(events[7].data).toEqual({ flowId: created.id, name: 'orders' });
@@ -683,7 +682,7 @@ describe('flows service: events and audit', () => {
         const service = new FlowsService({ store, registry, eventBus: real, permissions: { has: () => true } });
         await service.create(admin, { name: 'x' });
         expect(seen).toHaveLength(1);
-        expect(seen[0]).toMatchObject({ type: 'flow:created', source: 'flows', audience: { permission: 'flows:read' } });
+        expect(seen[0]).toMatchObject({ type: 'flow:created', source: 'flows' });
     });
 
     it('reads, refused changes and failed validations publish and audit nothing', async () => {

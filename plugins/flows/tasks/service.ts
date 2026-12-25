@@ -164,7 +164,7 @@ export class FlowTasksService {
     }
 
     private async emit(type: string, task: FlowTaskRecord, extra: Record<string, unknown> = {}): Promise<void> {
-        await this.bus.publish(type, { taskId: task.id, runId: task.runId, flowId: task.flowId, flowName: task.flowName, nodeId: task.nodeId, title: task.title, ...extra }, { permission: TASKS_PERMISSION });
+        await this.bus.publish(type, { taskId: task.id, runId: task.runId, flowId: task.flowId, flowName: task.flowName, nodeId: task.nodeId, title: task.title, ...extra });
     }
 
     /**
