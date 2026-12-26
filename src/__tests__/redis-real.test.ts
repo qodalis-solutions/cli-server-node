@@ -228,6 +228,7 @@ describe.skipIf(!URL)('size and content on a real Redis', () => {
     }, 60_000);
 });
 
+// Sets `maxmemory` and the eviction policy of the whole Redis for a moment (restored after): only with QCLI_TEST_REDIS_CONTAINER, a Redis of its own
 describe.skipIf(!URL || !CONTAINER)('maxmemory eviction (allkeys-lru) is harmless', () => {
     it('the tag set and the step cache key entry gone from Redis: a delete by tag finds nothing more, a new key is made and no old result is hit', async () => {
         const redis = raw();
@@ -269,10 +270,14 @@ describe.skipIf(!URL || !CONTAINER)('maxmemory eviction (allkeys-lru) is harmles
         expect(evicted).toBeGreaterThan(0);
         // the newest entry is there; reads of evicted ones miss, a delete by tag of tags that lost members counts what is left and does not fail
         expect(await cache.get('e:1499')).toMatchObject({ i: 1499 });
+        // Redis evicts any key of any database, so what is left of ours is counted, not derived from `evicted_keys`
+        let left = 0;
+        for (let i = 0; i < 1500; i++) if ((await cache.get(`e:${i}`)) !== undefined) left++;
+        expect(left).toBeLessThan(1500);
         let deleted = 0;
         for (let t = 0; t < 10; t++) deleted += await cache.deleteByTag(`t${t}`);
         expect(deleted).toBeGreaterThan(0);
-        expect(deleted).toBeLessThanOrEqual(1500 - evicted);
+        expect(deleted).toBeLessThanOrEqual(left);
     }, 60_000);
 });
 
