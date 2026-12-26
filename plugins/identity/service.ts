@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'crypto';
 import type { Request } from 'express';
+import { registerPluginHealth, type CliPluginHealthHandle } from '@qodalis/cli-server-abstractions';
 import {
     ADMIN_GROUP,
     EMAIL_RE,
@@ -95,6 +96,9 @@ const err = (status: number, code: string, message: string) => new HttpError(sta
 export class IdentityService {
     readonly store: ICliIdentityStore;
     private readonly providerList: ICliIdentityProvider[] = [];
+    /** The health list (contract 37): one entry per sign-in provider, `identity:<provider id>`. */
+    private healthServices?: { get<T = unknown>(name: string): T | undefined };
+    private readonly healthHandles = new Map<string, CliPluginHealthHandle>();
     private readonly key: Buffer;
     private readonly flowLimiter = new RateLimiter(FLOW_RATE_LIMIT, 60_000);
     private readonly intentLimiter = new RateLimiter(INTENT_RATE_LIMIT, 60_000);
@@ -136,6 +140,24 @@ export class IdentityService {
         if (typeof provider.title !== 'string' || !provider.title.trim()) throw new Error(`[identity] provider ${provider.id} needs a title`);
         if (this.providerList.some((p) => p.id === provider.id)) throw new Error(`[identity] provider already registered: ${provider.id}`);
         this.providerList.push(provider);
+        this.listHealth(provider);
+    }
+
+    /** Gets the server's plugin services: every provider is listed in the health list, `unknown` until its first profile read. */
+    setHealthServices(services: { get<T = unknown>(name: string): T | undefined }): void {
+        this.healthServices = services;
+        for (const provider of this.providerList) this.listHealth(provider);
+    }
+
+    private listHealth(provider: ICliIdentityProvider): void {
+        if (!this.healthServices || this.healthHandles.has(provider.id)) return;
+        this.healthHandles.set(provider.id, registerPluginHealth(this.healthServices, `identity:${provider.id}`, `Sign-in: ${provider.title}`, `${provider.title} sign-in`));
+    }
+
+    /** Takes the entries out of the health list (the plugin stops). */
+    clearHealth(): void {
+        for (const handle of this.healthHandles.values()) handle.unregister();
+        this.healthHandles.clear();
     }
 
     /** Every registered provider, in registration order. */
@@ -266,7 +288,11 @@ export class IdentityService {
             let profile: IdentityProfile;
             try {
                 profile = normalizeProfile(await provider.profile({ redirectUri: this.redirectUri(req, providerId), query, codeVerifier: attempt.verifier }));
+                this.healthHandles.get(providerId)?.ok();
             } catch (e) {
+                // A refusal about the person (a code they cannot use) says the provider answered; anything else is the provider failing
+                if (e instanceof IdentityProviderError && e.code !== 'provider_error') this.healthHandles.get(providerId)?.ok();
+                else this.healthHandles.get(providerId)?.failing(e instanceof Error ? e.message : String(e));
                 if (e instanceof IdentityProviderError && (IDENTITY_ERROR_CODES as readonly string[]).includes(e.code)) return await failed(e.code as IdentityErrorCode);
                 this.logger.error(`${providerId}: the profile could not be read: ${e instanceof Error ? e.message : String(e)}`);
                 return await failed('provider_error');

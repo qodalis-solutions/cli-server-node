@@ -38,6 +38,8 @@ export interface CliIdentityPluginResult {
     addProvider(provider: ICliIdentityProvider): void;
     /** Receives the function that opens one more public `GET` route under the prefix (called when mounted). */
     setPublicRouteRegistrar(add: (route: string) => void): void;
+    /** Receives the server's plugin services when mounted: each sign-in provider is listed in the health list (`identity:<provider id>`). */
+    setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     dispose(): void;
 }
 
@@ -177,6 +179,7 @@ export class CliIdentityBuilder {
                 store,
                 addProvider: (provider) => service.addProvider(provider),
                 setPublicRouteRegistrar: () => undefined,
+                setServices: () => undefined,
                 dispose: () => undefined,
             };
         }
@@ -225,7 +228,9 @@ export class CliIdentityBuilder {
             setPublicRouteRegistrar: (add) => {
                 register = add;
             },
+            setServices: (services) => service.setHealthServices(services),
             dispose: () => {
+                service.clearHealth();
                 clearInterval(sweep);
                 unsubscribe?.();
                 users.authService.setSignInPolicy(undefined);
