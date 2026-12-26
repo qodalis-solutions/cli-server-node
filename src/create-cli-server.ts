@@ -542,6 +542,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // A server without sign-in answers only the hosts it knows (loopback names, IP addresses, the listed names): see `allowedHosts`
     app.use((req, res, next) => {
         if (hostPolicy.allowsRequest(req, trustProxy)) return next();
+        // The probes of a load balancer or ingress carry the public name of the service and answer no data and no session (contract 31)
+        if ((req.method === 'GET' || req.method === 'HEAD') && /^\/api\/(v\d+\/)?qcli\/status\/(live|ready)\/?$/i.test(req.path)) return next();
         res.status(403).json({ error: 'forbidden: this host name is not allowed on a server without sign-in (set allowedHosts or QCLI_ALLOWED_HOSTS)', code: 'host_not_allowed' });
     });
     // The request's origin for code without the request (terminal commands, MCP tools): getRequestOrigin()

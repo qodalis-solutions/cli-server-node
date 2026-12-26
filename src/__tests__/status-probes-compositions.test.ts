@@ -88,4 +88,17 @@ describe('the probes need no credentials on every composition, the copies list s
         }
         await request(cli.app).get(`${V1}/status/copies`).set('Authorization', 'Bearer not-a-token').expect(401);
     });
+
+    it('a server without sign-in answers the probes for any Host name, and still refuses other routes for an unknown host', async () => {
+        const { cli } = await start(false, false);
+        for (const path of ['live', 'ready']) {
+            await request(cli.app).get(`${V1}/status/${path}`).set('Host', 'service.example.com').expect(200);
+            await request(cli.app).head(`${V1}/status/${path}`).set('Host', 'service.example.com').expect(200);
+        }
+        const other = await request(cli.app).get(`${V1}/version`).set('Host', 'service.example.com');
+        expect(other.status).toBe(403);
+        expect(other.body.code).toBe('host_not_allowed');
+        const copies = await request(cli.app).get(`${V1}/status/copies`).set('Host', 'service.example.com');
+        expect(copies.status).toBe(403);
+    });
 });
