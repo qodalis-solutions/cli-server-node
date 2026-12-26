@@ -1,4 +1,4 @@
-import { CLI_INSTALLED_PLUGIN, CliConsoleModulePage, CliInstalledPlugin, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { CLI_INSTALLED_PLUGIN, CliConsoleModulePage, CliInstalledPlugin, registerPluginHealth, type CliPluginHealthHandle, type ICliCache } from '@qodalis/cli-server-abstractions';
 import { Router } from 'express';
 import { weatherConsolePage } from './console-page';
 import { DEFAULT_WEATHER_LOCATION } from './defaults';
@@ -22,6 +22,8 @@ export interface CliWeatherPluginResult {
     cache: WeatherCache;
     /** Receives the server's cache when mounted: the answers are kept there (see `WeatherCache.useCache`). */
     setCache(cache: ICliCache): void;
+    /** Receives the server's plugin services when mounted: Open-Meteo is listed in the health list as `weather`. */
+    setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** The package too, where the plugin loader reads a result's version and description (`installedPluginOf`). */
     [CLI_INSTALLED_PLUGIN]: CliInstalledPlugin;
 }
@@ -69,17 +71,36 @@ export class CliWeatherBuilder {
 
     build(): CliWeatherPluginResult {
         const defaultLocation = this._defaultLocation;
-        const cache = new WeatherCache(this._cache);
+        // Open-Meteo is the outside service: `ok` when it answered, `failing` when it could not be reached or answered 5xx (a place it does not know is not a failure)
+        let health: CliPluginHealthHandle | undefined;
+        const base = this._cache.fetch ?? (globalThis.fetch as unknown as WeatherFetch);
+        const watched: WeatherFetch = async (url, init) => {
+            try {
+                const res = await base(url, init);
+                if (res.status >= 500) health?.failing(`HTTP ${res.status}: ${res.statusText}`);
+                else health?.ok();
+                return res;
+            } catch (err) {
+                health?.failing(err);
+                throw err;
+            }
+        };
+        const cacheOptions = { ...this._cache, fetch: watched };
+        const cache = new WeatherCache(cacheOptions);
         const page = weatherConsolePage(this._consoleDir);
         return {
             prefix: '/api/v1/qcli/weather',
             router: createWeatherController(cache, defaultLocation),
-            module: new WeatherModule({ defaultLocation, fetch: this._cache.fetch }),
+            module: new WeatherModule({ defaultLocation, fetch: watched }),
             installedPlugin: weatherInstalledPlugin,
             consolePages: page ? [page] : [],
             cache,
             // The server hands over its cache (the namespace `weather`) when the plugin is mounted
             setCache: (shared: ICliCache) => cache.useCache(shared),
+            setServices: (services) => {
+                health?.unregister();
+                health = registerPluginHealth(services, 'weather', 'Weather', 'Open-Meteo');
+            },
             [CLI_INSTALLED_PLUGIN]: weatherInstalledPlugin,
         };
     }
