@@ -92,9 +92,14 @@ export class CliEventRefusedError extends Error {
 
 /** A delayed publish the server refuses (contract 28.1): the route and the command answer with `status` and `code`. */
 export class CliEventScheduleError extends Error {
-    /** Retrying never helps (a bad time, a limit): the outbox relay removes such a row instead of keeping it for ever. */
+    /** Retrying never helps (a bad time or size, a transport that holds no delayed events): the outbox relay removes such a row instead of keeping it for ever. */
     get refused(): boolean {
-        return this.status === 400;
+        return this.status === 400 || this.code === 'delay_needs_database';
+    }
+
+    /** The store is full for now (`429`): the outbox relay keeps the row and tries it later without letting it hold up the rows behind it. */
+    get deferred(): boolean {
+        return this.status === 429;
     }
 
     constructor(
@@ -572,7 +577,7 @@ export class CliEventBus implements ICliEventBus {
         const store = this._scheduledStore();
         if (!store) throw new CliEventScheduleError(409, 'delay_needs_database', `the ${this._transport.name} transport needs a database to hold delayed events (configure one for it)`);
         // A delayed event is small (contract 30): the 256 KB of an immediate one, times the cap, would be gigabytes
-        if (JSON.stringify(event.data ?? {}).length > MAX_SCHEDULED_DATA_BYTES) throw new CliEventScheduleError(400, 'invalid_event', `the data of a delayed event is at most ${MAX_SCHEDULED_DATA_BYTES / 1024} KB`);
+        if (Buffer.byteLength(JSON.stringify(event.data ?? {})) > MAX_SCHEDULED_DATA_BYTES) throw new CliEventScheduleError(400, 'invalid_event', `the data of a delayed event is at most ${MAX_SCHEDULED_DATA_BYTES / 1024} KB`);
         const asRequested = typeof rest.requestedAt === 'string' && Date.parse(rest.requestedAt) <= now ? rest.requestedAt : undefined;
         const stored = await store.add(
             {

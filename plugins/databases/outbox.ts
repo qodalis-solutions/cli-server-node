@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { qcliTableName, resolveEventDelay, type CliEventAudience, type CliEventPublishOptions, type CliEventRelay } from '@qodalis/cli-server-abstractions';
+import { MAX_SCHEDULED_DATA_BYTES, qcliTableName, resolveEventDelay, type CliEventAudience, type CliEventPublishOptions, type CliEventRelay } from '@qodalis/cli-server-abstractions';
 import type { CliSqlDialect, CliSqlSession } from './connection';
 import { acquireLock, quoteIdent, quoteTable, releaseLock, tableExists } from './dialects';
 import { CliMigrationRunner } from './runner';
@@ -81,6 +81,8 @@ export class CliEventOutbox {
     private lastRelayError = 0;
     private timer?: ReturnType<typeof setInterval>;
     private relaying?: Promise<number>;
+    /** Rows the scheduled store refused as full: id -> when to try again (they are skipped meanwhile, so they do not hold up the rows behind them). */
+    private readonly deferred = new Map<string, number>();
     /** Rows removed since the start because the bus refused them for good (the stamped source does not own the type, a limit, too many hops). */
     refused = 0;
 
@@ -144,6 +146,8 @@ export class CliEventOutbox {
         // The absolute time and the time it was asked for are fixed now, in the caller's transaction
         const delay = resolveEventDelay({ notBefore: rest.notBefore, delaySeconds }, Date.now());
         if (!delay.ok) throw new Error(delay.message);
+        // A delayed event is small (16 KB of UTF-8): one that can never be stored is refused now, in the caller's transaction, not left in the outbox for the relay to find
+        if (delay.notBefore && Buffer.byteLength(JSON.stringify(data ?? {})) > MAX_SCHEDULED_DATA_BYTES) throw new Error(`the data of a delayed event is at most ${MAX_SCHEDULED_DATA_BYTES / 1024} KB`);
         if (delay.notBefore) Object.assign(rest, { notBefore: delay.notBefore, requestedAt: new Date().toISOString() });
         else delete rest.notBefore;
         const q = (name: string) => quoteIdent(session.dialect, name);
@@ -214,14 +218,19 @@ export class CliEventOutbox {
 
     private async relayRows(relay: CliEventRelay, use: <T>(fn: (db: CliSqlSession) => Promise<T>) => Promise<T>): Promise<number> {
         const batch = this.options.batch ?? 100;
-        const rows = await use(async (db) => {
+        const now = Date.now();
+        for (const [id, at] of this.deferred) if (at <= now) this.deferred.delete(id);
+        // Deferred rows are read too and left out here, so a full store holds up nothing behind them
+        const fetch = Math.min(batch + this.deferred.size, 5000);
+        const read = await use(async (db) => {
             const q = (name: string) => quoteIdent(db.dialect, name);
-            const paging = db.dialect === 'mssql' ? { sql: ' OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY', params: [batch] } : { sql: ' LIMIT ?', params: [batch] };
+            const paging = db.dialect === 'mssql' ? { sql: ' OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY', params: [fetch] } : { sql: ' LIMIT ?', params: [fetch] };
             return db.query<Record<string, unknown>>(
                 `SELECT ${['Id', 'Type', 'DataJson', 'AudienceJson', 'OptionsJson'].map(q).join(', ')} FROM ${quoteTable(db.dialect, this.table, this.schema)} ORDER BY ${q('CreatedAt')}, ${q('Id')}${paging.sql}`,
                 paging.params,
             );
         });
+        const rows = read.filter((r) => !this.deferred.has(String(r.Id))).slice(0, batch);
         if (rows.length === 0) return 0;
         const parse = <T>(text: unknown, fallback: T): T => {
             try {
@@ -241,6 +250,9 @@ export class CliEventOutbox {
         for (let i = 0; i < rows.length; i++) {
             if (refusedForGood(results[i])) this.options.onError?.(`outbox event ${String(rows[i].Type)} (${String(rows[i].Id)}) was removed: ${((results[i] as PromiseRejectedResult).reason as Error).message}`);
         }
+        // A full scheduled store (429) is "later": the row waits 30 seconds while the rows behind it go on
+        const full = (r: PromiseSettledResult<void>) => r.status === 'rejected' && (r.reason as { deferred?: boolean })?.deferred === true;
+        for (let i = 0; i < rows.length; i++) if (full(results[i])) this.deferred.set(String(rows[i].Id), now + 30_000);
         const done = rows.filter((_, i) => results[i].status === 'fulfilled' || refusedForGood(results[i])).map((r) => String(r.Id));
         const failed = results.filter((r) => r.status === 'rejected' && !refusedForGood(r));
         const refused = failed[0] as PromiseRejectedResult | undefined;

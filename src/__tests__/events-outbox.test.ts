@@ -29,13 +29,13 @@ function suite(name: string, open: () => Promise<{ connections: CliSqlConnection
             for (const c of cleanups.splice(0)) await c().catch(() => undefined);
         });
 
-        async function rig(relay: CliEventRelay, which = 0) {
+        async function rig(relay: CliEventRelay, which = 0, outboxOptions: { batch?: number } = {}) {
             const opened = await open();
             cleanups.push(opened.cleanup);
             const databases = new CliDatabases();
             databases.add(new CliMigrationRunner('main', { connection: opened.connections[which], tablePrefix: opened.prefix }));
             databases.setEventRelay(relay);
-            const outbox = databases.outbox('main', { relayMs: 3_600_000 });
+            const outbox = databases.outbox('main', { relayMs: 3_600_000, ...outboxOptions });
             cleanups.push(async () => databases.dispose());
             await outbox.ready();
             const rows = async (): Promise<number> => Number((await opened.connections[which].session((db) => db.query<{ n: unknown }>(`SELECT COUNT(*) AS n FROM "${opened.prefix}EventOutbox"`)))[0].n);
@@ -106,6 +106,47 @@ function suite(name: string, open: () => Promise<{ connections: CliSqlConnection
             expect(await outbox.relayOnce()).toBe(5);
             expect(published).toEqual(['o:n0', 'o:n1', 'o:n2', 'o:n3', 'o:n4']);
             expect(await rows()).toBe(0);
+        });
+
+        it('a delay that can never be stored is refused when the row is written (over 16 KB of UTF-8), an immediate event of any size is not', async () => {
+            const { outbox, rows, connection } = await rig({ publish: async () => undefined });
+            const big = { text: 'é'.repeat(9000) };
+            await expect(tx(connection, async (db) => void (await outbox.enqueue(db, 'o:later', big, undefined, { delaySeconds: 60 })))).rejects.toThrow(/at most 16 KB/);
+            expect(await rows()).toBe(0);
+            await tx(connection, async (db) => void (await outbox.enqueue(db, 'o:now', big)));
+            await tx(connection, async (db) => void (await outbox.enqueue(db, 'o:later-small', { n: 1 }, undefined, { delaySeconds: 60 })));
+            expect(await rows()).toBe(2);
+        });
+
+        it('a delayed row the transport refuses for good is removed; one refused because the store is full is kept and does not hold up the rows behind it', async () => {
+            const published: string[] = [];
+            const messages: string[] = [];
+            const { outbox, rows, connection } = await rig(
+                {
+                    publish: async (type) => {
+                        if (type === 'o:forever') throw Object.assign(new Error('the transport holds no delayed events'), { refused: true });
+                        if (type.startsWith('o:full')) throw Object.assign(new Error('too many scheduled'), { deferred: true });
+                        published.push(type);
+                    },
+                },
+                0,
+                { batch: 2 },
+            );
+            (outbox as unknown as { options: { onError?: (m: string) => void } }).options.onError = (m) => void messages.push(m);
+            await tx(connection, async (db) => {
+                await outbox.enqueue(db, 'o:forever');
+                await outbox.enqueue(db, 'o:full1');
+                await outbox.enqueue(db, 'o:full2');
+                for (let i = 0; i < 3; i++) await outbox.enqueue(db, `o:ok${i}`);
+            });
+            // First cycle (2 rows): the forever row goes, the full one is deferred. Next cycles skip the deferred rows and serve the ones behind them
+            await outbox.relayOnce();
+            await outbox.relayOnce();
+            await outbox.relayOnce();
+            await outbox.relayOnce();
+            expect(published).toEqual(['o:ok0', 'o:ok1', 'o:ok2']);
+            expect(await rows()).toBe(2);
+            expect(messages.some((m) => m.includes('o:forever') && m.includes('removed'))).toBe(true);
         });
 
         it('a partial refusal deletes only the relayed rows', async () => {

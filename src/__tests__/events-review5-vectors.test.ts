@@ -45,3 +45,14 @@ describe('?internal on /events/stats', () => {
         });
     }
 });
+
+describe('what the outbox relay does with a refused delayed row', () => {
+    it('removes a row refused for good (400, a transport without delayed events) and defers a full store (429)', async () => {
+        const { CliEventScheduleError } = await import('../services/cli-event-bus');
+        expect(new CliEventScheduleError(400, 'invalid_event', 'x').refused).toBe(true);
+        expect(new CliEventScheduleError(409, 'delay_needs_database', 'x').refused).toBe(true);
+        expect(new CliEventScheduleError(429, 'too_many_scheduled', 'x').refused).toBe(false);
+        expect(new CliEventScheduleError(429, 'too_many_scheduled', 'x').deferred).toBe(true);
+        expect(new CliEventScheduleError(400, 'invalid_event', 'x').deferred).toBe(false);
+    });
+});
