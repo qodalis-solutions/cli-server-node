@@ -373,8 +373,12 @@ describe('purge, replay all, discard all and the routes that operate a group', (
         await request(cli.app).post(`${E}/groups/w.work/purge`).set(bearer(tokens.operator)).expect(200);
         await request(cli.app).post(`${E}/groups/w.work/dead-letters/replay-all`).set(bearer(tokens.operator)).expect(200);
         await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all`).set(bearer(tokens.operator)).expect(200);
+        // The refused attempts of the first loop are audited too (contract 30)
         const operated = audits.filter((a) => a.event.startsWith('events.group.'));
-        expect(operated.map((a) => [a.event, a.username, a.details])).toEqual([
+        expect(operated.slice(0, 5).map((a) => [a.event, a.username, a.details])).toEqual(
+            ['pause', 'resume', 'purge', 'replay-all', 'discard-all'].map((action) => [`events.group.${action}`, 'adminOnly', 'w.work refused forbidden']),
+        );
+        expect(operated.slice(5).map((a) => [a.event, a.username, a.details])).toEqual([
             ['events.group.pause', 'operator', 'w.work running -> paused'],
             ['events.group.resume', 'operator', 'w.work paused -> running'],
             ['events.group.purge', 'operator', 'w.work 0'],

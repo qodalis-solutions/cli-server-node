@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
     CliCommandParameterDescriptor,
     CliCommandProcessor,
@@ -125,6 +126,7 @@ class EventsPublishProcessor extends CliCommandProcessor {
     constructor(
         private readonly catalog: CliEventCatalog,
         private readonly bus: () => CliEventBus | undefined,
+        private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
     }
@@ -156,17 +158,20 @@ class EventsPublishProcessor extends CliCommandProcessor {
         const rawDelay = command.args?.delay;
         const delay = resolveEventDelay({ delaySeconds: rawDelay === undefined || rawDelay === true ? undefined : Number(rawDelay) }, Date.now());
         if (!delay.ok) return fail(out, `${delay.code}: ${delay.message}`);
+        const id = randomUUID();
         if (delay.notBefore) {
             try {
-                await bus.publishChecked(type, data, undefined, { source: 'manual', notBefore: delay.notBefore, ...(getCliCaller()?.userName ? { requestedBy: getCliCaller()!.userName } : {}) });
+                await bus.publishChecked(type, data, undefined, { source: 'manual', id, notBefore: delay.notBefore, ...(getCliCaller()?.userName ? { requestedBy: getCliCaller()!.userName } : {}) });
             } catch (err) {
                 if (err instanceof CliEventScheduleError) return fail(out, `${err.code}: ${err.message}`);
                 throw err;
             }
+            this.audit?.('events.publish', `${type} ${id} notBefore=${delay.notBefore}`);
             out.success(`Scheduled ${type} for ${delay.notBefore}.`);
             return 0;
         }
-        await bus.publish(type, data, undefined, { source: 'manual' });
+        await bus.publish(type, data, undefined, { source: 'manual', id });
+        this.audit?.('events.publish', `${type} ${id}`);
         out.success(`Published ${type}.`);
         return 0;
     }
@@ -692,7 +697,12 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
             this.audit?.(`events.group.${this.command}`, `${group} ${audit}`);
             return 0;
         } catch (err) {
-            if (err instanceof CliEventGroupError) return fail(out, `${err.code}: ${err.message}`);
+            // Every attempt leaves an entry (contract 30)
+            if (err instanceof CliEventGroupError) {
+                this.audit?.(`events.group.${this.command}`, `${group} refused ${err.code}`);
+                return fail(out, `${err.code}: ${err.message}`);
+            }
+            this.audit?.(`events.group.${this.command}`, `${group} failed ${printable((err as Error)?.message ?? err).slice(0, 200)}`);
             throw err;
         }
     }
@@ -790,7 +800,10 @@ class EventsCancelProcessor extends CliCommandProcessor {
         if (!id) return fail(out, 'usage: events cancel <id>');
         const row = await bus.findScheduled(id);
         // Cancelling needs that the caller could see the row (contract 30)
-        if (!row || !(holds(ADMIN) || visibleTo({ ...row, timestamp: row.requestedAt, audience: row.audience as CliEvent['audience'] } as CliEvent)) || !(await bus.cancelScheduled(id))) return fail(out, `no scheduled event ${id} (it may have gone out already)`);
+        if (!row || !(holds(ADMIN) || visibleTo({ ...row, timestamp: row.requestedAt, audience: row.audience as CliEvent['audience'] } as CliEvent)) || !(await bus.cancelScheduled(id))) {
+            this.audit?.('events.scheduled.cancel', `${printable(id).slice(0, 64)} refused unknown_scheduled`);
+            return fail(out, `no scheduled event ${id} (it may have gone out already)`);
+        }
         this.audit?.('events.scheduled.cancel', id);
         out.success(`Cancelled ${id}.`);
         return 0;
@@ -822,7 +835,7 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
         this.list = new EventsCatalogProcessor(catalog);
         this.processors = [
             this.list,
-            new EventsPublishProcessor(catalog, bus),
+            new EventsPublishProcessor(catalog, bus, audit),
             new EventsListProcessor(catalog, bus),
             new EventsTailProcessor(catalog, bus, revalidate),
             new EventsTransportProcessor(bus),

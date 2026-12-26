@@ -164,3 +164,54 @@ describe('review 4 api #6: stats history of a flow the caller may not read', () 
         expect(mine.status).toBe(200);
     });
 });
+
+describe('review 4 api #7: refusals and failures of operate actions are audited, and so is a publish by command', () => {
+    const rig = async () => {
+        const cli = server();
+        const audits: Array<{ event: string; username?: string; details?: string }> = [];
+        cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
+        cli.eventBus.subscribe('w:*', () => undefined, { group: 'flows.triggers', system: true });
+        const { tokens } = await protect(cli, {
+            adminOnly: ['events:read', 'events:admin', 'commands:execute'],
+            operator: ['events:read', 'events:admin', 'events:operate', 'events:publish', 'commands:execute'],
+        });
+        await cli.startEvents();
+        const events = () => audits.filter((a) => a.event.startsWith('events.')).map((a) => `${a.event} ${a.details}`);
+        return { cli, tokens, events };
+    };
+
+    it('a 403, a 409 confirm_required and a 404 leave an entry with the outcome', async () => {
+        const { cli, tokens, events } = await rig();
+        await request(cli.app).post(`${E}/groups/flows.triggers/purge`).set(bearer(tokens.adminOnly)).expect(403);
+        await request(cli.app).post(`${E}/groups/flows.triggers/purge`).set(bearer(tokens.operator)).expect(409);
+        await request(cli.app).post(`${E}/groups/nope.group/pause`).set(bearer(tokens.operator)).expect(404);
+        await request(cli.app).delete(`${E}/scheduled/nope`).set(bearer(tokens.operator)).expect(404);
+        expect(events()).toEqual([
+            'events.group.purge flows.triggers refused forbidden',
+            'events.group.purge flows.triggers refused confirm_required',
+            'events.group.pause nope.group refused unknown_group',
+            'events.scheduled.cancel nope refused unknown_scheduled',
+        ]);
+    });
+
+    it('a transport error is audited as failed and still answers 500', async () => {
+        const { cli, tokens, events } = await rig();
+        const transport = (cli.eventBus as unknown as { _transport: { purgeGroup(n: string): Promise<number> } })._transport;
+        transport.purgeGroup = async () => {
+            throw new Error('the broker went away');
+        };
+        await request(cli.app).post(`${E}/groups/flows.triggers/purge?confirm=flows.triggers`).set(bearer(tokens.operator)).expect(500);
+        expect(events()).toEqual(['events.group.purge flows.triggers failed the broker went away']);
+    });
+
+    it('the commands audit a refusal, and events publish audits like the route (with the delay)', async () => {
+        const { cli, tokens, events } = await rig();
+        await runCommand(cli, 'events group purge flows.triggers', tokens.operator);
+        await runCommand(cli, 'events publish t:later --delay 60', tokens.operator);
+        await runCommand(cli, 'events publish t:now', tokens.operator);
+        const got = events();
+        expect(got[0]).toBe('events.group.purge flows.triggers refused confirm_required');
+        expect(got[1]).toMatch(/^events\.publish t:later [0-9a-f-]{36} notBefore=20/);
+        expect(got[2]).toMatch(/^events\.publish t:now [0-9a-f-]{36}$/);
+    });
+});

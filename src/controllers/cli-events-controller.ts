@@ -142,9 +142,15 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         }
     });
     router.delete('/scheduled/:id', async (req, res) => {
-        if (!need(req, res, OPERATE)) return;
         const id = req.params.id;
-        const gone = () => res.status(404).json({ error: `no scheduled event ${id} (it may have gone out already)`, code: 'unknown_scheduled' });
+        if (!deps.can(req, OPERATE)) {
+            deps.audit?.(req, 'events.scheduled.cancel', `${id.slice(0, 64)} refused forbidden`);
+            return void refuse(res, OPERATE);
+        }
+        const gone = () => {
+            deps.audit?.(req, 'events.scheduled.cancel', `${id.slice(0, 64)} refused unknown_scheduled`);
+            return res.status(404).json({ error: `no scheduled event ${id} (it may have gone out already)`, code: 'unknown_scheduled' });
+        };
         // Cancelling needs that the caller could see the row (contract 30)
         const row = await deps.bus.findScheduled(id);
         if (!row) return void gone();
@@ -257,17 +263,26 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
 
     // Operating a group (contract 28.2): `events:operate`, audited with who, group and count (or old and new state); a system group needs `confirm=<group>`
     const operate = (action: (req: Request, group: string, confirm: string | undefined) => Promise<{ body: unknown; audit: string }>, event: string) => async (req: Request, res: Response) => {
-        if (!need(req, res, OPERATE)) return;
+        const group = req.params.group;
+        if (!deps.can(req, OPERATE)) {
+            deps.audit?.(req, event, `${group} refused forbidden`);
+            return void refuse(res, OPERATE);
+        }
         const raw = typeof req.query.confirm === 'string' ? req.query.confirm : (req.body as { confirm?: unknown } | undefined)?.confirm;
         const confirm = typeof raw === 'string' ? raw : undefined;
-        const group = req.params.group;
         try {
             const done = await action(req, group, confirm);
             deps.audit?.(req, event, `${group} ${done.audit}`);
             res.json(done.body);
         } catch (err) {
-            if (err instanceof CliEventGroupError) return void res.status(err.status).json({ error: err.message, code: err.code });
-            throw err;
+            // Every attempt leaves an entry (contract 30): refused with the code, or failed with the message
+            if (err instanceof CliEventGroupError) {
+                deps.audit?.(req, event, `${group} refused ${err.code}`);
+                return void res.status(err.status).json({ error: err.message, code: err.code });
+            }
+            deps.audit?.(req, event, `${group} failed ${String((err as Error)?.message ?? err).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200)}`);
+            // Express 4 does not catch a rejected async handler: answer here, with no detail of the failure
+            return void res.status(500).json({ error: `${group}: the action failed`, code: 'action_failed' });
         }
     };
     for (const [path, state] of [['pause', 'paused'], ['resume', 'running']] as const) {
