@@ -676,7 +676,7 @@ export class CliEventBus implements ICliEventBus {
         return released;
     }
 
-    /** The audience of an event from this copy's catalog as it is now, with only the publisher's narrowing kept (contract 21.1 and 30). Undeclared types keep their audience. */
+    /** The audience of an event from this copy's catalog as it is now, with only the publisher's narrowing kept (contract 21.1 and 30). With `keepUndeclared` an undeclared type keeps its audience, otherwise it is published as an undeclared type is. */
     private _audienceNow(event: CliEvent, keepUndeclared: boolean): CliEventAudience {
         const declared = this._options.catalog?.()?.find(event.type);
         if (!declared && keepUndeclared) return event.audience;
@@ -697,7 +697,8 @@ export class CliEventBus implements ICliEventBus {
     private async _release(store: ICliScheduledEventStore, claim: CliScheduledClaim): Promise<boolean> {
         const released = releaseScheduledEvent(claim.event, new Date().toISOString());
         const event: CliEvent = { ...released, audience: released.audience as CliEventAudience };
-        event.audience = this._audienceNow(event, true);
+        // As an immediate publish of the type now would be (contract 33): a type no longer declared is internal, not what it was when it was asked for
+        event.audience = this._audienceNow(event, false);
         try {
             await this._transport.publish([event]);
             this._options.health?.ok();

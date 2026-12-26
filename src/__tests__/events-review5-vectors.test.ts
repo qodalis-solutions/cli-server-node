@@ -7,6 +7,7 @@ import { validDraft } from '../events/cli-event-subscribers';
 import request from 'supertest';
 import { createCliServer } from '../create-cli-server';
 import { CliEventBus } from '../services/cli-event-bus';
+import { protect } from './command-test-helpers';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-review5-vectors.json'), 'utf8'));
 
@@ -55,4 +56,30 @@ describe('what the outbox relay does with a refused delayed row', () => {
         expect(new CliEventScheduleError(429, 'too_many_scheduled', 'x').deferred).toBe(true);
         expect(new CliEventScheduleError(400, 'invalid_event', 'x').deferred).toBe(false);
     });
+});
+
+describe('a released event has the audience of an immediate publish now (contract 33)', () => {
+    for (const c of vectors.releasedAudience.cases as Array<{ name: string; change: 'none' | 'narrow' | 'delete'; readerSees: boolean; adminSees: boolean }>) {
+        it(`${c.name}: reader ${c.readerSees ? 'sees' : 'does not see'} it`, async () => {
+            const E = '/api/v1/qcli/events';
+            const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
+            const cli = createCliServer({ scheduledSweepMs: 3_600_000 } as never);
+            try {
+                const { tokens } = await protect(cli, { reader: ['events:read'] });
+                await cli.startEvents();
+                await request(cli.app).post(`${E}/types`).set(bearer(tokens.root)).send({ type: 'app:note', description: 'n', audience: 'authenticated', publishable: true }).expect(201);
+                await request(cli.app).post(`${E}/publish`).set(bearer(tokens.root)).send({ type: 'app:note', data: {}, delaySeconds: 0.2 }).expect(201);
+                if (c.change === 'narrow') await request(cli.app).put(`${E}/types/app:note`).set(bearer(tokens.root)).send({ description: 'n', audience: { permission: 'secret:read' }, publishable: true }).expect(200);
+                if (c.change === 'delete') await request(cli.app).delete(`${E}/types/app:note`).set(bearer(tokens.root)).expect(204);
+                await new Promise((r) => setTimeout(r, 300));
+                expect(await cli.eventBus.sweepScheduled()).toBe(1);
+                const seen = async (t: string) => (await request(cli.app).get(`${E}/history?type=app:note`).set(bearer(t)).expect(200)).body.total;
+                expect(await seen(tokens.reader)).toBe(c.readerSees ? 1 : 0);
+                expect(await seen(tokens.root)).toBe(c.adminSees ? 1 : 0);
+            } finally {
+                cli.eventSocketManager.dispose();
+                cli.logSocketManager.dispose();
+            }
+        });
+    }
 });
