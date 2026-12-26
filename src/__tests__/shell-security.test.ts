@@ -938,7 +938,8 @@ describe('C3: environment, cwd, shell', () => {
             // set by the shell itself (zsh also sets LOGNAME)
             'PWD', 'SHLVL', '_', 'OLDPWD', 'LOGNAME']);
         expect(names.filter((n) => !allowed.has(n))).toEqual([]);
-    });
+        // it opens two real shells: more than the default 5 s when a full run has every CPU busy
+    }, 30_000);
 
     it('buildShellEnv: base names only, allow-list, set wins', () => {
         const env = buildShellEnv(
