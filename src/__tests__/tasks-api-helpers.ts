@@ -17,6 +17,8 @@ export interface TasksWorld {
     ids: Record<string, string>;
     tokens: Record<string, string>;
     events: CliEvent[];
+    /** The users plugin (absent for an anonymous server): tests count or change what it knows. */
+    users?: Awaited<ReturnType<typeof protect>>['plugin'];
     api(method: 'get' | 'post' | 'put' | 'delete', path: string, who?: string, body?: object): request.Test;
     dispose(): Promise<void>;
 }
@@ -59,10 +61,12 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
     const events: CliEvent[] = [];
     cli.eventBus.subscribe('task:*', (e) => void events.push(e));
     let tokens: Record<string, string> = {};
+    let usersPlugin: TasksWorld['users'];
     const ids: Record<string, string> = {};
     if (!options.anonymous) {
         const auth = await protect(cli, options.users ?? {});
         tokens = auth.tokens;
+        usersPlugin = auth.plugin;
         for (const name of Object.keys(tokens)) ids[name] = (await auth.plugin.userStore.getUser(name))!.id;
     }
     const api: TasksWorld['api'] = (method, path, who, body) => {
@@ -80,7 +84,7 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
         db?.close();
     };
     open.push(dispose);
-    return { cli, tasks, statements, ids, tokens, events, api, dispose };
+    return { cli, tasks, statements, ids, tokens, events, users: usersPlugin, api, dispose };
 }
 
 /** A project made by `who` with the given extra members; returns its view. */

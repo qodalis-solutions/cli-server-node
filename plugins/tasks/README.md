@@ -77,7 +77,9 @@ category of a status sets or clears `completedAt` of its tasks and raises their 
 ## Cache
 
 Boards and lists are cached through the server cache for 10 seconds under the tag `tasks:project:<id>` (cross-project lists
-under `tasks:lists`) and dropped by the plugin's own writes and by the `task:*` events.
+under `tasks:lists`) and dropped by the plugin's own writes and by the `task:*` events. The user directory (names, groups,
+permissions) is read through the server cache too: 30 seconds in the memory of each copy, dropped on the users plugin's
+`user:*` and `group:*` events, so a bulk of 200 tasks or a page of a list reads it once.
 
 ## Settings
 

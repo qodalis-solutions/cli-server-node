@@ -6,7 +6,7 @@ import { usersDirectory, type TasksDirectory } from './directory';
 import { TASKS_EVENTS } from './events';
 import { MemoryTasksStore } from './memory-store';
 import { tasksInstalledPlugin } from './package-info';
-import { DEFAULT_TASKS_SETTINGS, TasksService, type TasksSettings } from './service';
+import { DEFAULT_TASKS_SETTINGS, DIRECTORY_TAG, TasksService, type TasksSettings } from './service';
 import { SqlTasksStore, type TasksTableOptions } from './sql-store';
 import type { TasksStore } from './store';
 
@@ -197,6 +197,8 @@ export class CliTasksBuilder {
                 service.cache = cache;
                 for (const off of unregisterCache.splice(0)) off();
                 // The cached boards and lists go when a task event arrives, on every copy: the tags are the project's and the cross-project lists'
+                // The cached user directory goes when the users plugin publishes that an account or a group changed
+                for (const pattern of ['user:*', 'group:*']) unregisterCache.push(cache.local.invalidateOn(pattern, () => [DIRECTORY_TAG], { title: 'Drops the cached user directory of the tasks plugin' }));
                 unregisterCache.push(
                     cache.invalidateOn('task:*', (event) => [`project:${String((event.data as { projectId?: unknown }).projectId ?? '')}`, 'lists'], { title: 'Drops the cached boards and task lists of the project' }),
                 );
