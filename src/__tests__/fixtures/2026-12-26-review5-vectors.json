@@ -192,5 +192,50 @@
         "valid": false
       }
     ]
+  },
+  "internalFlag": {
+    "about": "`GET /events/stats?internal=<v>`: absent is true; 0 and false leave the declared internal types out of `types` (totals unchanged), 1 and true keep them; anything else (including an empty value, other cases and a repeated parameter) is 400 invalid_request.",
+    "cases": [
+      {
+        "query": "",
+        "status": 200
+      },
+      {
+        "query": "internal=0",
+        "status": 200
+      },
+      {
+        "query": "internal=1",
+        "status": 200
+      },
+      {
+        "query": "internal=true",
+        "status": 200
+      },
+      {
+        "query": "internal=false",
+        "status": 200
+      },
+      {
+        "query": "internal=yes",
+        "status": 400
+      },
+      {
+        "query": "internal=",
+        "status": 400
+      },
+      {
+        "query": "internal=TRUE",
+        "status": 400
+      },
+      {
+        "query": "internal=2",
+        "status": 400
+      },
+      {
+        "query": "internal=0&internal=1",
+        "status": 400
+      }
+    ]
   }
 }

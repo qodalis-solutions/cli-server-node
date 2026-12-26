@@ -4,6 +4,8 @@ import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import { OFFICIAL_PLUGIN_IDS, isOfficialSource } from '../events/official-plugins';
 import { validDraft } from '../events/cli-event-subscribers';
+import request from 'supertest';
+import { createCliServer } from '../create-cli-server';
 import { CliEventBus } from '../services/cli-event-bus';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-review5-vectors.json'), 'utf8'));
@@ -30,5 +32,16 @@ describe('who is official', () => {
 describe('a malformed provider entry', () => {
     for (const c of vectors.providerEntries.cases as Array<{ name: string; entry: unknown; valid: boolean }>) {
         it(`${c.name}: ${c.valid ? 'kept' : 'left out'}`, () => expect(validDraft(c.entry)).toBe(c.valid));
+    }
+});
+
+describe('?internal on /events/stats', () => {
+    for (const c of vectors.internalFlag.cases as Array<{ query: string; status: number }>) {
+        it(`${JSON.stringify(c.query)} answers ${c.status}`, async () => {
+            const cli = createCliServer({ allowAnonymousAdmin: true });
+            const res = await request(cli.app).get(`/api/v1/qcli/events/stats${c.query ? `?${c.query}` : ''}`);
+            expect(res.status).toBe(c.status);
+            if (c.status === 400) expect(res.body.code).toBe('invalid_request');
+        });
     }
 });
