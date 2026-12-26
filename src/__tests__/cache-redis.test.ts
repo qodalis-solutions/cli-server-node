@@ -479,11 +479,11 @@ describe.skipIf(!URL)('hybrid announcements, failures and the history (contract 
         await cache.set('app:k', 1, { tags: ['app:t'] });
         expect(announced).toEqual([]);
         await cache.set('app:k', 2, { tags: ['app:t'] });
-        expect(announced).toEqual([{ origin: 'copy-0', keys: ['app:k'] }]);
+        expect(announced).toEqual([{ origin: 'copy-0', namespace: 'app', keys: ['app:k'] }]);
         await cache.deleteByTag('app:t');
         await cache.deleteByPrefix('app:');
         await cache.delete('app:k');
-        expect(announced.slice(1)).toEqual([{ origin: 'copy-0', tags: ['app:t'] }, { origin: 'copy-0', prefixes: ['app:'] }, { origin: 'copy-0', keys: ['app:k'] }]);
+        expect(announced.slice(1)).toEqual([{ origin: 'copy-0', namespace: 'app', tags: ['app:t'] }, { origin: 'copy-0', namespace: 'app', all: true }, { origin: 'copy-0', namespace: 'app', keys: ['app:k'] }]);
         const before = announced.length;
         await cache.set('app:z', 1, { tags: ['app:z'] });
         cache.invalidateOn('thing:*', () => ['app:z']);
@@ -508,11 +508,11 @@ describe.skipIf(!URL)('hybrid announcements, failures and the history (contract 
         // the entry is still in Redis, but nothing reads it
         expect(await redis.get('app:k')).toBeDefined();
         expect(await cache.get('app:k')).toBeUndefined();
-        expect(announced).toEqual([{ origin: 'copy-0', keys: ['app:k'], pending: true }]);
+        expect(announced).toEqual([{ origin: 'copy-0', namespace: 'app', keys: ['app:k'], pending: true }]);
         await until(async () => (await redis.get('app:k')) === undefined);
         // the retry that worked is announced again, without `pending`
         await until(() => announced.length === 2);
-        expect(announced[1]).toEqual({ origin: 'copy-0', keys: ['app:k'] });
+        expect(announced[1]).toEqual({ origin: 'copy-0', namespace: 'app', keys: ['app:k'] });
         expect(await cache.get('app:k')).toBeUndefined();
         // a new write of the key is readable again
         await cache.set('app:k', { v: 2 });
