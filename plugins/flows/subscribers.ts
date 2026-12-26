@@ -14,10 +14,10 @@ export function registerFlowSubscribers(registrar: CliEventSubscribersRegistrar,
     const offTriggers = registrar.register('flows.triggers', async (): Promise<CliEventSubscriberDraft[]> =>
         (await store().listTriggerFlows())
             .filter((row) => row.trigger.type === 'trigger.event' && row.trigger.event)
-            .map((row) => ({ kind: 'flow' as const, pattern: row.trigger.event as string, id: row.id, title: row.name, link: `/flows/${row.id}`, readPermission: READ })),
+            .map((row) => ({ kind: 'flow' as const, pattern: row.trigger.event as string, id: row.id, title: row.name, link: `/flows/${encodeURIComponent(row.id)}`, readPermission: READ })),
     );
     const offWaits = registrar.register('flows.waits', async (): Promise<CliEventSubscriberDraft[]> =>
-        (await store().eventWaitCounts(MAX_WAIT_SUBSCRIBERS)).map((w) => ({ kind: 'flow-wait' as const, pattern: w.type, id: w.flowId, title: w.flowName, link: `/flows/${w.flowId}`, count: w.count, readPermission: READ })),
+        (await store().eventWaitCounts(MAX_WAIT_SUBSCRIBERS)).map((w) => ({ kind: 'flow-wait' as const, pattern: w.type, id: w.flowId, title: w.flowName, link: `/flows/${encodeURIComponent(w.flowId)}`, count: w.count, readPermission: READ })),
     );
     return () => {
         offTriggers();
