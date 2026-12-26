@@ -237,5 +237,76 @@
         "status": 400
       }
     ]
+  },
+  "routeRules": {
+    "about": "Who may do what after the third round (contract 32). `events:operate` is also refused to an anonymous caller on a server without sign-in (unless anonymous admin is allowed). Every attempt, allowed or refused, is audited with the group (or id) cleaned of control, bidirectional and zero-width characters and cut to 200 characters (64 for an id).",
+    "cases": [
+      {
+        "route": "GET /events/scheduled",
+        "needs": "events:admin",
+        "note": "every row, with data and requestedBy, one paged query; the command `events scheduled` the same"
+      },
+      {
+        "route": "DELETE /events/scheduled/{id}",
+        "needs": "events:operate",
+        "note": "and the caller could see the row (its audience) or holds events:admin; else 404 unknown_scheduled"
+      },
+      {
+        "route": "POST /events/dead-letters/replay",
+        "needs": "events:operate",
+        "note": "body {group, ids?, confirm?, before?}; the command `events replay --group g --id x | --all`"
+      },
+      {
+        "route": "POST /events/dead-letters/discard",
+        "needs": "events:operate",
+        "note": "same; the command `events discard ... --yes`"
+      },
+      {
+        "route": "POST /events/groups/{group}/dead-letters/replay-all",
+        "needs": "events:operate"
+      }
+    ],
+    "deadLetterActions": {
+      "about": "`POST /events/dead-letters/replay|discard` with `{group}`: with `ids` (a non-empty list of text) it acts on those letters; without ids it is the group's replay-all/discard-all. Answers `{replayed|discarded: n}` for ids and `{replayed|discarded: n, more, before}` for all.",
+      "cases": [
+        {
+          "name": "system group without confirm",
+          "status": 409,
+          "code": "confirm_required"
+        },
+        {
+          "name": "system group with confirm=<group>",
+          "status": 200
+        },
+        {
+          "name": "501 ids",
+          "status": 400,
+          "code": "too_many_ids"
+        },
+        {
+          "name": "ids is not a list of text",
+          "status": 400,
+          "code": "invalid_request"
+        },
+        {
+          "name": "no group",
+          "status": 400,
+          "code": "group_required"
+        },
+        {
+          "name": "unknown group or an instance.* group",
+          "status": 404,
+          "code": "unknown_group"
+        },
+        {
+          "name": "events:admin without events:operate",
+          "status": 403
+        },
+        {
+          "name": "anonymous caller on a server without sign-in",
+          "status": 403
+        }
+      ]
+    }
   }
 }
