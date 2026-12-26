@@ -55,6 +55,8 @@ export interface CliDockerPluginResult {
     /** Shared with the flows plugin as the service `flows.steps:docker`. */
     flowSteps: { plugin: 'docker'; steps: FlowStepType[] };
     setEventBus(eventBus: ICliEventBus): void;
+    /** Receives the server's plugin services when mounted: each Docker host is listed in the health list (`docker:<host>`). */
+    setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** The server's cache, the namespace `docker`, given when the plugin is mounted: the compose-version check is kept in its `local` side (contract 35.5). */
     setCache(cache: ICliCache): void;
     [CLI_INSTALLED_PLUGIN]: CliInstalledPlugin;
@@ -170,6 +172,7 @@ export class CliDockerBuilder {
             dispose: () => service.dispose(),
             service,
             flowSteps: { plugin: 'docker', steps: createDockerFlowSteps(() => service) },
+            setServices: (services) => service.setHealthServices(services),
             setEventBus: (bus) => {
                 this._eventBus = bus;
             },

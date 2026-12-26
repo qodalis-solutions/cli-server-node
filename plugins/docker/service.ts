@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from 'crypto';
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
-import { splitShellWords, type ICliCache } from '@qodalis/cli-server-abstractions';
+import { registerPluginHealth, splitShellWords, type CliPluginHealthHandle, type ICliCache } from '@qodalis/cli-server-abstractions';
 import {
     COMPOSE_FILE_CAP,
     STACK_NAME,
@@ -336,6 +336,8 @@ export const unmanagedWarning = (container: string, stack: string): string =>
 /** The Docker plugin's service. */
 export class DockerService {
     private readonly clients = new Map<string, { key: string; client: EngineClient }>();
+    private healthServices?: { get<T = unknown>(name: string): T | undefined };
+    private readonly healthHandles = new Map<string, CliPluginHealthHandle>();
     private readonly operationRecords: OperationRecord[] = [];
     /** `<host>/<stack>` of the changes (up, down, write, delete) in progress. */
     private readonly stackReservations = new Set<string>();
@@ -431,10 +433,39 @@ export class DockerService {
         try {
             const client = new EngineClient(name, config, timeout);
             this.clients.set(name, { key, client });
+            this.watchHealth(name, client);
             return client;
         } catch (err) {
             this.warnOnce(`endpoint:${name}:${key}`, `docker: ignoring the host "${name}": ${message(err)}`);
             return undefined;
+        }
+    }
+
+    /** Gets the server's plugin services: every Docker host is listed in the health list (`docker:<host>`), `unknown` until the engine was asked once. */
+    setHealthServices(services: { get<T = unknown>(name: string): T | undefined }): void {
+        this.healthServices = services;
+        for (const name of this.hostConfigs().keys()) {
+            try {
+                this.host(name);
+            } catch {
+                // a host that cannot be made is already warned about
+            }
+        }
+    }
+
+    private watchHealth(name: string, client: EngineClient): void {
+        if (!this.healthServices) return;
+        this.healthHandles.get(name)?.unregister();
+        const handle = registerPluginHealth(this.healthServices, `docker:${name}`, `Docker: ${name}`, client.display);
+        this.healthHandles.set(name, handle);
+        client.reach = { ok: () => handle.ok(), failing: (err) => handle.failing(err) };
+        // A host removed from the settings leaves the list
+        const wanted = this.hostConfigs();
+        for (const [other, h] of [...this.healthHandles]) {
+            if (!wanted.has(other)) {
+                h.unregister();
+                this.healthHandles.delete(other);
+            }
         }
     }
 
@@ -2107,6 +2138,8 @@ export class DockerService {
      * finished, so nothing still writes to the private folders or the stack folders afterwards.
      */
     async dispose(): Promise<void> {
+        for (const handle of this.healthHandles.values()) handle.unregister();
+        this.healthHandles.clear();
         for (const off of this.unregisterCaches.splice(0)) off();
         this.stopSampler();
         for (let round = 0; round < 5; round++) {

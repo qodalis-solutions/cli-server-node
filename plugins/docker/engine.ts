@@ -114,6 +114,8 @@ function networkMessage(err: unknown): string {
 export class EngineClient {
     private readonly endpoint: ParsedEndpoint;
     private agent?: http.Agent;
+    /** The health list watches the host (contract 37): `ok` when the engine answered (any status), `failing` when it could not be reached. */
+    reach?: { ok(): void; failing(error: unknown): void };
 
     constructor(
         /** The host's name, used in the messages. */
@@ -221,11 +223,14 @@ export class EngineClient {
                 settled = true;
                 clearTimeout(timer);
                 req.destroy();
-                reject(this.unreachable(err));
+                const unreachable = this.unreachable(err);
+                this.reach?.failing(unreachable.message);
+                reject(unreachable);
             };
             const timer = setTimeout(() => fail(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })), timeoutMs);
             req.on('error', fail);
             req.on('response', (res) => {
+                this.reach?.ok();
                 const status = res.statusCode ?? 0;
                 if (status >= 400 || (status === 304 && !opts.allow304)) {
                     this.refusal(res).then(
@@ -284,7 +289,9 @@ export class EngineClient {
                 settled = true;
                 clearTimeout(timer);
                 req.destroy();
-                reject(this.unreachable(err));
+                const unreachable = this.unreachable(err);
+                this.reach?.failing(unreachable.message);
+                reject(unreachable);
             };
             const timer = setTimeout(() => fail(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })), timeoutMs);
             opts.signal?.addEventListener('abort', () => fail(new Error('aborted')), { once: true });
@@ -292,6 +299,7 @@ export class EngineClient {
             req.on('response', (res) => {
                 if (settled) return;
                 clearTimeout(timer);
+                this.reach?.ok();
                 const status = res.statusCode ?? 0;
                 if (status >= 400) {
                     settled = true;
@@ -331,7 +339,9 @@ export class EngineClient {
                 settled = true;
                 clearTimeout(timer);
                 req.destroy();
-                reject(this.unreachable(err));
+                const unreachable = this.unreachable(err);
+                this.reach?.failing(unreachable.message);
+                reject(unreachable);
             };
             const timer = setTimeout(() => fail(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })), timeoutMs);
             req.on('error', fail);
