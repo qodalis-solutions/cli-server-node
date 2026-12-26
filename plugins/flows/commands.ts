@@ -477,6 +477,68 @@ class StepsProcessor extends FlowsProcessor {
     }
 }
 
+class StatsProcessor extends FlowsProcessor {
+    command = 'stats';
+    description = 'How the flows are doing: runs now, runs in a range by status, durations, the busiest and the failing flows';
+    requiredPermissions = [FlowsPermissions.read];
+    parameters = [new CliCommandParameterDescriptor('range', 'The range: 1h, 24h (default) or 7d', false, 'string'), jsonParam];
+
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        try {
+            const stats = await this.service.stats(terminalCaller(), { range: arg(command, 'range') });
+            if (command.args?.json) {
+                json(out, stats);
+                return 0;
+            }
+            const ms = (v: number | null) => (v === null ? '-' : v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(v < 10_000 ? 2 : 1)} s`);
+            out.heading(`Flows: the last ${stats.range}`, { icon: 'file' });
+            out.keyValue([{ key: 'Flows', value: `${stats.flows.total} (${stats.flows.enabled} enabled)` }]);
+            out.heading('Now', { level: 2 });
+            out.keyValue([
+                { key: 'Running', value: String(stats.now.running) },
+                { key: 'Waiting', value: String(stats.now.waiting) },
+                { key: 'Queued', value: String(stats.now.queued) },
+                { key: 'Waiting since', value: stats.now.waitingSince ?? '-' },
+            ]);
+            out.heading('Runs', { level: 2 });
+            out.keyValue([
+                { key: 'Total', value: String(stats.runs.total) },
+                { key: 'Completed', value: String(stats.runs.completed) },
+                { key: 'Failed', value: String(stats.runs.failed) },
+                { key: 'Timed out', value: String(stats.runs.timedOut) },
+                { key: 'Cancelled', value: String(stats.runs.cancelled) },
+                { key: 'Active', value: String(stats.runs.active) },
+            ]);
+            out.heading('Duration', { level: 2 });
+            out.keyValue([
+                { key: 'Average', value: ms(stats.durationMs.avg) },
+                { key: 'p95', value: ms(stats.durationMs.p95) },
+                { key: 'Longest', value: ms(stats.durationMs.max) },
+                { key: 'Runs measured', value: String(stats.durationMs.sample) },
+            ]);
+            if (stats.runs.total === 0) {
+                out.info(`No runs in the last ${stats.range}.`);
+                return 0;
+            }
+            out.heading('Top flows', { level: 2 });
+            out.table(
+                stats.topFlows.map((f) => [f.flowName, f.runs, f.failed, f.avgMs === null ? '' : ms(f.avgMs), f.lastRunAt]),
+                [col.text('Flow'), col.number('Runs'), col.number('Failed'), col.text('Average'), col.datetime('Last run')],
+            );
+            if (stats.failing.length > 0) {
+                out.heading('Failing flows', { level: 2 });
+                out.table(
+                    stats.failing.map((f) => [f.flowName, f.failed, f.lastFailedAt, f.lastError ?? '']),
+                    [col.text('Flow'), col.number('Failed'), col.datetime('Last failed'), col.code('Last error')],
+                );
+            }
+            return 0;
+        } catch (err) {
+            return fail(out, err);
+        }
+    }
+}
+
 class SourcesReloadProcessor extends FlowsProcessor {
     command = 'reload';
     description = 'Reloads a definition source now (flows reload <id>); a fault keeps the previous flows and exits 1';
@@ -734,7 +796,7 @@ class RunsProcessor extends CliCommandProcessor {
 }
 
 /**
- * `flows`: `list`, `show`, `validate`, `publish`, `enable`, `disable`, `duplicate`, `delete`, `run`, `steps` and
+ * `flows`: `list`, `show`, `validate`, `publish`, `enable`, `disable`, `duplicate`, `delete`, `run`, `steps`, `stats` and
  * `runs [list|show|cancel|retry|prune]`, and the YAML ones: `check`, `export`, `import` (and `show --yaml`).
  */
 export class CliFlowsCommandProcessor extends CliCommandProcessor {
@@ -760,6 +822,7 @@ export class CliFlowsCommandProcessor extends CliCommandProcessor {
             new RunProcessor(service),
             new RunsProcessor(service),
             new StepsProcessor(service),
+            new StatsProcessor(service),
             new SourcesProcessor(service),
             new CheckProcessor(service),
             new ExportProcessor(service),

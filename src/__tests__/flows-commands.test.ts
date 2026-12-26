@@ -91,6 +91,44 @@ describe('flows commands', () => {
         expect((await run('flows run hello --pause each')).exitCode).toBe(1);
     });
 
+    it('stats: blocks and text, --json is the service answer, --range, a bad range, the permission', async () => {
+        const { cli, run, service, make, tokens } = await start({ reader: ['commands:execute', 'flows:read'], none: ['commands:execute'] });
+        await make('hello');
+        await make('boom', boom);
+        const done = await service.startRun('hello', {});
+        await service.waitForRun(SYSTEM_CALLER, done.runId);
+        const failed = await service.startRun('boom', {});
+        await service.waitForRun(SYSTEM_CALLER, failed.runId);
+        const answer = JSON.parse((await run('flows stats --json', tokens.reader)).text);
+        expect(answer).toMatchObject({ range: '24h', flows: { total: 2, enabled: 0 }, runs: { total: 2, completed: 1, failed: 1, active: 0 } });
+        expect(answer).toEqual(JSON.parse(JSON.stringify(await service.stats(SYSTEM_CALLER, {}))));
+        expect(JSON.parse((await run('flows stats --range 1h --json', tokens.reader)).text)).toMatchObject({ range: '1h', bucketSeconds: 60 });
+
+        const blocks = (await runCommand(cli, 'flows stats --range 7d', tokens.reader, { outputVersion: 2 })).body.outputs as Array<any>;
+        const entries = Object.fromEntries(blocks.filter((b) => b.type === 'key-value').flatMap((b) => b.entries.map((e: any) => [e.key, e.value])));
+        expect(entries).toMatchObject({ Flows: '2 (0 enabled)', Total: '2', Completed: '1', Failed: '1', 'Timed out': '0', Cancelled: '0', Active: '0', Running: '0', Waiting: '0', Queued: '0', 'Waiting since': '-', 'Runs measured': '2' });
+        expect(blocks.filter((b) => b.type === 'heading').map((b) => b.text)).toEqual(['Flows: the last 7d', 'Now', 'Runs', 'Duration', 'Top flows', 'Failing flows']);
+        const tables = blocks.filter((b) => b.type === 'table');
+        expect(tables.map((t) => t.columns.map((c: any) => c.title))).toEqual([['Flow', 'Runs', 'Failed', 'Average', 'Last run'], ['Flow', 'Failed', 'Last failed', 'Last error']]);
+        expect(tables[0].rows.map((r: unknown[]) => r.slice(0, 3))).toEqual([['boom', 1, 1], ['hello', 1, 0]]);
+        expect(tables[1].rows[0].slice(0, 2)).toEqual(['boom', 1]);
+
+        const text = (await run('flows stats', tokens.reader)).text;
+        for (const word of ['Top flows', 'Failing flows', 'hello', 'boom']) expect(text).toContain(word);
+        const bad = await run('flows stats --range 2h', tokens.reader);
+        expect(bad.exitCode).toBe(1);
+        expect(bad.text).toMatch(/Error: .*range/);
+        expect((await run('flows stats', tokens.none)).status).toBe(403);
+    });
+
+    it('stats with no runs: zeros and no tables', async () => {
+        const { cli, run } = await start();
+        const blocks = (await runCommand(cli, 'flows stats', undefined, { outputVersion: 2 })).body.outputs as Array<any>;
+        expect(blocks.filter((b) => b.type === 'table')).toEqual([]);
+        expect(blocks.filter((b) => b.type === 'key-value').flatMap((b) => b.entries).find((e: any) => e.key === 'Total').value).toBe('0');
+        expect((await run('flows stats')).text).toContain('No runs in the last 24h.');
+    });
+
     it('output v2 blocks: a table for lists, key-value for a flow and a run', async () => {
         const { cli, service, make } = await start();
         await make('hello');
@@ -102,6 +140,7 @@ describe('flows commands', () => {
         expect(await types('flows runs')).toContain('table');
         expect(await types(`flows runs show ${runId}`)).toEqual(expect.arrayContaining(['key-value', 'table']));
         expect(await types('flows steps')).toContain('table');
+        expect(await types('flows stats')).toEqual(expect.arrayContaining(['heading', 'key-value', 'table']));
     });
 
     it('publish, enable, disable, duplicate, delete: each changes the flow; delete needs --yes', async () => {
