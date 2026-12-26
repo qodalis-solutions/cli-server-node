@@ -113,6 +113,8 @@ import {
     syncPluginNotifications,
     syncRestartNotification,
 } from './notifications';
+import { describeEventTransport, describeCacheStore } from './health/start-descriptions';
+import { describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
@@ -707,7 +709,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const eventSocketManager = new CliEventSocketManager({ enableShell, shell, allowedOrigins, hostPolicy, trustProxy, cliRoutes, sockets: options.sockets, instanceId });
     const eventCatalog = new CliEventCatalog((message) => console.warn(`[events] ${message}`));
     eventCatalog.add('core', CORE_EVENT_DECLARATIONS);
-    // The service `events` appears in the health list only once the transport failed (and is ok again after it recovered)
+    // `events` is in the health list from the start (contract 37); a transport that fails turns it to failing, and ok again after it recovered
+    builder.serviceHealth.register('events', 'Events');
     let eventsFailing = false;
     const eventsHealth = {
         ok: () => {
@@ -746,6 +749,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             },
             failing: (message) => {
                 configReloadFailing = true;
+                builder.serviceHealth.register(CONFIG_RELOAD_HEALTH_ID, 'Settings reload');
                 builder.serviceHealth.reportFailure(CONFIG_RELOAD_HEALTH_ID, message);
             },
         },
@@ -798,6 +802,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const wantedCacheBackend = (options.cache?.backend ?? process.env.QCLI_CACHE_BACKEND?.trim() ?? '').toLowerCase();
     builder.cacheBackend = wantedCacheBackend || undefined;
     let cacheFailing = false;
+    builder.serviceHealth.register('cache', 'Cache');
     const cache = new CliCache({
         store: new MemoryCacheStore({ maxEntries: options.cache?.maxEntries ?? envNumber('QCLI_CACHE_MAX_ENTRIES'), maxBytes: options.cache?.maxBytes ?? envNumber('QCLI_CACHE_MAX_BYTES') }),
         defaultTtl: options.cache?.defaultTtl ?? envNumber('QCLI_CACHE_DEFAULT_TTL'),
@@ -834,11 +839,30 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if ((wantedTransport === 'database' || wantedTransport === 'rabbitmq') && eventBus.transportName !== wantedTransport) {
             throw new Error(`events.transport is ${wantedTransport} but no plugin provides that transport: mount the events-${wantedTransport} plugin`);
         }
-        await eventBus.start();
+        try {
+            await eventBus.start();
+        } catch (err) {
+            builder.serviceHealth.register('events', 'Events', describeEventTransport(eventBus.transport));
+            eventsHealth.failing((err as Error)?.message ?? String(err));
+            throw err;
+        }
+        // The start is the first check: `events` is listed as soon as it started (contract 37)
+        builder.serviceHealth.register('events', 'Events', describeEventTransport(eventBus.transport));
+        if (!eventsFailing) builder.serviceHealth.reportOk('events');
         if ((wantedCacheBackend === 'redis' || wantedCacheBackend === 'hybrid') && cache.store.name !== wantedCacheBackend) {
             throw new Error(`cache.backend is ${wantedCacheBackend} but no plugin provides that store: mount the cache-redis plugin`);
         }
         await cache.start({ instanceId, bus: eventBus.systemView('cache'), transportShared: () => eventBus.transportName !== 'memory' });
+        builder.serviceHealth.register('cache', 'Cache', describeCacheStore(cache.store));
+        if (!cacheFailing) builder.serviceHealth.reportOk('cache');
+        // Settings kept in a store (not in memory): listed with the store in use, ok once the store was read
+        if (builder.config.registry.hasDefaultStore) {
+            builder.serviceHealth.register('config', 'Settings store', describeCliConfigStoreName(describeCliConfigStore(builder.config.registry.defaultStore)));
+            void builder.config.ready().then(
+                () => builder.serviceHealth.reportOk('config'),
+                (err) => builder.serviceHealth.reportFailure('config', err),
+            );
+        }
         copies.start();
         remoteLogs.start();
         eventsStarted = true;

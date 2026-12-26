@@ -254,6 +254,11 @@ export class CliEventBus implements ICliEventBus {
         return [...this._groups.values()].filter((g) => g.consume !== false).map((g) => g.name);
     }
 
+    /** The transport in use (a transport plugin may replace the memory one while mounting). */
+    get transport(): ICliEventTransport {
+        return this._transport;
+    }
+
     get transportName(): string {
         return this._transport.name;
     }

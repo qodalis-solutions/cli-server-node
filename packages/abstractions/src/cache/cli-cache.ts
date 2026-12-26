@@ -95,6 +95,8 @@ export interface CliCacheStoreHost {
 export interface ICliCacheStore {
     /** `memory`, `redis`, `hybrid`, `distributed`. */
     readonly name: string;
+    /** What the health list shows as the store in use; without it the server words it from `name`. Never a connection string. */
+    describe?(): string;
     /** Other server copies see the same entries. */
     readonly shared: boolean;
     /** `keys()` and the sizes are supported. */

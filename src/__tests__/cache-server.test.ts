@@ -70,6 +70,6 @@ describe('the server cache', () => {
         const cli = createCliServer({});
         cli.builder.setCacheStore(failing);
         expect(await cli.cache.get('x')).toBeUndefined();
-        expect(cli.serviceHealth.list().find((s) => s.name === 'cache')).toMatchObject({ state: 'failing' });
+        expect(cli.serviceHealth.list().find((s) => s.id === 'cache')).toMatchObject({ state: 'failing' });
     });
 });

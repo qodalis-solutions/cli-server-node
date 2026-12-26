@@ -255,6 +255,9 @@ const chunks = <T>(list: T[], size: number): T[][] => {
 export class DatabaseEventTransport implements ICliEventTransport {
     readonly name = 'database';
     readonly durable = true;
+    describe(): string {
+        return `database (${{ postgres: 'PostgreSQL', mysql: 'MySQL', mssql: 'SQL Server', sqlite: 'SQLite' }[this.connection.dialect] ?? this.connection.dialect})`;
+    }
     readonly migrationSource: CliMigrationSource;
     readonly connection: CliSqlConnection;
     private readonly names: Record<TableBase, string>;

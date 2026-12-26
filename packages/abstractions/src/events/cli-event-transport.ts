@@ -131,6 +131,8 @@ export interface ICliEventTransport {
     readonly name: string;
     /** Groups and dead letters survive a restart. */
     readonly durable: boolean;
+    /** What the health list shows as the transport in use (`database (PostgreSQL)`); without it the server words it from `name`. Never a connection string. */
+    describe?(): string;
     start(host: CliEventTransportHost): Promise<void>;
     stop(): Promise<void>;
     /** Accepts events for every group and every other copy. Rejects when it could not. */
