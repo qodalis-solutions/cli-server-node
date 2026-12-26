@@ -809,6 +809,8 @@ A description or a `lastError` of the health list never shows a URL's credential
 | admin | `plugin-store` | Plugin store | its URL | an update check read it | an update check could not |
 | admin | `npm-registry` | npm registry | its URL | an update check read it | an update check could not |
 
+While a Redis store fails (`cache`, `config`) the server fails fast for 1 second after a timeout, pings the store every 5 seconds until it answers (so an idle server recovers by itself) and answers settings requests 503 `store_unavailable`; what it does and its limits are in [Redis: what happens when it is down or slow](plugins/cache-redis/README.md#redis-what-happens-when-it-is-down-or-slow).
+
 The jobs, flows, reports, content and users stores and the events-database transport reach their database through a `databases:<name>` entry; the Redis cache and settings stores and the RabbitMQ transport are `cache`, `config` and `events`.
 
 ## Server events

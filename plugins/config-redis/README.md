@@ -73,6 +73,10 @@ jobs  Jobs  · Redis (cache:6379/0, prefix qcli:config)
 
 Secrets are stored as given: protect the Redis (password, TLS, network) like the rest of the server's data.
 
+## When Redis is down or slow
+
+A command that gets no answer fails after `commandTimeoutMs` (2000 ms), and after a timeout or a refused connection the store answers "unavailable" **at once for 1 second** instead of every call waiting for its own timeout. The settings routes then answer **503** `{ "error": ..., "code": "store_unavailable" }` (`CliConfigStoreUnavailableError`), not 500, the health entry `config` fails, and while it fails the server pings the store every 5 seconds until it answers (`ping()` of the store), so an idle server is `ok` again by itself. Reads the copy answers from its own state keep working; other copies catch up with the 5-minute version comparison or the next `config:changed`. The same section for the cache store, with its limits (eviction, no Redis Cluster, scans), is in [`cache-redis`](../cache-redis/README.md#redis-what-happens-when-it-is-down-or-slow).
+
 ## Tests
 
 The store runs the same contract as the in-memory, JSON file and database stores on a fake Redis. Set
