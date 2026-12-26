@@ -168,8 +168,10 @@ export default defineConfig({
     },
     test: {
         globals: true,
-        // Suites that run on a real PostgreSQL or MySQL (env-gated) are slower under load
-        testTimeout: Object.keys(process.env).some((k) => /^(MESSAGING|CONTENT)_TEST_(PG|MYSQL)$/.test(k) && process.env[k]) ? 30_000 : 5_000,
+        // A full run has every CPU busy with hundreds of files (a file of 8 s alone takes 35 s), so a test or a hook that needs
+        // 100 ms alone can pass 5 s; a hang still fails, only later. Suites that run on a real PostgreSQL or MySQL are slower still.
+        testTimeout: Object.keys(process.env).some((k) => /^(MESSAGING|CONTENT)_TEST_(PG|MYSQL)$/.test(k) && process.env[k]) ? 60_000 : 30_000,
+        hookTimeout: 30_000,
         environment: 'node',
         // The data explorer suites that run on real databases (DX_IT_*) share them and list what they hold: one file at a time
         fileParallelism: !Object.keys(process.env).some((k) => /^DX_IT_/.test(k) && process.env[k]),
