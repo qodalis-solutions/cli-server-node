@@ -436,8 +436,8 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
             registry.register(ready ? { ...step, execute: execute() } : { ...step, available: () => false, unavailableReason: () => reason }, 'flows');
         };
         const stepCache = { cache: () => deps.stepCache?.() };
-        attach('action.command', !!deps.executor, 'the server has no command executor (commands.executor)', () => withStepCache(createCommandStep({ executor: deps.executor! }), stepCache));
-        attach('action.http', !!deps.http, 'the HTTP step is not configured', () => withStepCache(createHttpStep(deps.http!), stepCache));
+        attach('action.command', !!deps.executor, 'the server has no command executor (commands.executor)', () => withStepCache(createCommandStep({ executor: deps.executor! }), stepCache, 'command'));
+        attach('action.http', !!deps.http, 'the HTTP step is not configured', () => withStepCache(createHttpStep(deps.http!), stepCache, 'http'));
         // The cache service may come up after the types are registered: the type follows it
         const invalidateStep = registry.get('cache.invalidate');
         if (invalidateStep) {

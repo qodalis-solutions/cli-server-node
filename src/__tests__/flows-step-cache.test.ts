@@ -6,14 +6,15 @@ import { FlowStepError, type FlowStepContext, type FlowStepResult } from '@qodal
 import { CliCache, CliCachePluginService } from '../cache/cli-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 import { FlowStepRegistry, registerBuiltInSteps } from '../../plugins/flows/steps/registry';
-import { stepCacheEntryKey, stepCacheTag, withStepCache } from '../../plugins/flows/steps/step-cache';
+import { createHash } from 'crypto';
+import { canonicalJson, stepCacheEntryKey, stepCacheRequest, stepCacheTag, withStepCache } from '../../plugins/flows/steps/step-cache';
 import { createCacheInvalidateStep } from '../../plugins/flows/steps/cache-invalidate';
 import { validateDefinition } from '../../plugins/flows/validate';
 import type { FlowDefinition } from '../../plugins/flows/model';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-cache-one-mechanism-vectors.json'), 'utf8')) as {
     stepCache: {
-        keys: Array<{ flowId: string; nodeId: string; key: string; hash: string; entryKey: string; tag: string }>;
+        keys: Array<{ flowId: string; version: number; nodeId: string; key: string; kind: 'http' | 'command'; config: Record<string, unknown>; request: string; requestDigest: string; hash: string; entryKey: string; tag: string }>;
         behaviour: Array<{ name: string; calls: Array<Record<string, any>> }>;
         validation: Case[];
     };
@@ -40,11 +41,21 @@ const expand = (value: any): any => {
 
 describe('the key of a cached step result', () => {
     for (const k of vectors.stepCache.keys) {
-        it(`${k.flowId}:${k.nodeId} with the key ${JSON.stringify(k.key)}`, () => {
-            expect(stepCacheEntryKey(k.flowId, k.nodeId, k.key)).toBe(k.entryKey);
+        it(`${k.flowId} v${k.version} ${k.nodeId} with the key ${JSON.stringify(k.key)} and ${k.kind} ${JSON.stringify(k.config)}`, () => {
+            const request = stepCacheRequest(k.kind, k.config);
+            expect(request).toBe(k.request);
+            expect(createHash('sha256').update(request, 'utf8').digest('hex')).toBe(k.requestDigest);
+            expect(stepCacheEntryKey(k.flowId, k.version, k.nodeId, k.key, request)).toBe(k.entryKey);
+            expect(k.entryKey.endsWith(`:${k.hash}`)).toBe(true);
             expect(stepCacheTag(k.flowId)).toBe(k.tag);
         });
     }
+
+    it('canonical JSON: keys sorted by their UTF-8 bytes, recursively, no whitespace, undefined left out, array order kept', () => {
+        expect(canonicalJson({ b: 1, a: { d: [3, { y: 1, x: 2 }], c: null }, u: undefined })).toBe('{"a":{"c":null,"d":[3,{"x":2,"y":1}]},"b":1}');
+        // U+FF5E sorts before U+1F600 by code point (UTF-8), though not by UTF-16 code units
+        expect(canonicalJson({ '\u{1F600}': 1, '\uFF5E': 2 })).toBe('{"\uFF5E":2,"\u{1F600}":1}');
+    });
 });
 
 function rig() {
@@ -55,7 +66,7 @@ function rig() {
     return { cache, service, steps, advance: (s: number) => void (now += s * 1000) };
 }
 
-const ctx = (config: Record<string, unknown>, flowId: string, nodeId: string, debug: boolean): FlowStepContext =>
+const ctx = (config: Record<string, unknown>, flowId: string, nodeId: string, debug: boolean, version = 1): FlowStepContext =>
     ({
         config,
         context: {},
@@ -64,7 +75,7 @@ const ctx = (config: Record<string, unknown>, flowId: string, nodeId: string, de
         caller: { userId: 'flow:x', userName: 'flow:x', permissions: [] },
         logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
         now: () => new Date(),
-        flow: { id: flowId, name: 'x', version: 1 },
+        flow: { id: flowId, name: 'x', version },
         runId: 'r',
         nodeId,
         ...(debug ? { debug: true } : {}),
@@ -81,14 +92,14 @@ describe('what a step stores and when it answers from the cache', () => {
                 if (next.error) throw new FlowStepError(next.error.code, 'failed');
                 return { port: 'out', output: expand(next.output) };
             };
-            const wrapped = withStepCache(execute, { cache: () => steps });
             for (const call of c.calls) {
                 if (call.op === 'advance') advance(call.seconds);
                 else if (call.op === 'invalidateFlow') await steps.deleteByTag(stepCacheTag(call.flowId));
                 else {
                     next = call.result;
                     const before = executed;
-                    const result = (await wrapped(ctx({ cache: { key: call.key, ttlSeconds: call.ttlSeconds } }, call.flowId, call.nodeId, call.debug === true)).catch((e) => e)) as any;
+                    const wrapped = withStepCache(execute, { cache: () => steps }, call.kind ?? 'http');
+                    const result = (await wrapped(ctx({ ...(call.config ?? {}), cache: { key: call.key, ttlSeconds: call.ttlSeconds } }, call.flowId, call.nodeId, call.debug === true, call.version ?? 1)).catch((e) => e)) as any;
                     if (result instanceof Error) {
                         expect(call.expect.executed).toBe(true);
                         continue;
