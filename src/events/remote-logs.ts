@@ -1,7 +1,7 @@
 import { hostname } from 'os';
 import { EventTokenBucket, type CliEvent } from '@qodalis/cli-server-abstractions';
 import type { CliEventBus } from '../services/cli-event-bus';
-import { cleanPeerText, LOG_REMOTE_EVENT, MAX_COPIES } from './copies';
+import { cleanPeerText, COPY_TTL_MS, LOG_REMOTE_EVENT, MAX_COPIES } from './copies';
 
 /** Lines one copy forwards (and one peer is accepted) per second. */
 export const LOG_REMOTE_PER_SECOND = 20;
@@ -39,7 +39,8 @@ export function validateRemoteLog(raw: unknown): RemoteLogEntry | undefined {
  */
 export class RemoteLogs {
     private readonly send: EventTokenBucket;
-    private readonly peers = new Map<string, EventTokenBucket>();
+    /** One bucket per sender, forgotten after 2 minutes without a line (an instance id is new on every start). */
+    private readonly peers = new Map<string, { bucket: EventTokenBucket; at: number }>();
     private offs: Array<() => void> = [];
     /** Lines not forwarded because of the rate limit. */
     skipped = 0;
@@ -85,13 +86,21 @@ export class RemoteLogs {
         const sink = this.sink();
         if (!sink) return;
         const now = this.now();
-        let bucket = this.peers.get(entry.instanceId);
-        if (!bucket) {
-            if (this.peers.size >= MAX_COPIES) return;
-            bucket = new EventTokenBucket(LOG_REMOTE_PER_SECOND, now);
-            this.peers.set(entry.instanceId, bucket);
+        let peer = this.peers.get(entry.instanceId);
+        if (!peer) {
+            for (const [id, p] of this.peers) if (now - p.at > COPY_TTL_MS) this.peers.delete(id);
+            if (this.peers.size >= MAX_COPIES) {
+                // Still full of recent senders: the one idle the longest makes room, a new sender is never refused
+                let oldest: string | undefined;
+                let at = Infinity;
+                for (const [id, p] of this.peers) if (p.at < at) [oldest, at] = [id, p.at];
+                if (oldest !== undefined) this.peers.delete(oldest);
+            }
+            peer = { bucket: new EventTokenBucket(LOG_REMOTE_PER_SECOND, now), at: now };
+            this.peers.set(entry.instanceId, peer);
         }
-        if (bucket.take(1, now) < 1) return;
+        peer.at = now;
+        if (peer.bucket.take(1, now) < 1) return;
         sink(entry);
     }
 }

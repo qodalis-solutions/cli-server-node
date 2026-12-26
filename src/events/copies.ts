@@ -57,13 +57,17 @@ export interface Heartbeat {
     };
 }
 
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
-/** Text from a peer: no control characters, at most `max` characters. */
+/** Control, bidirectional and zero-width (format) characters, and the line and paragraph separators. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\p{Cf}\u2028\u2029]/gu;
+/** Text from a peer: no control, bidirectional or zero-width characters, at most `max` characters. */
 export function cleanPeerText(value: unknown, max: number = HEARTBEAT_LIMITS.text): string {
     return typeof value === 'string' ? value.replace(CONTROL, ' ').trim().slice(0, max) : '';
 }
-const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
-const orNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+/** Numbers from a peer stop at 2^53 - 1 (and sums too), so a total is never `Infinity`, which JSON sends as `null`. */
+export const MAX_PEER_NUMBER = Number.MAX_SAFE_INTEGER;
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), MAX_PEER_NUMBER) : 0);
+const orNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(v, MAX_PEER_NUMBER) : null);
+const add = (a: number, b: number): number => Math.min(a + b, MAX_PEER_NUMBER);
 const flag = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null);
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -133,18 +137,18 @@ export interface SummedEvents {
 export function sumEvents(heartbeats: readonly Heartbeat[]): SummedEvents {
     const sum: SummedEvents = { published: 0, delivered: 0, failed: 0, groups: new Map(), types: new Map() };
     for (const hb of heartbeats) {
-        sum.published += hb.events.published;
-        sum.delivered += hb.events.delivered;
-        sum.failed += hb.events.failed;
+        sum.published = add(sum.published, hb.events.published);
+        sum.delivered = add(sum.delivered, hb.events.delivered);
+        sum.failed = add(sum.failed, hb.events.failed);
         for (const g of hb.events.groups) {
             const at = sum.groups.get(g.group) ?? { group: g.group, delivered: 0, failed: 0, retried: 0, dead: 0 };
-            at.delivered += g.delivered;
-            at.failed += g.failed;
-            at.retried += g.retried;
-            at.dead += g.dead;
+            at.delivered = add(at.delivered, g.delivered);
+            at.failed = add(at.failed, g.failed);
+            at.retried = add(at.retried, g.retried);
+            at.dead = add(at.dead, g.dead);
             sum.groups.set(g.group, at);
         }
-        for (const t of hb.events.types) sum.types.set(t.type, (sum.types.get(t.type) ?? 0) + t.published);
+        for (const t of hb.events.types) sum.types.set(t.type, add(sum.types.get(t.type) ?? 0, t.published));
     }
     return sum;
 }
@@ -275,6 +279,8 @@ export class CopiesService {
     private dropped = 0;
     private reportedKeys = new Set<string>();
     private ticking = false;
+    /** CPU is sampled once per beat and kept: building an answer never samples (a reading resets the window it measures). */
+    private status?: Heartbeat['status'];
     private chain: Promise<void> = Promise.resolve();
     readonly host: string;
     private readonly now: () => number;
@@ -340,7 +346,7 @@ export class CopiesService {
             plugins: this.source.plugins().slice(0, HEARTBEAT_LIMITS.plugins),
             runs: { ...this.source.runs(), groups: this.bus.consumedGroups().slice(0, HEARTBEAT_LIMITS.groups) },
             health: this.source.failing().slice(0, HEARTBEAT_LIMITS.health),
-            status: this.source.status(),
+            status: (this.status ??= this.source.status()),
             events: { ...totals, groups, types: types.filter((t) => t.published > 0) },
         };
     }
@@ -365,8 +371,12 @@ export class CopiesService {
         const now = this.now();
         this.expire(now);
         if (!this.seen.has(id) && this.seen.size >= MAX_COPIES) {
+            // Full: the stalest copy is replaced, so a flood of invented ids cannot keep a real copy out
+            let stalest: string | undefined;
+            let at = Infinity;
+            for (const [key, s] of this.seen) if (s.at < at) [stalest, at] = [key, s.at];
+            if (stalest !== undefined) this.seen.delete(stalest);
             this.dropped++;
-            return;
         }
         this.seen.set(id, { heartbeat: check.heartbeat, at: now });
     }
@@ -431,6 +441,7 @@ export class CopiesService {
     private async beat(): Promise<void> {
         this.ticking = true;
         try {
+            this.status = this.source.status();
             if (this.bus.transportName !== 'memory') {
                 // A heartbeat is internal data: never audited, never counted as an error when the transport is away
                 await this.bus.publish(HEARTBEAT_EVENT, this.build() as unknown as Record<string, unknown>).catch(() => undefined);
