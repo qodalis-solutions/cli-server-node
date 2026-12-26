@@ -121,6 +121,8 @@ The former `PUT /config` is gone. With the static credentials the admin holds ev
 plugin the session's permissions apply (`config:read`, `config:write`, and the server's gate checks them too:
 `routePermissions` of the plugin result). The plugin result's `configProviders` lists `auth` and `logs`.
 
+The Console plugins' settings (`console-plugins`) reach every copy of the server: the plugin's saves publish `config:changed` with the id of the copy (`origin`), and on one from another copy it reads the section again from the store (a system subscription titled "Reloads changed settings"; a failure keeps the old values and fails the health entry `config:reload` until a later reload works).
+
 ### Logs
 
 | Method | Endpoint | Description |
@@ -749,6 +751,8 @@ console ...`, `config` for their settings), and the Updates tab (`admin updates 
 | `admin console remove <name> [--yes] [--json]` | `admin:access`, `console:install` | Asks, then removes the page, its files and its settings (`DELETE /console/marketplace/installed/{name}`) |
 | `admin restart [--yes] [--reason <text>]` | `admin:access`, `server:restart` | The changes waiting for a restart and the mode, then asks `Restart the server now?` (`--yes` / `-y` answers it; where the command cannot ask, MCP or a script, it ends with exit code 1 and asks for `--yes`); restarts the server like `POST /server/restart` (audited with `via: command`) |
 | `admin restart status [--json]` | `admin:access` | Start time, restart mode and supervisor (or why it cannot restart), the pending changes (`GET /server/restart`) |
+
+The last update check is kept in the server's cache (`admin:updates`, twice the check interval) as well as in `<dataDir>/updates.json`: with a shared cache one copy checks (a scheduled check is skipped when a copy checked less than 0.9 intervals ago) and the others read its result, which every copy turns into its own notifications; the file is the cold start. With the memory cache each copy checks for itself.
 
 On a server without the users plugin, `/execute` is open, and so are these commands. To follow the log live, use
 `server logs` of the web CLI plugin `@qodalis/cli-server-logs` (the `/ws/v1/qcli/logs` socket, `logs:read`).

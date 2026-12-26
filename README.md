@@ -1035,6 +1035,20 @@ shared backend adds a lock of at most 10 seconds), a throwing factory caches not
 while one refresh runs. More than 16 tags makes `set` throw (nothing is cut). A factory that has not settled after `factoryTimeout` (seconds, default 30) fails its callers with a timeout error and frees the key; every caller of one flight gets its own copy of the value; a failed stale-while-revalidate refresh is not tried again for 30 seconds. An entry over 1 MB is not stored (counter `rejected`). A failing store makes the cache answer "not there" and
 reports the service `cache` failing. Counters per namespace (hits, misses, sets, evictions, rejected, factory count and time) are per process.
 
+**The rule for a plugin author.** Anything kept only to avoid recomputing or refetching a value that can be written as JSON goes through
+`context.cache` (or `context.cache.local` when the value is about this machine), with `getOrCreate`, a TTL and tags, and is invalidated with
+`invalidateOn(<the change event>)`, never by a local delete alone. What stays in the process: live handles and clients, secrets, synchronous hot paths
+(compiled flow graphs, expression caches), state that is not derived from anything (trigger indexes, lockouts, rate limits), durable fallbacks (a last good
+file) and everything inside the events machinery (transports, the bus, the subscribers list, event numbers): **the events code never uses the cache**, because
+the cache's invalidation travels over events.
+
+**Several copies.** An explicit `delete`, `deleteByTag`, `deleteByPrefix` or clear of a store that is not shared (memory), on an event transport the copies
+share (database or RabbitMQ), is announced as the internal event `cache:invalidated` (`{ origin, namespace, keys? | tags? | prefixes? | all }`, at most 100
+keys an event, more become `all` for the namespace; declared by the core, never in the history, no flow triggers) and every other copy applies it to its own
+store; a copy ignores its own, and an apply is never announced again. The Plugin store's `refresh=1` and the data explorer's refresh therefore clear every copy.
+With the Redis store nothing is announced by the service (the store is shared; the two-level mode announces its memory in front with the same event), and
+`invalidateOn` is unchanged. With the memory events transport there is nothing to tell.
+
 **Stores.** The default is memory (bounded, least recently used out first). The `cache-redis` plugin
 ([`@qodalis/cli-server-plugin-cache-redis`](plugins/cache-redis/README.md)) keeps the cache in Redis (`redis`) or in Redis with a small memory
 in front that the other copies empty through the event `cache:invalidated` (`hybrid`, the default mode; use a shared event transport with
@@ -1071,7 +1085,7 @@ deployments share, or that someone can write to, must not be able to sign a call
 `principalCacheSeconds` (0 to 60, default 10, 0 turns it off; with several copies and the memory event transport another copy keeps honouring
 a kicked session, a deleted token or a removed permission for up to that long, with a shared transport until the event arrives) and writes a session's last activity once a minute at most; the Plugin store's lists
 and details (`admin:marketplace:*`, 300 seconds, `?refresh=1` asks the store again, honoured at most once every 10 seconds for each list or detail); a data source's schema (`data-explorer:schema:<source>`,
-600 seconds, the key holds a hash of the source's allowed objects and dropped columns, `?refresh=1` on `GET /data-explorer/schema` at most once every 10 seconds per source); the weather answers (10 minutes). A change that ends or alters an access
+600 seconds, the key holds a hash of the source's allowed objects and dropped columns, `?refresh=1` on `GET /data-explorer/schema` at most once every 10 seconds per source); the weather answers (10 minutes); the last update check (`admin:updates`, twice the check interval: one copy checks and the others read, `<dataDir>/updates.json` stays as the cold start); `GET /flows/stats` (`flows:stats:<range>`, 10 seconds, tag `flows:stats`); and, on `cache.local` because they are about this machine, the attention list (`attention:items`, 30 seconds) and the docker compose-version check (`docker:compose-check:*`, 60 seconds). A change that ends or alters an access
 (a kicked or signed-out session, a deleted token, a changed user, group, password or permission) drops the cached principals at once on
 the copy that made it, through the stores themselves, and on the other copies through the `user:*`, `group:*`, `session:*` and `token:*`
 events; the cache time bounds anything an event cannot reach (a store written to behind the plugin's back).
@@ -1622,7 +1636,11 @@ validation messages (`must be a number`, `must be at least 1`, `must be one of: 
   `{ provider, section, version, store, via, changes: [{ key, old, new }] }` with secrets as `***` (`null` when unset);
   `store` is the kind of store written (`file`, `database`, `redis`, ...), never its detail.
 - **Event**: `config:changed` `{ provider, section, keys, version, requiresRestart, store, user }` (`store`: the
-  kind written), audience `config:read`, never values: open Consoles reload the provider.
+  kind written, plus `origin`, the id of the copy that saved), audience `config:read`, never values: open Consoles reload the provider.
+  **Settings reach every copy**: on a `config:changed` from another copy, the core's stored providers and the Console plugins' settings (admin plugin) read the
+  named section again from the store and run its `apply` as a local save does; a copy ignores its own event. A section that cannot be read or applied keeps its
+  old value, logs a warning and fails the health entry `config:reload` until a later reload of it works. The subscription is a system one titled "Reloads
+  changed settings" (source `core`, and the admin plugin's for `console-plugins`) in `GET /events/subscribers`.
 - **MCP** (when `mcp` is on): `config_list` (the default store, providers with their `storage` and `store`, and section summaries) and `config_get` (`provider`,
   `section?`, `key?`), read-only, need `config:read`; `config_set` (`provider`, `section`, `changes`, `version?`)
   needs `config:write` and is not read-only, so the MCP client's `QCLI_READ_ONLY` and the endpoint's own

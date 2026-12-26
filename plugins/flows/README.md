@@ -76,7 +76,7 @@ definition). Lists are `{ items, total }`.
 
 ## Overview: `GET /stats`
 
-`GET /api/v1/qcli/flows/stats?range=1h|24h|7d` (`flows:read`; 24h by default, anything else is 400 `invalid_field` on `range`) answers whether the flows are healthy, computed from the stored runs when asked (the same on every copy and after a restart, no cache, no sampler):
+`GET /api/v1/qcli/flows/stats?range=1h|24h|7d` (`flows:read`; 24h by default, anything else is 400 `invalid_field` on `range`) answers whether the flows are healthy, computed from the stored runs (the same on every copy and after a restart, no sampler). On a server the answer of each range is kept in the server's cache for 10 seconds (`flows:stats:<range>`, tag `flows:stats`, shown on `GET /cache/stats` under `flows`), so every viewer and copy shares one computation and `to` and the buckets are those of the kept one; without a cache (the plugin used on its own) it is computed on every call:
 
 | Field | Meaning |
 |---|---|
@@ -334,7 +334,7 @@ output: result.body.id         # optional; default: the whole result
   `flows.action.create|update|delete|test`.
 - In a flow's YAML: `type: custom.create_ticket` with its settings under `with`. In a runtime job the kind is `custom.<name>`.
 - Stored in the table `QcliFlowActions` (migration 2 of `qcli-flows`) or in memory; a change moves the step catalog's `ETag`;
-  other instances look at one cheap stamp every 30 seconds (`setActionRefresh(ms)`).
+  other instances read the actions again at once on the internal event `flows:actions-changed` (a system subscription, "Reloads the custom actions") and look at one cheap stamp every 30 seconds as the safety net (`setActionRefresh(ms)`).
 - **In code**: `new CliFlowsBuilder().addAction({ name: 'greet', inputs: [...], run: { type: 'command', commands: ['echo Hello, {{ input.name }}'] } })`.
   It has origin `code`: listed, usable, read-only (409 `code_action` on update and delete) and its name cannot be taken by a stored one.
 
