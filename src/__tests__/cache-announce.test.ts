@@ -30,6 +30,16 @@ async function until(condition: () => boolean | Promise<boolean>, ms = 6000): Pr
 }
 const FAST = { pollMs: 25, batchWindowMs: 5, groupCacheMs: 0, retryDelay: () => 30, stopWaitMs: 100, refreshMs: 60_000 };
 
+/**
+ * Waits until every copy received a marker event published now, after the action under test: events arrive in the order they were published, so what an
+ * action published (or did not) is complete once the marker is there. For the assertions that nothing happened (no sleep as proof).
+ */
+async function settle(copies: Array<{ bus: { publish(type: string, data: Record<string, unknown>): Promise<unknown> }; markers: string[] }>): Promise<void> {
+    const id = `marker-${Math.random().toString(36).slice(2)}`;
+    await copies[0].bus.publish('config:changed', { provider: id, section: 'm', keys: [] });
+    await until(() => copies.every((c) => c.markers.includes(id)));
+}
+
 describe('announced deletes (contract 35.3)', () => {
     const cleanups: Array<() => Promise<void> | void> = [];
     afterEach(async () => {
@@ -59,11 +69,13 @@ describe('announced deletes (contract 35.3)', () => {
             await cache.start({ instanceId: id, bus: bus.systemView('cache'), transportShared: () => shared });
             const published: Array<Record<string, unknown>> = [];
             bus.subscribe('cache:invalidated', (e) => void published.push(e.data));
+            const markers: string[] = [];
+            bus.subscribe('config:changed', (e) => void markers.push(String(e.data.provider)));
             cleanups.push(async () => {
                 await cache.stop();
                 await bus.stop();
             });
-            return { cache, bus, published };
+            return { cache, bus, published, markers };
         };
         return { a: await make(first, 'copy-a'), b: await make(second, 'copy-b') };
     }
@@ -76,7 +88,7 @@ describe('announced deletes (contract 35.3)', () => {
         expect(await a.cache.delete('x:k')).toBe(true);
         await until(async () => (await b.cache.get('x:k')) === undefined);
         expect(await b.cache.get('x:other')).toBe(2);
-        await sleep(100);
+        await settle([a, b]);
         expect(a.published.filter((d) => d.origin === 'copy-a')).toEqual([{ origin: 'copy-a', namespace: 'x', keys: ['x:k'] }]);
         // B did not announce what it applied
         expect(b.published.filter((d) => d.origin === 'copy-b')).toEqual([]);
@@ -107,7 +119,7 @@ describe('announced deletes (contract 35.3)', () => {
         await b.cache.set('t', 1, { tags: ['t'] });
         await a.bus.publish('config:changed', { provider: 'p', section: 's', keys: [] });
         await until(async () => (await b.cache.get('t')) === undefined && (await a.cache.get('t')) === undefined);
-        await sleep(150);
+        await settle([a, b]);
         expect(a.published.length + b.published.length).toBe(0);
     });
 
@@ -115,7 +127,7 @@ describe('announced deletes (contract 35.3)', () => {
         const { a } = await rig(false);
         await a.cache.set('x:k', 1);
         await a.cache.delete('x:k');
-        await sleep(100);
+        await settle([a]);
         expect(a.published).toEqual([]);
     });
 
@@ -217,14 +229,18 @@ describe('the Redis hybrid store is not announced twice', () => {
             await cache.start({ instanceId: id, bus: bus.systemView('cache'), transportShared: () => true });
             const seen: Array<Record<string, unknown>> = [];
             bus.subscribe('cache:invalidated', (e) => void seen.push(e.data));
-            return { cache, bus, seen };
+            const markers: string[] = [];
+            bus.subscribe('config:changed', (e) => void markers.push(String(e.data.provider)));
+            return { cache, bus, seen, markers };
         };
         const a = await make('a');
         const b = await make('b');
         await a.cache.set('x:k', 1);
         await b.cache.get('x:k');
         await a.cache.delete('x:k');
-        await sleep(150);
+        await until(() => a.seen.length >= 1 && b.seen.length >= 1);
+        // a second announcement (the cache service's own) would come before a marker published now
+        await settle([a, b]);
         expect(a.seen).toEqual([{ origin: 'a', namespace: 'x', keys: ['x:k'] }]);
         expect(b.seen).toEqual([{ origin: 'a', namespace: 'x', keys: ['x:k'] }]);
         await a.cache.stop();

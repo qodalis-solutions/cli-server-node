@@ -71,7 +71,11 @@ describe('settings reach every copy (contract 35.2)', () => {
         await until(() => b.provider.value('invoices', 'dueDays') === 45);
         expect(b.applied).toEqual([45]);
         // A applied its own save once; the event it published itself did not make it read the section again
-        await sleep(100);
+        const markers = { a: [] as string[], b: [] as string[] };
+        a.cli.eventBus.subscribe('config:changed', (e) => void markers.a.push(String(e.data.provider)));
+        b.cli.eventBus.subscribe('config:changed', (e) => void markers.b.push(String(e.data.provider)));
+        await a.cli.eventBus.publish('config:changed', { provider: 'marker', section: 'm', keys: [] });
+        await until(() => markers.a.includes('marker') && markers.b.includes('marker'));
         expect(a.applied).toEqual([45]);
         expect(a.provider.value('invoices', 'dueDays')).toBe(45);
     });
