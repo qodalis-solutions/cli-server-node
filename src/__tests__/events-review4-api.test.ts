@@ -7,6 +7,8 @@ import request from 'supertest';
 import { CliEventBus } from '../services/cli-event-bus';
 import { EventWaiters } from '../../plugins/flows/wait-for-event';
 import type { CliEventTransportStats } from '@qodalis/cli-server-abstractions';
+import { EVENTS_SUBSCRIBERS_SERVICE } from '@qodalis/cli-server-abstractions';
+import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
@@ -141,4 +143,24 @@ describe('the event type vectors shared with the Python and .NET servers', () =>
             expect(cliEventLimitProblem(c.type, {}) !== undefined).toBe(c.refused);
         });
     }
+});
+
+describe('review 4 api #6: stats history of a flow the caller may not read', () => {
+    it('answers 404 unknown_subscriber exactly as for a flow that does not exist; a caller with flows:read gets the points', async () => {
+        const cli = server();
+        const { tokens } = await protect(cli, { admin: ['events:read', 'events:admin'], flowAdmin: ['events:read', 'events:admin', 'flows:read'] });
+        const registry = cli.builder.pluginServices.get<CliEventSubscribersRegistry>(EVENTS_SUBSCRIBERS_SERVICE)!;
+        const flows = registry.forSource('@qodalis/cli-server-plugin-flows');
+        flows.register('flows.triggers', () => [{ kind: 'flow', pattern: 'user:created', id: 'secret-id', title: 'secret flow', readPermission: 'flows:read' }]);
+        flows.count('secret-id', 'started');
+        cli.eventBus.stats!.sample(await cli.eventBus.sampleInput());
+        const hidden = await request(cli.app).get(`${E}/stats/history?subscriber=flow~secret-id`).set(bearer(tokens.admin));
+        const missing = await request(cli.app).get(`${E}/stats/history?subscriber=flow~other-id`).set(bearer(tokens.admin));
+        expect(hidden.status).toBe(404);
+        expect(hidden.body).toEqual({ ...missing.body, error: hidden.body.error });
+        expect(hidden.body.code).toBe('unknown_subscriber');
+        expect(missing.status).toBe(404);
+        const mine = await request(cli.app).get(`${E}/stats/history?subscriber=flow~secret-id`).set(bearer(tokens.flowAdmin));
+        expect(mine.status).toBe(200);
+    });
 });

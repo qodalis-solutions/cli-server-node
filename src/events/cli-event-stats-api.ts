@@ -189,12 +189,14 @@ function pointsOf(ctx: StatsContext, kind: 'total' | 'type' | 'subscriber', name
 }
 
 /** `GET /events/stats/history`. */
-export function eventStatsHistory(ctx: StatsContext, query: { from?: unknown; to?: unknown; step?: unknown; type?: unknown; subscriber?: unknown }): EventHistoryAnswer | EventStatsDisabled {
+export async function eventStatsHistory(ctx: StatsContext, query: { from?: unknown; to?: unknown; step?: unknown; type?: unknown; subscriber?: unknown }): Promise<EventHistoryAnswer | EventStatsDisabled> {
     const stats = ctx.bus.stats;
     if (!stats) return { enabled: false };
     const type = typeof query.type === 'string' && query.type ? query.type : undefined;
     const subscriber = typeof query.subscriber === 'string' && query.subscriber ? query.subscriber : undefined;
     if (type && subscriber) throw new StatsLookupError(400, 'invalid_request', 'ask for a type or a subscriber, not both');
+    // A flow's or job's numbers are for a caller who may read it: for anyone else its key answers as one that does not exist (contract 30)
+    if (subscriber && /^(flow|job|flow-wait)~/.test(subscriber) && !(await visibleItems(ctx)).has(subscriber)) throw new StatsLookupError(404, 'unknown_subscriber', `no subscriber ${subscriber}`);
     const kind = type ? 'type' : subscriber ? 'subscriber' : 'total';
     const name = type ?? subscriber;
     const r = pointsOf(ctx, kind, name, query);
