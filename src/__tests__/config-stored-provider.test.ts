@@ -327,7 +327,7 @@ describe('CliStoredConfigProvider: a reload never puts an older value over a new
         expect(p.value('s', 'k')).toBe('two');
     });
 
-    it('a snapshot that is not newer than the one held is not applied', async () => {
+    it('a snapshot with the version already held is not applied again, one with another version is (contract 38)', async () => {
         const { data, store } = heldStore();
         const applied: CliConfigValue[] = [];
         const p = make(applied);
@@ -335,9 +335,44 @@ describe('CliStoredConfigProvider: a reload never puts an older value over a new
         data.values.k = 'new';
         data.version = 5;
         expect(await p.reloadSection('s')).toBe(true);
-        data.values.k = 'older';
-        data.version = 4;
+        data.values.k = 'same-version';
         expect(await p.reloadSection('s')).toBe(false);
         expect(p.value('s', 'k')).toBe('new');
+        data.values.k = 'older';
+        data.version = 4;
+        expect(await p.reloadSection('s')).toBe(true);
+        expect(p.value('s', 'k')).toBe('older');
+    });
+});
+
+describe('CliStoredConfigProvider: a store whose versions go back (contract 38)', () => {
+    it('a copy that holds version 3 takes the value saved at version 1 and can save afterwards', async () => {
+        const store = new InMemoryConfigStore();
+        const make = () => {
+            const applied: unknown[] = [];
+            const provider = new CliStoredConfigProvider({
+                id: 'demo',
+                title: 'Demo',
+                sections: [{ id: 's', title: 'S', settings: [{ key: 'motd', type: 'string', default: 'default', apply: (v: CliConfigValue) => void applied.push(v) }] }],
+            });
+            return { provider, applied };
+        };
+        const a = make();
+        const b = make();
+        await a.provider.attachStore(store);
+        await b.provider.attachStore(store);
+        for (const v of ['one', 'two', 'three']) {
+            await a.provider.update('s', { motd: v }, undefined);
+            await b.provider.reloadSection('s');
+        }
+        expect(b.provider.heldVersions().sections[0].version).toBe(3);
+        // The store loses its data (Redis without persistence, an expired key, a restored file)
+        (store as unknown as { data: object }).data = {};
+        await a.provider.update('s', { motd: 'after-reset' }, undefined);
+        expect(await b.provider.reloadSection('s')).toBe(true);
+        expect(b.applied.at(-1)).toBe('after-reset');
+        expect(b.provider.heldVersions().sections[0].version).toBe(1);
+        await b.provider.update('s', { motd: 'console save' }, String(b.provider.heldVersions().sections[0].version));
+        expect((await store.read('demo', 's')).values.motd).toBe('console save');
     });
 });

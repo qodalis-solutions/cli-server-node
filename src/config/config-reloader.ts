@@ -73,7 +73,8 @@ export class ConfigReloader {
                     this.options.warn?.(`could not compare the setting versions with the store: ${(err as Error)?.message ?? err}`);
                     continue;
                 }
-                behind = items.filter((_, n) => known![n] > items[n].held);
+                // Any difference is behind: a store that lost a section counts again from 1 (contract 38)
+                behind = items.filter((_, n) => known![n] !== items[n].held);
             }
             for (const item of behind) {
                 const key = `${item.provider.id}.${item.section}`;

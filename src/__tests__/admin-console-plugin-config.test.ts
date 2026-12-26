@@ -781,15 +781,18 @@ describe('ConsolePluginsConfigProvider: a reload never puts an older value over 
         expect((await provider.values('tickets'))!.values.k).toBe('B');
     });
 
-    it('a snapshot that is not newer than the one held is not applied', async () => {
+    it('a snapshot with the version already held is not applied again, one with another version is (contract 38)', async () => {
         const { data, store, provider } = rig();
         await provider.attachStore(store as any);
         data.values.k = 'new';
         data.version = 5;
         expect(await provider.reloadSection('tickets')).toBe(true);
-        data.values.k = 'older';
-        data.version = 4;
+        data.values.k = 'same-version';
         expect(await provider.reloadSection('tickets')).toBe(false);
         expect((await provider.values('tickets'))!.values.k).toBe('new');
+        data.values.k = 'older';
+        data.version = 4;
+        expect(await provider.reloadSection('tickets')).toBe(true);
+        expect((await provider.values('tickets'))!.values.k).toBe('older');
     });
 });

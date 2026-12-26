@@ -119,6 +119,33 @@ describe('settings reach every copy (contract 35.2)', () => {
         expect(b.applied).toEqual([41, 77]);
     });
 
+    it('a store whose versions went back is followed on the event and on the periodic comparison, and a save on the copy works (contract 38)', async () => {
+        const { a, b, data } = await rig({ retryBaseMs: 20, checkIntervalMs: 40 });
+        for (const days of [31, 32, 33]) {
+            await a.cli.config.update('billing', 'invoices', { changes: { dueDays: days } }, context);
+            await until(() => b.provider.value('invoices', 'dueDays') === days);
+        }
+        expect(b.provider.heldVersions().sections[0].version).toBe(3);
+        (data as unknown as { data: object }).data = {}; // the store lost its data: the next version is 1
+        // The event path: a save on A announces version 1
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 50 } }, context);
+        await until(() => b.provider.value('invoices', 'dueDays') === 50);
+        expect(b.provider.heldVersions().sections[0].version).toBe(1);
+        // The periodic path: B is brought back to version 3, the store goes back again and a write nobody announced makes version 1
+        for (const days of [51, 52]) {
+            await a.cli.config.update('billing', 'invoices', { changes: { dueDays: days } }, context);
+            await until(() => b.provider.value('invoices', 'dueDays') === days);
+        }
+        expect(b.provider.heldVersions().sections[0].version).toBe(3);
+        (data as unknown as { data: object }).data = {};
+        await data.write('billing', 'invoices', { dueDays: 60 });
+        await until(() => b.provider.value('invoices', 'dueDays') === 60);
+        // A save on B with the version its Console shows
+        const shown = String(b.provider.heldVersions().sections[0].version);
+        await b.cli.config.update('billing', 'invoices', { changes: { dueDays: 61 }, version: shown }, context);
+        expect((await data.read('billing', 'invoices')).values.dueDays).toBe(61);
+    });
+
     it('a section whose apply throws keeps its old value and fails the same entry', async () => {
         const hub = new Hub();
         const data = new InMemoryConfigStore();

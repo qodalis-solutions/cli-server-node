@@ -266,8 +266,8 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         await this.loading;
         const fresh = await this.ensureStore().read(this.id, sectionId);
         const old = this.cache.get(sectionId);
-        // Only a snapshot newer than the one this copy holds is applied (contract 36)
-        if (old && fresh.version <= old.version) return false;
+        // A snapshot with another version than the one this copy holds is applied, not only a greater one: a store that lost a section counts again from 1 (contract 38)
+        if (old && fresh.version === old.version) return false;
         const effective = (values: Record<string, CliConfigValue> | undefined, setting: CliConfigSettingDefinition): CliConfigValue =>
             values && Object.prototype.hasOwnProperty.call(values, setting.key) ? cloneCliConfigValue(values[setting.key]) : cloneCliConfigValue(setting.default ?? null);
         const changed = section.settings.filter((s) => s.mutable !== false && JSON.stringify(effective(old?.values, s)) !== JSON.stringify(effective(fresh.values, s)));

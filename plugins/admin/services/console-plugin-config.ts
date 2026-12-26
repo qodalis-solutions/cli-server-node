@@ -214,8 +214,8 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
     private async reloadNow(sectionId: string): Promise<boolean> {
         const fresh = await this.ensureStore().read(this.id, sectionId);
         const old = this.cache.get(sectionId);
-        // Only a snapshot newer than the one this copy holds is applied (contract 36)
-        if (old && fresh.version <= old.version) return false;
+        // A snapshot with another version than the one this copy holds is applied, not only a greater one: a store that lost a section counts again from 1 (contract 38)
+        if (old && fresh.version === old.version) return false;
         this.cache.set(sectionId, fresh);
         return !old || JSON.stringify(old.values) !== JSON.stringify(fresh.values);
     }

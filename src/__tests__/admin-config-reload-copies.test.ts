@@ -30,7 +30,7 @@ describe('Console plugin settings on two copies sharing one store', () => {
             await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS }).expect(201);
             return h;
         };
-        return { a: await make(), b: await make() };
+        return { a: await make(), b: await make(), store };
     }
     const refresh = async (h: Host) => (await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).body.values.refreshSeconds;
 
@@ -43,6 +43,23 @@ describe('Console plugin settings on two copies sharing one store', () => {
         const subs = b.cli.eventBus.subscriptions().filter((s) => s.title === 'Reloads changed settings');
         expect(subs.map((s) => [s.pattern, s.system === true]).sort()).toEqual([['config:changed', true], ['config:changed', true]]);
         expect(subs.map((s) => s.source).sort()).toEqual(['core', expect.stringContaining('admin')].sort());
+        await a.cli.eventBus.stop();
+        await b.cli.eventBus.stop();
+    });
+
+    it('a store whose versions went back is followed by B, and a save on B works (contract 38)', async () => {
+        const { a, b, store } = await rig();
+        const save = (h: Host, n: number, version?: string) =>
+            request(h.cli.app).put(`${BASE}/installed/${TICKETS}`).set(auth(h.token)).send({ config: { refreshSeconds: n }, ...(version ? { configVersion: version } : {}) });
+        for (const n of [41, 42, 43]) {
+            await save(a, n).expect(200);
+            await until(async () => (await refresh(b)) === n);
+        }
+        (store as unknown as { data: object }).data = {};
+        await save(a, 50).expect(200);
+        await until(async () => (await refresh(b)) === 50);
+        await save(b, 55).expect(200);
+        expect(await refresh(b)).toBe(55);
         await a.cli.eventBus.stop();
         await b.cli.eventBus.stop();
     });
