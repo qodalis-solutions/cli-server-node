@@ -609,28 +609,11 @@ export class CliEventBus implements ICliEventBus {
         if (event) await this._publishPrepared(event);
     }
 
-    /**
-     * Lists the scheduled events (a bus pattern for the type), oldest due first. With `visible`, rows it refuses are left out and `total` counts what is left
-     * (contract 30: a caller sees a scheduled event like a stored one); the rows are read in pages of 200 and filtered, so the page is taken after the filter.
-     */
-    async listScheduled(pattern: string | undefined, page: number, size: number, visible?: (event: CliScheduledEvent) => boolean): Promise<{ items: CliScheduledEvent[]; total: number }> {
+    /** Lists the scheduled events (a bus pattern for the type), oldest due first, one paged query: the caller is an administrator (`events:admin`, contract 32). */
+    async listScheduled(pattern: string | undefined, page: number, size: number): Promise<{ items: CliScheduledEvent[]; total: number }> {
         const store = this._scheduledStore();
         if (!store) return { items: [], total: 0 };
-        const base = pattern ? { pattern } : {};
-        const skip = (Math.max(page, 1) - 1) * size;
-        if (!visible) return store.list({ ...base, skip, take: size });
-        const items: CliScheduledEvent[] = [];
-        let total = 0;
-        for (let at = 0; ; at += 200) {
-            const chunk = await store.list({ ...base, skip: at, take: 200 });
-            for (const e of chunk.items) {
-                if (!visible(e)) continue;
-                if (total >= skip && items.length < size) items.push(e);
-                total++;
-            }
-            if (chunk.items.length < 200 || at + 200 >= chunk.total) break;
-        }
-        return { items, total };
+        return store.list({ ...(pattern ? { pattern } : {}), skip: (Math.max(page, 1) - 1) * size, take: size });
     }
 
     /** One scheduled event that is still waiting. */

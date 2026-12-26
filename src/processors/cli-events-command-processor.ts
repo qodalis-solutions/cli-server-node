@@ -766,7 +766,7 @@ class EventsGroupProcessor extends CliCommandProcessor {
 class EventsScheduledProcessor extends CliCommandProcessor {
     command = 'scheduled';
     description = 'The delayed events waiting for their time (events scheduled [--type <pattern>])';
-    requiredPermissions = [READ];
+    requiredPermissions = [ADMIN];
     parameters = [new CliCommandParameterDescriptor('type', 'An event type, `ns:*` or `*`', false, 'string'), ...pageParams, jsonParam];
 
     constructor(
@@ -781,18 +781,16 @@ class EventsScheduledProcessor extends CliCommandProcessor {
         if (!bus) return fail(out, 'the event bus is not available');
         const page = intArg(command, 'page', 1, 1, 1_000_000);
         const size = intArg(command, 'size', 20, 1, 100);
-        const admin = holds(ADMIN);
-        // Rows whose audience the caller is not in are left out like in the history, and the total counts what is left (contract 30); events:admin sees every one
-        const seen = (e: CliScheduledEvent) => visibleTo({ ...e, timestamp: e.requestedAt, audience: e.audience as CliEvent['audience'] } as CliEvent);
-        const { items, total } = await bus.listScheduled(text(command, 'type'), page, size, admin ? undefined : seen);
+        // events:admin sees every scheduled event, so no row is filtered (contract 32)
+        const { items, total } = await bus.listScheduled(text(command, 'type'), page, size);
         const shown = items.map((e) => ({
             id: e.id,
             type: e.type,
             source: e.source,
             notBefore: e.notBefore,
             requestedAt: e.requestedAt,
-            ...(admin && e.requestedBy ? { requestedBy: e.requestedBy } : {}),
-            data: admin ? e.data : limitWireData(this.catalog.find(e.type)?.schema, e.data),
+            ...(e.requestedBy ? { requestedBy: e.requestedBy } : {}),
+            data: e.data,
         }));
         if (command.args?.json) {
             out.text(JSON.stringify({ items: shown, total }, null, 2));

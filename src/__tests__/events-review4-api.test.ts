@@ -29,34 +29,35 @@ const server = (options: Record<string, unknown> = {}) => {
     return cli;
 };
 
-describe('review 4 api #2: the scheduled list is seen like the history', () => {
-    it('a reader with events:read only does not see internal rows; total counts what is left; admin sees all with requestedBy', async () => {
+describe('review 4 api #2, replaced by contract 32: the scheduled list is for events:admin', () => {
+    it('events:read alone is 403 on the route and the command; an administrator sees every row with its data and requestedBy, in one page', async () => {
         const cli = server();
         const { tokens } = await protect(cli, { reader: ['events:read', 'commands:execute'], pub: ['events:read', 'events:publish'], admin: ['events:read', 'events:admin', 'events:operate', 'commands:execute'] });
         await cli.startEvents();
         await cli.eventBus.publishChecked('secret:payroll-run', { amount: 1 }, undefined, { notBefore: later(), correlationId: 'corr-hr-42' });
         await request(cli.app).post(`${E}/types`).set(bearer(tokens.root)).send({ type: 'app:note', description: 'n', audience: 'authenticated', publishable: true }).expect(201);
         await request(cli.app).post(`${E}/publish`).set(bearer(tokens.pub)).send({ type: 'app:note', data: { a: 1 }, delaySeconds: 3600 }).expect(201);
-        const reader = (await request(cli.app).get(`${E}/scheduled`).set(bearer(tokens.reader)).expect(200)).body;
-        expect(reader.total).toBe(1);
-        expect(reader.items.map((i: { type: string }) => i.type)).toEqual(['app:note']);
-        expect(JSON.stringify(reader)).not.toContain('corr-hr-42');
-        expect(reader.items[0]).not.toHaveProperty('requestedBy');
+        const denied = await request(cli.app).get(`${E}/scheduled`).set(bearer(tokens.reader)).expect(403);
+        expect(denied.body.error).toContain('events:admin');
+        const cmdDenied = await runCommand(cli, 'events scheduled --json', tokens.reader);
+        expect(`${cmdDenied.status}:${cmdDenied.exitCode}:${cmdDenied.plain}`).toMatch(/events:admin|403|forbidden/);
         const admin = (await request(cli.app).get(`${E}/scheduled`).set(bearer(tokens.admin)).expect(200)).body;
         expect(admin.total).toBe(2);
         expect(admin.items.find((i: { type: string }) => i.type === 'app:note').requestedBy).toBe('pub');
-        const cmd = await runCommand(cli, 'events scheduled --json', tokens.reader);
-        expect(cmd.text).not.toContain('secret:payroll-run');
+        expect(JSON.stringify(admin)).toContain('corr-hr-42');
+        const cmd = await runCommand(cli, 'events scheduled --json', tokens.admin);
+        expect(cmd.text).toContain('secret:payroll-run');
         expect(cmd.text).toContain('app:note');
     });
 
-    it('paging happens after the filter: size 1 for a reader with three hidden rows', async () => {
+    it('paging is one query: size 1 of three rows', async () => {
         const cli = server({ allowAnonymousAdmin: false });
-        const { tokens } = await protect(cli, { reader: ['events:read'] });
+        const { tokens } = await protect(cli, { admin: ['events:read', 'events:admin'] });
         await cli.startEvents();
         for (let i = 0; i < 3; i++) await cli.eventBus.publishChecked('secret:x', { i }, undefined, { notBefore: later() });
-        const r = (await request(cli.app).get(`${E}/scheduled?page=1&size=1`).set(bearer(tokens.reader)).expect(200)).body;
-        expect(r).toEqual({ total: 0, items: [] });
+        const r = (await request(cli.app).get(`${E}/scheduled?page=2&size=1`).set(bearer(tokens.admin)).expect(200)).body;
+        expect(r.total).toBe(3);
+        expect(r.items).toHaveLength(1);
     });
 
     it('cancel needs events:operate and that the caller could see the row (404 otherwise); an administrator cancels any', async () => {
