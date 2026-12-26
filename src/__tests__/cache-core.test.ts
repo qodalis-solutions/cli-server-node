@@ -290,6 +290,53 @@ describe('a failing store', () => {
     });
 });
 
+describe('a store that answers from memory while its backend is down (the Redis hybrid)', () => {
+    it('a hit served from memory does not turn the health ok: only a ping that works does', async () => {
+        let up = true;
+        let pings = 0;
+        const inner = new MemoryCacheStore();
+        const down = () => Promise.reject(new Error('redis down'));
+        const store: ICliCacheStore = {
+            name: 'hybrid',
+            shared: false,
+            lists: true,
+            get: (k) => inner.get(k),
+            set: async (k: string, e: CliCacheStored) => (up ? inner.set(k, e) : down()),
+            delete: async (k) => (up ? inner.delete(k) : down()),
+            deleteByTag: async (t) => (up ? inner.deleteByTag(t) : down()),
+            deleteByPrefix: async (p) => (up ? inner.deleteByPrefix(p) : down()),
+            keys: async (...a) => inner.keys(...a),
+            stats: async () => inner.stats(),
+            ping: async () => {
+                pings++;
+                if (!up) throw new Error('redis down');
+            },
+        };
+        const health: string[] = [];
+        const cache = new CliCache({ store, health: { ok: () => health.push('ok'), failing: (m) => health.push(m) } });
+        await cache.set('a', 1);
+        up = false;
+        await cache.set('b', 2);
+        expect(health).toEqual([expect.stringMatching(/failed: redis down/)]);
+        // reads of what memory has succeed, but say nothing about Redis
+        for (let i = 0; i < 5; i++) expect(await cache.get('a')).toBe(1);
+        await sleep(30);
+        expect(health).toHaveLength(1);
+        up = true;
+        expect(await cache.get('a')).toBe(1);
+        await sleep(30);
+        expect(health).toEqual([expect.stringMatching(/failed/), 'ok']);
+        expect(pings).toBeGreaterThan(0);
+        // one probe at a time, not one per read
+        up = false;
+        await cache.set('c', 3);
+        const before = pings;
+        await Promise.all(Array.from({ length: 50 }, () => cache.get('a')));
+        await sleep(30);
+        expect(pings - before).toBeLessThanOrEqual(2);
+    });
+});
+
 describe('cache.local and the invalidation counter (contract 20.1)', () => {
     const make = () => {
         const store = new MemoryCacheStore();

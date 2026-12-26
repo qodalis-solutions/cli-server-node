@@ -93,6 +93,7 @@ export class CliCache implements ICliCache {
     private offAnnounce?: () => void;
     private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; title?: string; off?: () => void }> = [];
     private failing = false;
+    private probing = false;
     /** Raised by every delete, tag delete, prefix delete and clear: a value read before a change is not stored after it (contract 20.1). */
     private readonly generations = new Map<string, number>();
     private globalGeneration = 0;
@@ -136,6 +137,22 @@ export class CliCache implements ICliCache {
     }
 
     private ok(): void {
+        if (!this.failing) return;
+        // A store that can be asked (`ping`) is asked before the health turns ok: a call that succeeded may not have touched the backend
+        // (the Redis hybrid answers hits from its memory while Redis is down). One probe at a time.
+        if (this.store.ping) {
+            if (this.probing) return;
+            this.probing = true;
+            void this.store
+                .ping()
+                .then(() => this.recovered(), () => undefined)
+                .finally(() => void (this.probing = false));
+            return;
+        }
+        this.recovered();
+    }
+
+    private recovered(): void {
         if (!this.failing) return;
         this.failing = false;
         this.health?.ok();
