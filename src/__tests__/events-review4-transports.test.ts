@@ -8,6 +8,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
 import { postgresConnection, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import { CliEventBus } from '../services/cli-event-bus';
 import { DatabaseEventTransport, EVENTS_TABLES, type DatabaseEventTransportOptions } from '../../plugins/events-database/database-event-transport';
 
 const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
@@ -114,6 +115,19 @@ function suite(name: string, backend: Backend): void {
             expect((await fresh.stats()).groups.find((g) => g.group === 'test.work')).toMatchObject({ state: 'paused', pending: 5 });
             await fresh.setGroupState('test.work', 'running');
             await until(() => handled.length === 5);
+        });
+
+        it('api #4: the declaration of a group is stored with it, so a copy that did not subscribe it still lists it as system and not purgeable', async () => {
+            const { make } = await rig();
+            const a = await make(0, 'copy-a');
+            await a.addGroup(group('plug.work', 't:*', () => undefined, { declaration: { system: true, purge: false, pauseEffect: 'Nothing runs', title: 'Plug' } }));
+            const b = await make(1, 'copy-b');
+            const bus = new CliEventBus({ transport: b });
+            await bus.start();
+            const listed = (await bus.listGroups()).find((g) => g.group === 'plug.work');
+            expect(listed).toMatchObject({ system: true, purge: false, pauseEffect: 'Nothing runs', consumers: 0 });
+            await expect(bus.purgeGroup('plug.work', { confirm: 'plug.work' })).rejects.toMatchObject({ status: 409, code: 'not_purgeable' });
+            await bus.stop();
         });
     });
 }

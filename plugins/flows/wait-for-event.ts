@@ -90,7 +90,7 @@ export class EventWaiters {
         const bus = this.options.eventBus;
         this.unsubscribe = bus.subscribeBatch
             ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) })
-            : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, maxAttempts: 5 });
+            : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) });
         this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
         this.timer.unref?.();
     }

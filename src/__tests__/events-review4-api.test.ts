@@ -1,6 +1,9 @@
 /** Review 4 of the HTTP API, commands, permissions and what answers reveal (contract 30). */
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
+import { CliEventBus } from '../services/cli-event-bus';
+import { EventWaiters } from '../../plugins/flows/wait-for-event';
+import type { CliEventTransportStats } from '@qodalis/cli-server-abstractions';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
@@ -57,5 +60,42 @@ describe('review 4 api #2: the scheduled list is seen like the history', () => {
         const hidden = await cli.eventBus.scheduleEvent('secret:x', {}, undefined, { notBefore: later() });
         await request(cli.app).delete(`${E}/scheduled/${hidden.id}`).set(bearer(tokens.op)).expect(404);
         await request(cli.app).delete(`${E}/scheduled/${hidden.id}`).set(bearer(tokens.admin)).expect(204);
+    });
+});
+
+describe('review 4 api #4: a group this copy did not declare', () => {
+    const withListed = async (...names: string[]) => {
+        const bus = new CliEventBus();
+        await bus.start();
+        const transport = (bus as unknown as { _transport: { stats(): Promise<CliEventTransportStats>; purgeGroup?(n: string): Promise<number> } })._transport;
+        const real = transport.stats.bind(transport);
+        transport.stats = async () => ({ ...(await real()), groups: names.map((group) => ({ group, pattern: 'x:*', source: 'other-copy', pending: 3, inFlight: 0, dead: 0 })) });
+        transport.purgeGroup = async () => 3;
+        return bus;
+    };
+
+    it('an official group is listed with the shared declaration (system, purge false) and refuses a purge', async () => {
+        const bus = await withListed('identity.links');
+        const g = (await bus.listGroups())[0];
+        expect(g).toMatchObject({ system: true, purge: false });
+        expect(g.pauseEffect).toContain('linked sign-in accounts');
+        await expect(bus.purgeGroup('identity.links', { confirm: 'identity.links' })).rejects.toMatchObject({ status: 409, code: 'not_purgeable' });
+        await bus.stop();
+    });
+
+    it('a group nobody here declared and that is not official is treated as system: every action needs confirm', async () => {
+        const bus = await withListed('mystery.work');
+        expect((await bus.listGroups())[0]).toMatchObject({ system: true });
+        await expect(bus.purgeGroup('mystery.work')).rejects.toMatchObject({ status: 409, code: 'confirm_required' });
+        expect(await bus.purgeGroup('mystery.work', { confirm: 'mystery.work' })).toEqual({ purged: 3 });
+        await bus.stop();
+    });
+
+    it('the non-batch fallback subscription of flows.waits carries the declaration', () => {
+        const seen: Array<Record<string, unknown>> = [];
+        const waiters = new EventWaiters({ service: () => undefined as never, store: undefined as never, clock: () => new Date(), eventBus: { publish: async () => undefined, publishChecked: async () => undefined, subscribe: (_p: string, _h: unknown, o: Record<string, unknown>) => (seen.push(o), () => undefined) } as never });
+        void waiters.start();
+        waiters.dispose();
+        expect(seen[0]).toMatchObject({ group: 'flows.waits', system: true, purge: true });
     });
 });

@@ -10,6 +10,7 @@ import {
     type CliEvent,
     type CliEventDeadLetter,
     type CliEventGroup,
+    type CliEventGroupDeclaration,
     type CliEventGroupStats,
     type CliEventTransportHost,
     type CliEventTransportStats,
@@ -134,6 +135,19 @@ export function eventsMigrations(options: EventsTableOptions = {}): CliMigration
             },
             down: async () => undefined,
         },
+        {
+            id: '4',
+            name: 'group declaration',
+            up: async (db) => {
+                const d = db.dialect;
+                // What the group's subscriber declared (system, purge, pauseEffect, title), kept with the group so every copy lists it the same way (contract 30)
+                if (!(await columnExists(db, names.EventGroups, 'DeclarationJson', schema))) {
+                    const add = d === 'mssql' ? 'ADD' : 'ADD COLUMN';
+                    await db.exec(`ALTER TABLE ${quoteTable(d, names.EventGroups, schema)} ${add} ${quoteIdent(d, 'DeclarationJson')} ${TYPES[d].long} NULL`);
+                }
+            },
+            down: async () => undefined,
+        },
     ]);
 }
 
@@ -196,6 +210,7 @@ interface GroupRow {
     kind: 'group' | 'instance';
     maxAttempts: number;
     seenAt: string;
+    declaration?: CliEventGroupDeclaration;
 }
 
 interface LocalGroup {
@@ -390,8 +405,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
     /** Writes this copy's instance group and the groups it subscribed. */
     private async register(): Promise<void> {
         await this.upsertGroup({ name: this.instanceName, pattern: '*', source: 'core', kind: 'instance', maxAttempts: 1 });
-        for (const local of this.local.values()) if (local.group) await this.upsertGroup({ name: local.name, pattern: local.group.pattern, source: local.group.source, kind: 'group', maxAttempts: local.group.maxAttempts });
-        for (const group of this.registerOnly.values()) await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts });
+        for (const local of this.local.values()) if (local.group) await this.upsertGroup({ name: local.name, pattern: local.group.pattern, source: local.group.source, kind: 'group', maxAttempts: local.group.maxAttempts, declaration: local.group.declaration });
+        for (const group of this.registerOnly.values()) await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts, declaration: group.declaration });
         this.registered = true;
         this.cache = undefined;
     }
@@ -403,7 +418,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
             try {
                 if (existing.length === 0) {
                     await this.session((db, t, q) =>
-                        db.query(`INSERT INTO ${t('EventGroups')} (${q('Name')}, ${q('Pattern')}, ${q('Source')}, ${q('Kind')}, ${q('MaxAttempts')}, ${q('SeenAt')}) VALUES (?, ?, ?, ?, ?, ?)`, [row.name, row.pattern, row.source, row.kind, row.maxAttempts, seenAt]),
+                        db.query(`INSERT INTO ${t('EventGroups')} (${q('Name')}, ${q('Pattern')}, ${q('Source')}, ${q('Kind')}, ${q('MaxAttempts')}, ${q('SeenAt')}, ${q('DeclarationJson')}) VALUES (?, ?, ?, ?, ?, ?, ?)`, [row.name, row.pattern, row.source, row.kind, row.maxAttempts, seenAt, row.declaration ? JSON.stringify(row.declaration) : null]),
                     );
                     return;
                 }
@@ -415,7 +430,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
                     await this.session((db, t, q) => db.query(`UPDATE ${t('EventGroups')} SET ${q('SeenAt')} = ? WHERE ${q('Name')} = ?`, [seenAt, row.name]));
                 } else {
                     await this.session((db, t, q) =>
-                        db.query(`UPDATE ${t('EventGroups')} SET ${q('Pattern')} = ?, ${q('Source')} = ?, ${q('MaxAttempts')} = ?, ${q('SeenAt')} = ? WHERE ${q('Name')} = ?`, [row.pattern, row.source, row.maxAttempts, seenAt, row.name]),
+                        db.query(`UPDATE ${t('EventGroups')} SET ${q('Pattern')} = ?, ${q('Source')} = ?, ${q('MaxAttempts')} = ?, ${q('SeenAt')} = ?${row.declaration ? `, ${q('DeclarationJson')} = ?` : ''} WHERE ${q('Name')} = ?`, [row.pattern, row.source, row.maxAttempts, seenAt, ...(row.declaration ? [JSON.stringify(row.declaration)] : []), row.name]),
                     );
                 }
                 return;
@@ -432,7 +447,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         if (group.consume === false) {
             this.registerOnly.set(group.name, group);
             if (!this.started || !this.registered) return;
-            await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts });
+            await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts, declaration: group.declaration });
             this.cache = undefined;
             return;
         }
@@ -441,7 +456,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         const bucket = group.ratePerSecond ? (known?.bucket?.ratePerSecond === group.ratePerSecond ? known.bucket : new EventTokenBucket(group.ratePerSecond, this.now().getTime())) : undefined;
         this.local.set(group.name, { name: group.name, group, instance: false, running: known?.running ?? 0, lastDeliveredAt: known?.lastDeliveredAt, deliveredWrittenAt: known?.deliveredWrittenAt ?? 0, paused, stateKnown: known?.stateKnown, ...(bucket ? { bucket } : {}) });
         if (!this.started || !this.registered) return;
-        await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts });
+        await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts, declaration: group.declaration });
         this.cache = undefined;
         this.wake([group.name]);
     }
@@ -1026,7 +1041,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
     async stats(): Promise<CliEventTransportStats> {
         return this.session(async (db, t, q) => {
             const now = this.iso();
-            const groupRows = await db.query<Row>(`SELECT ${q('Name')}, ${q('Pattern')}, ${q('Source')}, ${q('Kind')}, ${q('MaxAttempts')}, ${q('State')}, ${q('SeenAt')}, ${q('DeliveredAt')} FROM ${t('EventGroups')}`);
+            const groupRows = await db.query<Row>(`SELECT ${q('Name')}, ${q('Pattern')}, ${q('Source')}, ${q('Kind')}, ${q('MaxAttempts')}, ${q('State')}, ${q('SeenAt')}, ${q('DeliveredAt')}, ${q('DeclarationJson')} FROM ${t('EventGroups')}`);
             const byStatus = await db.query<Row>(`SELECT ${q('GroupName')}, ${q('Status')}, COUNT(*) AS ${q('N')} FROM ${t('EventDeliveries')} GROUP BY ${q('GroupName')}, ${q('Status')}`);
             const live = await db.query<Row>(`SELECT ${q('GroupName')}, COUNT(*) AS ${q('N')} FROM ${t('EventDeliveries')} WHERE ${q('Status')} = 'pending' AND ${q('LeaseUntil')} >= ? GROUP BY ${q('GroupName')}`, [now]);
             const count = (rows: Row[], group: string, status?: string): number => rows.filter((r) => String(r.GroupName) === group && (status === undefined || String(r.Status) === status)).reduce((n, r) => n + num(r.N), 0);
@@ -1037,7 +1052,13 @@ export class DatabaseEventTransport implements ICliEventTransport {
                     const name = String(r.Name);
                     const inFlight = count(live, name);
                     const delivered = this.local.get(name)?.lastDeliveredAt ?? str(r.DeliveredAt);
-                    return { group: name, pattern: String(r.Pattern), source: String(r.Source), pending: Math.max(0, count(byStatus, name, 'pending') - inFlight), inFlight, dead: count(byStatus, name, 'dead'), maxAttempts: num(r.MaxAttempts) || DEFAULT_EVENT_ATTEMPTS, ...(String(r.State) === 'paused' ? { state: 'paused' as const } : {}), pauseDurable: true, ...(delivered ? { lastDeliveredAt: delivered } : {}) };
+                    let declared: CliEventGroupDeclaration | undefined;
+                    try {
+                        declared = r.DeclarationJson ? (JSON.parse(String(r.DeclarationJson)) as CliEventGroupDeclaration) : undefined;
+                    } catch {
+                        declared = undefined;
+                    }
+                    return { group: name, pattern: String(r.Pattern), source: String(r.Source), pending: Math.max(0, count(byStatus, name, 'pending') - inFlight), inFlight, dead: count(byStatus, name, 'dead'), maxAttempts: num(r.MaxAttempts) || DEFAULT_EVENT_ATTEMPTS, ...(String(r.State) === 'paused' ? { state: 'paused' as const } : {}), pauseDurable: true, ...(declared ? { declaration: declared } : {}), ...(delivered ? { lastDeliveredAt: delivered } : {}) };
                 })
                 .sort((a, b) => a.group.localeCompare(b.group));
             const instances = groupRows.filter((r) => String(r.Kind) === 'instance' && String(r.SeenAt) >= liveSince).length;

@@ -87,6 +87,8 @@ export interface CliEventGroupStats {
     maxAttempts?: number;
     /** The pause survives a restart (the database column; a RabbitMQ pause kept in a shared config store). */
     pauseDurable?: boolean;
+    /** The group's declaration as a transport stored it with the group (the database transport does; contract 30). */
+    declaration?: CliEventGroupDeclaration;
 }
 
 export interface CliEventTransportStats {

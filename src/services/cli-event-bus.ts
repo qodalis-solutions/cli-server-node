@@ -23,6 +23,7 @@ import {
     type CliScheduledEvent,
     type ICliScheduledEventStore,
     type CliEventGroupDeclaration,
+    EVENT_GROUP_DECLARATIONS,
     type CliEventDeadLetter,
     type CliEventGroup,
     type CliEventSubscribeOptions,
@@ -341,15 +342,15 @@ export class CliEventBus implements ICliEventBus {
             .filter((g) => !isInstanceGroup(g.group))
             .map((g) => {
                 const local = this._groups.get(g.group);
-                const meta = this._groupMeta.get(g.group);
+                const meta = this._declarationOf(g.group, g.declaration);
                 return {
                     group: g.group,
                     pattern: g.pattern,
                     source: g.source,
-                    ...(meta?.title ? { title: meta.title } : {}),
-                    ...(meta?.system ? { system: true } : {}),
-                    purge: meta ? meta.purge : true,
-                    ...(meta?.pauseEffect ? { pauseEffect: meta.pauseEffect } : {}),
+                    ...(meta.title ? { title: meta.title } : {}),
+                    ...(meta.system ? { system: true } : {}),
+                    purge: meta.purge,
+                    ...(meta.pauseEffect ? { pauseEffect: meta.pauseEffect } : {}),
                     state: g.state ?? 'running',
                     durable: g.pauseDurable ?? false,
                     parallel: local ? (local.batch ? 1 : local.parallel ?? DEFAULT_EVENT_PARALLEL) : DEFAULT_EVENT_PARALLEL,
@@ -361,6 +362,20 @@ export class CliEventBus implements ICliEventBus {
                     consumers: local && local.consume !== false ? 1 : 0,
                 };
             });
+    }
+
+    /**
+     * What a group's declaration is for this copy (contract 30), the first that exists: what this copy subscribed, what the transport stored with the group
+     * (written by whichever copy declared it), the shared list of official groups, else `system` (a group nobody here declared is not known to be harmless,
+     * so acting on it needs `confirm`).
+     */
+    private _declarationOf(group: string, stored?: CliEventGroupDeclaration): { title?: string; system: boolean; purge: boolean; pauseEffect?: string } {
+        const meta = this._groupMeta.get(group);
+        if (meta) return { ...(meta.title ? { title: meta.title } : {}), system: meta.system === true, purge: meta.purge, ...(meta.pauseEffect ? { pauseEffect: meta.pauseEffect } : {}) };
+        const official = EVENT_GROUP_DECLARATIONS[group];
+        if (stored) return { ...(stored.title ? { title: stored.title } : {}), system: stored.system === true, purge: stored.purge !== false, ...(stored.pauseEffect ? { pauseEffect: stored.pauseEffect } : {}) };
+        if (official) return { system: official.system, purge: official.purge, pauseEffect: official.pauseEffect };
+        return { system: true, purge: true };
     }
 
     /** The listed group, or a 404 `unknown_group` (a broadcast group is unknown to every action). */
