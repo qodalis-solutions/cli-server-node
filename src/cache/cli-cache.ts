@@ -368,13 +368,14 @@ export class CliCache implements ICliCache {
 
     private async produce<T>(key: string, factory: () => Promise<T>, options: CliCacheOptions, rereadAfterWait: boolean): Promise<string> {
         let release: (() => Promise<void>) | undefined;
+        const lockMs = options.lockSeconds !== undefined && options.lockSeconds > 0 ? Math.ceil(options.lockSeconds * 1000) : this.lockMs;
         if (this.store.shared && this.store.lock) {
             let lockFailed = false;
             const tryLock = () =>
                 this.guard(
                     async () => {
                         try {
-                            return await this.store.lock!(key, this.lockMs);
+                            return await this.store.lock!(key, lockMs);
                         } catch (err) {
                             lockFailed = true;
                             throw err;
@@ -386,7 +387,7 @@ export class CliCache implements ICliCache {
             // A store that cannot be reached is not a held lock (contract 23): the factory runs at once and the caller is served uncached
             if (!release && !lockFailed && rereadAfterWait) {
                 // Another copy is producing it: wait for its entry (up to the lock's time), then produce it ourselves
-                const end = this.now() + this.lockMs;
+                const end = this.now() + lockMs;
                 while (this.now() < end) {
                     await sleep(25);
                     const stored = await this.read(key);

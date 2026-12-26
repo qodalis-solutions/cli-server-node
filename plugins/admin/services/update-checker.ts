@@ -23,6 +23,9 @@ export const UPDATE_CHECK_JOB_ID = 'updates:check';
 export const UPDATES_FILE = 'updates.json';
 /** The key of the last result in the namespace `admin` of the cache. */
 export const UPDATES_CACHE_KEY = 'updates';
+/** The key whose cross-copy lock makes one copy check at a time, and how long it is held (contract 36). */
+export const UPDATES_CHECK_LOCK_KEY = 'updates-check';
+export const UPDATES_LOCK_SECONDS = 60;
 /** The Console tab the update notifications open. */
 export const UPDATES_LINK = '/plugins?tab=updates';
 /** Most marketplace pages read per kind (100 plugins each). */
@@ -133,8 +136,8 @@ export class UpdateChecker {
     }
 
     /** Checks now; a check already running is joined. */
-    check(): Promise<CliUpdatesResult> {
-        this.running ??= this.checkShared().finally(() => {
+    check(force = true): Promise<CliUpdatesResult> {
+        this.running ??= this.checkShared(force).finally(() => {
             this.running = undefined;
         });
         return this.running.then(() => this.result());
@@ -145,22 +148,31 @@ export class UpdateChecker {
     }
 
     /**
-     * A check that keeps its result in the cache (`admin:updates`, twice the interval): the entry is dropped first so the check really runs, and `getOrCreate`
-     * lets one copy of a shared cache do it while the others wait for its result and take it.
+     * A check that keeps its result in the cache (`admin:updates`, twice the interval). One copy checks at a time (contract 36): the check runs under the
+     * cache's cross-copy lock of the key `admin:updates-check` (held for 60 seconds), and a copy that does not get it waits for the result of the one that
+     * has it and takes that. The kept result is never deleted first (a copy that is late would throw away what another just stored); `force` is a check
+     * somebody asked for, a scheduled one (`force` false) takes the kept result instead when it is younger than 0.9 intervals, also when it was stored
+     * while this copy waited for the lock. A check that failed (the result has an `error`) is not stored: the next one runs again.
      */
-    private async checkShared(): Promise<CliUpdatesResult> {
+    private async checkShared(force = true): Promise<CliUpdatesResult> {
         const cache = this.deps.cache?.();
         if (!cache) return this.run();
         let ran = false;
-        await cache.delete(UPDATES_CACHE_KEY);
         const kept = await cache.getOrCreate<CliUpdatesResult>(
-            UPDATES_CACHE_KEY,
+            UPDATES_CHECK_LOCK_KEY,
             async () => {
+                if (!force) {
+                    const recent = await cache.get<CliUpdatesResult>(UPDATES_CACHE_KEY);
+                    if (recent?.checkedAt && this.now().getTime() - Date.parse(recent.checkedAt) < this.intervalMs * 0.9) return recent;
+                }
                 ran = true;
                 const { checking: _c, ...rest } = await this.run();
-                return rest as CliUpdatesResult;
+                const result = rest as CliUpdatesResult;
+                if (!result.error) await cache.set(UPDATES_CACHE_KEY, result, { ttl: Math.max(1, Math.ceil((2 * this.intervalMs) / 1000)) });
+                return result;
             },
-            { ttl: Math.max(1, Math.ceil((2 * this.intervalMs) / 1000)) },
+            // The result is kept for a second only: what copies that were waiting for the lock take; the real entry is admin:updates
+            { ttl: 1, lockSeconds: UPDATES_LOCK_SECONDS },
         );
         if (!ran) this.adopt(kept);
         return this.last;
@@ -204,7 +216,7 @@ export class UpdateChecker {
             if (kept.checkedAt > (this.last.checkedAt ?? '')) this.adopt(kept);
             return this.result();
         }
-        return this.check();
+        return this.check(false);
     }
 
     /**

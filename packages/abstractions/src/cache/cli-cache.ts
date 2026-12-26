@@ -15,6 +15,8 @@ export interface CliCacheOptions {
     staleWhileRevalidate?: number;
     /** `getOrCreate` only: seconds a factory may run (default 30); after that its callers fail with a timeout error and the key is free again. */
     factoryTimeout?: number;
+    /** `getOrCreate` only: seconds the cross-copy lock of a shared store is held for (default the cache's own, 10); for a factory that is slow and must run on one copy only. */
+    lockSeconds?: number;
     /** `getOrCreate` only: more tags, computed from the value the factory made (added to `tags`). */
     tagsFrom?: (value: any) => string[];
 }

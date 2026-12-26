@@ -15,6 +15,17 @@ const HOUR = 3_600_000;
 /** A store both copies share, as Redis is. */
 class SharedMemory extends MemoryCacheStore {
     override readonly shared = true;
+    private readonly held = new Map<string, { until: number; token: object }>();
+    /** The cross-copy lock a Redis store has: one holder at a time, released or expired. */
+    async lock(key: string, ms: number): Promise<(() => Promise<void>) | undefined> {
+        const current = this.held.get(key);
+        if (current && current.until > Date.now()) return undefined;
+        const token = {};
+        this.held.set(key, { until: Date.now() + ms, token });
+        return async () => {
+            if (this.held.get(key)?.token === token) this.held.delete(key);
+        };
+    }
 }
 
 const dirs: string[] = [];
@@ -64,6 +75,8 @@ describe('the update check on the cache service', () => {
             expect(b.fetch).toHaveBeenCalledTimes(1);
             // A reads what B just wrote
             expect((await a.checker.current()).checkedAt).toBe(b.checker.result().checkedAt);
+            // a forced check runs (a check that another copy finished in the last second is the one it takes)
+            vi.setSystemTime(Date.now() + 2_000);
             await a.checker.check();
             expect(a.fetch).toHaveBeenCalledTimes(2);
         } finally {
@@ -86,11 +99,74 @@ describe('the update check on the cache service', () => {
         expect((await withCache.checker.current()).checkedAt).not.toBe('2026-12-20T10:00:00.000Z');
     });
 
-    it('shows on the cache stats under the admin namespace', async () => {
+    it('shows on the cache stats under the admin namespace (the result, and the one-second marker the waiting copies take)', async () => {
         const store = new SharedMemory();
         const a = copy(store);
         await a.checker.check();
         const stats = await a.cache.statistics();
-        expect(stats.namespaces.find((n) => n.name === 'admin')).toMatchObject({ entries: 1 });
+        expect(stats.namespaces.find((n) => n.name === 'admin')).toMatchObject({ entries: 2 });
+        expect(await a.cache.entry('admin:updates')).toBeDefined();
+    });
+
+    describe('one copy checks (contract 36)', () => {
+        it('two copies that tick together: one asks npm, both end with the result', async () => {
+            const store = new SharedMemory();
+            let release!: () => void;
+            const gate = new Promise<void>((r) => (release = r));
+            const slow = (over: Partial<UpdateCheckerDeps>) => ({ ...over });
+            const a = copy(store, slow({}));
+            const b = copy(store, slow({}));
+            const inner = a.fetch.getMockImplementation()!;
+            for (const c of [a, b]) c.fetch.mockImplementation(async (url: string) => (await gate, inner(url)));
+            const first = a.checker.checkIfDue();
+            const second = b.checker.checkIfDue();
+            await new Promise((r) => setTimeout(r, 30));
+            release();
+            const [ra, rb] = await Promise.all([first, second]);
+            expect(a.fetch.mock.calls.length + b.fetch.mock.calls.length).toBe(1);
+            expect(ra.server?.latest).toBe('1.0.0-beta.99');
+            expect(rb.server?.latest).toBe('1.0.0-beta.99');
+        });
+
+        it('takes the cache lock for 60 seconds before it fetches and does not delete the kept result first', async () => {
+            const store = new SharedMemory();
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                const lock = vi.spyOn(store, 'lock');
+                const a = copy(store);
+                await a.checker.check();
+                const del = vi.spyOn(a.cache, 'delete');
+                vi.setSystemTime(Date.now() + 2_000); // the one-second marker of the first check is gone
+                await a.checker.check();
+                expect(a.fetch).toHaveBeenCalledTimes(2);
+                expect(lock).toHaveBeenCalled();
+                expect(lock.mock.calls[0][1]).toBe(60_000);
+                expect(del).not.toHaveBeenCalled();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('a copy that checks late reads what the other stored instead of fetching', async () => {
+            const store = new SharedMemory();
+            const a = copy(store);
+            const b = copy(store);
+            await a.checker.checkIfDue();
+            // b read "nothing kept" before a stored (it holds an old copy of the question), then asks: the kept result answers
+            const read = await b.checker.checkIfDue();
+            expect(b.fetch).not.toHaveBeenCalled();
+            expect(read.server?.latest).toBe('1.0.0-beta.99');
+        });
+
+        it('a check that failed is not stored', async () => {
+            const store = new SharedMemory();
+            const a = copy(store);
+            a.fetch.mockImplementation(async () => {
+                throw new Error('npm is down');
+            });
+            const result = await a.checker.check();
+            expect(result.error).toBeTruthy();
+            expect(await a.cache.entry('admin:updates')).toBeUndefined();
+        });
     });
 });
