@@ -16,6 +16,7 @@ import {
 import { spreadRanks, rankAfter } from './ranks';
 import {
     KeyTakenError,
+    StatusGoneError,
     compareTaskRows,
     type AccessScope,
     type BoardColumn,
@@ -195,6 +196,7 @@ export class MemoryTasksStore implements TasksStore {
     }
 
     async deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<number> {
+        for (const sid of [id, moveTo]) if (this.statuses.get(sid)?.projectId !== projectId) throw new StatusGoneError(sid);
         // Every task of the status, deleted ones too (they keep a status), in their order, after the last task of the target
         const moving = [...this.tasks.values()].filter((t) => t.statusId === id && t.projectId === projectId).sort(byRank);
         let last = this.column(moveTo).pop()?.rank ?? null;
@@ -243,6 +245,7 @@ export class MemoryTasksStore implements TasksStore {
         const project = this.projects.get(input.projectId);
         if (!project) throw new Error('unknown project');
         if (this.tasks.has(input.id)) throw new Error(`duplicate task id ${input.id}`);
+        if (this.statuses.get(input.statusId)?.projectId !== input.projectId) throw new StatusGoneError(input.statusId);
         // Everything that can fail is checked above: the number is taken only for an insert that happens
         const { activity, watchers, mentions, ...rest } = input;
         const number = project.nextNumber;
@@ -322,6 +325,7 @@ export class MemoryTasksStore implements TasksStore {
     async updateTask(id: string, change: TaskChange): Promise<Updated<TaskRecord>> {
         const task = this.tasks.get(id);
         if (!task || task.deletedAt !== null) return { ok: false, reason: 'not_found' };
+        if (change.set.statusId !== undefined && this.statuses.get(change.set.statusId)?.projectId !== task.projectId) throw new StatusGoneError(change.set.statusId);
         if (change.expectedVersion !== undefined && task.version !== change.expectedVersion) return { ok: false, reason: 'conflict', current: clone(task) };
         Object.assign(task, change.set, { version: task.version + 1, updatedAt: change.now });
         if (change.assignees) task.assignees = [...change.assignees].sort();

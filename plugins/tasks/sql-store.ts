@@ -27,6 +27,7 @@ import type {
 import { rankAfter, spreadRanks } from './ranks';
 import {
     KeyTakenError,
+    StatusGoneError,
     type AccessScope,
     type BoardColumn,
     type CompletedEffect,
@@ -276,6 +277,13 @@ export class SqlTasksStore implements TasksStore {
         return { hint: dialect === 'mssql' ? ' WITH (UPDLOCK, HOLDLOCK)' : '', suffix: dialect === 'postgres' || dialect === 'mysql' ? ' FOR UPDATE' : '' };
     }
 
+    /** Whether the status exists in the project, read with its row locked until the transaction ends (a delete of the status waits for this write, and the other way round). */
+    private static async lockStatus(c: Ctx, statusId: string, projectId: string): Promise<boolean> {
+        const { hint, suffix } = SqlTasksStore.lock(c.db.dialect);
+        const rows = await c.db.query<Row>(`SELECT ${c.q('Id')} FROM ${c.t('Statuses')}${hint} WHERE ${c.q('Id')} = ? AND ${c.q('ProjectId')} = ?${suffix}`, [statusId, projectId]);
+        return rows.length > 0;
+    }
+
     private static limit(dialect: CliSqlDialect, n: number): { sql: string; params: number[] } {
         return SqlTasksStore.paging(dialect, { page: 1, size: n, skip: 0 });
     }
@@ -512,6 +520,10 @@ export class SqlTasksStore implements TasksStore {
     async deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<number> {
         return this.tx(async (c) => {
             const { db, t, q } = c;
+            // Both statuses are locked first, in one order: a write into either waits for this delete (or it for the write), and a target that is gone refuses it
+            for (const sid of [id, moveTo].sort()) {
+                if (!(await SqlTasksStore.lockStatus(c, sid, projectId))) throw new StatusGoneError(sid);
+            }
             // Every task of the status, deleted ones too (they keep a status), in their order
             const moving = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('ProjectId')} = ? ORDER BY ${q('Rank')}, ${q('Id')}`, [id, projectId]);
             const lastRows = await db.query<Row>(`SELECT ${q('Rank')} FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL ORDER BY ${q('Rank')} DESC, ${q('Id')} DESC${SqlTasksStore.limit(db.dialect, 1).sql}`, [moveTo, ...SqlTasksStore.limit(db.dialect, 1).params]);
@@ -595,6 +607,8 @@ export class SqlTasksStore implements TasksStore {
     async createTask(input: NewTask, now: string): Promise<TaskRecord> {
         return this.tx(async (c) => {
             const { db, t, q } = c;
+            // The status is locked first (a delete of it waits for this write); one that is gone refuses the create
+            if (!(await SqlTasksStore.lockStatus(c, input.statusId, input.projectId))) throw new StatusGoneError(input.statusId);
             // The UPDATE takes the project's row lock first: concurrent creates in one project queue here, and a rollback gives the number back
             await db.query(`UPDATE ${t('Projects')} SET ${q('NextNumber')} = ${q('NextNumber')} + 1 WHERE ${q('Id')} = ?`, [input.projectId]);
             const next = await db.query<Row>(`SELECT ${q('NextNumber')} FROM ${t('Projects')} WHERE ${q('Id')} = ?`, [input.projectId]);
@@ -703,6 +717,11 @@ export class SqlTasksStore implements TasksStore {
         return this.tx(async (c) => {
             const { db, t, q } = c;
             const { hint, suffix } = SqlTasksStore.lock(db.dialect);
+            // A task written into a status: that status is locked first (as in a status delete) and must still be one of the task's project
+            if (change.set.statusId !== undefined) {
+                const owner = await db.query<Row>(`SELECT ${q('ProjectId')} FROM ${t('Tasks')} WHERE ${q('Id')} = ?`, [id]);
+                if (owner.length && !(await SqlTasksStore.lockStatus(c, change.set.statusId, String(owner[0].ProjectId)))) throw new StatusGoneError(change.set.statusId);
+            }
             const locked = await db.query<Row>(`SELECT ${q('Version')}, ${q('DeletedAt')} FROM ${t('Tasks')}${hint} WHERE ${q('Id')} = ?${suffix}`, [id]);
             if (!locked.length || locked[0].DeletedAt !== null) return { ok: false, reason: 'not_found' } as const;
             if (change.expectedVersion !== undefined && num(locked[0].Version) !== change.expectedVersion) {

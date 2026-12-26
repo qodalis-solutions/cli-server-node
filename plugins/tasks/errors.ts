@@ -36,6 +36,10 @@ export class TasksError extends Error {
     static conflict(details: Record<string, unknown>): TasksError {
         return new TasksError(409, 'conflict', 'it was changed by someone else', undefined, details);
     }
+    /** A task was written into a status that was deleted meanwhile. */
+    static statusGone(): TasksError {
+        return new TasksError(409, 'conflict', 'the status was deleted meanwhile: pick another one', 'statusId');
+    }
     static keyTaken(key: string): TasksError {
         return new TasksError(409, 'key_taken', `the project key ${key} is taken`, 'key');
     }

@@ -133,6 +133,14 @@ export class KeyTakenError extends Error {
     }
 }
 
+/** A task was written into a status that does not exist (any more) in its project: the write is refused and rolled back. */
+export class StatusGoneError extends Error {
+    constructor(readonly statusId: string) {
+        super(`the status ${statusId} does not exist`);
+        this.name = 'StatusGoneError';
+    }
+}
+
 /** The effect a status change has on the `completedAt` of the tasks it holds. */
 export type CompletedEffect = 'set' | 'clear' | 'keep';
 
@@ -176,13 +184,14 @@ export interface TasksStore {
     deleteLabel(projectId: string, id: string): Promise<void>;
 
     // ---- tasks
-    /** Inserts a task with the next number of its project, taken in the same transaction (a failed insert takes none), with its activity, watchers and mentions. */
+    /** Inserts a task with the next number of its project, taken in the same transaction (a failed insert takes none), with its activity, watchers and mentions. Throws {@link StatusGoneError} when its status does not exist in the project at that moment. */
     createTask(task: NewTask, now: string): Promise<TaskRecord>;
     getTask(by: { id: string } | { projectId: string; number: number }): Promise<TaskRecord | undefined>;
     listTasks(query: TaskQuery): Promise<Page<TaskRow>>;
     /** The first `perStatus` tasks of every status of the project, by rank, with each status's total. */
     board(projectId: string, perStatus: number): Promise<BoardColumn[]>;
     boardPage(projectId: string, statusId: string, paging: PageRequest): Promise<Page<TaskRow>>;
+    /** Writes the change under the task's row lock. Throws {@link StatusGoneError} when `set.statusId` is not a status of the task's project at that moment (checked inside the transaction, with the status row locked). */
     updateTask(id: string, change: TaskChange): Promise<Updated<TaskRecord>>;
     countSubtasks(taskId: string): Promise<number>;
     /** Soft-deletes the task and its subtasks (`deletedAt`), with the activity row; guarded by the version when given. */

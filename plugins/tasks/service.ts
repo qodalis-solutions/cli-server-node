@@ -45,6 +45,7 @@ import { rankAfter } from './ranks';
 import { MyWorkRegistry, type MyWorkItem } from './my-work';
 import {
     KeyTakenError,
+    StatusGoneError,
     MY_WORK_KINDS,
     TASK_SORT_FIELDS,
     type AccessScope,
@@ -305,6 +306,16 @@ export class TasksService {
         if (!roleAtLeast(ctx.role, need)) throw TasksError.forbidden(`the project role ${need}`);
         if (need !== 'viewer' && ctx.project.archivedAt) throw TasksError.archived();
         return ctx;
+    }
+
+    /** A write the store refused because its status is gone: 409 `conflict`. */
+    private async guardStatus<T>(write: () => Promise<T>): Promise<T> {
+        try {
+            return await write();
+        } catch (err) {
+            if (err instanceof StatusGoneError) throw TasksError.statusGone();
+            throw err;
+        }
     }
 
     // ------------------------------------------------------------------ small parsers
@@ -767,7 +778,7 @@ export class TasksService {
         if (problem) throw TasksError.invalidField('moveTo', problem === 'move_to_required' ? 'moveTo is required: the status the tasks go to' : problem === 'move_to_same' ? 'moveTo must be another status' : 'moveTo is not a status of this project');
         const to = all.find((s) => s.id === target)!;
         const completed: CompletedEffect = status.category === 'done' && to.category !== 'done' ? 'clear' : status.category !== 'done' && to.category === 'done' ? 'set' : 'keep';
-        await this.store.deleteStatus(ctx.project.id, id, to.id, completed, this.stamp());
+        await this.guardStatus(() => this.store.deleteStatus(ctx.project.id, id, to.id, completed, this.stamp()));
         await this.emit('task:project-changed', access, ctx, { fields: ['statuses'] });
     }
 
@@ -898,30 +909,32 @@ export class TasksService {
         const mentions = [...(await this.mentionsIn(fields.description ?? '', 'description', ctx))].map((u) => this.mention(id, null, u, access, now));
         const source = body.source === undefined || body.source === null ? null : this.text(body.source, 'source', 64, { min: 1 });
         const sourceRef = body.sourceRef === undefined || body.sourceRef === null ? null : this.text(body.sourceRef, 'sourceRef', 200, { min: 1 });
-        const task = await this.store.createTask(
-            {
-                id,
-                projectId: ctx.project.id,
-                title: fields.title!,
-                description: fields.description ?? '',
-                statusId: status.id,
-                priority: fields.priority ?? 'none',
-                reporterId: access.userId ?? null,
-                parentId: fields.parentId ?? null,
-                dueAt: fields.dueAt ?? null,
-                startAt: fields.startAt ?? null,
-                rank: rankAfter(last?.rank ?? null),
-                completedAt: completedAtAfter(null, status.category, null, now),
-                source,
-                sourceRef,
-                createdAt: now,
-                assignees,
-                labels: fields.labels ?? [],
-                activity: [this.activity(id, access, now, 'created', null)],
-                watchers: unique([...(access.userId ? [access.userId] : []), ...assignees]),
-                mentions,
-            },
-            now,
+        const task = await this.guardStatus(() =>
+            this.store.createTask(
+                {
+                    id,
+                    projectId: ctx.project.id,
+                    title: fields.title!,
+                    description: fields.description ?? '',
+                    statusId: status.id,
+                    priority: fields.priority ?? 'none',
+                    reporterId: access.userId ?? null,
+                    parentId: fields.parentId ?? null,
+                    dueAt: fields.dueAt ?? null,
+                    startAt: fields.startAt ?? null,
+                    rank: rankAfter(last?.rank ?? null),
+                    completedAt: completedAtAfter(null, status.category, null, now),
+                    source,
+                    sourceRef,
+                    createdAt: now,
+                    assignees,
+                    labels: fields.labels ?? [],
+                    activity: [this.activity(id, access, now, 'created', null)],
+                    watchers: unique([...(access.userId ? [access.userId] : []), ...assignees]),
+                    mentions,
+                },
+                now,
+            ),
         );
         await this.emit('task:created', access, ctx, { task });
         return this.taskView(task);
@@ -986,14 +999,15 @@ export class TasksService {
         if (fields.statusId !== undefined && fields.statusId !== task.statusId) {
             const statuses = await this.store.listStatuses(ctx.project.id);
             const from = statuses.find((s) => s.id === task.statusId);
-            const to = statuses.find((s) => s.id === fields.statusId)!;
+            const to = statuses.find((s) => s.id === fields.statusId);
+            if (!to) throw TasksError.statusGone();
             set.statusId = to.id;
             set.rank = rankAfter((await this.store.lastRank(to.id))?.rank ?? null);
             set.completedAt = completedAtAfter(from?.category ?? 'todo', to.category, task.completedAt, now);
             change('status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name });
         }
         if (!changed.length) return task;
-        const result = await this.store.updateTask(task.id, {
+        const result = await this.guardStatus(() => this.store.updateTask(task.id, {
             expectedVersion,
             set,
             assignees,
@@ -1003,7 +1017,7 @@ export class TasksService {
             mentions: newMentions.map((u) => this.mention(task.id, null, u, access, now)),
             renumberColumn: set.rank !== undefined && set.rank.length > 64,
             now,
-        });
+        }));
         if (!result.ok) {
             if (result.reason === 'not_found') throw TasksError.notFound();
             throw TasksError.conflict({ task: await this.taskView(result.current) });
@@ -1069,7 +1083,7 @@ export class TasksService {
             activity.push(this.activity(task.id, access, now, 'changed', 'status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name }));
             fields.splice(0, 1, 'status');
         }
-        const result = await this.store.updateTask(task.id, { set, activity, watchers: [], mentions: [], renumberColumn: plan.renumber, now });
+        const result = await this.guardStatus(() => this.store.updateTask(task.id, { set, activity, watchers: [], mentions: [], renumberColumn: plan.renumber, now }));
         if (!result.ok) throw TasksError.notFound();
         await this.emit('task:moved', access, ctx, { task: result.value, fields });
         return result.value;
