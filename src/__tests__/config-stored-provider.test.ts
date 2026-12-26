@@ -255,3 +255,89 @@ describe('createCustomConfigProvider', () => {
         expect([p.id, p.title, p.description, p.order]).toEqual(['app', 'App', 'mine', 7]);
     });
 });
+
+describe('CliStoredConfigProvider: a reload never puts an older value over a newer one (contract 36)', () => {
+    /** A store whose reads can be held back, to put a save in the middle of a reload. */
+    function heldStore() {
+        const data = { values: {} as Record<string, CliConfigValue>, version: 1 };
+        const gates: Array<() => void> = [];
+        let hold = false;
+        const store = {
+            source: 'runtime' as const,
+            async read() {
+                const snapshot = JSON.parse(JSON.stringify(data));
+                if (hold) await new Promise<void>((r) => gates.push(r));
+                return snapshot;
+            },
+            async write(_p: string, _s: string, changes: Record<string, CliConfigValue | null>) {
+                for (const [k, v] of Object.entries(changes)) {
+                    if (v === null) delete data.values[k];
+                    else data.values[k] = v;
+                }
+                data.version++;
+                return JSON.parse(JSON.stringify(data));
+            },
+        };
+        return { data, store, gates, setHold: (v: boolean) => (hold = v) };
+    }
+    const make = (applied: CliConfigValue[]) =>
+        new CliStoredConfigProvider({
+            id: 'p',
+            title: 'P',
+            sections: [{ id: 's', settings: [{ key: 'k', type: 'string', default: 'd', apply: (v: CliConfigValue) => void applied.push(v) }] }],
+        });
+
+    it('a save during a reload read: the saved value stays', async () => {
+        const { data, store, gates, setHold } = heldStore();
+        const applied: CliConfigValue[] = [];
+        const p = make(applied);
+        await p.attachStore(store as any);
+        data.values.k = 'A';
+        data.version++; // another copy saved A
+        setHold(true);
+        const reload = p.reloadSection('s'); // the read took its snapshot (A)
+        await vi.waitFor(() => expect(gates.length).toBe(1));
+        setHold(false);
+        const save = p.update('s', { k: 'B' }, undefined); // a person saves B here meanwhile
+        gates.shift()!();
+        await Promise.all([reload, save]);
+        expect(p.value('s', 'k')).toBe('B');
+        expect(data.values.k).toBe('B');
+        expect(applied[applied.length - 1]).toBe('B');
+    });
+
+    it('two reloads that finish out of order: the newer snapshot stays', async () => {
+        const { data, store, gates, setHold } = heldStore();
+        const applied: CliConfigValue[] = [];
+        const p = make(applied);
+        await p.attachStore(store as any);
+        setHold(true);
+        data.values.k = 'one';
+        data.version++;
+        const first = p.reloadSection('s'); // snapshot "one" (version 2)
+        await vi.waitFor(() => expect(gates.length).toBe(1));
+        data.values.k = 'two';
+        data.version++;
+        const second = p.reloadSection('s'); // snapshot "two" (version 3)
+        // the second one finishes first, then the first
+        await vi.waitFor(() => expect(gates.length).toBeGreaterThanOrEqual(1));
+        setHold(false);
+        while (gates.length) gates.pop()!();
+        await Promise.all([first, second]);
+        expect(p.value('s', 'k')).toBe('two');
+    });
+
+    it('a snapshot that is not newer than the one held is not applied', async () => {
+        const { data, store } = heldStore();
+        const applied: CliConfigValue[] = [];
+        const p = make(applied);
+        await p.attachStore(store as any);
+        data.values.k = 'new';
+        data.version = 5;
+        expect(await p.reloadSection('s')).toBe(true);
+        data.values.k = 'older';
+        data.version = 4;
+        expect(await p.reloadSection('s')).toBe(false);
+        expect(p.value('s', 'k')).toBe('new');
+    });
+});

@@ -69,3 +69,4 @@ export {
     isReloadableConfigProvider,
     createCustomConfigProvider,
 } from './stored-config-provider';
+export { CliSectionQueue } from './section-queue';

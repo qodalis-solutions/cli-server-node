@@ -17,6 +17,7 @@ import {
 } from './config-types';
 import { CLI_CONFIG_STORE_STORAGE, InMemoryConfigStore, type CliConfigStoredSection, type ICliConfigStore } from './config-store';
 import { cloneCliConfigValue, inferCliConfigEntryType } from './config-validation';
+import { CliSectionQueue } from './section-queue';
 
 /** A setting of a {@link CliStoredConfigProvider}. */
 export interface CliConfigSettingDefinition {
@@ -123,6 +124,8 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     readonly storage: CliConfigProviderStorage = { ...CLI_CONFIG_STORE_STORAGE };
     private readonly sections: CliConfigSectionDefinition[];
     private _ownStore?: ICliConfigStore;
+    /** Reloads and saves of one section run one at a time. */
+    private readonly queue = new CliSectionQueue();
     private _attached?: ICliConfigStore;
     private _fallback?: ICliConfigStore;
     private readonly cache = new Map<string, CliConfigStoredSection>();
@@ -246,12 +249,18 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
      * contract 35.2). Answers whether anything changed. A store that cannot be read, or an `apply` that throws, leaves the section as it was (the
      * values already applied are applied back) and throws.
      */
-    async reloadSection(sectionId: string): Promise<boolean> {
+    reloadSection(sectionId: string): Promise<boolean> {
         const section = this.section(sectionId);
-        if (!section) return false;
+        if (!section) return Promise.resolve(false);
+        return this.queue.run(sectionId, () => this.reloadNow(sectionId, section));
+    }
+
+    private async reloadNow(sectionId: string, section: CliConfigSectionDefinition): Promise<boolean> {
         await this.loading;
         const fresh = await this.ensureStore().read(this.id, sectionId);
         const old = this.cache.get(sectionId);
+        // Only a snapshot newer than the one this copy holds is applied (contract 36)
+        if (old && fresh.version <= old.version) return false;
         const effective = (values: Record<string, CliConfigValue> | undefined, setting: CliConfigSettingDefinition): CliConfigValue =>
             values && Object.prototype.hasOwnProperty.call(values, setting.key) ? cloneCliConfigValue(values[setting.key]) : cloneCliConfigValue(setting.default ?? null);
         const changed = section.settings.filter((s) => s.mutable !== false && JSON.stringify(effective(old?.values, s)) !== JSON.stringify(effective(fresh.values, s)));
@@ -372,9 +381,18 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return errors;
     }
 
-    async update(sectionId: string, changes: Record<string, CliConfigValue>, expectedVersion: string | undefined): Promise<CliConfigUpdateResult> {
+    update(sectionId: string, changes: Record<string, CliConfigValue>, expectedVersion: string | undefined): Promise<CliConfigUpdateResult> {
         const section = this.section(sectionId);
-        if (!section) throw new Error(`unknown config section: ${this.id}.${sectionId}`);
+        if (!section) return Promise.reject(new Error(`unknown config section: ${this.id}.${sectionId}`));
+        return this.queue.run(sectionId, () => this.updateNow(sectionId, section, changes, expectedVersion));
+    }
+
+    private async updateNow(
+        sectionId: string,
+        section: CliConfigSectionDefinition,
+        changes: Record<string, CliConfigValue>,
+        expectedVersion: string | undefined,
+    ): Promise<CliConfigUpdateResult> {
         await this.loading;
         let expected: number | undefined;
         if (expectedVersion !== undefined) {

@@ -3,6 +3,7 @@ import {
     CliConfigConflictError,
     InMemoryConfigStore,
     describeCliConfigStore,
+    CliSectionQueue,
     cloneCliConfigValue,
     validateCliConfigValue,
     type CliConfigEntry,
@@ -192,6 +193,8 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
     readonly storage: CliConfigProviderStorage = { ...CLI_CONFIG_STORE_STORAGE };
     private readonly sections = new Map<string, PluginSection>();
     private readonly cache = new Map<string, CliConfigStoredSection>();
+    /** Reloads and saves of one section run one at a time. */
+    private readonly queue = new CliSectionQueue();
     private _attached?: ICliConfigStore;
     private _fallback?: ICliConfigStore;
     /** Sections whose values saved under the old id were looked for (in this store). */
@@ -203,10 +206,16 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
     }
 
     /** Another copy changed a section: reads it again from the store. Whether the values differ; a store that cannot be read keeps the old ones and throws. */
-    async reloadSection(sectionId: string): Promise<boolean> {
-        if (!this.sections.has(sectionId)) return false;
+    reloadSection(sectionId: string): Promise<boolean> {
+        if (!this.sections.has(sectionId)) return Promise.resolve(false);
+        return this.queue.run(sectionId, () => this.reloadNow(sectionId));
+    }
+
+    private async reloadNow(sectionId: string): Promise<boolean> {
         const fresh = await this.ensureStore().read(this.id, sectionId);
         const old = this.cache.get(sectionId);
+        // Only a snapshot newer than the one this copy holds is applied (contract 36)
+        if (old && fresh.version <= old.version) return false;
         this.cache.set(sectionId, fresh);
         return !old || JSON.stringify(old.values) !== JSON.stringify(fresh.values);
     }
@@ -290,10 +299,12 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
     }
 
     /** Writes changes to a section's stored values (`null` removes a key) without the config service's checks; the new version. */
-    async write(sectionId: string, changes: Record<string, CliConfigValue | null>): Promise<string> {
-        const stored = await this.ensureStore().write(this.id, sectionId, changes);
-        this.cache.set(sectionId, stored);
-        return String(stored.version);
+    write(sectionId: string, changes: Record<string, CliConfigValue | null>): Promise<string> {
+        return this.queue.run(sectionId, async () => {
+            const stored = await this.ensureStore().write(this.id, sectionId, changes);
+            this.cache.set(sectionId, stored);
+            return String(stored.version);
+        });
     }
 
     /** Deletes every value stored for a section; the keys removed (none: nothing written). */
@@ -349,8 +360,12 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
         return errors;
     }
 
-    async update(sectionId: string, changes: Record<string, CliConfigValue>, expectedVersion: string | undefined): Promise<CliConfigUpdateResult> {
-        if (!this.sections.has(sectionId)) throw new Error(`unknown config section: ${this.id}.${sectionId}`);
+    update(sectionId: string, changes: Record<string, CliConfigValue>, expectedVersion: string | undefined): Promise<CliConfigUpdateResult> {
+        if (!this.sections.has(sectionId)) return Promise.reject(new Error(`unknown config section: ${this.id}.${sectionId}`));
+        return this.queue.run(sectionId, () => this.updateNow(sectionId, changes, expectedVersion));
+    }
+
+    private async updateNow(sectionId: string, changes: Record<string, CliConfigValue>, expectedVersion: string | undefined): Promise<CliConfigUpdateResult> {
         let expected: number | undefined;
         if (expectedVersion !== undefined) {
             expected = /^\d+$/.test(expectedVersion) ? Number(expectedVersion) : -1;

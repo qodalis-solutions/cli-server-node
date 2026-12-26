@@ -6,12 +6,13 @@
  * /installed/{name}/config, `config set` through the existing command, `config:changed`, the store resolution,
  * permissions, and `admin console install|update --config` and `admin console info`. No network.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { InMemoryConfigStore, JsonFileConfigStore, type CliEvent } from '@qodalis/cli-server-abstractions';
+import { InMemoryConfigStore, JsonFileConfigStore, type CliEvent, type CliConfigValue } from '@qodalis/cli-server-abstractions';
 import {
+    ConsolePluginsConfigProvider,
     CONSOLE_PLUGIN_CONFIG_MAX_ENTRIES,
     parseConsolePluginConfig,
     validateConsolePluginConfigValues,
@@ -736,5 +737,59 @@ describe('Console plugin settings: the admin console command', () => {
             ].join('\n'),
         );
         expect((await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).body.values).toEqual({ refreshSeconds: 15, columns: ['name'], theme: 'dark' });
+    });
+});
+
+describe('ConsolePluginsConfigProvider: a reload never puts an older value over a newer one (contract 36)', () => {
+    function rig() {
+        const data = { values: {} as Record<string, CliConfigValue>, version: 1 };
+        const gates: Array<() => void> = [];
+        let hold = false;
+        const store = {
+            source: 'runtime' as const,
+            async read() {
+                const snapshot = JSON.parse(JSON.stringify(data));
+                if (hold) await new Promise<void>((r) => gates.push(r));
+                return snapshot;
+            },
+            async write(_p: string, _s: string, changes: Record<string, CliConfigValue | null>) {
+                for (const [k, v] of Object.entries(changes)) {
+                    if (v === null) delete data.values[k];
+                    else data.values[k] = v;
+                }
+                data.version++;
+                return JSON.parse(JSON.stringify(data));
+            },
+        };
+        const provider = new ConsolePluginsConfigProvider();
+        provider.setSection('tickets', 'Tickets', parseConsolePluginConfig({ entries: [{ key: 'k', type: 'string', default: 'd' }] })!);
+        return { data, store, gates, provider, setHold: (v: boolean) => (hold = v) };
+    }
+
+    it('a save during a reload read: the saved value stays', async () => {
+        const { data, store, gates, provider, setHold } = rig();
+        await provider.attachStore(store as any);
+        data.values.k = 'A';
+        data.version++;
+        setHold(true);
+        const reload = provider.reloadSection('tickets');
+        await vi.waitFor(() => expect(gates.length).toBe(1));
+        setHold(false);
+        const save = provider.update('tickets', { k: 'B' }, undefined);
+        gates.shift()!();
+        await Promise.all([reload, save]);
+        expect((await provider.values('tickets'))!.values.k).toBe('B');
+    });
+
+    it('a snapshot that is not newer than the one held is not applied', async () => {
+        const { data, store, provider } = rig();
+        await provider.attachStore(store as any);
+        data.values.k = 'new';
+        data.version = 5;
+        expect(await provider.reloadSection('tickets')).toBe(true);
+        data.values.k = 'older';
+        data.version = 4;
+        expect(await provider.reloadSection('tickets')).toBe(false);
+        expect((await provider.values('tickets'))!.values.k).toBe('new');
     });
 });
