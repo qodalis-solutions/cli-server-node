@@ -19,8 +19,8 @@ builder.addPlugin(eventsRabbitmqPluginEntry, { url: 'amqp://user:password@host:5
 | `prefetch` | 10 | deliveries of a group one copy handles at once when the group sets no `parallel` |
 
 Pause, resume, purge and the rate limit of a group (`ratePerSecond`) work as the server README says: a paused group's consumer is cancelled and what it
-held unstarted goes back to the queue without counting an attempt; the paused groups live in the plugin's settings store (`durable: false` when that store
-is in memory), are announced with `events:group-changed` and re-read every 60 s; purge empties the group queue and its four retry queues; under a rate limit
+held unstarted goes back to the queue without counting an attempt; the paused groups live in the plugin's settings store, one entry per group (`durable: false` when that store
+is in memory), are announced with `events:group-changed` (every copy applies the announcement from its own data) and re-read every 60 s; purge empties the group queue and its four retry queues; under a rate limit
 the prefetch is `min(parallel, ceil(rate))`.
 
 **Every deployment that shares a broker with another needs its own `deploymentId`** (option of `createCliServer` or `QCLI_DEPLOYMENT_ID`; letters,

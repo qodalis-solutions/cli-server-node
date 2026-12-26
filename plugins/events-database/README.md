@@ -35,8 +35,9 @@ builder.addPlugin(eventsDatabasePluginEntry, { database: 'main' });   // QCLI_EV
 - **Rate, pause, purge**: a group with `ratePerSecond` claims only `min(free slots, whole tokens)` deliveries, so a low rate never costs an attempt for work that did not
   start. `QcliEventGroups.State` (`running` or `paused`, migration `2`) is read by every copy with its poll; a pause releases claims that did not start (`ClaimToken` and
   `LeaseUntil` cleared, `Attempts` as before). Purge deletes the group's `pending` deliveries that are not under a live lease (retries waiting included), in pages of 1,000.
+- **Group declaration** (migration `4`): `QcliEventGroups.DeclarationJson` keeps what the subscriber declared (`system`, `purge`, `pauseEffect`, `title`), so every copy lists the group the same way. A copy reads a group's `State` before its first delivery after a start, so a paused group stays paused after a restart.
 - **Scheduled events** (migration `3`): `QcliScheduledEvents` (`Id` = the event id, `Type`, `Source`, `DataJson`, `AudienceJson`, `CorrelationId`, `CausationId`, `Hops`,
-  `NotBefore`, `RequestedAt`, `ClaimToken`, `LeaseUntil`, `CreatedAt`; index on `NotBefore`; at most 100,000 rows). A delayed event is a row here, not an event, so retention never
+  `NotBefore`, `RequestedAt`, `RequestedBy` (the owner of the 500-row cap), `ClaimToken`, `LeaseUntil`, `CreatedAt`; index on `NotBefore`; at most 100,000 rows, inserted by one conditional statement; due time and leases use the database's clock). A delayed event is a row here, not an event, so retention never
   touches it and nothing is fanned out before it is due; any copy claims a due row, publishes it as an ordinary event (`QcliEvents.RequestedAt` keeps the request time) and deletes the row.
 - **Stats**: counts by group and status; `instances` is the number of live copies.
 
