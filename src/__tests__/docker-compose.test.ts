@@ -308,7 +308,8 @@ describe('POST /admin/stacks/:name/up', () => {
     });
 
     it('a stack has at most one running up (409); the others are free; it counts towards the 5 running operations', async () => {
-        const { h, post, get } = await start({ testing: { composeTimeoutMs: 600 } });
+        // the limit ends the slow ups: it must outlast the six calls below even when a full run starves this file of CPU
+        const { h, post, get } = await start({ testing: { composeTimeoutMs: 3000 } });
         for (const n of ['slow-a', 'slow-b', 'slow-c', 'slow-d', 'slow-e', 'slow-f']) stackFile(h.composeRoot, n);
         await post('/admin/stacks/slow-a/up', {}).expect(202);
         const again = await post('/admin/stacks/slow-a/up', {});
@@ -316,9 +317,9 @@ describe('POST /admin/stacks/:name/up', () => {
         for (const n of ['slow-b', 'slow-c', 'slow-d', 'slow-e']) await post(`/admin/stacks/${n}/up`, {}).expect(202);
         const sixth = await post('/admin/stacks/slow-f/up', {});
         expect([sixth.status, sixth.body]).toEqual([409, { error: 'too many operations are running (5 at most)' }]);
-        await until(async () => (await get('/operations')).body.operations.every((o: any) => o.state !== 'running'), 5000);
+        await until(async () => (await get('/operations')).body.operations.every((o: any) => o.state !== 'running'), 10_000);
         await post('/admin/stacks/slow-a/up', {}).expect(202); // free again
-    });
+    }, 30_000);
 
     it('a stack without a file is 400; `file` serves a stack without one by the rule (and must pass the checks); a stack with one ignores it', async () => {
         const { h, post, get } = await start();

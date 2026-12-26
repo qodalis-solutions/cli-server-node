@@ -135,6 +135,10 @@ export async function startDocker(options: DockerHarnessOptions = {}): Promise<D
         dispose: async () => {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
+            // the server's own timers (copies heartbeats, event stats) are stopped too: one server per test would leave them running in the worker
+            cli.copies.stop();
+            cli.eventBus.stats?.stop();
+            await cli.eventBus.stop();
             // close the engine first (it releases held pulls and drops sockets, so the operations end), then stop the compose
             // children and wait for the running operations: nothing may write into the folders that are removed next
             await engine.close();

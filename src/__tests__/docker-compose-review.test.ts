@@ -31,7 +31,8 @@ const disposables: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
     while (disposables.length) await disposables.pop()!();
     while (harnesses.length) await harnesses.pop()!.dispose();
-});
+    // a full run shares the CPUs with hundreds of test files: the default hook time of 10 s is short for stopping compose processes
+}, 60_000);
 
 async function start(options: DockerHarnessOptions = {}) {
     const h = await startDocker(options);
