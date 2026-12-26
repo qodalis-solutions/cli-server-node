@@ -508,5 +508,87 @@
         "refused": false
       }
     ]
+  },
+  "groupDeclarations": {
+    "about": "What a copy says about a group it did not subscribe itself (contract 30): the declaration stored by the transport, else the official list, else system. Acting on a system group needs confirm=<group> (409 confirm_required); purge:false answers 409 not_purgeable.",
+    "order": [
+      "subscribed on this copy",
+      "stored by the transport with the group",
+      "the list of official groups (systemGroups)",
+      "unknown: system true, purge true"
+    ],
+    "cases": [
+      {
+        "group": "identity.links",
+        "expected": {
+          "system": true,
+          "purge": false
+        }
+      },
+      {
+        "group": "flows.triggers",
+        "expected": {
+          "system": true,
+          "purge": true
+        }
+      },
+      {
+        "group": "mystery.work",
+        "expected": {
+          "system": true,
+          "purge": true
+        }
+      }
+    ],
+    "actions": {
+      "missingConfirm": {
+        "status": 409,
+        "code": "confirm_required"
+      },
+      "notPurgeable": {
+        "status": 409,
+        "code": "not_purgeable"
+      }
+    }
+  },
+  "deadLetterRuns": {
+    "about": "Replay all and discard all handle at most 500 per call. The answer has count, more and before (the time the run began); a repeated call sends before back and only handles dead letters that failed before it. more is true only when this call handled 500 and a dead letter older than before is left.",
+    "batch": 500,
+    "cases": [
+      {
+        "name": "600 dead letters, a handler that fails again at once",
+        "dead": 600,
+        "calls": [
+          {
+            "count": 500,
+            "more": true
+          },
+          {
+            "count": 100,
+            "more": false
+          }
+        ]
+      },
+      {
+        "name": "500 exactly",
+        "dead": 500,
+        "calls": [
+          {
+            "count": 500,
+            "more": false
+          }
+        ]
+      },
+      {
+        "name": "30",
+        "dead": 30,
+        "calls": [
+          {
+            "count": 30,
+            "more": false
+          }
+        ]
+      }
+    ]
   }
 }

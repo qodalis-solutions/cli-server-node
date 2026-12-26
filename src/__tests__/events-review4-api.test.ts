@@ -283,3 +283,41 @@ describe('review 4 api #10: what one subscriber received has the shape of the hi
         expect(r.items[0]).toEqual({ id: 'e1', type: 'w:job', timestamp: '2026-12-26T10:00:00.000Z', source: 'test', hops: 0, data: { n: 1 } });
     });
 });
+
+describe('the group and dead letter vectors shared with the Python and .NET servers', () => {
+    const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-queues-vectors.json'), 'utf8'));
+
+    it('a group this copy did not subscribe is declared by the list or is system; confirm_required and not_purgeable are 409', async () => {
+        const bus = new CliEventBus();
+        await bus.start();
+        const transport = (bus as unknown as { _transport: { stats(): Promise<CliEventTransportStats> } })._transport;
+        const real = transport.stats.bind(transport);
+        transport.stats = async () => ({ ...(await real()), groups: vectors.groupDeclarations.cases.map((c: { group: string }) => ({ group: c.group, pattern: 'x:*', source: 'other', pending: 0, inFlight: 0, dead: 0 })) });
+        const listed = await bus.listGroups();
+        for (const c of vectors.groupDeclarations.cases as Array<{ group: string; expected: { system: boolean; purge: boolean } }>) expect(listed.find((g) => g.group === c.group)).toMatchObject(c.expected);
+        const { missingConfirm, notPurgeable } = vectors.groupDeclarations.actions;
+        await expect(bus.setGroupState('mystery.work', 'paused')).rejects.toMatchObject(missingConfirm);
+        await expect(bus.purgeGroup('identity.links', { confirm: 'identity.links' })).rejects.toMatchObject(notPurgeable);
+        await bus.stop();
+    });
+
+    for (const c of vectors.deadLetterRuns.cases as Array<{ name: string; dead: number; calls: Array<{ count: number; more: boolean }> }>) {
+        it(`dead letter run: ${c.name}`, async () => {
+            const bus = new CliEventBus();
+            bus.subscribe('t:*', () => {
+                throw new Error('boom');
+            }, { group: 'test.bad', maxAttempts: 1 });
+            await bus.start();
+            for (let i = 0; i < c.dead; i++) await bus.publish('t:x', { i });
+            await bus.idle();
+            await new Promise((r) => setTimeout(r, 5));
+            let before: string | undefined;
+            for (const call of c.calls) {
+                const done = await bus.actOnAllDeadLetters('test.bad', 'replay', { before });
+                expect({ count: done.count, more: done.more }).toEqual(call);
+                before = done.before;
+            }
+            await bus.stop();
+        });
+    }
+});
