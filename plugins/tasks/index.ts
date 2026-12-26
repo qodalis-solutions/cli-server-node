@@ -23,6 +23,12 @@ export {
 export { TASKS_EVENTS } from './events';
 export { tasksInstalledPlugin, TASKS_PLUGIN_ID } from './package-info';
 export { createTasksController, tasksErrorHandler, callerOf, callerFromAuth, TASKS_PERMISSION_ENTRIES } from './controller';
-export { CliTasksBuilder, CLEANUP_JOB_ID, type CliTasksPluginResult, type TasksJobScheduler } from './builder';
+export { CliTasksBuilder, CLEANUP_JOB_ID, REMINDERS_JOB_ID, REMINDERS_SCHEDULE, type CliTasksPluginResult, type TasksJobScheduler } from './builder';
 /** The plugin's entry point (`builder.addPlugin(tasksPluginEntry, options)`). */
 export * as tasksPluginEntry from './plugin';
+export { TasksActions, listQueryOf, normalizeRef, pickStatus, firstOfCategory, toggleTarget, looseName, type ListOptions } from './actions';
+export { CliTasksCommandProcessor, terminalCaller } from './commands';
+export { TasksMcpToolProvider, type TasksMcpTool } from './mcp';
+export { NOTIFY_KINDS, DEFAULT_NOTIFY_SETTINGS, TasksNotifier, planNotifications, notificationInput, taskLink, type NotifyKind, type NotifySettings, type NotifySituation, type NotifyContent, type NotifyTarget } from './notifications';
+export { parseDueText, reminderKind, reminderWindows, localDay, startOfLocalDay, serverTimeZone, OVERDUE_DAYS, type DueText, type ReminderWindows } from './when';
+export { parseLine, wordsAfter, signed, splitList, type LineSpec, type ParsedLine } from './line';

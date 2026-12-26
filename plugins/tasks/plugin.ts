@@ -5,10 +5,11 @@
  * project); the jobs plugin runs the daily removal of deleted tasks. Other plugins add entries to My work through the shared service
  * `tasks` (`tasks.myWork.register`).
  */
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { CATEGORIES, DEFAULT_STATUSES, LIMITS, type StatusCategory } from './model';
 import { CliTasksBuilder, type TasksJobScheduler } from './builder';
+import { DEFAULT_NOTIFY_SETTINGS, NOTIFY_KINDS, type NotifyKind } from './notifications';
 import { DEFAULT_TASKS_SETTINGS, type TasksSettings } from './service';
 
 export const plugin: CliPluginEntryInfo = {
@@ -24,6 +25,17 @@ export const plugin: CliPluginEntryInfo = {
 /** After the users, databases and jobs plugins whose accounts, database and scheduler it uses (and after flows, which adds to its My work). */
 export const order = 65;
 
+/** The setting of each kind of notification (the server's notifications have no per-person preferences, so a kind is on or off for everyone). */
+export const NOTIFY_SETTING_KEYS: Record<NotifyKind, string> = { assigned: 'notifyAssigned', mentioned: 'notifyMentioned', comment: 'notifyComments', status: 'notifyStatus', due: 'notifyDue', overdue: 'notifyOverdue' };
+const NOTIFY_LABELS: Record<NotifyKind, [string, string]> = {
+    assigned: ['Notify: assigned to you', 'Tell a person when a task is assigned to them'],
+    mentioned: ['Notify: mentioned', 'Tell a person when a task or comment mentions them'],
+    comment: ['Notify: comments', 'Tell the assignees and watchers of a task about a new comment'],
+    status: ['Notify: status changed', 'Tell the watchers of a task when its status changes'],
+    due: ['Notify: due tomorrow', 'Tell the assignees of a task the day before it is due (needs the jobs plugin)'],
+    overdue: ['Notify: overdue', 'Tell the assignees of a task that became overdue (needs the jobs plugin)'],
+};
+
 export const settings: CliConfigSettingDefinition[] = [
     { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
     { key: 'allowProjectCreation', label: 'Who may create projects', description: 'everyone: every account with tasks:use; admins: only tasks:admin', type: 'enum', default: 'everyone', validation: { options: ['everyone', 'admins'] } },
@@ -35,6 +47,7 @@ export const settings: CliConfigSettingDefinition[] = [
         type: 'json',
         default: DEFAULT_STATUSES.map((s) => ({ name: s.name, category: s.category, color: s.color })),
     },
+    ...NOTIFY_KINDS.map((kind): CliConfigSettingDefinition => ({ key: NOTIFY_SETTING_KEYS[kind], label: NOTIFY_LABELS[kind][0], description: NOTIFY_LABELS[kind][1], type: 'boolean', default: DEFAULT_NOTIFY_SETTINGS[kind] })),
 ];
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
@@ -52,6 +65,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             allowProjectCreation: text('allowProjectCreation') === 'admins' ? 'admins' : 'everyone',
             deletedTaskDays: Number.isFinite(days) && days > 0 ? days : 30,
             defaultStatuses: statuses.length ? statuses : DEFAULT_TASKS_SETTINGS.defaultStatuses,
+            notify: Object.fromEntries(NOTIFY_KINDS.map((kind) => [kind, provider.value('settings', NOTIFY_SETTING_KEYS[kind]) !== false])) as Record<NotifyKind, boolean>,
         };
     };
     const builder = new CliTasksBuilder();
@@ -63,7 +77,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     } else {
         builder.useMemory();
     }
-    builder.setSettings(readSettings).setAudit((entry) => context.audit(entry)).setLogger(context.logger);
+    builder.setNotifications(() => context.notifications as ICliNotifications | undefined).setSettings(readSettings).setAudit((entry) => context.audit(entry)).setLogger(context.logger);
     const scheduler = context.services.get<TasksJobScheduler>('jobs.scheduler');
     if (scheduler) builder.setScheduler(scheduler);
     if (context.options.background === false) builder.background(false);

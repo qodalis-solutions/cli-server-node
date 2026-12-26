@@ -1,17 +1,25 @@
 import type { Router } from 'express';
-import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
+import { TasksActions } from './actions';
+import { CliTasksCommandProcessor } from './commands';
 import { TASKS_PERMISSION_ENTRIES, TASKS_PREFIX, createTasksController } from './controller';
 import { usersDirectory, type TasksDirectory } from './directory';
 import { TASKS_EVENTS } from './events';
+import { TasksMcpToolProvider } from './mcp';
 import { MemoryTasksStore } from './memory-store';
 import { tasksInstalledPlugin } from './package-info';
 import { DEFAULT_TASKS_SETTINGS, DIRECTORY_TAG, TasksService, type TasksSettings } from './service';
+import { serverTimeZone } from './when';
 import { SqlTasksStore, type TasksTableOptions } from './sql-store';
 import type { TasksStore } from './store';
 
 /** The job that removes the tasks deleted more than `deletedTaskDays` ago (registered with the jobs plugin when it is mounted). */
 export const CLEANUP_JOB_ID = 'tasks.cleanup';
+/** The job that tells people their tasks are due tomorrow or overdue, every day at 08:00 in the server's time zone (registered when the jobs plugin is mounted; without it there are no reminders). */
+export const REMINDERS_JOB_ID = 'tasks.reminders';
+/** Its schedule: 08:00 every day, in the time zone of the server process. */
+export const REMINDERS_SCHEDULE = '0 8 * * *';
 const DAY_MS = 86_400_000;
 
 /** The job scheduler the cleanup job is registered on (the jobs plugin's `CliJobScheduler`, structurally, as flows uses it). */
@@ -29,12 +37,19 @@ export interface CliTasksPluginResult {
     events: CliEventDeclaration[];
     attentionProviders: ICliAttentionProvider[];
     service: TasksService;
+    /** The `todo` command tree and the MCP tools. */
+    module: { name: string; version: string; description: string; author: { name: string; email: string }; icon: string; processors: CliTasksCommandProcessor[] };
+    mcpProviders: TasksMcpToolProvider[];
     shared: Array<{ name: string; value: unknown }>;
     store: TasksStore;
     ready: Promise<void>;
     setEventBus(bus: ICliEventBus): void;
     setCache(cache: ICliCache): void;
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
+    /** The server's notifications (set when mounted; a builder given its own with {@link CliTasksBuilder.setNotifications} keeps that one). */
+    setNotifications(notifications: ICliNotifications): void;
+    /** Tells the people their tasks are due tomorrow or overdue (what the daily job runs); returns the counts. */
+    sendReminders(): Promise<{ checked: number; due: number; overdue: number; notified: number }>;
     /** Removes the tasks deleted more than the retention ago; returns how many. */
     cleanup(): Promise<number>;
     dispose(): Promise<void>;
@@ -58,6 +73,9 @@ export class CliTasksBuilder {
     private clock: () => Date = () => new Date();
     private backgroundWork = true;
     private myWorkTimeoutMs = 2000;
+    private notificationsFn: () => ICliNotifications | undefined = () => undefined;
+    private timeZone?: string;
+    private notificationsExplicit = false;
 
     /** Keeps projects and tasks in memory (lost on a restart): development and tests. */
     useMemory(): this {
@@ -119,6 +137,19 @@ export class CliTasksBuilder {
         return this;
     }
 
+    /** The server's notifications (the Console's bell), read when something is sent: without them nobody is notified. */
+    setNotifications(get: ICliNotifications | (() => ICliNotifications | undefined) | undefined): this {
+        this.notificationsFn = typeof get === 'function' ? get : () => get;
+        this.notificationsExplicit = true;
+        return this;
+    }
+
+    /** The IANA time zone of the days of the due reminders (default: the server's). */
+    setTimeZone(timeZone: string | undefined): this {
+        this.timeZone = timeZone;
+        return this;
+    }
+
     setClock(clock: () => Date): this {
         this.clock = clock;
         return this;
@@ -139,6 +170,7 @@ export class CliTasksBuilder {
     build(): CliTasksPluginResult {
         const store = this.store ?? new MemoryTasksStore();
         let directory = this.directoryFn;
+        let mountedNotifications: ICliNotifications | undefined;
         const service = new TasksService({
             store,
             directory: () => directory?.(),
@@ -147,10 +179,13 @@ export class CliTasksBuilder {
             logger: this.loggerRef,
             audit: this.auditFn,
             myWorkTimeoutMs: this.myWorkTimeoutMs,
+            notifications: () => mountedNotifications ?? this.notificationsFn(),
+            timeZone: this.timeZone,
         });
+        const actions = new TasksActions(service, this.clock, () => this.timeZone ?? serverTimeZone());
         const settings = () => this.settingsFn();
         let timer: NodeJS.Timeout | undefined;
-        let jobRegistered = false;
+        const jobsRegistered: string[] = [];
         const scheduler = this.scheduler;
         const unregisterCache: Array<() => void> = [];
         const ready = store.ready();
@@ -164,9 +199,18 @@ export class CliTasksBuilder {
                             { executeAsync: async (context) => void Object.assign(context.properties, { removed: await service.cleanup() }) },
                             { id: CLEANUP_JOB_ID, name: 'Tasks: remove deleted tasks', description: 'Removes for good the tasks deleted more than the retention ago', group: 'tasks', tags: ['tasks'], schedule: '30 3 * * *', maxRetries: 0, overlapPolicy: 'skip', enabled: true },
                         );
-                        jobRegistered = true;
+                        jobsRegistered.push(CLEANUP_JOB_ID);
                     } catch (err) {
                         warn('registering the cleanup job')(err);
+                    }
+                    try {
+                        scheduler.register(
+                            { executeAsync: async (context) => void Object.assign(context.properties, await service.sendDueReminders()) },
+                            { id: REMINDERS_JOB_ID, name: 'Tasks: due and overdue reminders', description: 'Tells the assignees of the tasks due tomorrow and of those that became overdue', group: 'tasks', tags: ['tasks'], schedule: REMINDERS_SCHEDULE, maxRetries: 0, overlapPolicy: 'skip', enabled: true },
+                        );
+                        jobsRegistered.push(REMINDERS_JOB_ID);
+                    } catch (err) {
+                        warn('registering the reminders job')(err);
                     }
                 } else {
                     timer = setInterval(() => void service.cleanup().catch(warn('removing deleted tasks')), DAY_MS);
@@ -189,6 +233,15 @@ export class CliTasksBuilder {
                 },
             ],
             service,
+            module: {
+                name: 'tasks',
+                version: tasksInstalledPlugin.version ?? '1.0.0',
+                description: 'Tasks: projects, a board, My work and the todo commands',
+                author: { name: 'Qodalis', email: 'nicolae.lupei@qodalis.com' },
+                icon: '✅',
+                processors: [new CliTasksCommandProcessor(actions)],
+            },
+            mcpProviders: [new TasksMcpToolProvider(actions)],
             shared: [{ name: 'tasks', value: service }],
             store,
             ready,
@@ -200,16 +253,24 @@ export class CliTasksBuilder {
                 // The cached user directory goes when the users plugin publishes that an account or a group changed
                 for (const pattern of ['user:*', 'group:*']) unregisterCache.push(cache.local.invalidateOn(pattern, () => [DIRECTORY_TAG], { title: 'Drops the cached user directory of the tasks plugin' }));
                 unregisterCache.push(
-                    cache.invalidateOn('task:*', (event) => [`project:${String((event.data as { projectId?: unknown }).projectId ?? '')}`, 'lists'], { title: 'Drops the cached boards and task lists of the project' }),
+                    cache.invalidateOn('task:*', (event) => {
+                        const data = event.data as { projectId?: unknown; actor?: { id?: unknown } };
+                        // A project's events drop its boards and lists and every cross-project list (and the counts); a person's reading of mentions, their counts
+                        return event.type === 'task:mentions-read' ? ['lists', `mywork:${String(data.actor?.id ?? '')}`] : [`project:${String(data.projectId ?? '')}`, 'lists'];
+                    }, { title: 'Drops the cached boards and task lists of the project' }),
                 );
             },
             setServices: (services) => {
                 if (!this.directoryExplicit) directory = () => usersDirectory(services);
             },
+            setNotifications: (notifications) => {
+                if (!this.notificationsExplicit) mountedNotifications = notifications;
+            },
+            sendReminders: () => service.sendDueReminders(),
             cleanup: () => service.cleanup(),
             dispose: async () => {
                 if (timer) clearInterval(timer);
-                if (jobRegistered) scheduler?.unregister?.(CLEANUP_JOB_ID);
+                for (const id of jobsRegistered.splice(0)) scheduler?.unregister?.(id);
                 for (const off of unregisterCache.splice(0)) off();
                 await store.close();
             },

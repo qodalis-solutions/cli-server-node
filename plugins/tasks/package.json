@@ -130,6 +130,48 @@
                             "color": "#ef4444"
                         }
                     ]
+                },
+                {
+                    "key": "notifyAssigned",
+                    "label": "Notify: assigned to you",
+                    "description": "Tell a person when a task is assigned to them",
+                    "type": "boolean",
+                    "default": true
+                },
+                {
+                    "key": "notifyMentioned",
+                    "label": "Notify: mentioned",
+                    "description": "Tell a person when a task or comment mentions them",
+                    "type": "boolean",
+                    "default": true
+                },
+                {
+                    "key": "notifyComments",
+                    "label": "Notify: comments",
+                    "description": "Tell the assignees and watchers of a task about a new comment",
+                    "type": "boolean",
+                    "default": true
+                },
+                {
+                    "key": "notifyStatus",
+                    "label": "Notify: status changed",
+                    "description": "Tell the watchers of a task when its status changes",
+                    "type": "boolean",
+                    "default": true
+                },
+                {
+                    "key": "notifyDue",
+                    "label": "Notify: due tomorrow",
+                    "description": "Tell the assignees of a task the day before it is due (needs the jobs plugin)",
+                    "type": "boolean",
+                    "default": true
+                },
+                {
+                    "key": "notifyOverdue",
+                    "label": "Notify: overdue",
+                    "description": "Tell the assignees of a task that became overdue (needs the jobs plugin)",
+                    "type": "boolean",
+                    "default": true
                 }
             ]
         }

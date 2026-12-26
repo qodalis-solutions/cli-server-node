@@ -53,7 +53,7 @@ describe.each(['memory', 'sql'] as const)('the permission matrix (%s)', (store) 
             'GET /projects', 'POST /projects', 'GET /projects/:p', 'PUT /projects/:p', 'DELETE /projects/:p', 'POST /projects/:p/archive', 'POST /projects/:p/unarchive', 'GET /projects/:p/members', 'PUT /projects/:p/members',
             'GET /projects/:p/statuses', 'POST /projects/:p/statuses', 'PUT /projects/:p/statuses/:p', 'DELETE /projects/:p/statuses/:p', 'PUT /projects/:p/statuses/order', 'GET /projects/:p/labels', 'POST /projects/:p/labels',
             'PUT /projects/:p/labels/:p', 'DELETE /projects/:p/labels/:p', 'GET /projects/:p/board', 'GET /projects/:p/board/:p', 'GET /tasks', 'POST /tasks', 'GET /tasks/:p', 'PUT /tasks/:p', 'DELETE /tasks/:p', 'POST /tasks/:p/move',
-            'POST /tasks/bulk', 'GET /tasks/:p/comments', 'POST /tasks/:p/comments', 'PUT /tasks/:p/comments/:p', 'DELETE /tasks/:p/comments/:p', 'GET /tasks/:p/activity', 'PUT /tasks/:p/watch', 'DELETE /tasks/:p/watch', 'GET /my-work', 'GET /people',
+            'POST /tasks/bulk', 'GET /tasks/:p/comments', 'POST /tasks/:p/comments', 'PUT /tasks/:p/comments/:p', 'DELETE /tasks/:p/comments/:p', 'GET /tasks/:p/activity', 'PUT /tasks/:p/watch', 'DELETE /tasks/:p/watch', 'GET /my-work', 'GET /my-work/count', 'POST /my-work/mentions/read', 'GET /people',
         ]) expect(have.has(route), route).toBe(true);
     });
 

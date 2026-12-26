@@ -2,7 +2,7 @@
 import Database from 'better-sqlite3';
 import request from 'supertest';
 import type { CliEvent } from '@qodalis/cli-server-abstractions';
-import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
 import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
 import { protect } from './command-test-helpers';
 import { countingConnection } from './tasks-test-helpers';
@@ -30,6 +30,8 @@ export interface WorldOptions {
     configure?: (builder: CliTasksBuilder) => void;
     /** The server without the users plugin: everyone is the system. */
     anonymous?: boolean;
+    /** Options of the server itself (its notifications are kept in memory unless given). */
+    server?: CliServerOptions;
 }
 
 const open: Array<() => Promise<void>> = [];
@@ -40,7 +42,7 @@ export async function disposeWorlds(): Promise<void> {
 }
 
 export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld> {
-    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const cli = createCliServer({ allowAnonymousAdmin: true, notifications: { file: false }, ...options.server });
     const builder = new CliTasksBuilder().background(false);
     let db: Database.Database | undefined;
     let statements: string[] = [];

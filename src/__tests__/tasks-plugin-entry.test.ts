@@ -65,6 +65,12 @@ describe('tasks plugin entry', () => {
         const service = cli.builder.pluginServices.get<TasksService>('tasks');
         expect(service).toBeInstanceOf(TasksService);
         expect(typeof service!.myWork.register).toBe('function');
+        // another plugin registers its My work provider with it, as flows does
+        const off = service!.myWork.register({ source: 'flows', kinds: ['approval'], list: async () => [], count: async () => ({ approval: 1 }) });
+        expect(service!.myWork.kinds()).toEqual(['approval']);
+        off();
+        // the commands and the tools come with the plugin
+        expect(cli.registry.findProcessor('todo')?.processors?.map((p) => p.command)).toEqual(['ls', 'add', 'edit', 'done', 'toggle', 'rm', 'show', 'move', 'assign', 'comment', 'board', 'projects']);
         const token = await login(cli);
         const made = await request(cli.app).post(`${T}/projects`).set({ Authorization: `Bearer ${token}` }).send({ key: 'RB', name: 'RateBell' });
         expect(made.status).toBe(201);
@@ -75,8 +81,10 @@ describe('tasks plugin entry', () => {
         expect(attention.items.find((i) => i.source === 'tasks')).toMatchObject({ level: 'warning', title: 'Tasks are kept in memory and are lost on restart' });
         const view = await cli.config.get('tasks', { hasPermission: () => true, via: 'api' } as never);
         const keys = view.sections.flatMap((s) => s.entries).map((e) => [e.key, e.value]);
-        expect(keys.map((k) => k[0])).toEqual(['database', 'allowProjectCreation', 'deletedTaskDays', 'defaultStatuses']);
+        expect(keys.map((k) => k[0])).toEqual(['database', 'allowProjectCreation', 'deletedTaskDays', 'defaultStatuses', 'notifyAssigned', 'notifyMentioned', 'notifyComments', 'notifyStatus', 'notifyDue', 'notifyOverdue']);
         expect(keys.slice(0, 3)).toEqual([['database', ''], ['allowProjectCreation', 'everyone'], ['deletedTaskDays', 30]]);
+        // one switch per kind of notification, all on
+        expect(keys.slice(4)).toEqual([['notifyAssigned', true], ['notifyMentioned', true], ['notifyComments', true], ['notifyStatus', true], ['notifyDue', true], ['notifyOverdue', true]]);
         const manifest = JSON.parse(readFileSync(join(ROOT, 'plugins', 'tasks', 'package.json'), 'utf8')).qodalis.config.entries as Array<{ key: string; default: unknown }>;
         expect(manifest.map((e) => [e.key, e.default])).toEqual(keys);
         // the permissions are in the catalog
@@ -105,6 +113,10 @@ describe('tasks plugin entry', () => {
         expect(attention.items.some((i) => i.source === 'tasks' && i.title.includes('memory'))).toBe(false);
         const jobs = (await request(cli.app).get(`${V1}/jobs`).set(auth)).body.map((j: any) => j.id);
         expect(jobs).toContain('tasks.cleanup');
+        // the daily reminders are a job too: 08:00 every day in the zone of the server
+        expect(jobs).toContain('tasks.reminders');
+        const reminders = (await request(cli.app).get(`${V1}/jobs/tasks.reminders`).set(auth)).body;
+        expect(reminders).toMatchObject({ id: 'tasks.reminders', schedule: '0 8 * * *', group: 'tasks' });
         // the tables are the ones of section 4
         const databases = cli.builder.pluginServices.get<CliDatabases>('databases')!;
         const tables = (await databases.database('local')!.connection.session((db) => db.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'"))).map((r) => r.name);
@@ -135,7 +147,7 @@ describe('the builder and its background work', () => {
     it('registers the cleanup with the job scheduler when there is one, and a daily timer when there is not', async () => {
         const registered: Array<{ id: unknown; schedule: unknown }> = [];
         const jobs: Array<(ctx: { properties: Record<string, unknown>; logger: { info(m: string): void } }) => Promise<void>> = [];
-        let unregistered = '';
+        const unregistered: string[] = [];
         const plugin = new CliTasksBuilder()
             .useMemory()
             .setScheduler({
@@ -144,17 +156,20 @@ describe('the builder and its background work', () => {
                     jobs.push(job.executeAsync);
                     return String(options.id);
                 },
-                unregister: (id) => ((unregistered = id), true),
+                unregister: (id) => (unregistered.push(id), true),
             })
             .build();
         await plugin.ready;
         await new Promise((r) => setTimeout(r, 10));
-        expect(registered).toEqual([{ id: 'tasks.cleanup', schedule: '30 3 * * *' }]);
+        expect(registered).toEqual([{ id: 'tasks.cleanup', schedule: '30 3 * * *' }, { id: 'tasks.reminders', schedule: '0 8 * * *' }]);
         const ctx = { properties: {} as Record<string, unknown>, logger: { info: () => undefined } };
         await jobs[0](ctx);
         expect(ctx.properties.removed).toBe(0);
+        const reminders = { properties: {} as Record<string, unknown>, logger: { info: () => undefined } };
+        await jobs[1](reminders);
+        expect(reminders.properties).toEqual({ checked: 0, due: 0, overdue: 0, notified: 0 });
         await plugin.dispose();
-        expect(unregistered).toBe('tasks.cleanup');
+        expect(unregistered).toEqual(['tasks.cleanup', 'tasks.reminders']);
     });
 
     it('background(false) registers nothing', async () => {
