@@ -267,3 +267,19 @@ describe('review 4 api #9: a publisher cannot push real types out of the numbers
         expect(stats.history('type', 'app:real', { from: now - 60, to: now + 60, step: 10 })).toBeDefined();
     });
 });
+
+describe('review 4 api #10: what one subscriber received has the shape of the history', () => {
+    it('GET /events/history?subscriber= answers history items, without the audience or flags of the raw event', async () => {
+        const cli = server({ allowAnonymousAdmin: true });
+        cli.eventBus.subscribe('w:*', () => undefined, { group: 'w.work' });
+        await cli.startEvents();
+        const transport = (cli.eventBus as unknown as { _transport: { deliveredTo?: (g: string, p: number, s: number) => Promise<unknown> } })._transport;
+        transport.deliveredTo = async () => ({
+            total: 1,
+            items: [{ id: 'e1', type: 'w:job', source: 'test', timestamp: '2026-12-26T10:00:00.000Z', data: { n: 1 }, hops: 0, audience: { internal: true, narrow: { userIds: ['u1', 'u2'] } }, local: false }],
+        });
+        const r = (await request(cli.app).get(`${E}/history?subscriber=w.work`).expect(200)).body;
+        expect(r.recorded).toBe(true);
+        expect(r.items[0]).toEqual({ id: 'e1', type: 'w:job', timestamp: '2026-12-26T10:00:00.000Z', source: 'test', hops: 0, data: { n: 1 } });
+    });
+});

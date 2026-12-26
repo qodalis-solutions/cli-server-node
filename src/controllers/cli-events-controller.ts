@@ -347,7 +347,8 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
             const item = queryEventSubscribers(entries, { page: 1, size: Number.MAX_SAFE_INTEGER }, (perm) => deps.can(req, perm)).items.find((i) => i.key === subscriber);
             if (!item) return void res.status(404).json({ error: `no subscriber ${subscriber}`, code: 'unknown_subscriber' });
             const delivered = item.group ? await deps.bus.deliveredTo(item.group, p.page, p.size) : undefined;
-            return void res.json(delivered ? { ...delivered, recorded: true } : { items: [], total: 0, recorded: false });
+            // The same shape as the rest of the route: never the raw event with its audience and flags
+            return void res.json(delivered ? { total: delivered.total, items: delivered.items.map((e) => historyItem(e, e.data)), recorded: true } : { items: [], total: 0, recorded: false });
         }
         const principal = deps.principal(req);
         const type = typeof req.query.type === 'string' && req.query.type ? req.query.type : undefined;
