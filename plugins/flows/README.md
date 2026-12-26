@@ -76,7 +76,7 @@ definition). Lists are `{ items, total }`.
 
 ## Overview: `GET /stats`
 
-`GET /api/v1/qcli/flows/stats?range=1h|24h|7d` (`flows:read`; 24h by default, anything else is 400 `invalid_field` on `range`) answers whether the flows are healthy, computed from the stored runs (the same on every copy and after a restart, no sampler). On a server the answer of each range is kept in the server's cache for 10 seconds (`flows:stats:<range>`, tag `flows:stats`, shown on `GET /cache/stats` under `flows`), so every viewer and copy shares one computation and `to` and the buckets are those of the kept one; without a cache (the plugin used on its own) it is computed on every call:
+`GET /api/v1/qcli/flows/stats?range=1h|24h|7d` (`flows:read`; 24h by default, also when `range` is `null` in the MCP tool, anything else is 400 `invalid_field` on `range`) answers whether the flows are healthy, computed from the stored runs (the same on every copy and after a restart, no sampler). On a server the answer of each range is kept in the server's cache for 10 seconds (`flows:stats:<range>`, tag `flows:stats`, shown on `GET /cache/stats` under `flows`), so every viewer and copy shares one computation and `to` and the buckets are those of the kept one; without a cache (the plugin used on its own) it is computed on every call:
 
 | Field | Meaning |
 |---|---|

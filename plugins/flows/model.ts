@@ -61,7 +61,7 @@ export interface FlowIssue {
 export const TRIGGER_NODE_ID = 'trigger';
 export const FLOW_NAME_PATTERN = /^[a-z][a-z0-9-]{0,59}$/;
 /** Names a flow may not have: each is a route of the flows API (`/flows/<name>` would clash) or of the webhook address. */
-export const RESERVED_FLOW_NAMES: readonly string[] = ['steps', 'runs', 'schema', 'yaml', 'import', 'sources', 'actions', 'tasks', 'hooks', 'validate'];
+export const RESERVED_FLOW_NAMES: readonly string[] = ['steps', 'runs', 'schema', 'yaml', 'import', 'sources', 'stats', 'actions', 'tasks', 'hooks', 'validate'];
 export const NODE_ID_PATTERN = /^[a-z][a-z0-9_]{0,39}$/;
 
 export const MAX_NODES = 200;

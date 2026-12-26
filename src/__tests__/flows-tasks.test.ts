@@ -441,8 +441,8 @@ describe('permissions', () => {
     });
 
     it('every reserved flow name is refused by the service (one list for the service and the YAML reader)', async () => {
-        const { RESERVED_FLOW_NAMES } = await import('../../plugins/flows');
-        expect([...RESERVED_FLOW_NAMES].sort()).toEqual(['actions', 'hooks', 'import', 'runs', 'schema', 'sources', 'steps', 'tasks', 'validate', 'yaml']);
+        const { RESERVED_FLOW_NAMES } = await import('../../plugins/flows/model');
+        expect([...RESERVED_FLOW_NAMES].sort()).toEqual(['actions', 'hooks', 'import', 'runs', 'schema', 'sources', 'stats', 'steps', 'tasks', 'validate', 'yaml']);
         const t = await start();
         for (const name of RESERVED_FLOW_NAMES) {
             const made = await t.api('post', '', 'cara', { name, definition: { schema: 1, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }], edges: [] } });
