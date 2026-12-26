@@ -209,6 +209,8 @@ interface LocalGroup {
     bucket?: EventTokenBucket;
     /** The group's `State` column as this copy last read it (its own pause or resume sets it at once). */
     paused: boolean;
+    /** False until the `State` column was read once: a group is never delivered to before that, so a paused group stays paused after a restart (contract 30). */
+    stateKnown?: boolean;
 }
 
 interface Claimed {
@@ -349,7 +351,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         this.stopped = false;
         this.started = true;
         this.instanceName = `${INSTANCE_PREFIX}${host.instanceId}`;
-        this.local.set(this.instanceName, { name: this.instanceName, instance: true, running: 0, deliveredWrittenAt: 0, paused: false });
+        this.local.set(this.instanceName, { name: this.instanceName, instance: true, running: 0, deliveredWrittenAt: 0, paused: false, stateKnown: true });
         try {
             await this.register();
             host.health.ok();
@@ -437,7 +439,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         this.registerOnly.delete(group.name);
         const paused = known?.paused ?? false;
         const bucket = group.ratePerSecond ? (known?.bucket?.ratePerSecond === group.ratePerSecond ? known.bucket : new EventTokenBucket(group.ratePerSecond, this.now().getTime())) : undefined;
-        this.local.set(group.name, { name: group.name, group, instance: false, running: known?.running ?? 0, lastDeliveredAt: known?.lastDeliveredAt, deliveredWrittenAt: known?.deliveredWrittenAt ?? 0, paused, ...(bucket ? { bucket } : {}) });
+        this.local.set(group.name, { name: group.name, group, instance: false, running: known?.running ?? 0, lastDeliveredAt: known?.lastDeliveredAt, deliveredWrittenAt: known?.deliveredWrittenAt ?? 0, paused, stateKnown: known?.stateKnown, ...(bucket ? { bucket } : {}) });
         if (!this.started || !this.registered) return;
         await this.upsertGroup({ name: group.name, pattern: group.pattern, source: group.source, kind: 'group', maxAttempts: group.maxAttempts });
         this.cache = undefined;
@@ -631,11 +633,15 @@ export class DatabaseEventTransport implements ICliEventTransport {
         }
         if (all) await this.refreshStates();
         const targets = [...this.local.values()].filter((g) => (all || only.has(g.name)) && (g.instance || g.group));
+        // A group whose state was never read (a new copy, a group just added) is read now, before anything is claimed for it
+        const unread = targets.filter((g) => !g.instance && !g.stateKnown).map((g) => g.name);
+        if (unread.length) await this.refreshStates(unread);
         for (const g of targets) {
             // A broadcast (an instance group) is never rationed: every pending one is taken at each poll, in pages, so a kick, a revocation or a cache
             // drop is not delayed behind a backlog or a stuck handler (contract 22). A group is limited by `parallel`; a batch group has one call at a time.
             // A paused group starts nothing new (a broadcast group is never paused)
             if (g.paused && !g.instance) continue;
+            if (!g.instance && !g.stateKnown) continue;
             for (;;) {
                 let capacity = g.instance ? CLAIM_MAX : g.group?.batch ? (g.running === 0 ? g.group.batch.maxBatch : 0) : Math.min(CLAIM_MAX, DatabaseEventTransport.parallelOf(g) - g.running);
                 // A claim counts an attempt and leases the delivery: take only what can start now, or a low rate would let leases run out
@@ -695,14 +701,17 @@ export class DatabaseEventTransport implements ICliEventTransport {
     }
 
     /** The group states of the table, for the groups this copy consumes: a pause or resume by any copy takes effect within a poll. */
-    private async refreshStates(): Promise<void> {
-        const names = [...this.local.values()].filter((g) => !g.instance).map((g) => g.name);
+    private async refreshStates(only?: string[]): Promise<void> {
+        const names = only ?? [...this.local.values()].filter((g) => !g.instance).map((g) => g.name);
         if (names.length === 0) return;
         try {
             const rows = await this.session((db, t, q) => db.query<Row>(`SELECT ${q('Name')}, ${q('State')} FROM ${t('EventGroups')} WHERE ${q('Name')} IN (${marks(names.length)})`, names));
             for (const r of rows) {
                 const g = this.local.get(String(r.Name));
-                if (g) g.paused = String(r.State) === 'paused';
+                if (g) {
+                    g.paused = String(r.State) === 'paused';
+                    g.stateKnown = true;
+                }
             }
         } catch (err) {
             this.healthy(false, `events database: ${(err as Error)?.message ?? err}`);
@@ -746,6 +755,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
         const local = this.local.get(name);
         if (local) {
             local.paused = state === 'paused';
+            local.stateKnown = true;
             if (!local.paused) this.wake([name]);
         }
         return { durable: true };
