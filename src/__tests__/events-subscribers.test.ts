@@ -390,11 +390,11 @@ describe('events subscribers (command)', () => {
 });
 
 describe('system subscriptions (contract 26.1)', () => {
-    it('system is honoured for the core and @qodalis plugins only; a title is kept for anyone', async () => {
+    it('system is honoured for the core and the official plugins only (a list of ids, not a scope); a title is kept for anyone', async () => {
         const cli = server();
         const view = (source: string) => ({ subscribe: (p: string, h: () => void, o?: object) => cli.eventBus.subscribe(p, h, { ...o, source }) });
-        view('@qodalis/cli-server-plugin-x').subscribe('a:*', () => undefined, { system: true, title: 'Official bookkeeping' });
-        view('third-party').subscribe('b:*', () => undefined, { system: true, title: 'Claims to be system' });
+        view('@qodalis/cli-server-plugin-flows').subscribe('a:*', () => undefined, { system: true, title: 'Official bookkeeping' });
+        view('@qodalis/cli-server-plugin-lookalike').subscribe('b:*', () => undefined, { system: true, title: 'Claims to be system' });
         const items = (await list(cli)).items;
         expect(items.find((i) => i.pattern === 'a:*')).toMatchObject({ system: true, title: 'Official bookkeeping' });
         expect(items.find((i) => i.pattern === 'b:*')).toMatchObject({ title: 'Claims to be system' });
