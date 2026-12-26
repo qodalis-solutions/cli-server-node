@@ -19,7 +19,7 @@ import {
     deleteStatusProblem,
     formatRef,
     parseDateText,
-    parseMentions,
+    addedMentionNames,
     parseProjectRef,
     parseTaskRef,
     planMove,
@@ -406,9 +406,13 @@ export class TasksService {
         });
     }
 
-    /** The ids of the accounts written as `@name` in a text. A name that is nobody is plain text; one that cannot see the project is `invalid_field`. */
-    private async mentionsIn(text: string, field: string, ctx: ProjectContext): Promise<string[]> {
-        const names = parseMentions(text);
+    /**
+     * The ids of the accounts a text mentions that its previous text (`before`, empty for a new one) did not. A name that is nobody is
+     * plain text; one that cannot see the project is `invalid_field`. A mention already in `before` is not looked at again: it stays valid
+     * when that person later loses access.
+     */
+    private async mentionsIn(text: string, field: string, ctx: ProjectContext, before = ''): Promise<string[]> {
+        const names = addedMentionNames(before, text);
         if (!names.length) return [];
         const dir = this.directory();
         if (!dir) return [];
@@ -998,8 +1002,7 @@ export class TasksService {
         if (fields.description !== undefined && fields.description !== task.description) {
             set.description = fields.description;
             change('description', clip(task.description), clip(fields.description));
-            const before = new Set(await this.mentionsIn(task.description, 'description', ctx).catch(() => [] as string[]));
-            newMentions = (await this.mentionsIn(fields.description, 'description', ctx)).filter((u) => !before.has(u));
+            newMentions = await this.mentionsIn(fields.description, 'description', ctx, task.description);
         }
         if (fields.priority !== undefined && fields.priority !== task.priority) (set.priority = fields.priority), change('priority', task.priority, fields.priority);
         if (fields.dueAt !== undefined && fields.dueAt !== task.dueAt) (set.dueAt = fields.dueAt), change('dueAt', task.dueAt, fields.dueAt);
@@ -1338,8 +1341,7 @@ export class TasksService {
         const text = this.text(body.body, 'body', LIMITS.comment, { min: 1, trim: false });
         if (!text.trim()) throw TasksError.invalidField('body', 'body is required');
         const now = this.stamp();
-        const before = new Set(await this.mentionsIn(comment.body, 'body', ctx).catch(() => [] as string[]));
-        const mentions = (await this.mentionsIn(text, 'body', ctx)).filter((u) => !before.has(u)).map((u) => this.mention(ctx.task.id, comment.id, u, access, now));
+        const mentions = (await this.mentionsIn(text, 'body', ctx, comment.body)).map((u) => this.mention(ctx.task.id, comment.id, u, access, now));
         const updated = await this.store.updateComment(comment.id, { body: text, editedAt: now }, this.activity(ctx.task.id, access, now, 'comment_edited', null), mentions, now);
         if (!updated) throw TasksError.notFound();
         await this.emit('task:commented', access, ctx, { task: ctx.task });

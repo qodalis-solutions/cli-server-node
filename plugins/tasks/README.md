@@ -51,7 +51,7 @@ All under `/api/v1/qcli/tasks`. Lists are `{ items, total }` with `page`/`size` 
 | `POST /tasks`, `GET/PUT /tasks/{ref}`, `DELETE /tasks/{ref}?expectedVersion=` | member / viewer / member / admin | A task by `KEY-n` or id; writes carry `expectedVersion` (409 `conflict` with the current task) |
 | `POST /tasks/{ref}/move` | member | `statusId` with `before` / `after` neighbours; no version needed; a status deleted meanwhile is 409 `conflict` |
 | `POST /tasks/bulk` | member, per task | Up to 200 refs; each is checked on its own and answered in `results` |
-| `GET/POST /tasks/{ref}/comments`, `PUT/DELETE .../comments/{id}` | viewer / member | Comments; `@name` mentions are checked |
+| `GET/POST /tasks/{ref}/comments`, `PUT/DELETE .../comments/{id}` | viewer / member | Comments; `@name` mentions are checked when they are added (a mention already in the text stays valid when that person later loses access) |
 | `GET /tasks/{ref}/activity` | viewer | One row per field change (who, when, field, from, to) |
 | `PUT/DELETE /tasks/{ref}/watch` | viewer | Watching (the reporter and assignees watch automatically) |
 | `GET /my-work`, `GET /people` | use | The caller's work (`assigned`, `due`, `mentioned`, `watching` and kinds other plugins add); people for pickers |

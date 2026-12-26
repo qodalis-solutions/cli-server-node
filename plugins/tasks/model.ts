@@ -262,6 +262,12 @@ export function parseMentions(text: string): string[] {
     return out;
 }
 
+/** The names a new text mentions that the old one did not (case-insensitive): the mentions an edit adds, the only ones that are checked. */
+export function addedMentionNames(before: string, after: string): string[] {
+    const had = new Set(parseMentions(before).map((n) => n.toLowerCase()));
+    return parseMentions(after).filter((n) => !had.has(n.toLowerCase()));
+}
+
 // ---------------------------------------------------------------------------------------------------------------- dates
 
 /**
