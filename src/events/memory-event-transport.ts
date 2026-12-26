@@ -207,10 +207,10 @@ export class MemoryEventTransport implements ICliEventTransport {
         return { items: all.slice(from, from + size), total: all.length };
     }
 
-    async replay(group: string, ids?: string[], limit?: number): Promise<number> {
+    async replay(group: string, ids?: string[], limit?: number, before?: string): Promise<number> {
         const state = this.groups.get(group);
         if (!state) return 0;
-        const chosen = [...state.dead.values()].filter((d) => !ids || ids.includes(d.id)).slice(0, limit ?? Infinity);
+        const chosen = [...state.dead.values()].filter((d) => (!ids || ids.includes(d.id)) && (before === undefined || d.failedAt < before)).slice(0, limit ?? Infinity);
         for (const letter of chosen) {
             state.dead.delete(letter.id);
             // Delivered again from the first attempt, outside this call
@@ -222,10 +222,10 @@ export class MemoryEventTransport implements ICliEventTransport {
         return chosen.length;
     }
 
-    async discard(group: string, ids?: string[], limit?: number): Promise<number> {
+    async discard(group: string, ids?: string[], limit?: number, before?: string): Promise<number> {
         const state = this.groups.get(group);
         if (!state) return 0;
-        const chosen = [...state.dead.values()].filter((d) => !ids || ids.includes(d.id)).slice(0, limit ?? Infinity);
+        const chosen = [...state.dead.values()].filter((d) => (!ids || ids.includes(d.id)) && (before === undefined || d.failedAt < before)).slice(0, limit ?? Infinity);
         for (const letter of chosen) state.dead.delete(letter.id);
         return chosen.length;
     }

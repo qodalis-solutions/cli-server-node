@@ -641,7 +641,10 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
     acceptsValue = true;
     valueRequired = true;
     requiredPermissions = [OPERATE];
-    parameters = [new CliCommandParameterDescriptor('confirm', 'The group name again: a system group (flows, jobs, identity) needs it', false, 'string')];
+    parameters = [
+        new CliCommandParameterDescriptor('confirm', 'The group name again: a system group (flows, jobs, identity) needs it', false, 'string'),
+        new CliCommandParameterDescriptor('before', 'replay-all and discard-all: the time a repeated run began (printed when more are left)', false, 'string'),
+    ];
 
     constructor(
         readonly command: 'pause' | 'resume' | 'purge' | 'replay-all' | 'discard-all',
@@ -672,8 +675,9 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
                 audit = String(done.purged);
             } else {
                 const action = this.command === 'replay-all' ? 'replay' : 'discard';
-                const done = await bus.actOnAllDeadLetters(group, action, { confirm });
-                out.success(`${action === 'replay' ? 'Replayed' : 'Discarded'} ${done.count} dead letter(s) of ${group}${done.more ? '; more are left: run it again' : ''}.`);
+                const before = text(command, 'before');
+                const done = await bus.actOnAllDeadLetters(group, action, { confirm, ...(before ? { before } : {}) });
+                out.success(`${action === 'replay' ? 'Replayed' : 'Discarded'} ${done.count} dead letter(s) of ${group}${done.more ? `; more are left: run it again with --before ${done.before}` : ''}.`);
                 audit = `${done.count}${done.more ? '+' : ''}`;
             }
             this.audit?.(`events.group.${this.command}`, `${group} ${audit}`);

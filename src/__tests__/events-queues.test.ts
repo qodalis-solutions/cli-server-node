@@ -334,17 +334,20 @@ describe('purge, replay all, discard all and the routes that operate a group', (
         const info = (id: string) => request(cli.app).get(`${E}/groups`).expect(200).then((r) => r.body.items.find((g: { group: string }) => g.group === id));
         expect(await info('w.work')).toMatchObject({ dead: 700 });
         failing = false;
+        await new Promise((resolve) => setTimeout(resolve, 5));
         const first = await request(cli.app).post(`${E}/groups/w.work/dead-letters/replay-all`).expect(200);
-        expect(first.body).toEqual({ group: 'w.work', count: 500, more: true });
-        const second = await request(cli.app).post(`${E}/groups/w.work/dead-letters/replay-all`).expect(200);
-        expect(second.body).toEqual({ group: 'w.work', count: 200, more: false });
+        expect(first.body).toEqual({ group: 'w.work', count: 500, more: true, before: expect.any(String) });
+        const second = await request(cli.app).post(`${E}/groups/w.work/dead-letters/replay-all?before=${encodeURIComponent(first.body.before)}`).expect(200);
+        expect(second.body).toEqual({ group: 'w.work', count: 200, more: false, before: first.body.before });
         await cli.eventBus.idle();
         expect(ran).toHaveLength(700);
         failing = true;
         for (let i = 0; i < 600; i++) await cli.eventBus.publish('w:job', { n: i });
         await cli.eventBus.idle();
-        expect((await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all`).expect(200)).body).toEqual({ group: 'w.work', count: 500, more: true });
-        expect((await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all`).expect(200)).body).toEqual({ group: 'w.work', count: 100, more: false });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const discarded = (await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all`).expect(200)).body;
+        expect(discarded).toEqual({ group: 'w.work', count: 500, more: true, before: expect.any(String) });
+        expect((await request(cli.app).post(`${E}/groups/w.work/dead-letters/discard-all?before=${encodeURIComponent(discarded.before)}`).expect(200)).body).toEqual({ group: 'w.work', count: 100, more: false, before: discarded.before });
         expect(await info('w.work')).toMatchObject({ dead: 0 });
     });
 

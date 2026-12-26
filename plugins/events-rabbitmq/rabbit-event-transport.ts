@@ -797,7 +797,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         }
     }
 
-    async replay(group: string, ids?: string[], limit?: number): Promise<number> {
+    async replay(group: string, ids?: string[], limit?: number, before?: string): Promise<number> {
         // A group queue that does not exist would swallow the message: look first
         if (!this.connection) throw new Error('the events broker is not connected');
         const probe = await this.connection.createChannel();
@@ -809,7 +809,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         } finally {
             await probe.close().catch(() => undefined);
         }
-        return this.settle(group, ids, limit, async (msg) => {
+        return this.settle(group, ids, limit, before, async (msg) => {
             const headers: Record<string, unknown> = { ...msg.properties.headers, [ATTEMPTS_HEADER]: 0 };
             delete headers[ERROR_HEADER];
             delete headers[FAILED_AT_HEADER];
@@ -817,8 +817,8 @@ export class RabbitEventTransport implements ICliEventTransport {
         });
     }
 
-    async discard(group: string, ids?: string[], limit?: number): Promise<number> {
-        return this.settle(group, ids, limit, async () => undefined);
+    async discard(group: string, ids?: string[], limit?: number, before?: string): Promise<number> {
+        return this.settle(group, ids, limit, before, async () => undefined);
     }
 
     /**
@@ -840,7 +840,7 @@ export class RabbitEventTransport implements ICliEventTransport {
     }
 
     /** Takes the chosen dead letters (all when `ids` is omitted), does `act` for each and acknowledges it; the rest go back. */
-    private async settle(group: string, ids: string[] | undefined, limit: number | undefined, act: (msg: GetMessage) => Promise<void>): Promise<number> {
+    private async settle(group: string, ids: string[] | undefined, limit: number | undefined, before: string | undefined, act: (msg: GetMessage) => Promise<void>): Promise<number> {
         const held = await this.holdDead(group, limit ?? 10_000);
         if (!held) return 0;
         const wanted = ids ? new Set(ids) : undefined;
@@ -848,6 +848,8 @@ export class RabbitEventTransport implements ICliEventTransport {
         try {
             for (const msg of held.messages) {
                 if (wanted && !wanted.has(RabbitEventTransport.idOf(msg))) continue;
+                // Dead since before the call (a letter buried again meanwhile has a newer time and stays)
+                if (before !== undefined && String(msg.properties.headers?.[FAILED_AT_HEADER] ?? '') >= before) continue;
                 try {
                     await act(msg);
                     held.channel.ack(msg);

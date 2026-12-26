@@ -136,8 +136,9 @@ export interface ICliEventTransport {
     stats(): Promise<CliEventTransportStats>;
     deadLetters(group: string, page: number, size: number): Promise<{ items: CliEventDeadLetter[]; total: number }>;
     /** Ids omitted: every dead letter of the group. Answers how many were put back. */
-    replay(group: string, ids?: string[], limit?: number): Promise<number>;
-    discard(group: string, ids?: string[], limit?: number): Promise<number>;
+    /** `limit`: at most that many; `before`: only dead letters that failed before this ISO time (what "replay all" uses, so a handler that fails at once cannot keep it going; contract 30). */
+    replay(group: string, ids?: string[], limit?: number, before?: string): Promise<number>;
+    discard(group: string, ids?: string[], limit?: number, before?: string): Promise<number>;
     /**
      * Pauses or resumes a group (contract 28.2): a paused group starts no new deliveries, what runs finishes, claimed but unstarted deliveries are
      * released without counting an attempt. Answers whether the state survives a restart. A transport without it leaves it out (409 `not_supported_by_transport`).

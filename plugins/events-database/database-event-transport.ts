@@ -1083,11 +1083,12 @@ export class DatabaseEventTransport implements ICliEventTransport {
     }
 
     /** The event ids of a group's dead deliveries, the chosen ones when `ids` is given. */
-    private async deadIds(group: string, ids?: string[], limit?: number): Promise<string[]> {
+    private async deadIds(group: string, ids?: string[], limit?: number, before?: string): Promise<string[]> {
         return this.session(async (db, t, q) => {
             if (!ids) {
                 const p = limit ? DatabaseEventTransport.paging(db.dialect, limit) : undefined;
-                return (await db.query<Row>(`SELECT ${q('EventId')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead' ORDER BY ${q('FailedAt')}, ${q('Id')}${p?.sql ?? ''}`, [group, ...(p?.params ?? [])])).map((r) => String(r.EventId));
+                const cut = before ? ` AND ${q('FailedAt')} < ?` : '';
+                return (await db.query<Row>(`SELECT ${q('EventId')} FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead'${cut} ORDER BY ${q('FailedAt')}, ${q('Id')}${p?.sql ?? ''}`, [group, ...(before ? [before] : []), ...(p?.params ?? [])])).map((r) => String(r.EventId));
             }
             const found: string[] = [];
             for (const part of chunks(ids, IN_CHUNK)) {
@@ -1097,8 +1098,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
         });
     }
 
-    async replay(group: string, ids?: string[], limit?: number): Promise<number> {
-        const chosen = await this.deadIds(group, ids, limit);
+    async replay(group: string, ids?: string[], limit?: number, before?: string): Promise<number> {
+        const chosen = await this.deadIds(group, ids, limit, before);
         await this.session(async (db, t, q) => {
             for (const part of chunks(chosen, IN_CHUNK)) {
                 await db.query(
@@ -1111,8 +1112,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
         return chosen.length;
     }
 
-    async discard(group: string, ids?: string[], limit?: number): Promise<number> {
-        const chosen = await this.deadIds(group, ids, limit);
+    async discard(group: string, ids?: string[], limit?: number, before?: string): Promise<number> {
+        const chosen = await this.deadIds(group, ids, limit, before);
         await this.session(async (db, t, q) => {
             for (const part of chunks(chosen, IN_CHUNK)) {
                 await db.query(`DELETE FROM ${t('EventDeliveries')} WHERE ${q('GroupName')} = ? AND ${q('Status')} = 'dead' AND ${q('EventId')} IN (${marks(part.length)})`, [group, ...part]);

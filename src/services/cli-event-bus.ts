@@ -408,13 +408,25 @@ export class CliEventBus implements ICliEventBus {
         return { purged: await this._transport.purgeGroup(name) };
     }
 
-    /** Replays or discards the dead letters of a group, at most 500 per call; `more` says whether dead letters are left (the Console repeats while it does). */
-    async actOnAllDeadLetters(name: string, action: 'replay' | 'discard', options: { confirm?: string } = {}): Promise<{ count: number; more: boolean }> {
+    /**
+     * Replays or discards the dead letters of a group, at most 500 per call. `more` says whether dead letters older than the run are left; the answer carries
+     * `before`, the time the run began, and a client that repeats while `more` sends it back as `options.before` so that a handler that fails at once, burying
+     * the replayed letters again with a newer time, cannot keep the run going for ever (contract 30).
+     */
+    async actOnAllDeadLetters(name: string, action: 'replay' | 'discard', options: { confirm?: string; before?: string } = {}): Promise<{ count: number; more: boolean; before: string }> {
         const info = await this.requireGroup(name);
         this._confirmed(info, options.confirm);
-        const count = action === 'replay' ? await this._transport.replay(name, undefined, DEAD_LETTER_BATCH) : await this._transport.discard(name, undefined, DEAD_LETTER_BATCH);
-        const more = count >= DEAD_LETTER_BATCH && (await this._transport.deadLetters(name, 1, 1)).total > 0;
-        return { count, more };
+        const before = options.before && !Number.isNaN(Date.parse(options.before)) ? new Date(options.before).toISOString() : new Date().toISOString();
+        const count = action === 'replay' ? await this._transport.replay(name, undefined, DEAD_LETTER_BATCH, before) : await this._transport.discard(name, undefined, DEAD_LETTER_BATCH, before);
+        let more = false;
+        if (count >= DEAD_LETTER_BATCH) {
+            const { total } = await this._transport.deadLetters(name, 1, 1);
+            if (total > 0) {
+                const oldest = (await this._transport.deadLetters(name, total, 1)).items[0];
+                more = !oldest || !oldest.failedAt || oldest.failedAt < before;
+            }
+        }
+        return { count, more, before };
     }
 
     /** One listed group; undefined for an unknown one and for a broadcast (instance) group, which every action treats as unknown. */

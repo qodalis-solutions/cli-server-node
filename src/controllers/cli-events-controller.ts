@@ -290,9 +290,10 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
     for (const action of ['replay', 'discard'] as const) {
         router.post(
             `/groups/:group/dead-letters/${action}-all`,
-            operate(async (_req, group, confirm) => {
-                const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm });
-                return { body: { group, count: done.count, more: done.more }, audit: `${done.count}${done.more ? '+' : ''}` };
+            operate(async (req, group, confirm) => {
+                const asked = typeof req.query.before === 'string' ? req.query.before : (req.body as { before?: unknown } | undefined)?.before;
+                const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm, ...(typeof asked === 'string' && asked.length <= 40 ? { before: asked } : {}) });
+                return { body: { group, count: done.count, more: done.more, before: done.before }, audit: `${done.count}${done.more ? '+' : ''}` };
             }, `events.group.${action}-all`),
         );
     }
