@@ -32,6 +32,7 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'definitionDirectory', label: 'Definition directory', description: 'A directory whose *.flow.yaml files are flows (relative to the server data directory); empty: none', type: 'string', default: '', validation: { max: 500 } },
     { key: 'definitionMode', label: 'Definition mode', description: 'code: the flows of these files are read-only and follow the file; seed: new flows are imported once as editable flows', type: 'enum', default: 'code', validation: { options: ['code', 'seed'] } },
     { key: 'httpAllowedHosts', label: 'HTTP allowed hosts', description: 'Host names the HTTP step may call (entries may start with *.); empty: any public host', type: 'string[]', default: [], validation: { max: 100 } },
+    { key: 'cacheNamespaces', label: 'Cache namespaces flows may clear', description: 'Cache namespaces besides flows.steps that the cache.invalidate step may name; empty: only flows.steps', type: 'string[]', default: [], validation: { max: 100 } },
     { key: 'maxRunSeconds', label: 'Max run seconds', description: 'A run that was active (since it started or was last resumed after a wait or a task) for longer than this ends timed_out', type: 'number', default: 86400, validation: { min: 1, max: 31536000 } },
     { key: 'maxRunDays', label: 'Max run days', description: 'A run older than this, waits included, ends timed_out; a task due time or wait longer than this is an issue when a flow is published', type: 'number', default: 30, validation: { min: 1, max: 365 } },
     { key: 'maxRunSteps', label: 'Max run steps', description: 'The steps one run may enter (each pass of a loop counts); a run over it fails with step_limit', type: 'number', default: 10000, validation: { min: 10, max: 100000 } },
@@ -73,6 +74,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             workerIntervalMs: number('workerIntervalMs', 2000),
             maxParallelRuns: number('maxParallelRuns', 10),
             httpAllowedHosts: list('httpAllowedHosts'),
+            cacheNamespaces: list('cacheNamespaces'),
         }))
         .setExecutor(() => context.services.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
         .setEventCatalog(() => context.services.get<{ find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined }>('events.catalog'))

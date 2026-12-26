@@ -26,6 +26,7 @@ const TABLE: Record<string, { group: string; ports: string[]; required: string[]
     'action.http': { group: 'action', ports: ['out'], required: ['url'], permissions: ['http:request'] },
     'action.publishEvent': { group: 'action', ports: ['out'], required: ['event'], permissions: ['events:publish'] },
     'action.notify': { group: 'action', ports: ['out'], required: ['title', 'message'], permissions: [] },
+    'cache.invalidate': { group: 'action', ports: ['out'], required: ['namespace'], permissions: ['flows:cache'] },
 };
 
 describe('built-in step metadata', () => {

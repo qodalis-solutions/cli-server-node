@@ -9,6 +9,7 @@ export const SHORT_STEP_TYPES: Readonly<Record<string, string>> = {
     command: 'action.command',
     http: 'action.http',
     publish_event: 'action.publishEvent',
+    invalidate_cache: 'cache.invalidate',
     notify: 'action.notify',
     end: 'control.end',
     fail: 'control.fail',

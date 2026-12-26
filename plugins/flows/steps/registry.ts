@@ -1,5 +1,7 @@
 import type { FlowJsonSchema, FlowStepType } from '@qodalis/cli-server-abstractions';
-import type { CliPluginCommandExecutor, GuardedFetchFn, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { CliPluginCommandExecutor, GuardedFetchFn, ICliCache, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import { createCacheInvalidateStep } from './cache-invalidate';
+import { withStepCache } from './step-cache';
 import { createCommandStep } from './command';
 import { CONTROL_EXECUTORS } from './control';
 import { createHttpStep } from './http';
@@ -116,6 +118,19 @@ export class FlowStepRegistry {
 const str = (title: string, extra: Schema = {}): Schema => ({ type: 'string', title, ...extra });
 const objectSchema = (properties: Record<string, Schema>, required: string[] = []): Schema => ({ type: 'object', properties, ...(required.length ? { required } : {}) });
 
+
+/** The `cache` option of `action.http` (GET) and `action.command` (contract 35.6): the key is a template (an expression's value goes in `{{ }}`), the entry lives `ttlSeconds`. */
+const stepCacheSchema = (): Schema => ({
+    type: 'object',
+    title: 'Cache the result',
+    description: 'Keeps a successful result under the key for ttlSeconds (1 to 86400): the same key answers from the cache without the call, with `cached: true` in the output. The key is evaluated per run; the entries of a flow are dropped when it is published again, disabled or deleted. HTTP: GET only',
+    properties: {
+        key: str('Key', { description: 'A template, for example {{ trigger.input.code }}; text around a single placeholder keeps the key text' }),
+        ttlSeconds: { type: 'integer', title: 'Lifetime (seconds)', minimum: 1, maximum: 86400 },
+    },
+    required: ['key', 'ttlSeconds'],
+});
+
 /** What the built-in action steps need. A type whose dependency is missing is `available: false` with the reason. */
 export interface BuiltInStepDeps {
     executor?: CliPluginCommandExecutor;
@@ -123,6 +138,12 @@ export interface BuiltInStepDeps {
     eventBus?: ICliEventBus;
     catalog?: PublishEventStepDeps['catalog'];
     notifications?: () => ICliNotifications | undefined;
+    /** The view of the cache namespace `flows.steps` that keeps step results (the `cache` option of `action.http` and `action.command`); undefined: the option is ignored. */
+    stepCache?: () => ICliCache | undefined;
+    /** The server's cache service for the `cache.invalidate` step; the type is unavailable without it. */
+    cacheService?: () => ICliCache | undefined;
+    /** The plugin option `cacheNamespaces`. */
+    cacheNamespaces?: () => string[];
 }
 
 export interface BuiltInStepOptions {
@@ -265,8 +286,8 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
         description: 'Runs a terminal command as the flow; a non-zero exit is the error `command_failed`',
         ports: ['out'],
         requiredPermissions: ['commands:execute'],
-        configSchema: objectSchema({ command: str('Command', { format: 'command' }) }, ['command']),
-        outputSchema: objectSchema({ exitCode: { type: 'integer' }, outputs: { type: 'array' }, text: { type: 'string' } }),
+        configSchema: objectSchema({ command: str('Command', { format: 'command' }), cache: stepCacheSchema() }, ['command']),
+        outputSchema: objectSchema({ exitCode: { type: 'integer' }, outputs: { type: 'array' }, text: { type: 'string' }, cached: { type: 'boolean', description: 'true when the result came from the cache' } }),
     });
     registry.register({
         type: 'action.http',
@@ -284,10 +305,29 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
                 headers: { type: 'object', title: 'Headers' },
                 body: { title: 'Body', description: 'A string is sent as is, anything else as JSON' },
                 expectStatus: { type: 'array', title: 'Expected status', description: 'Codes or classes such as 200, "2xx"; default 2xx', items: { type: 'string' } },
+                cache: stepCacheSchema(),
             },
             ['url'],
         ),
-        outputSchema: objectSchema({ status: { type: 'integer' }, headers: { type: 'object' }, body: {}, truncated: { type: 'boolean' } }),
+        outputSchema: objectSchema({ status: { type: 'integer' }, headers: { type: 'object' }, body: {}, truncated: { type: 'boolean' }, cached: { type: 'boolean', description: 'true when the result came from the cache' } }),
+    });
+    registry.register({
+        type: 'cache.invalidate',
+        title: 'Invalidate the cache',
+        group: 'action',
+        icon: '🧹',
+        description: 'Deletes cache entries of a namespace by tag and by key: `flows.steps` (the results kept by the `cache` option of steps) or a namespace named in the plugin option `cacheNamespaces`. At most 50 tags and 50 keys; the flow must grant flows:cache',
+        ports: ['out'],
+        requiredPermissions: ['flows:cache'],
+        configSchema: objectSchema(
+            {
+                namespace: str('Namespace', { verbatim: true, description: 'flows.steps, or a namespace of the option cacheNamespaces; written out, not a template' }),
+                tags: { type: 'array', title: 'Tags', description: 'Tags of the namespace; every entry with one is deleted (at most 50)', items: { type: 'string' } },
+                keys: { type: 'array', title: 'Keys', description: 'Keys of the namespace (at most 50)', items: { type: 'string' } },
+            },
+            ['namespace'],
+        ),
+        outputSchema: objectSchema({ namespace: { type: 'string' }, deleted: { type: 'integer' } }),
     });
     registry.register({
         type: 'action.publishEvent',
@@ -395,8 +435,15 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
             if (!step) return;
             registry.register(ready ? { ...step, execute: execute() } : { ...step, available: () => false, unavailableReason: () => reason }, 'flows');
         };
-        attach('action.command', !!deps.executor, 'the server has no command executor (commands.executor)', () => createCommandStep({ executor: deps.executor! }));
-        attach('action.http', !!deps.http, 'the HTTP step is not configured', () => createHttpStep(deps.http!));
+        const stepCache = { cache: () => deps.stepCache?.() };
+        attach('action.command', !!deps.executor, 'the server has no command executor (commands.executor)', () => withStepCache(createCommandStep({ executor: deps.executor! }), stepCache));
+        attach('action.http', !!deps.http, 'the HTTP step is not configured', () => withStepCache(createHttpStep(deps.http!), stepCache));
+        // The cache service may come up after the types are registered: the type follows it
+        const invalidateStep = registry.get('cache.invalidate');
+        if (invalidateStep) {
+            const execute = createCacheInvalidateStep({ cache: () => deps.cacheService?.(), namespaces: () => deps.cacheNamespaces?.() ?? [] });
+            registry.register({ ...invalidateStep, execute, available: () => !!deps.cacheService?.(), unavailableReason: () => (deps.cacheService?.() ? undefined : 'the server has no cache service') }, 'flows');
+        }
         attach('action.publishEvent', !!deps.eventBus, 'the server has no event bus', () => createPublishEventStep({ eventBus: deps.eventBus!, catalog: deps.catalog }));
         // Notifications may come up after the types are registered: the type follows the service
         const notifyStep = registry.get('action.notify');

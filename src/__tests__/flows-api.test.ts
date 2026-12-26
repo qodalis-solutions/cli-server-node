@@ -221,7 +221,7 @@ describe('flows API', () => {
         expect(types.find((e) => e.type === 'flow:source-error')!.audience).toEqual({ permission: 'flows:admin' });
         expect(types.find((e) => e.type === 'flow:created')!.audience).toEqual({ permission: 'flows:read' });
         const perms = cli.builder.permissions.all().filter((p) => p.name.startsWith('flows:'));
-        expect(perms.map((p) => p.name).sort()).toEqual([...ALL, 'flows:tasks'].sort());
+        expect(perms.map((p) => p.name).sort()).toEqual([...ALL, 'flows:tasks', 'flows:cache'].sort());
     });
 
     it('the Console page is registered with its Overview card and palette widgets and search (what GET /console/extensions lists)', async () => {

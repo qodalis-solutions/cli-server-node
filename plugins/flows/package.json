@@ -114,6 +114,16 @@
                     }
                 },
                 {
+                    "key": "cacheNamespaces",
+                    "label": "Cache namespaces flows may clear",
+                    "description": "Cache namespaces besides flows.steps that the cache.invalidate step may name; empty: only flows.steps",
+                    "type": "string[]",
+                    "default": [],
+                    "validation": {
+                        "max": 100
+                    }
+                },
+                {
                     "key": "maxRunSeconds",
                     "label": "Max run seconds",
                     "description": "A run that was active (since it started or was last resumed after a wait or a task) for longer than this ends timed_out",

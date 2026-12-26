@@ -20,6 +20,7 @@ import { flowsConsolePage } from './console-page';
 import { FLOWS_PERMISSION_ENTRIES, FLOWS_PREFIX, createFlowsController } from './controller';
 import { CliFlowsCommandProcessor } from './commands';
 import { FlowsMcpToolProvider } from './mcp';
+import { STEP_CACHE_NAMESPACE } from './steps/step-cache';
 import { PluginSteps, pluginStepsFromServices, stepNameProblem } from './plugin-steps';
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
@@ -53,9 +54,11 @@ export interface FlowsRuntimeSettings {
     workerIntervalMs: number;
     maxParallelRuns: number;
     httpAllowedHosts: string[];
+    /** The plugin option `cacheNamespaces`: namespaces besides `flows.steps` that the `cache.invalidate` step may name (default none). */
+    cacheNamespaces: string[];
 }
 
-export const DEFAULT_FLOWS_SETTINGS: FlowsRuntimeSettings = { maxRunSeconds: 86_400, maxRunDays: 30, maxRunSteps: 10_000, runRetentionDays: 30, workerIntervalMs: 2000, maxParallelRuns: 10, httpAllowedHosts: [] };
+export const DEFAULT_FLOWS_SETTINGS: FlowsRuntimeSettings = { maxRunSeconds: 86_400, maxRunDays: 30, maxRunSteps: 10_000, runRetentionDays: 30, workerIntervalMs: 2000, maxParallelRuns: 10, httpAllowedHosts: [], cacheNamespaces: [] };
 
 export const PRUNE_JOB_ID = 'flows:prune-runs';
 const DAY_MS = 86_400_000;
@@ -377,12 +380,17 @@ export class CliFlowsBuilder {
         const scheduler = this.scheduler;
         // The command executor is a service the server has before any plugin mounts; notifications and the catalog are read live
         const executor = this.executorFn;
+        let cacheService: ICliCache | undefined;
         const stepDeps = {
             executor: executor(),
             http: { fetch: this.fetchFn, allowedHosts: () => settings().httpAllowedHosts },
             eventBus: lazyBus,
             catalog: { find: (type: string) => this.catalogFn()?.find(type) },
             notifications: this.notificationsFn,
+            // The cache service as plugins get it (set when the plugin is mounted): step results live in its namespace flows.steps
+            stepCache: () => cacheService?.namespace(STEP_CACHE_NAMESPACE),
+            cacheService: () => cacheService,
+            cacheNamespaces: () => settings().cacheNamespaces,
         };
         registerBuiltInSteps(registry, { scheduleAvailable: () => !!scheduler, deps: stepDeps });
         for (const { step, plugin } of this.hostSteps) registry.register(step, plugin);
@@ -445,7 +453,7 @@ export class CliFlowsBuilder {
                 const declared = this.catalogFn()?.find(type);
                 return !!declared && declared.publishable !== true;
             },
-            settings: { get maxRunSeconds() { return settings().maxRunSeconds; }, get maxRunDays() { return settings().maxRunDays; }, get runRetentionDays() { return settings().runRetentionDays; } },
+            settings: { get cacheNamespaces() { return settings().cacheNamespaces; }, get maxRunSeconds() { return settings().maxRunSeconds; }, get maxRunDays() { return settings().maxRunDays; }, get runRetentionDays() { return settings().runRetentionDays; } },
             onRunQueued: () => worker.wake(),
             originTitle: (source) => holderSources.current?.titleOf(source),
         });
@@ -562,6 +570,7 @@ export class CliFlowsBuilder {
         if (bus) start();
 
         const page = flowsConsolePage(this.consoleDir);
+        service.stepCache = () => cacheService?.namespace(STEP_CACHE_NAMESPACE);
         return {
             prefix: FLOWS_PREFIX,
             router: createFlowsController(service, registry, actions, tasks, webhooks),
@@ -629,6 +638,7 @@ export class CliFlowsBuilder {
                 holder.count = (id, outcome) => registrar.count?.(id, outcome, 'flow');
             },
             setServices: (services) => {
+                cacheService = services.get<ICliCache>('cache') ?? cacheService;
                 if (!this.taskDirectoryExplicit) this.taskDirectoryFn = () => usersDirectory(services);
                 if (!this.pluginStepsExplicit) this.pluginStepsFn = pluginStepsFromServices(services);
                 if (!this.pluginSourcesExplicit) {

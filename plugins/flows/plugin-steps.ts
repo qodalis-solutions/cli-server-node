@@ -2,7 +2,7 @@ import { FlowStepError, type CliPluginLogger, type FlowStepType } from '@qodalis
 import type { FlowStepRegistry } from './steps/registry';
 
 /** The prefixes the flows plugin owns. */
-export const RESERVED_STEP_PREFIXES: readonly string[] = ['trigger', 'control', 'action'];
+export const RESERVED_STEP_PREFIXES: readonly string[] = ['trigger', 'control', 'action', 'cache'];
 const PLUGIN_ID = /^[a-z][a-z0-9-]{0,39}$/;
 const STEP_NAME = /^[a-z][a-zA-Z0-9_]{0,39}$/;
 

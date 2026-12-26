@@ -460,6 +460,7 @@ export class FlowEngine {
             visit: w.state.visits[node.id],
             ...(node.body ? { fromBody: this.fromBody(w, node) } : {}),
             secrets: w.masker.reader(this.options.secrets),
+            ...(w.run.debug ? { debug: true } : {}),
         };
     }
 
@@ -585,6 +586,8 @@ export class FlowEngine {
         row.error = null;
         row.completedAt = this.iso();
         if (w.run.debug) this.decide(w, node, row, result.port, output);
+        // A step with the `cache` option that answered from the cache (contract 35.6)
+        if (node.config?.cache && (output as { cached?: unknown } | null)?.cached === true) this.traceEvent(w, row, 'from cache');
         this.setRow(w, row);
         state.steps[node.id] = { output };
         if (result.vars) Object.assign(state.vars, result.vars);

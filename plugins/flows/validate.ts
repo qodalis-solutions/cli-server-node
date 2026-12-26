@@ -17,6 +17,7 @@ import {
 } from './model';
 import { checkExpression } from './expression';
 import { checkConfig } from './steps/check-config';
+import { STEP_CACHE_NAMESPACE } from './steps/step-cache';
 import { secretIssues, webhookSecretIssue } from './secret-rules';
 import { validateTaskConfig } from './tasks/model';
 import type { FlowStepRegistry } from './steps/registry';
@@ -32,6 +33,8 @@ export interface FlowValidationContext {
     eventTrigger?(type: string, permissions: string[]): { code: string; message: string } | undefined;
     /** The setting `maxRunDays`: a task's due time, a wait or an event wait longer than this can never finish inside the run's life. */
     maxRunDays?: number;
+    /** The plugin option `cacheNamespaces`: namespaces besides `flows.steps` a `cache.invalidate` step may name (default none). */
+    cacheNamespaces?: string[];
 }
 
 const MAX_WAIT_MS = 30 * 86_400_000;
@@ -40,6 +43,43 @@ const nonEmpty = (value: unknown) => value !== undefined && value !== null && va
 
 function problem(code: string, message: string, where: { nodeId?: string; edgeId?: string; field?: string } = {}, severity: 'error' | 'warning' = 'error'): FlowIssue {
     return { ...where, code, message, severity };
+}
+
+/** The `cache` option of `action.http` (GET only) and `action.command` (contract 35.6): `{ key, ttlSeconds }`, nothing else. The generic check says missing members and wrong types; this adds the rules of the contract. */
+function checkStepCache(node: FlowNode, config: Record<string, unknown>, out: FlowIssue[]): void {
+    if (config.cache === undefined || config.cache === null) return;
+    if (node.type === 'action.http') {
+        const method = config.method;
+        if (method !== undefined && method !== null && method !== '' && !(typeof method === 'string' && method === 'GET')) {
+            out.push(problem('invalid_field', 'a step can cache its result only for method GET (written as GET, not a template)', { nodeId: node.id, field: 'cache' }));
+        }
+    }
+}
+
+const MAX_INVALIDATE_ITEMS = 50;
+
+/** The `cache.invalidate` step: a namespace the plugin allows, tags and/or keys, at most 50 of each (contract 35.6). */
+function checkCacheInvalidate(node: FlowNode, config: Record<string, unknown>, options: string[], out: FlowIssue[]): void {
+    const where = (field: string) => ({ nodeId: node.id, field });
+    const namespace = config.namespace;
+    if (typeof namespace === 'string' && namespace !== '' && ![STEP_CACHE_NAMESPACE, ...options].includes(namespace)) {
+        out.push(problem('invalid_field', `a flow may invalidate only ${[STEP_CACHE_NAMESPACE, ...options].join(', ')} (the plugin option cacheNamespaces adds more), not ${namespace}`, where('namespace')));
+    }
+    let given = 0;
+    for (const field of ['tags', 'keys'] as const) {
+        const value = config[field];
+        if (value === undefined || value === null) continue;
+        if (!Array.isArray(value)) continue; // the generic check says it must be a list
+        if (value.length > MAX_INVALIDATE_ITEMS) out.push(problem('invalid_field', `${field} has at most ${MAX_INVALIDATE_ITEMS} entries`, where(field)));
+        else given += value.length;
+        value.forEach((item, i) => {
+            if (typeof item !== 'string' || item === '') out.push(problem('invalid_field', `${field}.${i} must be text that is not empty`, where(`${field}.${i}`)));
+        });
+    }
+    // Nothing to delete (and no other problem with the lists to report instead)
+    if (given === 0 && !out.some((i) => i.nodeId === node.id && (i.field === 'tags' || i.field === 'keys' || i.field?.startsWith('tags.') || i.field?.startsWith('keys.')))) {
+        out.push(problem('missing_field', 'give tags or keys to delete', where('tags')));
+    }
 }
 
 function checkDuration(value: unknown, field: string, nodeId: string, min: number, max: number, out: FlowIssue[]): void {
@@ -268,6 +308,9 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
                 for (const p of validateParameters(config.params, 'params')) out.push(problem(p.code, p.message, { nodeId: node.id, field: p.field }));
             }
         } else checkPolicy(node, errorFrom.has(node.id), out);
+
+        if (node.type === 'action.http' || node.type === 'action.command') checkStepCache(node, config, out);
+        if (node.type === 'cache.invalidate') checkCacheInvalidate(node, config, context.cacheNamespaces ?? [], out);
 
         const required = [...(step.requiredPermissions ?? [])];
         if (node.type === 'action.command' && typeof config.command === 'string' && config.command.trim() && !config.command.includes('{{')) {

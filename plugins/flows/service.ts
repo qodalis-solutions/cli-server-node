@@ -42,6 +42,7 @@ import { checkConfig, checkInput, checkRenderedConfig } from './steps/check-conf
 import { SecretMasker, type FlowSecretResolver } from './secrets';
 import { checkExpression as checkExpressionText, evaluate as evaluateExpression, isTruthy } from './expression';
 import type { FlowStepCatalogEntry, FlowStepRegistry } from './steps/registry';
+import { stepCacheTag } from './steps/step-cache';
 import {
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
@@ -80,6 +81,7 @@ export const FlowsPermissions = {
     publish: 'flows:publish',
     run: 'flows:run',
     tasks: 'flows:tasks',
+    cache: 'flows:cache',
     admin: 'flows:admin',
 } as const;
 
@@ -87,6 +89,8 @@ export interface FlowsServiceSettings {
     maxRunSeconds?: number;
     maxRunDays?: number;
     runRetentionDays?: number;
+    /** The plugin option `cacheNamespaces` (a `cache.invalidate` step may name them besides `flows.steps`). */
+    cacheNamespaces?: string[];
 }
 
 export interface FlowsServiceOptions {
@@ -228,6 +232,8 @@ export class FlowsService {
     private readonly store: FlowsStore;
     private readonly registry: FlowStepRegistry;
     private readonly bus: ICliEventBus;
+    /** The view of the cache namespace `flows.steps` (the plugin sets it): where the results kept by the `cache` option of steps live. */
+    stepCache?: () => ICliCache | undefined;
     /** The server's cache, the namespace `flows` (given when the plugin is mounted): `GET /flows/stats` is kept in it (contract 35.5). */
     cache?: ICliCache;
 
@@ -275,6 +281,14 @@ export class FlowsService {
     }
 
     private async emit(type: string, flow: { id: string; name: string }, extra: Record<string, unknown> = {}): Promise<void> {
+        // The results kept by the `cache` option of its steps go when a new version is published and when the flow is disabled or deleted (contract 35.6)
+        if (type === 'flow:published' || type === 'flow:disabled' || type === 'flow:deleted') {
+            try {
+                await this.stepCache?.()?.deleteByTag(stepCacheTag(flow.id));
+            } catch (err) {
+                this.options.logger?.warn(`flows: dropping the cached results of flow ${flow.name} failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
         await this.bus.publish(type, { flowId: flow.id, name: flow.name, ...extra });
     }
 
@@ -298,7 +312,7 @@ export class FlowsService {
     }
 
     private issuesOf(definition: FlowDefinition): FlowIssue[] {
-        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions, reservedEventType: this.options.reservedEventType, eventTrigger: this.options.eventTrigger, maxRunDays: this.options.settings?.maxRunDays });
+        return validateDefinition(definition, this.registry, { hasPermission: (n) => this.options.permissions.has(n), commandPermissions: this.options.commandPermissions, reservedEventType: this.options.reservedEventType, eventTrigger: this.options.eventTrigger, maxRunDays: this.options.settings?.maxRunDays, cacheNamespaces: this.options.settings?.cacheNamespaces });
     }
 
     /** Matches a caller against actors (users, groups, a permission): set by the plugin, which knows the users' groups. */
@@ -982,6 +996,7 @@ export class FlowsService {
             commandPermissions: this.options.commandPermissions,
             reservedEventType: this.options.reservedEventType,
             eventTrigger: this.options.eventTrigger,
+            cacheNamespaces: () => this.options.settings?.cacheNamespaces ?? [],
             defaults,
         });
     }

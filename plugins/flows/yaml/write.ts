@@ -22,7 +22,14 @@ function orderedConfig(type: string, config: Record<string, unknown>, registry?:
     const keys = Object.keys(config).filter((k) => config[k] !== undefined && !skip.includes(k));
     const first = known.filter((k) => keys.includes(k));
     const rest = keys.filter((k) => !known.includes(k)).sort(byCodeUnits);
-    return [...first, ...rest].map((k) => [k, config[k]]);
+    return [...first, ...rest].map((k) => [k, k === 'cache' ? cacheForYaml(config[k]) : config[k]]);
+}
+
+/** The `cache` option of a step as written: `{ key, ttl_seconds }`. */
+function cacheForYaml(value: unknown): unknown {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const { key, ttlSeconds, ...rest } = value as Record<string, unknown>;
+    return { ...(key !== undefined ? { key } : {}), ...(ttlSeconds !== undefined ? { ttl_seconds: ttlSeconds } : {}), ...rest };
 }
 
 function target(edges: FlowEdge[], from: string, port: string): string | undefined {

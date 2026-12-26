@@ -41,6 +41,8 @@ export interface FlowYamlReadOptions {
     /** True for an event type another plugin declares and flows may not publish. */
     reservedEventType?(type: string): boolean;
     eventTrigger?(type: string, permissions: string[]): { code: string; message: string } | undefined;
+    /** The plugin option `cacheNamespaces`. */
+    cacheNamespaces?(): string[];
     /** The code view of one flow: a missing `name` and `title` keep these. */
     defaults?: { name?: string; title?: string };
 }
@@ -122,6 +124,7 @@ class Reader extends YamlTreeReader {
             commandPermissions: this.options.commandPermissions,
             reservedEventType: this.options.reservedEventType,
             eventTrigger: this.options.eventTrigger,
+            cacheNamespaces: this.options.cacheNamespaces?.() ?? [],
         };
         const issues = validateDefinition(definition, this.registry, context);
         const warnings: FlowIssue[] = [];
@@ -528,7 +531,9 @@ class Reader extends YamlTreeReader {
                 this.error(this.at(e.keyNode), 'unknown_key', `${key} is not a setting of ${written}${builtIn ? '' : ' (settings of this step go under with)'}`);
                 continue;
             }
-            config[property] = this.toJs(e.value);
+            const value = this.toJs(e.value);
+            // `cache: { key, ttl_seconds }` is written in snake_case like the other settings; the definition holds ttlSeconds
+            config[property] = property === 'cache' && value && typeof value === 'object' && !Array.isArray(value) && 'ttl_seconds' in value ? Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k === 'ttl_seconds' ? 'ttlSeconds' : k, v])) : value;
         }
         for (const [name, keyNode] of wiredByKey) if (wiredByOutcome.has(name)) this.error(this.at(keyNode), 'invalid_field', `${name} is wired by its outcome already (outcomes[].next): remove the key ${name}`);
         if (this.errors.length > start) return undefined;

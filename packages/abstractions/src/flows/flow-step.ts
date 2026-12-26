@@ -79,6 +79,8 @@ export interface FlowStepContext {
      * engine masks its value in everything the run stores (rows, errors, logs). Undefined when the host has no secrets.
      */
     secrets?: Record<string, unknown>;
+    /** True in a debug run (a step that keeps results in the cache reads them there but never stores). */
+    debug?: boolean;
 }
 
 export type FlowStepResult =
