@@ -55,10 +55,18 @@ class CacheStatsProcessor extends CliCommandProcessor {
         const only = text(command, 'namespace');
         out.info(`Backend ${stats.backend} (${stats.shared ? 'shared by the copies' : 'this copy only'}), ${stats.entries} entries, ${stats.bytes} bytes${stats.maxEntries ? `, limits ${stats.maxEntries} entries / ${stats.maxBytes} bytes` : ''}, default ttl ${stats.defaultTtl} s`);
         const rows = stats.namespaces.filter((n) => !only || n.name === only);
+        const registered = !only && !text(command, 'store') ? this.cache.registeredStats() : [];
         if (rows.length) {
             out.table(
                 rows.map((n) => [n.name, n.entries, n.bytes, n.hits, n.misses, percent(n.hits, n.misses), n.sets, n.evictions, n.rejected]),
                 [col.code('Namespace'), col.number('Entries'), col.number('Bytes'), col.number('Hits'), col.number('Misses'), col.text('Hit rate'), col.number('Sets'), col.number('Evictions'), col.number('Rejected')],
+            );
+        }
+        if (registered.length) {
+            out.info('Kept in this process (registered by plugins, this copy only):');
+            out.table(
+                registered.map((r) => [r.id, printable(r.title ?? ''), r.entries, r.bytes, percent(r.hits, r.misses), r.canClear ? 'yes' : '']),
+                [col.code('Name'), col.text('What'), col.number('Entries'), col.number('Bytes'), col.text('Hit rate'), col.text('Clearable')],
             );
         }
         return 0;
@@ -135,6 +143,7 @@ class CacheClearProcessor extends CliCommandProcessor {
         new CliCommandParameterDescriptor('tag', 'Every entry with this tag', false, 'string'),
         new CliCommandParameterDescriptor('namespace', 'Every entry of this namespace', false, 'string'),
         new CliCommandParameterDescriptor('all', 'Everything', false, 'boolean'),
+        new CliCommandParameterDescriptor('registered', 'Empty a cache a plugin keeps in its own process (see `cache stats`), on this copy only', false, 'string'),
         new CliCommandParameterDescriptor('yes', 'Confirm', false, 'boolean', ['y']),
         storeParam,
     ];
@@ -149,8 +158,24 @@ class CacheClearProcessor extends CliCommandProcessor {
         const tag = text(command, 'tag');
         const namespace = text(command, 'namespace');
         const all = command.args?.all === true;
-        if ([key, tag, namespace, all || undefined].filter((v) => v !== undefined).length !== 1) return fail(out, 'give exactly one of --key, --tag, --namespace and --all');
+        const registered = text(command, 'registered');
+        if ([key, tag, namespace, all || undefined, registered].filter((v) => v !== undefined).length !== 1) return fail(out, 'give exactly one of --key, --tag, --namespace, --all and --registered');
         if (!command.args?.yes) return fail(out, 'this deletes cache entries: add --yes to confirm');
+        if (registered) {
+            const found = this.cache.registered(registered);
+            if (!found) return fail(out, `no registered cache ${printable(registered)}`);
+            if (!found.clear) return fail(out, `the cache ${printable(registered)} cannot be cleared`);
+            const before = this.cache.registeredStats().find((s) => s.id === registered)?.entries ?? 0;
+            try {
+                await found.clear();
+            } catch (err) {
+                return fail(out, `clearing ${printable(registered)} failed: ${(err as Error).message}`);
+            }
+            const cleared = Math.max(0, before - (this.cache.registeredStats().find((s) => s.id === registered)?.entries ?? 0));
+            this.audit(`registered ${registered} (this copy only): ${cleared} cleared`);
+            out.success(`Cleared ${printable(registered)}: ${cleared} entr${cleared === 1 ? 'y' : 'ies'} on this copy.`);
+            return 0;
+        }
         const target = storeOf(this.cache, command, out);
         if (!target) return 1;
         let deleted: number;

@@ -10,6 +10,7 @@ import {
     cacheKeyProblem,
     cacheNamespaceOf,
     type CliCacheKeyInfo,
+    type CliLocalCacheRegistration,
     type CliCacheNamespaceStats,
     type CliCacheOptions,
     type CliCacheStats,
@@ -91,10 +92,14 @@ export class CliCache implements ICliCache {
     private globalGeneration = 0;
     /** Always this process's memory, whatever the store (contract 20.1). Absent on the local cache itself. */
     readonly local!: CliCache;
+    /** The caches plugins keep in their own process and registered (contract 35.4), by name; one table for the cache and its `local`. */
+    private registrations = new Map<string, { registration: CliLocalCacheRegistration; owner?: string }>();
 
     constructor(init: CliCacheInit) {
         if (init.local !== false) {
-            (this as { local: CliCache }).local = new CliCache({ store: new MemoryCacheStore({ maxEntries: 5000, maxBytes: 16 * 1024 * 1024 }), defaultTtl: init.defaultTtl, maxEntryBytes: init.maxEntryBytes, now: init.now, local: false });
+            const local = new CliCache({ store: new MemoryCacheStore({ maxEntries: 5000, maxBytes: 16 * 1024 * 1024 }), defaultTtl: init.defaultTtl, maxEntryBytes: init.maxEntryBytes, now: init.now, local: false });
+            local.registrations = this.registrations;
+            (this as { local: CliCache }).local = local;
         }
         this.store = init.store;
         this.defaultTtl = init.defaultTtl ?? DEFAULT_CACHE_TTL_SECONDS;
@@ -444,7 +449,9 @@ export class CliCache implements ICliCache {
         const current = this.namespaceOwners.get(name);
         if (current !== undefined && current !== owner) throw new Error(`the cache namespace ${name} is used by ${current} and ${owner}: give one of the plugins another id`);
         this.namespaceOwners.set(name, owner);
-        return this.namespace(name);
+        const problem = cacheKeyProblem(name);
+        if (problem || name.includes(':')) throw new Error('a namespace is text without `:` or control characters');
+        return new CliCacheView(this, `${name}:`, owner);
     }
 
     namespace(name: string): ICliCache {
@@ -526,6 +533,48 @@ export class CliCache implements ICliCache {
         return (this.store as { memory?: ICliCacheStore }).memory;
     }
 
+    /** Contract 35.4: a cache a plugin keeps in its own process. `owner` (the plugin's source) lets the host drop its registrations when it stops. */
+    registerLocal(registration: CliLocalCacheRegistration, owner?: string): () => void {
+        const name = registration.name;
+        if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9._-]*$/i.test(name)) throw new Error('the name of a registered cache is <plugin>.<what>');
+        if (this.registrations.has(name)) throw new Error(`the cache ${name} is already registered`);
+        const entry = { registration, owner };
+        this.registrations.set(name, entry);
+        return () => {
+            if (this.registrations.get(name) === entry) this.registrations.delete(name);
+        };
+    }
+
+    /** Drops what a plugin registered (it stopped). */
+    unregisterOwner(owner: string): void {
+        for (const [name, entry] of [...this.registrations]) if (entry.owner === owner) this.registrations.delete(name);
+    }
+
+    /** The registered cache of this name, or undefined. */
+    registered(name: string): CliLocalCacheRegistration | undefined {
+        return this.registrations.get(name)?.registration;
+    }
+
+    /** The numbers of the registered caches, sorted by name; one whose `stats()` throws is listed with zeros. Never keys or values. */
+    registeredStats(): CliCacheStoreInfo[] {
+        return [...this.registrations.values()]
+            .map(({ registration: r }): CliCacheStoreInfo => {
+                let numbers: { entries: number; bytes?: number; hits?: number; misses?: number } | undefined;
+                try {
+                    numbers = r.stats();
+                } catch {
+                    numbers = undefined;
+                }
+                const count = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0);
+                return {
+                    id: r.name, kind: 'registered', title: r.title, plugin: r.name.slice(0, r.name.indexOf('.')), shared: false, lists: false,
+                    entries: count(numbers?.entries), bytes: count(numbers?.bytes), hits: count(numbers?.hits), misses: count(numbers?.misses), evictions: 0,
+                    canClear: typeof r.clear === 'function', ...(numbers ? {} : { unavailable: true }),
+                };
+            })
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    }
+
     /** The numbers of every store the server holds. */
     async storesStats(): Promise<CliCacheStoreInfo[]> {
         const out: CliCacheStoreInfo[] = [];
@@ -550,7 +599,7 @@ export class CliCache implements ICliCache {
                 hits, misses, evictions,
             });
         }
-        return out;
+        return [...out, ...this.registeredStats()];
     }
 
     async statistics(): Promise<CliCacheStats> {
@@ -638,6 +687,7 @@ class CliCacheView implements ICliCache {
     constructor(
         private readonly root: CliCache,
         private readonly prefix: string,
+        private readonly owner?: string,
     ) {}
 
     get<T = unknown>(key: string): Promise<T | undefined> {
@@ -677,7 +727,11 @@ class CliCacheView implements ICliCache {
     }
 
     get local(): ICliCache {
-        return new CliCacheView(this.root.local, this.prefix);
+        return new CliCacheView(this.root.local, this.prefix, this.owner);
+    }
+
+    registerLocal(registration: CliLocalCacheRegistration): () => void {
+        return this.root.registerLocal(registration, this.owner);
     }
 
     private options(options?: CliCacheOptions): CliCacheOptions | undefined {
@@ -745,5 +799,9 @@ export class CliCachePluginService implements ICliCache {
 
     get local(): ICliCache {
         return new CliCachePluginService(this.target.local);
+    }
+
+    registerLocal(registration: CliLocalCacheRegistration): () => void {
+        return this.target.registerLocal(registration);
     }
 }

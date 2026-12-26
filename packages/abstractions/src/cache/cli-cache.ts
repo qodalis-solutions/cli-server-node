@@ -19,6 +19,20 @@ export interface CliCacheOptions {
     tagsFrom?: (value: any) => string[];
 }
 
+/**
+ * A cache a plugin keeps in its own process (compiled graphs, parsed expressions, ...), made visible with `cache.registerLocal` (contract 35.4):
+ * the Cache tab, `GET /cache/stats` and the `cache` command show its numbers, and `clear` (when given) can be run by an administrator, on this copy only.
+ * Keys and values are never exposed.
+ */
+export interface CliLocalCacheRegistration {
+    /** `<plugin>.<what>`, unique. */
+    name: string;
+    /** What a person reads. */
+    title: string;
+    stats(): { entries: number; bytes?: number; hits?: number; misses?: number };
+    clear?(): void | Promise<void>;
+}
+
 export interface ICliCache {
     /** `undefined`: not there (a cached `null` is a value). */
     get<T = unknown>(key: string): Promise<T | undefined>;
@@ -38,6 +52,8 @@ export interface ICliCache {
      * never listed or read through the API, the command or MCP. Used for what must not come from a shared store (who a caller is).
      */
     readonly local: ICliCache;
+    /** Makes a cache the plugin keeps in its own process visible (contract 35.4); returns the function that unregisters it (the host also does when the plugin stops). */
+    registerLocal(registration: CliLocalCacheRegistration): () => void;
 }
 
 /** What a store keeps for a key. `value` is the JSON text. Times are epoch milliseconds. */
@@ -139,8 +155,14 @@ export interface CliCacheNamespaceStats {
 
 /** One cache the server holds (contract 24.1): `main` (the mounted store), `memory` (two-level mode: this copy's memory in front of Redis) and `local`. */
 export interface CliCacheStoreInfo {
-    id: 'main' | 'memory' | 'local';
-    kind: 'memory' | 'redis' | 'distributed';
+    /** A store (`main`, `memory`, `local`) or, with kind `registered`, the name of a registered local cache. */
+    id: string;
+    kind: 'memory' | 'redis' | 'distributed' | 'registered';
+    /** Registered caches: what a person reads, the plugin that registered it, whether an administrator can clear it, and that `stats()` failed (the numbers are 0). */
+    title?: string;
+    plugin?: string;
+    canClear?: boolean;
+    unavailable?: boolean;
     shared: boolean;
     lists: boolean;
     entries: number;

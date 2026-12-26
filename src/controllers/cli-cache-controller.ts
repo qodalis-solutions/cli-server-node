@@ -79,12 +79,29 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
 
     router.post('/clear', async (req, res) => {
         if (!need(req, res, MANAGE)) return;
-        const body = (req.body ?? {}) as { key?: unknown; tag?: unknown; namespace?: unknown; all?: unknown; store?: unknown };
+        const body = (req.body ?? {}) as { key?: unknown; tag?: unknown; namespace?: unknown; all?: unknown; store?: unknown; registered?: unknown };
+        const given = (['key', 'tag', 'namespace', 'all', 'registered'] as const).filter((k) => body[k] !== undefined);
+        const invalid = (message: string) => res.status(400).json({ error: message, code: 'invalid_request' });
+        if (given.length !== 1) return void invalid('give exactly one of key, tag, namespace, all and registered');
+        if (given[0] === 'registered') {
+            // A cache a plugin keeps in its own process (contract 35.4): this copy only
+            if (typeof body.registered !== 'string' || !body.registered) return void invalid('registered is text');
+            const found = deps.cache.registered(body.registered);
+            if (!found) return void res.status(404).json({ error: `no registered cache ${body.registered}`, code: 'not_found' });
+            if (!found.clear) return void invalid(`the cache ${body.registered} cannot be cleared`);
+            const before = deps.cache.registeredStats().find((s) => s.id === body.registered)?.entries ?? 0;
+            try {
+                await found.clear();
+            } catch (err) {
+                return void res.status(500).json({ error: `clearing ${body.registered} failed: ${(err as Error).message}`, code: 'clear_failed' });
+            }
+            const after = deps.cache.registeredStats().find((s) => s.id === body.registered)?.entries ?? 0;
+            const cleared = Math.max(0, before - after);
+            deps.audit?.(req, 'cache.clear', `registered ${body.registered} (this copy only): ${cleared} cleared`);
+            return void res.json({ deleted: cleared });
+        }
         const cache = storeOf(req, res, body as Record<string, unknown>);
         if (!cache) return;
-        const given = (['key', 'tag', 'namespace', 'all'] as const).filter((k) => body[k] !== undefined);
-        const invalid = (message: string) => res.status(400).json({ error: message, code: 'invalid_request' });
-        if (given.length !== 1) return void invalid('give exactly one of key, tag, namespace and all');
         let deleted: number;
         let what: string;
         try {

@@ -1512,6 +1512,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if (typeof plugin.dispose === 'function') {
             restart.onShutdown(`plugin ${plugin.prefix}`, () => plugin.dispose!());
         }
+        // A plugin that stops takes its registered local caches (contract 35.4) off the Cache tab
+        restart.onShutdown(`plugin ${plugin.prefix} caches`, () => cache.unregisterOwner(pluginSource));
         if (isJobScheduler(plugin.scheduler) && !mcpFeatures.has('jobs')) {
             mcpFeatureProviders.push(new JobsMcpToolProvider(plugin.scheduler, eventBus));
             mcpFeatures.add('jobs');
