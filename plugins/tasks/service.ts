@@ -320,10 +320,16 @@ export class TasksService {
 
     private date(value: unknown, field: string): string | null {
         if (value === null) return null;
-        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(value)) throw TasksError.invalidField(field, `${field} must be an ISO 8601 date or time, or null`);
-        const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00.000Z` : /(Z|[+-]\d{2}:?\d{2})$/.test(value) ? value : `${value}Z`);
-        if (Number.isNaN(d.getTime())) throw TasksError.invalidField(field, `${field} is not a date`);
-        return d.toISOString();
+        const m = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(value) : null;
+        if (!m) throw TasksError.invalidField(field, `${field} must be an ISO 8601 date or time, or null`);
+        const [y, mo, d, h, mi, sec] = [m[1], m[2], m[3], m[4] ?? '0', m[5] ?? '0', m[6] ?? '0'].map(Number);
+        // `new Date` rolls 31 February over to March: the parts are checked on their own
+        const daysIn = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+        if (mo < 1 || mo > 12 || d < 1 || d > daysIn || h > 23 || mi > 59 || sec > 59) throw TasksError.invalidField(field, `${field} is not a date`);
+        const text = value as string;
+        const parsed = new Date(m[4] === undefined ? `${m[1]}-${m[2]}-${m[3]}T00:00:00.000Z` : m[8] ? text.replace(' ', 'T') : `${text.replace(' ', 'T')}Z`);
+        if (Number.isNaN(parsed.getTime())) throw TasksError.invalidField(field, `${field} is not a date`);
+        return parsed.toISOString();
     }
 
     private oneOf<T extends string>(value: unknown, field: string, list: readonly T[]): T {
