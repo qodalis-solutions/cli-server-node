@@ -273,10 +273,51 @@ describe('review 4 transports #11: a full memory queue of a paused group refuses
         for (let i = 0; i < 5; i++) await transport.publish([event('t:x', i)]);
         await expect(transport.publish([event('t:x', 99)])).rejects.toThrow(/test\.work is full/);
         expect(logs.join(' ')).toContain('test.work');
+        // said once a minute, not once per publish
+        await expect(transport.publish([event('t:x', 100)])).rejects.toThrow(/test\.work is full/);
+        await expect(transport.publish([event('t:x', 101)])).rejects.toThrow(/test\.work is full/);
+        expect(logs.filter((l) => l.includes('test.work'))).toHaveLength(1);
         expect((await transport.stats()).groups[0]).toMatchObject({ pending: 5, dead: 0 });
         await transport.setGroupState('test.work', 'running');
         await until(() => handled.length === 5);
         expect((await transport.stats()).groups[0]).toMatchObject({ dead: 0 });
+        await transport.stop();
+    });
+});
+
+describe('review 5: a full paused group does not stop the other groups', () => {
+    it('the other groups and the broadcast subscribers get the event, the caller is not failed, and the full group refuses only its own', async () => {
+        const bus = new CliEventBus({ transport: new MemoryEventTransport({ maxPending: 3 }) });
+        const running: string[] = [];
+        const everyone: string[] = [];
+        bus.subscribe('p:*', () => undefined, { group: 'p.slow' });
+        bus.subscribe('*', (e) => void running.push(e.id), { group: 'all.events' });
+        bus.subscribe('p:*', (e) => void everyone.push(e.id));
+        await bus.start();
+        await bus.setGroupState('p.slow', 'paused');
+        const ids: string[] = [];
+        for (let i = 0; i < 6; i++) {
+            await bus.publish('p:x', { i });
+        }
+        await bus.idle();
+        expect(running).toHaveLength(6);
+        expect(everyone).toHaveLength(6);
+        expect(ids).toHaveLength(0);
+        expect((await bus.transportStats()).groups.find((g) => g.group === 'p.slow')).toMatchObject({ pending: 3, dead: 0 });
+        await bus.setGroupState('p.slow', 'running');
+        await bus.stop();
+    });
+
+    it('a transport-level publish serves every other group before it throws, and names only the full group', async () => {
+        const transport = new MemoryEventTransport({ maxPending: 2 });
+        await transport.start({ instanceId: 'a', deliverBroadcast: async () => undefined, log: { warn: () => undefined, error: () => undefined }, health: { ok: () => undefined, failing: () => undefined } });
+        const other: string[] = [];
+        await transport.addGroup({ name: 'a.full', pattern: 'p:*', maxAttempts: 1, source: 't', handler: () => undefined });
+        await transport.addGroup({ name: 'b.other', pattern: '*', maxAttempts: 1, source: 't', handler: (e) => void other.push(e.id) });
+        await transport.setGroupState('a.full', 'paused');
+        for (let i = 0; i < 5; i++) await transport.publish([event('p:x', i)]).catch((e) => expect((e as { groups: string[] }).groups).toEqual(['a.full']));
+        await transport.idle();
+        expect(other).toHaveLength(5);
         await transport.stop();
     });
 });

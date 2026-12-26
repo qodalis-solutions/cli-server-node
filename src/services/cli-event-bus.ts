@@ -43,7 +43,7 @@ import {
     resolveEventAudience,
 } from '@qodalis/cli-server-abstractions';
 import type { CliCatalogEntry } from '../events/cli-event-catalog';
-import { MemoryEventTransport } from '../events/memory-event-transport';
+import { CliEventGroupFullError, MemoryEventTransport } from '../events/memory-event-transport';
 import { MemoryScheduledEventStore } from '../events/scheduled-events';
 import { CliEventStats, type GroupGauges, type SampleInput, type SubscriberMeta } from '../events/cli-event-stats';
 import { createLogger } from '../utils/logger';
@@ -325,6 +325,8 @@ export class CliEventBus implements ICliEventBus {
             await this._transport.publish(events);
             this._options.health?.ok();
         } catch (err) {
+            // A full paused or rate limited group refused ITS delivery only: every other group has the event, and the transport said so (once a minute per group)
+            if (err instanceof CliEventGroupFullError) return void this._options.health?.ok();
             // The event still reached this copy's broadcast subscribers; the rest of the copies miss it
             this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
             this._logOnce('transport', `the ${this._transport.name} transport refused ${events.length} event(s): ${(err as Error)?.message ?? err}`, true);
@@ -695,10 +697,14 @@ export class CliEventBus implements ICliEventBus {
             await this._transport.publish([event]);
             this._options.health?.ok();
         } catch (err) {
-            this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
-            this._logOnce('scheduled-release', `releasing the scheduled event ${event.type} failed, trying again: ${(err as Error)?.message ?? err}`, true);
-            await store.unclaim(claim).catch(() => undefined);
-            return false;
+            // A full group refused its own delivery; the others have the event, so the row is done
+            if (!(err instanceof CliEventGroupFullError)) {
+                this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
+                this._logOnce('scheduled-release', `releasing the scheduled event ${event.type} failed, trying again: ${(err as Error)?.message ?? err}`, true);
+                await store.unclaim(claim).catch(() => undefined);
+                return false;
+            }
+            this._options.health?.ok();
         }
         await store.complete(claim).catch(() => undefined);
         // Counted as published when it is released, not when it was asked for
@@ -769,8 +775,12 @@ export class CliEventBus implements ICliEventBus {
                 await this._transport.publish([event]);
                 this._options.health?.ok();
             } catch (err) {
-                this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
-                throw err;
+                // A full group refused its own delivery; the event went to every other group, so the caller (the outbox relay) must not send it again
+                if (!(err instanceof CliEventGroupFullError)) {
+                    this._options.health?.failing(`events transport ${this._transport.name}: ${(err as Error)?.message ?? err}`);
+                    throw err;
+                }
+                this._options.health?.ok();
             }
         }
         this._remember(event);

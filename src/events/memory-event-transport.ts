@@ -67,6 +67,14 @@ const MAX_HELD_EVENTS = 10_000;
 /** Deliveries a group holds for a slow handler (waiting or queued for a batch); beyond it the oldest becomes a dead letter. */
 const MAX_PENDING_EVENTS = 100_000;
 
+/** A publish that every group took except the named ones, which are full and paused or rate limited (their deliveries were refused, the rest was delivered). */
+export class CliEventGroupFullError extends Error {
+    constructor(readonly groups: string[], detail: string) {
+        super(`the event group ${groups.join(', ')} is full: ${detail}`);
+        this.name = 'CliEventGroupFullError';
+    }
+}
+
 /**
  * The default transport: one process. Groups deliver in memory with the contract's retries and dead letters; nothing survives a
  * restart. `publish` resolves after the first delivery to every group (the later ones are retries on timers).
@@ -78,6 +86,8 @@ export class MemoryEventTransport implements ICliEventTransport {
     private readonly running = new Set<Promise<void>>();
     private host?: CliEventTransportHost;
     private stopped = false;
+    /** When each full group was last warned about. */
+    private readonly fullWarnedAt = new Map<string, number>();
 
     constructor(private readonly options: MemoryEventTransportOptions = {}) {}
 
@@ -101,19 +111,20 @@ export class MemoryEventTransport implements ICliEventTransport {
     async publish(events: CliEvent[]): Promise<void> {
         // A publish that was not taken fails (contract 22)
         if (this.stopped) throw new Error('the events memory transport is stopped');
-        // A paused or rate-limited group that is full takes nothing more: the publish fails and the group is reported, instead of dead-lettering events nobody attempted (contract 30)
         const bound = this.options.maxPending ?? MAX_PENDING_EVENTS;
-        for (const state of this.groups.values()) {
-            if (!state.group || !(state.paused || state.bucket)) continue;
-            const waiting = state.waiting.length + state.queue.length;
-            if (waiting < bound || !events.some((e) => cliEventPatternMatches(e.type, state.pattern))) continue;
-            this.host?.log.warn(`the event group ${state.name} is ${state.paused ? 'paused' : 'rate limited'} and ${waiting.toLocaleString('en')} events wait for it: publishes are refused until it is resumed or drained`);
-            throw new Error(`the event group ${state.name} is full (${state.paused ? 'paused' : 'rate limited'}): ${waiting} events wait for it`);
-        }
+        // A paused or rate-limited group that is full takes nothing more: only ITS delivery is refused (the event still reaches every other group), instead of dead-lettering events nobody attempted (contract 30, 32)
+        const full = new Map<GroupState, number>();
         const touched = new Set<GroupState>();
         for (const event of events) {
             for (const state of this.groups.values()) {
                 if (!cliEventPatternMatches(event.type, state.pattern)) continue;
+                if (state.group && (state.paused || state.bucket)) {
+                    const waiting = state.waiting.length + state.queue.length;
+                    if (waiting >= bound) {
+                        full.set(state, waiting);
+                        continue;
+                    }
+                }
                 if (!state.group) {
                     // Nobody consumes the group here (unsubscribed): the event waits for a subscriber, as it does on a durable transport
                     this.hold(state, { event, attempts: 0, error: '' });
@@ -131,6 +142,16 @@ export class MemoryEventTransport implements ICliEventTransport {
         }
         // A batch group gets what is queued for it now, in one call (a synchronous handler is done when publish resolves)
         for (const state of touched) void this.drainBatch(state);
+        if (full.size) {
+            // Said once a minute per group, not once per publish
+            const now = Date.now();
+            for (const [state, waiting] of full) {
+                if (now - (this.fullWarnedAt.get(state.name) ?? 0) < 60_000) continue;
+                this.fullWarnedAt.set(state.name, now);
+                this.host?.log.warn(`the event group ${state.name} is ${state.paused ? 'paused' : 'rate limited'} and ${waiting.toLocaleString('en')} events wait for it: its events are refused until it is resumed or drained`);
+            }
+            throw new CliEventGroupFullError([...full.keys()].map((state) => state.name), [...full].map(([state, waiting]) => `${state.name} (${state.paused ? 'paused' : 'rate limited'}, ${waiting} waiting)`).join(', '));
+        }
     }
 
     async idle(): Promise<void> {
