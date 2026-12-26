@@ -25,7 +25,8 @@ export const UPDATES_FILE = 'updates.json';
 export const UPDATES_CACHE_KEY = 'updates';
 /** The key whose cross-copy lock makes one copy check at a time, and how long it is held (contract 36). */
 export const UPDATES_CHECK_LOCK_KEY = 'updates-check';
-export const UPDATES_LOCK_SECONDS = 60;
+/** The lock is held this long beyond what the check can take (the sum of its fetches' timeouts), so a check that is still running never loses it (contract 38). */
+export const UPDATES_LOCK_MARGIN_SECONDS = 30;
 /** The Console tab the update notifications open. */
 export const UPDATES_LINK = '/plugins?tab=updates';
 /** Most marketplace pages read per kind (100 plugins each). */
@@ -137,6 +138,11 @@ export class UpdateChecker {
         return { ...JSON.parse(JSON.stringify(this.last)), checking: !!this.running } as CliUpdatesResult;
     }
 
+    /** The longest a check can take: every page of both stores and the npm registry, each with the fetch's timeout (default 15 s). */
+    private budgetSeconds(): number {
+        return Math.ceil(((2 * MAX_PAGES + 1) * (this.deps.timeoutMs ?? 15_000)) / 1000);
+    }
+
     /** Checks now; a check already running is joined. */
     check(force = true): Promise<CliUpdatesResult> {
         this.running ??= this.checkShared(force).finally(() => {
@@ -151,7 +157,7 @@ export class UpdateChecker {
 
     /**
      * A check that keeps its result in the cache (`admin:updates`, twice the interval). One copy checks at a time (contract 36): the check runs under the
-     * cache's cross-copy lock of the key `admin:updates-check` (held for 60 seconds), and a copy that does not get it waits for the result of the one that
+     * cache's cross-copy lock of the key `admin:updates-check` (held for the check's budget plus 30 seconds), and a copy that does not get it waits for the result of the one that
      * has it and takes that. The kept result is never deleted first (a copy that is late would throw away what another just stored); `force` is a check
      * somebody asked for, a scheduled one (`force` false) takes the kept result instead when it is younger than 0.9 intervals, also when it was stored
      * while this copy waited for the lock. A check that failed (the result has an `error`) is not stored: the next one runs again.
@@ -173,8 +179,9 @@ export class UpdateChecker {
                 if (!result.error) await cache.set(UPDATES_CACHE_KEY, result, { ttl: Math.max(1, Math.ceil((2 * this.intervalMs) / 1000)) });
                 return result;
             },
-            // The result is kept for a second only: what copies that were waiting for the lock take; the real entry is admin:updates
-            { ttl: 1, lockSeconds: UPDATES_LOCK_SECONDS },
+            // The result is kept for a second only: what copies that were waiting for the lock take; the real entry is admin:updates.
+            // One budget (contract 38): the factory may take as long as the fetches can, and the lock outlives it
+            { ttl: 1, factoryTimeout: this.budgetSeconds(), lockSeconds: this.budgetSeconds() + UPDATES_LOCK_MARGIN_SECONDS },
         );
         if (!ran) this.adopt(kept);
         return this.last;

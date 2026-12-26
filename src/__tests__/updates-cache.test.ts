@@ -113,14 +113,14 @@ describe('the update check on the cache service', () => {
             const store = new SharedMemory();
             let release!: () => void;
             const gate = new Promise<void>((r) => (release = r));
-            const slow = (over: Partial<UpdateCheckerDeps>) => ({ ...over });
-            const a = copy(store, slow({}));
-            const b = copy(store, slow({}));
+            const a = copy(store);
+            const b = copy(store);
             const inner = a.fetch.getMockImplementation()!;
             for (const c of [a, b]) c.fetch.mockImplementation(async (url: string) => (await gate, inner(url)));
             const first = a.checker.checkIfDue();
             const second = b.checker.checkIfDue();
-            await new Promise((r) => setTimeout(r, 30));
+            // Some copy is inside the check (its fetch waits on the gate); nothing is timed: the other one is either waiting for the lock or, without the lock, has fetched too
+            await vi.waitFor(() => expect(a.fetch.mock.calls.length + b.fetch.mock.calls.length).toBeGreaterThanOrEqual(1));
             release();
             const [ra, rb] = await Promise.all([first, second]);
             expect(a.fetch.mock.calls.length + b.fetch.mock.calls.length).toBe(1);
@@ -128,7 +128,20 @@ describe('the update check on the cache service', () => {
             expect(rb.server?.latest).toBe('1.0.0-beta.99');
         });
 
-        it('takes the cache lock for 60 seconds before it fetches and does not delete the kept result first', async () => {
+        it('the factory timeout covers the fetches summed and the lock outlives it (contract 38)', async () => {
+            const store = new SharedMemory();
+            const a = copy(store, { timeoutMs: 20_000 });
+            const getOrCreate = vi.spyOn(a.cache, 'getOrCreate');
+            const lock = vi.spyOn(store, 'lock');
+            await a.checker.check();
+            const options = getOrCreate.mock.calls.find((c) => String(c[0]).endsWith('updates-check'))?.[2] as { factoryTimeout: number; lockSeconds: number };
+            // The Console store and the server store: up to 10 pages each, and npm; 21 fetches of 20 s
+            expect(options.factoryTimeout).toBeGreaterThanOrEqual(21 * 20);
+            expect(options.lockSeconds).toBeGreaterThan(options.factoryTimeout);
+            expect(lock.mock.calls[0][1]).toBe(options.lockSeconds * 1000);
+        });
+
+        it('takes the cache lock, held past the check\'s budget, before it fetches and does not delete the kept result first', async () => {
             const store = new SharedMemory();
             vi.useFakeTimers({ toFake: ['Date'] });
             try {
@@ -140,7 +153,7 @@ describe('the update check on the cache service', () => {
                 await a.checker.check();
                 expect(a.fetch).toHaveBeenCalledTimes(2);
                 expect(lock).toHaveBeenCalled();
-                expect(lock.mock.calls[0][1]).toBe(60_000);
+                expect(lock.mock.calls[0][1]).toBe((21 * 15 + 30) * 1000);
                 expect(del).not.toHaveBeenCalled();
             } finally {
                 vi.useRealTimers();
