@@ -1,0 +1,1431 @@
+import { randomUUID, createHash } from 'crypto';
+import { PagingError, hasCliPermission, pagingOf, type ICliCache, type ICliEventBus, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
+import { userHolds, type DirectoryUser, type TasksDirectory } from './directory';
+import { TasksError } from './errors';
+import {
+    CATEGORIES,
+    DEFAULT_STATUSES,
+    LIMITS,
+    MEMBER_KINDS,
+    NIL_ID,
+    PRIORITIES,
+    PROJECT_KEY_PATTERN,
+    ROLES,
+    TASKS_PERMISSIONS,
+    canSeeProject,
+    changeCategoryProblem,
+    completedAtAfter,
+    defaultStatusOf,
+    deleteStatusProblem,
+    formatRef,
+    parseMentions,
+    parseProjectRef,
+    parseTaskRef,
+    planMove,
+    roleAtLeast,
+    roleIn,
+    textLength,
+    workflowProblems,
+    type AccessSubject,
+    type ActivityKind,
+    type ActivityRecord,
+    type CommentRecord,
+    type LabelRecord,
+    type MemberRecord,
+    type MentionRecord,
+    type Priority,
+    type ProjectRecord,
+    type Role,
+    type StatusCategory,
+    type StatusRecord,
+    type TaskRecord,
+} from './model';
+import { rankAfter } from './ranks';
+import { MyWorkRegistry, type MyWorkItem } from './my-work';
+import {
+    KeyTakenError,
+    MY_WORK_KINDS,
+    TASK_SORT_FIELDS,
+    type AccessScope,
+    type CompletedEffect,
+    type MyWorkKind,
+    type MyWorkRow,
+    type TaskChange,
+    type TaskQuery,
+    type TaskRow,
+    type TaskSortField,
+    type TasksStore,
+} from './store';
+
+// ---------------------------------------------------------------------------------------------------------------- types
+
+/** Who is calling: the signed-in user with their permissions, or the system (a server without sign-in, a plugin), who may do everything. */
+export interface TasksCaller {
+    userId?: string;
+    userName?: string;
+    can(permission: string): boolean;
+    permissions?: string[];
+}
+
+export const SYSTEM_CALLER: TasksCaller = { userName: 'system', can: () => true };
+
+export interface TasksSettings {
+    allowProjectCreation: 'everyone' | 'admins';
+    deletedTaskDays: number;
+    defaultStatuses: Array<{ name: string; category: StatusCategory; color?: string | null }>;
+}
+
+export const DEFAULT_TASKS_SETTINGS: TasksSettings = { allowProjectCreation: 'everyone', deletedTaskDays: 30, defaultStatuses: DEFAULT_STATUSES.map((s) => ({ ...s })) };
+
+export interface TasksServiceOptions {
+    store: TasksStore;
+    directory?: () => TasksDirectory | undefined;
+    settings?: () => TasksSettings;
+    clock?: () => Date;
+    logger?: CliPluginLogger;
+    audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
+    /** How long a My work provider may take before it is left out (default 2000 ms). */
+    myWorkTimeoutMs?: number;
+}
+
+export interface PersonView {
+    id: string;
+    name: string;
+}
+
+export interface StatusView {
+    id: string;
+    name: string;
+    category: StatusCategory;
+    position?: number;
+    color: string | null;
+}
+
+export interface LabelView {
+    id: string;
+    name: string;
+    color: string | null;
+}
+
+export interface TaskView {
+    id: string;
+    ref: string;
+    projectId: string;
+    projectKey: string;
+    number: number;
+    title: string;
+    description?: string;
+    status: StatusView;
+    priority: Priority;
+    reporter: PersonView | null;
+    assignees: PersonView[];
+    labels: LabelView[];
+    parentId: string | null;
+    parentRef: string | null;
+    subtaskCount: number;
+    dueAt: string | null;
+    startAt: string | null;
+    rank: string;
+    completedAt: string | null;
+    version: number;
+    source: string | null;
+    sourceRef: string | null;
+    createdAt: string;
+    updatedAt: string;
+    /** Only on the answer of one task: whether the caller watches it. */
+    watching?: boolean;
+}
+
+export interface ProjectView {
+    id: string;
+    key: string;
+    name: string;
+    description: string;
+    private: boolean;
+    archived: boolean;
+    archivedAt: string | null;
+    version: number;
+    role: Role;
+    createdAt: string;
+    updatedAt: string;
+    taskCount?: number;
+    openCount?: number;
+    statuses?: StatusView[];
+    labels?: LabelView[];
+}
+
+interface Access {
+    caller: TasksCaller;
+    userId?: string;
+    /** The id kept as reporter and actor: the user's, or `system`. */
+    actorId: string;
+    actorName: string;
+    subject: AccessSubject;
+    scope: AccessScope;
+    /** Who this is, for a cache key. */
+    identity: string;
+}
+
+interface ProjectContext {
+    project: ProjectRecord;
+    members: MemberRecord[];
+    role: Role;
+}
+
+interface TaskContext extends ProjectContext {
+    task: TaskRecord;
+}
+
+export interface UpdateInput {
+    title?: string;
+    description?: string;
+    statusId?: string;
+    priority?: Priority;
+    assignees?: string[];
+    labels?: string[];
+    parentId?: string | null;
+    dueAt?: string | null;
+    startAt?: string | null;
+}
+
+const UPDATE_FIELDS = ['title', 'description', 'statusId', 'priority', 'assignees', 'labels', 'parentId', 'dueAt', 'startAt'] as const;
+const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const LIST_CACHE_SECONDS = 10;
+const DAY_MS = 86_400_000;
+const CLIP = 1000;
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const clip = (text: string): string => (text.length > CLIP ? `${text.slice(0, CLIP)}…` : text);
+const unique = <T>(list: T[]): T[] => [...new Set(list)];
+const sameList = (a: string[], b: string[]): boolean => a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]);
+
+/**
+ * Projects and tasks (the spec's sections 4 to 7): every decision (who sees what, limits, versions, the place of a card) is made here;
+ * the store writes and the controller maps routes. A project or task the caller may not see is `not found`, the same answer as one that
+ * does not exist, reached by the same sequence of store calls.
+ */
+export class TasksService {
+    private readonly store: TasksStore;
+    private bus?: ICliEventBus;
+    /** The server's cache, the namespace `tasks` (set when mounted). */
+    cache?: ICliCache;
+    readonly myWork: MyWorkRegistry;
+
+    constructor(private readonly options: TasksServiceOptions) {
+        this.store = options.store;
+        this.myWork = new MyWorkRegistry(options.myWorkTimeoutMs ?? 2000, (m) => options.logger?.warn(m));
+    }
+
+    setEventBus(bus: ICliEventBus | undefined): void {
+        this.bus = bus;
+    }
+
+    private now(): Date {
+        return (this.options.clock ?? (() => new Date()))();
+    }
+
+    private stamp(): string {
+        return this.now().toISOString();
+    }
+
+    private get settings(): TasksSettings {
+        return this.options.settings?.() ?? DEFAULT_TASKS_SETTINGS;
+    }
+
+    private directory(): TasksDirectory | undefined {
+        return this.options.directory?.();
+    }
+
+    // ------------------------------------------------------------------ access
+
+    /** Who is calling and what they hold; without `tasks:use` (or `tasks:admin`) nothing here is open to them (403, the same for every route). */
+    private async access(caller: TasksCaller): Promise<Access> {
+        const admin = caller.can(TASKS_PERMISSIONS.admin);
+        const use = admin || caller.can(TASKS_PERMISSIONS.use);
+        if (!use) throw TasksError.forbidden(TASKS_PERMISSIONS.use);
+        const userId = caller.userId;
+        let groups: string[] = [];
+        const dir = this.directory();
+        if (dir && userId) {
+            try {
+                groups = await dir.groupsOf(userId);
+            } catch (err) {
+                this.options.logger?.warn(`tasks: groups of ${userId}: ${String(err)}`);
+            }
+        }
+        const subject: AccessSubject = { userId, groups, use, admin };
+        const scope: AccessScope = admin || !userId ? { all: true } : { userId, groups };
+        const identity = scope && 'all' in scope ? 'all' : `u:${userId}|${groups.map((g) => g.toLowerCase()).sort().join(',')}`;
+        return { caller, userId, actorId: userId ?? 'system', actorName: caller.userName ?? userId ?? 'system', subject, scope, identity };
+    }
+
+    private subjectOf(user: DirectoryUser): AccessSubject {
+        return { userId: user.id, groups: user.groups, use: userHolds(user, TASKS_PERMISSIONS.use), admin: userHolds(user, TASKS_PERMISSIONS.admin) };
+    }
+
+    /** The project, its members and the caller's role; a project they cannot see, a malformed key and a missing one are all `not found` after the same two reads. */
+    private async project(access: Access, ref: unknown, need: Role): Promise<ProjectContext> {
+        const parsed = parseProjectRef(ref);
+        const project = parsed ? await this.store.getProject(parsed.kind === 'key' ? { key: parsed.key } : { id: parsed.id }) : await this.store.getProject({ id: NIL_ID });
+        const members = await this.store.getMembers(project?.id ?? NIL_ID);
+        return this.checked(access, project, members, need);
+    }
+
+    private checked(access: Access, project: ProjectRecord | undefined, members: MemberRecord[], need: Role): ProjectContext {
+        const role = project ? roleIn(project, members, access.subject) : null;
+        if (!project || role === null) throw TasksError.notFound();
+        if (!roleAtLeast(role, need)) throw TasksError.forbidden(`the project role ${need}`);
+        if (need !== 'viewer' && project.archivedAt) throw TasksError.archived();
+        return { project, members, role };
+    }
+
+    /** A task by `KEY-n` or id, with its project: the reads are the same whether the task is missing or hidden. */
+    private async task(access: Access, ref: unknown, need: Role): Promise<TaskContext> {
+        const parsed = parseTaskRef(ref);
+        let task: TaskRecord | undefined;
+        let project: ProjectRecord | undefined;
+        if (parsed?.kind === 'ref') {
+            project = await this.store.getProject({ key: parsed.key });
+            const members = await this.store.getMembers(project?.id ?? NIL_ID);
+            const ctx = this.checked(access, project, members, 'viewer');
+            task = await this.store.getTask({ projectId: ctx.project.id, number: parsed.number });
+            if (!task) throw TasksError.notFound();
+            return this.withNeed(access, { ...ctx, task }, need);
+        }
+        task = await this.store.getTask({ id: parsed?.kind === 'id' ? parsed.id : NIL_ID });
+        project = await this.store.getProject({ id: task?.projectId ?? NIL_ID });
+        const members = await this.store.getMembers(project?.id ?? NIL_ID);
+        const ctx = this.checked(access, project, members, 'viewer');
+        if (!task) throw TasksError.notFound();
+        return this.withNeed(access, { ...ctx, task }, need);
+    }
+
+    private withNeed(_access: Access, ctx: TaskContext, need: Role): TaskContext {
+        if (!roleAtLeast(ctx.role, need)) throw TasksError.forbidden(`the project role ${need}`);
+        if (need !== 'viewer' && ctx.project.archivedAt) throw TasksError.archived();
+        return ctx;
+    }
+
+    // ------------------------------------------------------------------ small parsers
+
+    private text(value: unknown, field: string, max: number, options: { min?: number; trim?: boolean } = {}): string {
+        if (typeof value !== 'string') throw TasksError.invalidField(field, `${field} must be text`);
+        const v = options.trim === false ? value : value.trim();
+        const min = options.min ?? 0;
+        const length = textLength(v);
+        if (length < min) throw TasksError.invalidField(field, `${field} is required`);
+        if (length > max) throw TasksError.invalidField(field, `${field} is at most ${max} characters`);
+        return v;
+    }
+
+    private date(value: unknown, field: string): string | null {
+        if (value === null) return null;
+        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(value)) throw TasksError.invalidField(field, `${field} must be an ISO 8601 date or time, or null`);
+        const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00.000Z` : /(Z|[+-]\d{2}:?\d{2})$/.test(value) ? value : `${value}Z`);
+        if (Number.isNaN(d.getTime())) throw TasksError.invalidField(field, `${field} is not a date`);
+        return d.toISOString();
+    }
+
+    private oneOf<T extends string>(value: unknown, field: string, list: readonly T[]): T {
+        if (typeof value !== 'string' || !(list as readonly string[]).includes(value)) throw TasksError.invalidField(field, `${field} must be one of ${list.join(', ')}`);
+        return value as T;
+    }
+
+    private color(value: unknown, field: string): string | null {
+        if (value === undefined || value === null) return null;
+        if (typeof value !== 'string' || !COLOR_PATTERN.test(value)) throw TasksError.invalidField(field, `${field} must be a color like #1a2b3c`);
+        return value.toLowerCase();
+    }
+
+    private version(value: unknown): number {
+        if (value === undefined || value === null || value === '') throw TasksError.invalidField('expectedVersion', 'expectedVersion is required');
+        const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
+        if (!Number.isInteger(n) || n < 1) throw TasksError.invalidField('expectedVersion', 'expectedVersion must be the version you read (a whole number)');
+        return n;
+    }
+
+    private onlyFields(body: Record<string, unknown>, allowed: readonly string[]): void {
+        for (const key of Object.keys(body)) if (!allowed.includes(key)) throw TasksError.invalidField(key, `unknown field ${key}`);
+    }
+
+    private bodyOf(value: unknown): Record<string, unknown> {
+        return isObject(value) ? value : {};
+    }
+
+    // ------------------------------------------------------------------ people
+
+    private async usersByAnyId(): Promise<Map<string, DirectoryUser>> {
+        const dir = this.directory();
+        if (!dir) return new Map();
+        try {
+            return new Map((await dir.users()).map((u) => [u.id, u]));
+        } catch (err) {
+            this.options.logger?.warn(`tasks: reading the users: ${String(err)}`);
+            return new Map();
+        }
+    }
+
+    private async names(ids: string[]): Promise<Map<string, string>> {
+        const users = await this.usersByAnyId();
+        return new Map(unique(ids).map((id) => [id, users.get(id)?.name ?? (id === 'system' ? 'system' : id)]));
+    }
+
+    /** People named as assignees: ids or names of accounts that can see the project; anyone else is `invalid_field`, whether they exist or not. */
+    private async people(input: unknown, field: string, ctx: ProjectContext, max: number): Promise<string[]> {
+        if (!Array.isArray(input) || input.some((x) => typeof x !== 'string')) throw TasksError.invalidField(field, `${field} must be a list of people`);
+        const list = unique((input as string[]).map((x) => x.trim()).filter(Boolean));
+        if (list.length > max) throw TasksError.invalidField(field, `${field} has at most ${max} people`);
+        const dir = this.directory();
+        if (!dir) return list;
+        const users = await dir.users();
+        return list.map((name) => {
+            const user = users.find((u) => u.id === name) ?? users.find((u) => u.name.toLowerCase() === name.toLowerCase());
+            if (!user || user.disabled || !canSeeProject(ctx.project, ctx.members, this.subjectOf(user))) throw TasksError.invalidField(field, `${name} cannot be named here: they cannot see this project`);
+            return user.id;
+        });
+    }
+
+    /** The ids of the accounts written as `@name` in a text. A name that is nobody is plain text; one that cannot see the project is `invalid_field`. */
+    private async mentionsIn(text: string, field: string, ctx: ProjectContext): Promise<string[]> {
+        const names = parseMentions(text);
+        if (!names.length) return [];
+        const dir = this.directory();
+        if (!dir) return [];
+        const users = (await dir.users()).filter((u) => !u.disabled);
+        const out: string[] = [];
+        for (const name of names) {
+            const user = users.find((u) => u.name.toLowerCase() === name.toLowerCase());
+            if (!user) continue;
+            if (!canSeeProject(ctx.project, ctx.members, this.subjectOf(user))) throw TasksError.invalidField(field, `@${name} cannot see this project`);
+            out.push(user.id);
+        }
+        return unique(out);
+    }
+
+    private mention(taskId: string, commentId: string | null, userId: string, access: Access, at: string): MentionRecord {
+        return { id: randomUUID(), taskId, commentId, userId, actorId: access.actorId, at, readAt: null };
+    }
+
+    // ------------------------------------------------------------------ views
+
+    private projectView(p: ProjectRecord, role: Role, extra: Partial<ProjectView> = {}): ProjectView {
+        return { id: p.id, key: p.key, name: p.name, description: p.description, private: p.private, archived: p.archivedAt !== null, archivedAt: p.archivedAt, version: p.version, role, createdAt: p.createdAt, updatedAt: p.updatedAt, ...extra };
+    }
+
+    private statusView = (s: StatusRecord): StatusView => ({ id: s.id, name: s.name, category: s.category, position: s.position, color: s.color });
+    private labelView = (l: LabelRecord): LabelView => ({ id: l.id, name: l.name, color: l.color });
+
+    /** Task views for rows of any projects: the projects, statuses, labels and people are read once for all of them. */
+    private async taskViews(rows: Array<TaskRow | TaskRecord>, description = false): Promise<TaskView[]> {
+        if (!rows.length) return [];
+        const [projects, statuses, labels, people] = await Promise.all([
+            this.store.getProjects(unique(rows.map((r) => r.projectId))),
+            this.store.getStatuses(unique(rows.map((r) => r.statusId))),
+            this.store.getLabels(unique(rows.flatMap((r) => r.labels))),
+            this.names(unique(rows.flatMap((r) => [...r.assignees, ...(r.reporterId ? [r.reporterId] : [])]))),
+        ]);
+        const byProject = new Map(projects.map((p) => [p.id, p]));
+        const byStatus = new Map(statuses.map((s) => [s.id, s]));
+        const byLabel = new Map(labels.map((l) => [l.id, l]));
+        const person = (id: string): PersonView => ({ id, name: people.get(id) ?? id });
+        return Promise.all(
+            rows.map(async (r) => {
+                const project = byProject.get(r.projectId)!;
+                const status = byStatus.get(r.statusId);
+                let subtaskCount = 'subtaskCount' in r ? r.subtaskCount : 0;
+                let parentNumber = 'parentNumber' in r ? r.parentNumber : null;
+                if (!('subtaskCount' in r)) {
+                    subtaskCount = await this.store.countSubtasks(r.id);
+                    if (r.parentId) parentNumber = (await this.store.getTask({ id: r.parentId }))?.number ?? null;
+                }
+                const view: TaskView = {
+                    id: r.id,
+                    ref: formatRef(project.key, r.number),
+                    projectId: project.id,
+                    projectKey: project.key,
+                    number: r.number,
+                    title: r.title,
+                    ...(description && 'description' in r ? { description: r.description } : {}),
+                    status: status ? { id: status.id, name: status.name, category: status.category, color: status.color } : { id: r.statusId, name: '', category: 'todo', color: null },
+                    priority: r.priority,
+                    reporter: r.reporterId ? person(r.reporterId) : null,
+                    assignees: r.assignees.map(person),
+                    labels: r.labels.map((id) => byLabel.get(id)).filter((l): l is LabelRecord => !!l).map(this.labelView),
+                    parentId: r.parentId,
+                    parentRef: r.parentId && parentNumber ? formatRef(project.key, parentNumber) : null,
+                    subtaskCount,
+                    dueAt: r.dueAt,
+                    startAt: r.startAt,
+                    rank: r.rank,
+                    completedAt: r.completedAt,
+                    version: r.version,
+                    source: r.source,
+                    sourceRef: r.sourceRef,
+                    createdAt: r.createdAt,
+                    updatedAt: r.updatedAt,
+                };
+                return view;
+            }),
+        );
+    }
+
+    private async taskView(task: TaskRecord): Promise<TaskView> {
+        return (await this.taskViews([task], true))[0];
+    }
+
+    // ------------------------------------------------------------------ events and the cache
+
+    private async invalidate(projectId: string): Promise<void> {
+        const cache = this.cache;
+        if (!cache) return;
+        // The event path (`invalidateOn`, set up when the plugin is mounted) does the same for every copy; this one makes the writer's own next read fresh
+        await Promise.all([cache.deleteByTag(`project:${projectId}`), cache.deleteByTag('lists')]).catch((err) => this.options.logger?.warn(`tasks: dropping cached answers: ${String(err)}`));
+    }
+
+    /** The accounts that may see a project: the audience of its events (everyone, on a server without a users plugin). */
+    private async audienceOf(ctx: ProjectContext): Promise<{ userIds?: string[] }> {
+        const dir = this.directory();
+        if (!dir) return {};
+        try {
+            const users = await dir.users();
+            return { userIds: users.filter((u) => !u.disabled && canSeeProject(ctx.project, ctx.members, this.subjectOf(u))).map((u) => u.id) };
+        } catch (err) {
+            // Never wider than known: a failing directory sends the event to nobody
+            this.options.logger?.warn(`tasks: the audience of an event: ${String(err)}`);
+            return { userIds: [] };
+        }
+    }
+
+    private async emit(type: string, access: Access, ctx: ProjectContext, data: { task?: TaskRecord; fields?: string[] } = {}): Promise<void> {
+        await this.invalidate(ctx.project.id);
+        if (!this.bus) return;
+        try {
+            const audience = await this.audienceOf(ctx);
+            await this.bus.publish(
+                type,
+                {
+                    projectId: ctx.project.id,
+                    projectKey: ctx.project.key,
+                    ...(data.task ? { ref: formatRef(ctx.project.key, data.task.number), taskId: data.task.id, version: data.task.version } : { version: ctx.project.version }),
+                    actor: { id: access.actorId, name: access.actorName },
+                    ...(data.fields ? { fields: data.fields } : {}),
+                },
+                audience,
+            );
+        } catch (err) {
+            this.options.logger?.warn(`tasks: publishing ${type}: ${String(err)}`);
+        }
+    }
+
+    private audit(access: Access, action: string, target: string): void {
+        try {
+            void Promise.resolve(this.options.audit?.({ event: `tasks.${action}`, username: access.actorName, actor: access.actorName, ...(access.userId ? { actorId: access.userId } : {}), target })).catch(() => undefined);
+        } catch {
+            // an audit that fails never stops the work
+        }
+    }
+
+    private activity(taskId: string, access: Access, at: string, kind: ActivityKind, field: string | null, from: unknown = null, to: unknown = null): ActivityRecord {
+        return { id: randomUUID(), taskId, actorId: access.actorId, at, kind, field, from, to };
+    }
+
+    // ================================================================== projects
+
+    async listProjects(caller: TasksCaller, query: Record<string, unknown> = {}) {
+        const access = await this.access(caller);
+        const paging = pagingOf(query);
+        const archived = query.archived === undefined || query.archived === '' ? 'false' : String(query.archived);
+        if (!['true', 'false', 'all'].includes(archived)) throw TasksError.invalidField('archived', 'archived must be true, false or all');
+        const page = await this.store.listProjects({ scope: access.scope, archived: archived as 'true' | 'false' | 'all', q: typeof query.q === 'string' ? query.q : undefined, paging });
+        const members = await this.store.getMembersOf(page.items.map((p) => p.id));
+        return {
+            total: page.total,
+            items: page.items.map((p) => this.projectView(p, roleIn(p, members.filter((m) => m.projectId === p.id), access.subject) ?? 'viewer', { taskCount: p.taskCount, openCount: p.openCount })),
+        };
+    }
+
+    async createProject(caller: TasksCaller, input: unknown) {
+        const access = await this.access(caller);
+        if (this.settings.allowProjectCreation === 'admins' && !access.subject.admin) throw TasksError.forbidden(TASKS_PERMISSIONS.admin);
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['key', 'name', 'description', 'private', 'members']);
+        if (typeof body.key !== 'string' || !PROJECT_KEY_PATTERN.test(body.key)) throw TasksError.invalidField('key', 'key is 2 to 10 upper-case letters and digits, starting with a letter');
+        const name = this.text(body.name, 'name', LIMITS.projectName, { min: 1 });
+        const description = body.description === undefined ? '' : this.text(body.description, 'description', LIMITS.projectDescription, { trim: false });
+        if (body.private !== undefined && typeof body.private !== 'boolean') throw TasksError.invalidField('private', 'private must be true or false');
+        const now = this.stamp();
+        const project: ProjectRecord = { id: randomUUID(), key: body.key, name, description, private: body.private === true, archivedAt: null, nextNumber: 1, version: 1, createdAt: now, updatedAt: now };
+        const statuses = this.defaultStatuses(project.id);
+        let members: MemberRecord[] = access.userId ? [{ projectId: project.id, kind: 'user', subjectId: access.userId, role: 'admin' }] : [];
+        if (body.members !== undefined) {
+            const extra = await this.memberList(body.members, project.id, 'members');
+            members = [...extra, ...members.filter((m) => !extra.some((e) => e.kind === m.kind && e.subjectId === m.subjectId))];
+            if (!members.some((m) => m.role === 'admin') && access.userId) throw TasksError.invalidField('members', 'a project needs at least one admin');
+        }
+        try {
+            await this.store.createProject(project, statuses, members);
+        } catch (err) {
+            if (err instanceof KeyTakenError) throw TasksError.keyTaken(project.key);
+            throw err;
+        }
+        const ctx: ProjectContext = { project, members, role: 'admin' };
+        this.audit(access, 'project.create', project.key);
+        await this.emit('task:project-changed', access, ctx, { fields: ['created'] });
+        return this.projectView(project, 'admin', { statuses: statuses.map(this.statusView), labels: [], taskCount: 0, openCount: 0 });
+    }
+
+    private defaultStatuses(projectId: string): StatusRecord[] {
+        const configured = this.settings.defaultStatuses;
+        const usable = Array.isArray(configured) && configured.length > 0 && configured.length <= LIMITS.statusesPerProject && configured.every((s) => s && typeof s.name === 'string' && s.name.trim() && textLength(s.name) <= LIMITS.statusName && CATEGORIES.includes(s.category));
+        const base = usable && !workflowProblems(configured.map((s, i) => ({ id: String(i), category: s.category }))).length ? configured : DEFAULT_STATUSES;
+        return base.map((s, position) => ({ id: randomUUID(), projectId, name: s.name.trim(), category: s.category, position, color: s.color ?? null }));
+    }
+
+    async getProject(caller: TasksCaller, ref: string) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'viewer');
+        const [statuses, labels] = await Promise.all([this.store.listStatuses(ctx.project.id), this.store.listLabels(ctx.project.id)]);
+        return this.projectView(ctx.project, ctx.role, { statuses: statuses.map(this.statusView), labels: labels.map(this.labelView) });
+    }
+
+    async updateProject(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['key', 'name', 'description', 'private', 'expectedVersion']);
+        const expected = this.version(body.expectedVersion);
+        if (body.key !== undefined && body.key !== ctx.project.key) throw TasksError.invalidField('key', 'the key of a project cannot be changed');
+        const patch: Partial<Pick<ProjectRecord, 'name' | 'description' | 'private'>> = {};
+        if (body.name !== undefined) patch.name = this.text(body.name, 'name', LIMITS.projectName, { min: 1 });
+        if (body.description !== undefined) patch.description = this.text(body.description, 'description', LIMITS.projectDescription, { trim: false });
+        if (body.private !== undefined) {
+            if (typeof body.private !== 'boolean') throw TasksError.invalidField('private', 'private must be true or false');
+            patch.private = body.private;
+        }
+        const result = await this.store.updateProject(ctx.project.id, expected, patch, this.stamp());
+        if (!result.ok) {
+            if (result.reason === 'not_found') throw TasksError.notFound();
+            throw TasksError.conflict({ project: this.projectView(result.current, ctx.role) });
+        }
+        const next: ProjectContext = { ...ctx, project: result.value };
+        this.audit(access, 'project.update', ctx.project.key);
+        await this.emit('task:project-changed', access, next, { fields: Object.keys(patch) });
+        return this.projectView(result.value, ctx.role);
+    }
+
+    async archive(caller: TasksCaller, ref: string, archived: boolean) {
+        const access = await this.access(caller);
+        // Unarchiving must work on an archived project: the archived check is for what changes inside it
+        const ctx = await this.project(access, ref, 'viewer');
+        if (!roleAtLeast(ctx.role, 'admin')) throw TasksError.forbidden('the project role admin');
+        if ((ctx.project.archivedAt !== null) === archived) return this.projectView(ctx.project, ctx.role);
+        const result = await this.store.updateProject(ctx.project.id, undefined, { archivedAt: archived ? this.stamp() : null }, this.stamp());
+        if (!result.ok) throw TasksError.notFound();
+        this.audit(access, archived ? 'project.archive' : 'project.unarchive', ctx.project.key);
+        await this.emit('task:project-changed', access, { ...ctx, project: result.value }, { fields: ['archived'] });
+        return this.projectView(result.value, ctx.role);
+    }
+
+    /** Deleting a project is for `tasks:admin`, with its key typed as confirmation. */
+    async deleteProject(caller: TasksCaller, ref: string, confirm: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'viewer');
+        if (!access.subject.admin) throw TasksError.forbidden(TASKS_PERMISSIONS.admin);
+        if (confirm !== ctx.project.key) throw TasksError.invalidField('confirm', `type the key ${ctx.project.key} to confirm`);
+        await this.emit('task:project-changed', access, ctx, { fields: ['deleted'] });
+        await this.store.deleteProject(ctx.project.id);
+        this.audit(access, 'project.delete', ctx.project.key);
+        await this.invalidate(ctx.project.id);
+    }
+
+    // ------------------------------------------------------------------ members
+
+    private async memberList(input: unknown, projectId: string, field: string): Promise<MemberRecord[]> {
+        const list = isObject(input) && Array.isArray(input.members) ? input.members : input;
+        if (!Array.isArray(list)) throw TasksError.invalidField(field, `${field} must be a list`);
+        if (list.length > LIMITS.membersPerProject) throw TasksError.invalidField(field, `a project has at most ${LIMITS.membersPerProject} members`);
+        const dir = this.directory();
+        const users = dir ? await dir.users() : [];
+        const groups = dir ? await dir.groupNames() : [];
+        const out: MemberRecord[] = [];
+        list.forEach((item, i) => {
+            const at = `${field}[${i}]`;
+            if (!isObject(item)) throw TasksError.invalidField(at, `${at} must be an object { kind, subjectId, role }`);
+            const kind = this.oneOf(item.kind, `${at}.kind`, MEMBER_KINDS);
+            const role = this.oneOf(item.role, `${at}.role`, ROLES);
+            if (typeof item.subjectId !== 'string' || !item.subjectId.trim()) throw TasksError.invalidField(`${at}.subjectId`, `${at}.subjectId is required`);
+            let subjectId = item.subjectId.trim();
+            if (kind === 'user' && dir) {
+                const user = users.find((u) => u.id === subjectId) ?? users.find((u) => u.name.toLowerCase() === subjectId.toLowerCase());
+                if (!user) throw TasksError.invalidField(`${at}.subjectId`, `${subjectId} is not an account`);
+                subjectId = user.id;
+            } else if (kind === 'group' && dir) {
+                const found = groups.find((g) => g.toLowerCase() === subjectId.toLowerCase());
+                if (!found) throw TasksError.invalidField(`${at}.subjectId`, `${subjectId} is not a group`);
+                subjectId = found;
+            }
+            if (out.some((m) => m.kind === kind && m.subjectId.toLowerCase() === subjectId.toLowerCase())) throw TasksError.invalidField(`${at}.subjectId`, `${subjectId} is listed twice`);
+            out.push({ projectId, kind, subjectId, role });
+        });
+        return out;
+    }
+
+    async getMembers(caller: TasksCaller, ref: string) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'viewer');
+        return this.memberViews(ctx.members);
+    }
+
+    private async memberViews(members: MemberRecord[]) {
+        const names = await this.names(members.filter((m) => m.kind === 'user').map((m) => m.subjectId));
+        const items = members.map((m) => ({ kind: m.kind, subjectId: m.subjectId, name: m.kind === 'user' ? (names.get(m.subjectId) ?? m.subjectId) : m.subjectId, role: m.role }));
+        return { items, total: items.length };
+    }
+
+    async setMembers(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const members = await this.memberList(input, ctx.project.id, 'members');
+        if (!members.some((m) => m.role === 'admin')) throw TasksError.invalidField('members', 'a project needs at least one admin');
+        await this.store.replaceMembers(ctx.project.id, members, this.stamp());
+        this.audit(access, 'project.members', ctx.project.key);
+        await this.emit('task:project-changed', access, { ...ctx, members }, { fields: ['members'] });
+        return this.memberViews(members);
+    }
+
+    // ------------------------------------------------------------------ workflow
+
+    async listStatuses(caller: TasksCaller, ref: string) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'viewer');
+        const items = (await this.store.listStatuses(ctx.project.id)).map(this.statusView);
+        return { items, total: items.length };
+    }
+
+    private statusName(value: unknown, existing: StatusRecord[], except?: string): string {
+        const name = this.text(value, 'name', LIMITS.statusName, { min: 1 });
+        if (existing.some((s) => s.id !== except && s.name.toLowerCase() === name.toLowerCase())) throw TasksError.nameTaken('name', name);
+        return name;
+    }
+
+    async addStatus(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['name', 'category', 'color']);
+        const existing = await this.store.listStatuses(ctx.project.id);
+        if (existing.length >= LIMITS.statusesPerProject) throw TasksError.invalidField('statuses', `a project has at most ${LIMITS.statusesPerProject} statuses`);
+        const status: StatusRecord = {
+            id: randomUUID(),
+            projectId: ctx.project.id,
+            name: this.statusName(body.name, existing),
+            category: this.oneOf(body.category, 'category', CATEGORIES),
+            position: existing.length ? Math.max(...existing.map((s) => s.position)) + 1 : 0,
+            color: this.color(body.color, 'color'),
+        };
+        await this.store.insertStatus(status, this.stamp());
+        await this.emit('task:project-changed', access, ctx, { fields: ['statuses'] });
+        return this.statusView(status);
+    }
+
+    private async statusOf(ctx: ProjectContext, id: string): Promise<{ status: StatusRecord; all: StatusRecord[] }> {
+        const all = await this.store.listStatuses(ctx.project.id);
+        const status = all.find((s) => s.id === id);
+        if (!status) throw TasksError.notFound();
+        return { status, all };
+    }
+
+    async updateStatus(caller: TasksCaller, ref: string, id: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['name', 'category', 'color']);
+        const { status, all } = await this.statusOf(ctx, id);
+        const next: StatusRecord = { ...status };
+        if (body.name !== undefined) next.name = this.statusName(body.name, all, status.id);
+        if (body.color !== undefined) next.color = this.color(body.color, 'color');
+        let completed: CompletedEffect = 'keep';
+        if (body.category !== undefined) {
+            next.category = this.oneOf(body.category, 'category', CATEGORIES);
+            if (next.category !== status.category) {
+                if (changeCategoryProblem(all, status.id, next.category)) throw TasksError.lastOfCategory('last_of_category', 'a project keeps at least one todo and one done status');
+                completed = next.category === 'done' ? 'set' : status.category === 'done' ? 'clear' : 'keep';
+            }
+        }
+        await this.store.updateStatus(next, completed, this.stamp());
+        await this.emit('task:project-changed', access, ctx, { fields: ['statuses'] });
+        return this.statusView(next);
+    }
+
+    async deleteStatus(caller: TasksCaller, ref: string, id: string, moveTo: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const { status, all } = await this.statusOf(ctx, id);
+        const target = typeof moveTo === 'string' ? moveTo : undefined;
+        const problem = deleteStatusProblem(all, id, target);
+        if (problem === 'last_of_category') throw TasksError.lastOfCategory(problem, 'a project keeps at least one todo and one done status');
+        if (problem) throw TasksError.invalidField('moveTo', problem === 'move_to_required' ? 'moveTo is required: the status the tasks go to' : problem === 'move_to_same' ? 'moveTo must be another status' : 'moveTo is not a status of this project');
+        const to = all.find((s) => s.id === target)!;
+        const completed: CompletedEffect = status.category === 'done' && to.category !== 'done' ? 'clear' : status.category !== 'done' && to.category === 'done' ? 'set' : 'keep';
+        await this.store.deleteStatus(ctx.project.id, id, to.id, completed, this.stamp());
+        await this.emit('task:project-changed', access, ctx, { fields: ['statuses'] });
+    }
+
+    async orderStatuses(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const body = this.bodyOf(input);
+        const list = Array.isArray(input) ? input : body.ids;
+        const all = await this.store.listStatuses(ctx.project.id);
+        if (!Array.isArray(list) || list.some((x) => typeof x !== 'string') || list.length !== all.length || !sameList(list as string[], all.map((s) => s.id))) throw TasksError.invalidField('ids', 'ids must list every status of the project once, in the new order');
+        await this.store.reorderStatuses(ctx.project.id, list as string[], this.stamp());
+        await this.emit('task:project-changed', access, ctx, { fields: ['statuses'] });
+        return this.listStatuses(caller, ref);
+    }
+
+    // ------------------------------------------------------------------ labels
+
+    async listLabels(caller: TasksCaller, ref: string) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'viewer');
+        const items = (await this.store.listLabels(ctx.project.id)).map(this.labelView);
+        return { items, total: items.length };
+    }
+
+    private labelName(value: unknown, existing: LabelRecord[], except?: string): string {
+        const name = this.text(value, 'name', LIMITS.labelName, { min: 1 });
+        if (existing.some((l) => l.id !== except && l.name.toLowerCase() === name.toLowerCase())) throw TasksError.nameTaken('name', name);
+        return name;
+    }
+
+    async addLabel(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['name', 'color']);
+        const existing = await this.store.listLabels(ctx.project.id);
+        if (existing.length >= LIMITS.labelsPerProject) throw TasksError.invalidField('labels', `a project has at most ${LIMITS.labelsPerProject} labels`);
+        const label: LabelRecord = { id: randomUUID(), projectId: ctx.project.id, name: this.labelName(body.name, existing), color: this.color(body.color, 'color') };
+        await this.store.insertLabel(label, this.stamp());
+        await this.emit('task:project-changed', access, ctx, { fields: ['labels'] });
+        return this.labelView(label);
+    }
+
+    async updateLabel(caller: TasksCaller, ref: string, id: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['name', 'color']);
+        const existing = await this.store.listLabels(ctx.project.id);
+        const label = existing.find((l) => l.id === id);
+        if (!label) throw TasksError.notFound();
+        const next = { ...label };
+        if (body.name !== undefined) next.name = this.labelName(body.name, existing, id);
+        if (body.color !== undefined) next.color = this.color(body.color, 'color');
+        await this.store.updateLabel(next, this.stamp());
+        await this.emit('task:project-changed', access, ctx, { fields: ['labels'] });
+        return this.labelView(next);
+    }
+
+    async deleteLabel(caller: TasksCaller, ref: string, id: string) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'admin');
+        if (!(await this.store.listLabels(ctx.project.id)).some((l) => l.id === id)) throw TasksError.notFound();
+        await this.store.deleteLabel(ctx.project.id, id);
+        await this.emit('task:project-changed', access, ctx, { fields: ['labels'] });
+    }
+
+    // ================================================================== tasks
+
+    /** Parses and checks the fields of a write against the project; the lists are the final lists. */
+    private async updateInput(body: Record<string, unknown>, ctx: ProjectContext, task: TaskRecord | undefined): Promise<UpdateInput> {
+        const out: UpdateInput = {};
+        if (body.title !== undefined) out.title = this.text(body.title, 'title', LIMITS.title, { min: 1 });
+        if (body.description !== undefined) out.description = this.text(body.description, 'description', LIMITS.description, { trim: false });
+        if (body.priority !== undefined) out.priority = this.oneOf(body.priority, 'priority', PRIORITIES);
+        if (body.dueAt !== undefined) out.dueAt = this.date(body.dueAt, 'dueAt');
+        if (body.startAt !== undefined) out.startAt = this.date(body.startAt, 'startAt');
+        const start = out.startAt !== undefined ? out.startAt : (task?.startAt ?? null);
+        const due = out.dueAt !== undefined ? out.dueAt : (task?.dueAt ?? null);
+        if ((out.startAt !== undefined || out.dueAt !== undefined) && start && due && start > due) throw TasksError.invalidField('startAt', 'startAt is after dueAt');
+        if (body.statusId !== undefined) {
+            if (typeof body.statusId !== 'string') throw TasksError.invalidField('statusId', 'statusId must be a status of the project');
+            const statuses = await this.store.listStatuses(ctx.project.id);
+            if (!statuses.some((s) => s.id === body.statusId)) throw TasksError.invalidField('statusId', 'statusId is not a status of this project');
+            out.statusId = body.statusId;
+        }
+        if (body.assignees !== undefined) out.assignees = await this.people(body.assignees, 'assignees', ctx, LIMITS.assigneesPerTask);
+        if (body.labels !== undefined) {
+            if (!Array.isArray(body.labels) || body.labels.some((x) => typeof x !== 'string')) throw TasksError.invalidField('labels', 'labels must be a list of label ids');
+            const ids = unique(body.labels as string[]);
+            if (ids.length > LIMITS.labelsPerTask) throw TasksError.invalidField('labels', `a task has at most ${LIMITS.labelsPerTask} labels`);
+            const known = new Set((await this.store.listLabels(ctx.project.id)).map((l) => l.id));
+            const unknown = ids.find((id) => !known.has(id));
+            if (unknown) throw TasksError.invalidField('labels', `${unknown} is not a label of this project`);
+            out.labels = ids;
+        }
+        if (body.parentId !== undefined) out.parentId = await this.parentOf(body.parentId, ctx, task);
+        return out;
+    }
+
+    /** A parent: a task of the same project that has no parent itself; a task that has subtasks cannot get one. */
+    private async parentOf(value: unknown, ctx: ProjectContext, task: TaskRecord | undefined): Promise<string | null> {
+        if (value === null) return null;
+        const bad = () => TasksError.invalidField('parentId', 'parentId must be a task of this project that is not a subtask itself');
+        const parsed = parseTaskRef(value);
+        if (!parsed) throw bad();
+        const parent = parsed.kind === 'id' ? await this.store.getTask({ id: parsed.id }) : parsed.key === ctx.project.key ? await this.store.getTask({ projectId: ctx.project.id, number: parsed.number }) : undefined;
+        if (!parent || parent.projectId !== ctx.project.id || parent.parentId !== null || parent.id === task?.id) throw bad();
+        if (task && (await this.store.countSubtasks(task.id)) > 0) throw TasksError.invalidField('parentId', 'a task that has subtasks cannot become a subtask');
+        return parent.id;
+    }
+
+    async createTask(caller: TasksCaller, input: unknown) {
+        const access = await this.access(caller);
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['project', ...UPDATE_FIELDS, 'source', 'sourceRef']);
+        const ctx = await this.project(access, body.project, 'member');
+        if ((body.source !== undefined || body.sourceRef !== undefined) && !access.subject.admin) throw TasksError.forbidden(TASKS_PERMISSIONS.admin);
+        if (body.title === undefined) throw TasksError.invalidField('title', 'title is required');
+        const fields = await this.updateInput(body, ctx, undefined);
+        const statuses = await this.store.listStatuses(ctx.project.id);
+        const status = statuses.find((s) => s.id === fields.statusId) ?? defaultStatusOf(statuses);
+        if (!status) throw TasksError.invalidField('statusId', 'the project has no status');
+        const now = this.stamp();
+        const last = await this.store.lastRank(status.id);
+        const id = randomUUID();
+        const assignees = fields.assignees ?? [];
+        const mentions = [...(await this.mentionsIn(fields.description ?? '', 'description', ctx))].map((u) => this.mention(id, null, u, access, now));
+        const source = body.source === undefined || body.source === null ? null : this.text(body.source, 'source', 64, { min: 1 });
+        const sourceRef = body.sourceRef === undefined || body.sourceRef === null ? null : this.text(body.sourceRef, 'sourceRef', 200, { min: 1 });
+        const task = await this.store.createTask(
+            {
+                id,
+                projectId: ctx.project.id,
+                title: fields.title!,
+                description: fields.description ?? '',
+                statusId: status.id,
+                priority: fields.priority ?? 'none',
+                reporterId: access.userId ?? null,
+                parentId: fields.parentId ?? null,
+                dueAt: fields.dueAt ?? null,
+                startAt: fields.startAt ?? null,
+                rank: rankAfter(last?.rank ?? null),
+                completedAt: completedAtAfter(null, status.category, null, now),
+                source,
+                sourceRef,
+                createdAt: now,
+                assignees,
+                labels: fields.labels ?? [],
+                activity: [this.activity(id, access, now, 'created', null)],
+                watchers: unique([...(access.userId ? [access.userId] : []), ...assignees]),
+                mentions,
+            },
+            now,
+        );
+        await this.emit('task:created', access, ctx, { task });
+        return this.taskView(task);
+    }
+
+    async getTask(caller: TasksCaller, ref: string) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'viewer');
+        const [view, watchers] = await Promise.all([this.taskView(ctx.task), this.store.listWatchers(ctx.task.id)]);
+        // Opening a task reads the mentions of the caller on it
+        if (access.userId) await this.store.markMentionsRead(ctx.task.id, access.userId, this.stamp());
+        return { ...view, watching: !!access.userId && watchers.includes(access.userId) };
+    }
+
+    async updateTask(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'member');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, [...UPDATE_FIELDS, 'expectedVersion']);
+        const expected = this.version(body.expectedVersion);
+        if (ctx.task.version !== expected) throw TasksError.conflict({ task: await this.taskView(ctx.task) });
+        const fields = await this.updateInput(body, ctx, ctx.task);
+        const done = await this.applyUpdate(access, ctx, fields, expected);
+        return this.taskView(done);
+    }
+
+    /** Writes the changes of `fields` over the task: activity rows, `completedAt` and the place at the end of the column for a status change, mentions, watchers. Nothing changed: nothing written. */
+    private async applyUpdate(access: Access, ctx: TaskContext, fields: UpdateInput, expectedVersion: number | undefined): Promise<TaskRecord> {
+        const task = ctx.task;
+        const now = this.stamp();
+        const set: TaskChange['set'] = {};
+        const activity: ActivityRecord[] = [];
+        const changed: string[] = [];
+        const change = (field: string, from: unknown, to: unknown) => {
+            changed.push(field);
+            activity.push(this.activity(task.id, access, now, 'changed', field, from, to));
+        };
+        if (fields.title !== undefined && fields.title !== task.title) (set.title = fields.title), change('title', task.title, fields.title);
+        let newMentions: string[] = [];
+        if (fields.description !== undefined && fields.description !== task.description) {
+            set.description = fields.description;
+            change('description', clip(task.description), clip(fields.description));
+            const before = new Set(await this.mentionsIn(task.description, 'description', ctx).catch(() => [] as string[]));
+            newMentions = (await this.mentionsIn(fields.description, 'description', ctx)).filter((u) => !before.has(u));
+        }
+        if (fields.priority !== undefined && fields.priority !== task.priority) (set.priority = fields.priority), change('priority', task.priority, fields.priority);
+        if (fields.dueAt !== undefined && fields.dueAt !== task.dueAt) (set.dueAt = fields.dueAt), change('dueAt', task.dueAt, fields.dueAt);
+        if (fields.startAt !== undefined && fields.startAt !== task.startAt) (set.startAt = fields.startAt), change('startAt', task.startAt, fields.startAt);
+        if (fields.parentId !== undefined && fields.parentId !== task.parentId) (set.parentId = fields.parentId), change('parent', task.parentId, fields.parentId);
+        let assignees: string[] | undefined;
+        if (fields.assignees !== undefined && !sameList(fields.assignees, task.assignees)) {
+            assignees = fields.assignees;
+            const names = await this.names([...task.assignees, ...fields.assignees]);
+            change('assignees', task.assignees.map((id) => ({ id, name: names.get(id) })), fields.assignees.map((id) => ({ id, name: names.get(id) })));
+        }
+        let labels: string[] | undefined;
+        if (fields.labels !== undefined && !sameList(fields.labels, task.labels)) {
+            labels = fields.labels;
+            const known = new Map((await this.store.listLabels(ctx.project.id)).map((l) => [l.id, l.name]));
+            change('labels', task.labels.map((id) => ({ id, name: known.get(id) })), fields.labels.map((id) => ({ id, name: known.get(id) })));
+        }
+        if (fields.statusId !== undefined && fields.statusId !== task.statusId) {
+            const statuses = await this.store.listStatuses(ctx.project.id);
+            const from = statuses.find((s) => s.id === task.statusId);
+            const to = statuses.find((s) => s.id === fields.statusId)!;
+            set.statusId = to.id;
+            set.rank = rankAfter((await this.store.lastRank(to.id))?.rank ?? null);
+            set.completedAt = completedAtAfter(from?.category ?? 'todo', to.category, task.completedAt, now);
+            change('status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name });
+        }
+        if (!changed.length) return task;
+        const result = await this.store.updateTask(task.id, {
+            expectedVersion,
+            set,
+            assignees,
+            labels,
+            activity,
+            watchers: assignees ?? [],
+            mentions: newMentions.map((u) => this.mention(task.id, null, u, access, now)),
+            renumberColumn: set.rank !== undefined && set.rank.length > 64,
+            now,
+        });
+        if (!result.ok) {
+            if (result.reason === 'not_found') throw TasksError.notFound();
+            throw TasksError.conflict({ task: await this.taskView(result.current) });
+        }
+        await this.emit('task:updated', access, ctx, { task: result.value, fields: changed });
+        return result.value;
+    }
+
+    async deleteTask(caller: TasksCaller, ref: string, expectedVersion: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'admin');
+        const expected = this.version(expectedVersion);
+        if (ctx.task.version !== expected) throw TasksError.conflict({ task: await this.taskView(ctx.task) });
+        const result = await this.store.softDeleteTask(ctx.task.id, expected, this.activity(ctx.task.id, access, this.stamp(), 'deleted', null), this.stamp());
+        if (!result.ok) {
+            if (result.reason === 'not_found') throw TasksError.notFound();
+            throw TasksError.conflict({ task: await this.taskView(result.current) });
+        }
+        this.audit(access, 'task.delete', formatRef(ctx.project.key, ctx.task.number));
+        await this.emit('task:deleted', access, ctx, { task: result.value });
+    }
+
+    // ------------------------------------------------------------------ move
+
+    /** A neighbour named in a move: `KEY-n` of this project or an id; anything else (or nothing) is no neighbour. */
+    private async neighbourId(value: unknown, ctx: ProjectContext): Promise<string | undefined> {
+        const parsed = parseTaskRef(value);
+        if (!parsed) return undefined;
+        if (parsed.kind === 'id') return parsed.id;
+        if (parsed.key !== ctx.project.key) return undefined;
+        return (await this.store.getTask({ projectId: ctx.project.id, number: parsed.number }))?.id;
+    }
+
+    async moveTask(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'member');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['statusId', 'before', 'after']);
+        const statuses = await this.store.listStatuses(ctx.project.id);
+        const to = typeof body.statusId === 'string' ? statuses.find((s) => s.id === body.statusId) : undefined;
+        if (!to) throw TasksError.invalidField('statusId', 'statusId must be a status of this project');
+        const moved = await this.place(access, ctx, statuses, to, await this.neighbourId(body.before, ctx), await this.neighbourId(body.after, ctx));
+        return this.taskView(moved);
+    }
+
+    /** Puts the task in a status at a place: reads the neighbours now, plans the rank (renumbering the column first when ranks tie), writes without a version check. */
+    private async place(access: Access, ctx: TaskContext, statuses: StatusRecord[], to: StatusRecord, before: string | undefined, after: string | undefined): Promise<TaskRecord> {
+        const task = ctx.task;
+        let plan = planMove(await this.store.columnWindow(to.id, task.id, before, after));
+        if ('tie' in plan) {
+            await this.store.renumberColumn(to.id, this.stamp());
+            plan = planMove(await this.store.columnWindow(to.id, task.id, before, after));
+        }
+        if ('tie' in plan) throw new Error('the ranks of a column could not be ordered');
+        const now = this.stamp();
+        const set: TaskChange['set'] = { rank: plan.rank };
+        const activity: ActivityRecord[] = [];
+        const fields = ['rank'];
+        if (to.id !== task.statusId) {
+            const from = statuses.find((s) => s.id === task.statusId);
+            set.statusId = to.id;
+            set.completedAt = completedAtAfter(from?.category ?? 'todo', to.category, task.completedAt, now);
+            activity.push(this.activity(task.id, access, now, 'changed', 'status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name }));
+            fields.splice(0, 1, 'status');
+        }
+        const result = await this.store.updateTask(task.id, { set, activity, watchers: [], mentions: [], renumberColumn: plan.renumber, now });
+        if (!result.ok) throw TasksError.notFound();
+        await this.emit('task:moved', access, ctx, { task: result.value, fields });
+        return result.value;
+    }
+
+    // ------------------------------------------------------------------ bulk
+
+    async bulk(caller: TasksCaller, input: unknown) {
+        const access = await this.access(caller);
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['refs', 'set']);
+        if (!Array.isArray(body.refs) || body.refs.length === 0 || body.refs.some((r) => typeof r !== 'string')) throw TasksError.invalidField('refs', 'refs must be a list of task refs');
+        if (body.refs.length > LIMITS.bulkRefs) throw TasksError.invalidField('refs', `refs has at most ${LIMITS.bulkRefs} tasks`);
+        const set = this.bodyOf(body.set);
+        const allowed = ['statusId', 'priority', 'addAssignees', 'removeAssignees', 'addLabels', 'removeLabels', 'dueAt'];
+        this.onlyFields(set, allowed);
+        if (!Object.keys(set).length) throw TasksError.invalidField('set', 'set must name at least one change');
+        // The shape of the change is checked once, whatever the tasks
+        if (set.priority !== undefined) this.oneOf(set.priority, 'set.priority', PRIORITIES);
+        if (set.dueAt !== undefined) this.date(set.dueAt, 'set.dueAt');
+        if (set.statusId !== undefined && typeof set.statusId !== 'string') throw TasksError.invalidField('set.statusId', 'statusId must be a status id');
+        for (const f of ['addAssignees', 'removeAssignees', 'addLabels', 'removeLabels']) {
+            if (set[f] !== undefined && (!Array.isArray(set[f]) || (set[f] as unknown[]).some((x) => typeof x !== 'string'))) throw TasksError.invalidField(`set.${f}`, `${f} must be a list`);
+        }
+        const results: Array<Record<string, unknown>> = [];
+        for (const ref of unique(body.refs as string[])) {
+            try {
+                // Each task is checked on its own: visible, writable, in a project that takes the change
+                const ctx = await this.task(access, ref, 'member');
+                const names = (set.removeAssignees as string[] | undefined) ?? [];
+                const removeIds = names.length ? await this.resolveNames(names, ctx.task.assignees) : [];
+                const patch: Record<string, unknown> = {};
+                if (set.statusId !== undefined) patch.statusId = set.statusId;
+                if (set.priority !== undefined) patch.priority = set.priority;
+                if (set.dueAt !== undefined) patch.dueAt = set.dueAt;
+                if (set.addAssignees !== undefined || set.removeAssignees !== undefined) {
+                    const add = set.addAssignees ? await this.people(set.addAssignees, 'addAssignees', ctx, LIMITS.assigneesPerTask) : [];
+                    patch.assignees = unique([...ctx.task.assignees.filter((a) => !removeIds.includes(a)), ...add]);
+                }
+                if (set.addLabels !== undefined || set.removeLabels !== undefined) {
+                    const known = await this.store.listLabels(ctx.project.id);
+                    const pick = (list: unknown) => ((list as string[] | undefined) ?? []).map((x) => known.find((l) => l.id === x || l.name.toLowerCase() === x.toLowerCase())?.id ?? x);
+                    patch.labels = unique([...ctx.task.labels.filter((l) => !pick(set.removeLabels).includes(l)), ...pick(set.addLabels)]);
+                }
+                const fields = await this.updateInput(patch, ctx, ctx.task);
+                const done = await this.applyUpdate(access, ctx, fields, ctx.task.version);
+                results.push({ ref, ok: true, task: await this.taskView(done) });
+            } catch (err) {
+                if (err instanceof TasksError) results.push({ ref, ok: false, error: err.code, message: err.message, ...(err.field ? { field: err.field } : {}) });
+                else throw err;
+            }
+        }
+        return { results, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
+    }
+
+    private async resolveNames(names: string[], among: string[]): Promise<string[]> {
+        const users = await this.usersByAnyId();
+        return unique(names.map((n) => (among.includes(n) ? n : ([...users.values()].find((u) => u.name.toLowerCase() === n.toLowerCase())?.id ?? n))));
+    }
+
+    // ------------------------------------------------------------------ lists
+
+    private parseSort(value: unknown): { field: TaskSortField; desc: boolean } {
+        if (value === undefined || value === '') return { field: 'updated', desc: true };
+        if (typeof value !== 'string') throw TasksError.invalidField('sort', 'sort must be text');
+        const desc = value.startsWith('-');
+        const field = desc ? value.slice(1) : value;
+        if (!(TASK_SORT_FIELDS as readonly string[]).includes(field)) throw TasksError.invalidField('sort', `sort must be one of ${TASK_SORT_FIELDS.join(', ')}, with a leading - for descending`);
+        return { field: field as TaskSortField, desc };
+    }
+
+    /** A person named in a filter: `me`, an id or a name; someone unknown matches nobody (the same answer as a person without tasks). */
+    private async personFilter(value: unknown, field: string, access: Access): Promise<string> {
+        if (typeof value !== 'string' || !value) throw TasksError.invalidField(field, `${field} must be me, an id or a name`);
+        if (value === 'me') return access.userId ?? NIL_ID;
+        const users = await this.usersByAnyId();
+        if (users.has(value)) return value;
+        return [...users.values()].find((u) => u.name.toLowerCase() === value.toLowerCase())?.id ?? (this.directory() ? NIL_ID : value);
+    }
+
+    async listTasks(caller: TasksCaller, query: Record<string, unknown> = {}) {
+        const access = await this.access(caller);
+        const paging = pagingOf(query);
+        const sort = this.parseSort(query.sort);
+        const q: TaskQuery = { scope: access.scope, sort, paging, ...this.dayBounds() };
+        let projectId: string | undefined;
+        if (query.project !== undefined && query.project !== '') projectId = (await this.project(access, query.project, 'viewer')).project.id;
+        if (projectId) q.projectId = projectId;
+        const str = (name: string): string | undefined => {
+            const v = query[name];
+            if (v === undefined || v === '') return undefined;
+            if (typeof v !== 'string') throw TasksError.invalidField(name, `${name} must be text`);
+            return v;
+        };
+        const status = str('status');
+        if (status) {
+            if (/^[0-9a-f-]{36}$/.test(status)) q.statusId = status;
+            else q.statusName = status;
+        }
+        const category = str('category');
+        if (category) q.category = this.oneOf(category, 'category', CATEGORIES);
+        const priority = str('priority');
+        if (priority) q.priority = this.oneOf(priority, 'priority', PRIORITIES);
+        const due = str('due');
+        if (due) q.due = this.oneOf(due, 'due', ['overdue', 'today', 'week', 'none'] as const);
+        if (str('assignee')) q.assigneeId = await this.personFilter(str('assignee'), 'assignee', access);
+        if (str('reporter')) q.reporterId = await this.personFilter(str('reporter'), 'reporter', access);
+        const label = str('label');
+        if (label) {
+            if (/^[0-9a-f-]{36}$/.test(label)) q.labelId = label;
+            else q.labelName = label;
+        }
+        const parent = str('parent');
+        if (parent) q.parentId = parent === 'none' ? 'none' : (await this.task(access, parent, 'viewer')).task.id;
+        const text = str('q');
+        if (text) {
+            q.q = text.slice(0, 200);
+            const ref = parseTaskRef(text.trim());
+            if (ref?.kind === 'ref') q.qRef = { key: ref.key, number: ref.number };
+        }
+        const run = async () => {
+            const page = await this.store.listTasks(q);
+            return { total: page.total, items: await this.taskViews(page.items) };
+        };
+        const cache = this.cache;
+        if (!cache) return run();
+        // The key says who asks and what: the answer depends on the caller's projects and on `assignee=me`; one project's writes drop its lists, any write the cross-project ones
+        const { now: _now, startOfToday, endOfToday, endOfWeek, ...rest } = q;
+        const key = `list:${createHash('sha256').update(JSON.stringify([access.identity, rest, startOfToday, endOfToday, endOfWeek, q.due === 'overdue' ? Math.floor(this.now().getTime() / (LIST_CACHE_SECONDS * 1000)) : 0])).digest('hex').slice(0, 40)}`;
+        return cache.getOrCreate(key, run, { ttl: LIST_CACHE_SECONDS, tags: [projectId ? `project:${projectId}` : 'lists'] });
+    }
+
+    private dayBounds(): Pick<TaskQuery, 'now' | 'startOfToday' | 'endOfToday' | 'endOfWeek'> {
+        const now = this.now();
+        const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        return { now: now.toISOString(), startOfToday: new Date(start).toISOString(), endOfToday: new Date(start + DAY_MS).toISOString(), endOfWeek: new Date(start + 7 * DAY_MS).toISOString() };
+    }
+
+    // ------------------------------------------------------------------ the board
+
+    async board(caller: TasksCaller, ref: string) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'viewer');
+        const run = async () => {
+            const [statuses, columns] = await Promise.all([this.store.listStatuses(ctx.project.id), this.store.board(ctx.project.id, LIMITS.boardPageSize)]);
+            const byStatus = new Map(columns.map((c) => [c.statusId, c]));
+            const views = await this.taskViews(columns.flatMap((c) => c.items));
+            const byId = new Map(views.map((v) => [v.id, v]));
+            return {
+                project: { id: ctx.project.id, key: ctx.project.key, name: ctx.project.name, archived: ctx.project.archivedAt !== null, version: ctx.project.version },
+                statuses: statuses.map((s) => ({ ...this.statusView(s), total: byStatus.get(s.id)?.total ?? 0, items: (byStatus.get(s.id)?.items ?? []).map((i) => byId.get(i.id)!) })),
+            };
+        };
+        return this.cached(`board:${ctx.project.id}`, ctx.project.id, run);
+    }
+
+    async boardPage(caller: TasksCaller, ref: string, statusId: string, query: Record<string, unknown> = {}) {
+        const access = await this.access(caller);
+        const ctx = await this.project(access, ref, 'viewer');
+        const base = pagingOf({ size: LIMITS.boardPageSize, ...query });
+        const status = (await this.store.listStatuses(ctx.project.id)).find((s) => s.id === statusId);
+        if (!status) throw TasksError.notFound();
+        const run = async () => {
+            const page = await this.store.boardPage(ctx.project.id, statusId, base);
+            return { total: page.total, items: await this.taskViews(page.items) };
+        };
+        return this.cached(`boardpage:${ctx.project.id}:${statusId}:${base.page}:${base.size}`, ctx.project.id, run);
+    }
+
+    private cached<T>(key: string, projectId: string, run: () => Promise<T>): Promise<T> {
+        return this.cache ? this.cache.getOrCreate(key, run, { ttl: LIST_CACHE_SECONDS, tags: [`project:${projectId}`] }) : run();
+    }
+
+    // ------------------------------------------------------------------ comments, activity, watching
+
+    private commentView(c: CommentRecord, names: Map<string, string>) {
+        return {
+            id: c.id,
+            taskId: c.taskId,
+            author: { id: c.authorId, name: names.get(c.authorId) ?? c.authorId },
+            body: c.deletedAt ? null : c.body,
+            editedAt: c.editedAt,
+            deletedAt: c.deletedAt,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+        };
+    }
+
+    async listComments(caller: TasksCaller, ref: string, query: Record<string, unknown> = {}) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'viewer');
+        const page = await this.store.listComments(ctx.task.id, pagingOf(query));
+        const names = await this.names(page.items.map((c) => c.authorId));
+        return { total: page.total, items: page.items.map((c) => this.commentView(c, names)) };
+    }
+
+    async addComment(caller: TasksCaller, ref: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'member');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['body']);
+        const text = this.text(body.body, 'body', LIMITS.comment, { min: 1, trim: false });
+        if (!text.trim()) throw TasksError.invalidField('body', 'body is required');
+        const now = this.stamp();
+        const id = randomUUID();
+        const mentions = (await this.mentionsIn(text, 'body', ctx)).map((u) => this.mention(ctx.task.id, id, u, access, now));
+        const comment: CommentRecord = { id, taskId: ctx.task.id, authorId: access.actorId, body: text, editedAt: null, deletedAt: null, createdAt: now, updatedAt: now };
+        await this.store.insertComment(comment, this.activity(ctx.task.id, access, now, 'commented', null), mentions, []);
+        await this.emit('task:commented', access, ctx, { task: ctx.task });
+        return this.commentView(comment, await this.names([comment.authorId]));
+    }
+
+    private async commentOf(ctx: TaskContext, id: string): Promise<CommentRecord> {
+        const comment = await this.store.getComment(id);
+        if (!comment || comment.taskId !== ctx.task.id || comment.deletedAt) throw TasksError.notFound();
+        return comment;
+    }
+
+    async editComment(caller: TasksCaller, ref: string, commentId: string, input: unknown) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'member');
+        const comment = await this.commentOf(ctx, commentId);
+        // Everyone edits their own comments; nobody edits another's
+        if (comment.authorId !== access.actorId) throw TasksError.forbidden('to edit only your own comments');
+        const body = this.bodyOf(input);
+        this.onlyFields(body, ['body']);
+        const text = this.text(body.body, 'body', LIMITS.comment, { min: 1, trim: false });
+        if (!text.trim()) throw TasksError.invalidField('body', 'body is required');
+        const now = this.stamp();
+        const before = new Set(await this.mentionsIn(comment.body, 'body', ctx).catch(() => [] as string[]));
+        const mentions = (await this.mentionsIn(text, 'body', ctx)).filter((u) => !before.has(u)).map((u) => this.mention(ctx.task.id, comment.id, u, access, now));
+        const updated = await this.store.updateComment(comment.id, { body: text, editedAt: now }, this.activity(ctx.task.id, access, now, 'comment_edited', null), mentions, now);
+        if (!updated) throw TasksError.notFound();
+        await this.emit('task:commented', access, ctx, { task: ctx.task });
+        return this.commentView(updated, await this.names([updated.authorId]));
+    }
+
+    async deleteComment(caller: TasksCaller, ref: string, commentId: string) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'member');
+        const comment = await this.commentOf(ctx, commentId);
+        // The author, or an admin of the project, deletes a comment
+        if (comment.authorId !== access.actorId && !roleAtLeast(ctx.role, 'admin')) throw TasksError.forbidden('the project role admin to delete the comments of others');
+        const now = this.stamp();
+        await this.store.updateComment(comment.id, { deletedAt: now }, this.activity(ctx.task.id, access, now, 'comment_deleted', null), [], now);
+        await this.emit('task:commented', access, ctx, { task: ctx.task });
+    }
+
+    async listActivity(caller: TasksCaller, ref: string, query: Record<string, unknown> = {}) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'viewer');
+        const page = await this.store.listActivity(ctx.task.id, pagingOf(query));
+        const names = await this.names(page.items.map((a) => a.actorId));
+        return { total: page.total, items: page.items.map((a) => ({ id: a.id, kind: a.kind, field: a.field, from: a.from, to: a.to, at: a.at, actor: { id: a.actorId, name: names.get(a.actorId) ?? a.actorId } })) };
+    }
+
+    async watch(caller: TasksCaller, ref: string, watching: boolean) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'viewer');
+        if (!access.userId) throw TasksError.invalidRequest('only a signed-in account can watch a task');
+        if (watching) await this.store.addWatchers(ctx.task.id, [access.userId], this.stamp());
+        else await this.store.removeWatcher(ctx.task.id, access.userId);
+        return { watching };
+    }
+
+    // ------------------------------------------------------------------ people
+
+    async peopleList(caller: TasksCaller, query: Record<string, unknown> = {}) {
+        const access = await this.access(caller);
+        if (query.project === undefined || query.project === '') throw TasksError.invalidField('project', 'project is required');
+        const ctx = await this.project(access, query.project, 'viewer');
+        const paging = pagingOf(query);
+        const dir = this.directory();
+        const needle = typeof query.q === 'string' ? query.q.trim().toLowerCase() : '';
+        const all = dir
+            ? (await dir.users())
+                  .filter((u) => !u.disabled && canSeeProject(ctx.project, ctx.members, this.subjectOf(u)) && (!needle || u.name.toLowerCase().includes(needle)))
+                  .sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.id < b.id ? -1 : 1))
+            : [];
+        return { total: all.length, items: all.slice(paging.skip, paging.skip + paging.size).map((u) => ({ id: u.id, name: u.name })) };
+    }
+
+    // ------------------------------------------------------------------ my work
+
+    async myWorkList(caller: TasksCaller, query: Record<string, unknown> = {}) {
+        const access = await this.access(caller);
+        const paging = pagingOf(query);
+        const kind = query.kind === undefined || query.kind === '' ? undefined : String(query.kind);
+        const own = MY_WORK_KINDS as readonly string[];
+        if (kind !== undefined && !own.includes(kind) && !this.myWork.kinds().includes(kind)) throw TasksError.invalidField('kind', `kind must be one of ${[...own, ...this.myWork.kinds()].join(', ')}`);
+        const now = this.now();
+        const q = { userId: access.userId ?? NIL_ID, scope: access.scope, limit: paging.skip + paging.size, now: now.toISOString(), dueBefore: new Date(now.getTime() + 3 * DAY_MS).toISOString() };
+        const ownKinds = (kind === undefined ? MY_WORK_KINDS : MY_WORK_KINDS.filter((k) => k === kind)) as MyWorkKind[];
+        const rows: MyWorkRow[] = [];
+        for (const k of ownKinds) rows.push(...(await this.store.myWork(k, q)));
+        const taskItems = await this.taskItems(rows);
+        const counts = access.userId ? await this.store.myWorkCounts(q) : { assigned: 0, due: 0, mentioned: 0, watching: 0 };
+        const provided = await this.myWork.collect(caller, kind, q.limit);
+        const items = [...taskItems, ...provided.items].sort(compareItems);
+        const totals: Record<string, number> = { ...counts, ...provided.totals };
+        const wanted = kind === undefined ? Object.keys(totals) : [kind];
+        return {
+            total: wanted.reduce((n, k) => n + (totals[k] ?? 0), 0),
+            totals,
+            unavailable: provided.unavailable,
+            items: items.slice(paging.skip, paging.skip + paging.size),
+        };
+    }
+
+    private async taskItems(rows: MyWorkRow[]): Promise<MyWorkItem[]> {
+        if (!rows.length) return [];
+        const [views, projects] = await Promise.all([this.taskViews(rows.map((r) => r.task)), this.store.getProjects(unique(rows.map((r) => r.task.projectId)))]);
+        const names = new Map(projects.map((p) => [p.id, p.name]));
+        return rows.map((r, i) => {
+            const v = views[i];
+            return {
+                kind: r.kind,
+                id: v.ref,
+                title: v.title,
+                subtitle: `${v.ref} · ${names.get(v.projectId) ?? v.projectKey}`,
+                url: `/x/tasks?task=${v.ref}`,
+                dueAt: v.dueAt,
+                priority: v.priority,
+                state: v.status.name,
+                source: 'tasks',
+                createdAt: r.at ?? v.createdAt,
+            };
+        });
+    }
+
+    // ------------------------------------------------------------------ housekeeping
+
+    /** Removes for good the tasks deleted more than `deletedTaskDays` ago. Returns how many. */
+    async cleanup(): Promise<number> {
+        const before = new Date(this.now().getTime() - this.settings.deletedTaskDays * DAY_MS).toISOString();
+        return this.store.purgeDeleted(before);
+    }
+
+    /** Whether an error is the sort a caller made (a 400 of paging). */
+    static isUserError(err: unknown): boolean {
+        return err instanceof TasksError || err instanceof PagingError;
+    }
+
+    /** The permission check for a plugin that acts on the server's behalf. */
+    static holds(permissions: string[] | undefined, permission: string): boolean {
+        return hasCliPermission(permissions, permission);
+    }
+}
+
+const WEIGHT: Record<string, number> = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };
+
+/** The order of My work: the most urgent first, then the newest, then by kind and id. */
+export function compareItems(a: MyWorkItem, b: MyWorkItem): number {
+    const w = (WEIGHT[b.priority ?? 'none'] ?? 0) - (WEIGHT[a.priority ?? 'none'] ?? 0);
+    if (w) return w;
+    if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+    if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}

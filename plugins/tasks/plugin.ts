@@ -1,0 +1,79 @@
+/**
+ * The entry point of the tasks plugin (`qodalis.entry`, `builder.addPlugin`): projects with a board and a list, tasks with a status,
+ * people, comments and a history, and one inbox per person (My work). With a `database` setting it keeps them in that database of the
+ * databases plugin; without one, in memory. The users plugin says who the accounts are (assignees, mentions, who sees a private
+ * project); the jobs plugin runs the daily removal of deleted tasks. Other plugins add entries to My work through the shared service
+ * `tasks` (`tasks.myWork.register`).
+ */
+import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
+import { CATEGORIES, DEFAULT_STATUSES, LIMITS, type StatusCategory } from './model';
+import { CliTasksBuilder, type TasksJobScheduler } from './builder';
+import { DEFAULT_TASKS_SETTINGS, type TasksSettings } from './service';
+
+export const plugin: CliPluginEntryInfo = {
+    id: 'tasks',
+    package: '@qodalis/cli-server-plugin-tasks',
+    title: 'Tasks',
+    icon: '✅',
+    requires: { users: '*', databases: '*' },
+    optional: { jobs: '*' },
+    provides: ['tasks'],
+};
+
+/** After the users, databases and jobs plugins whose accounts, database and scheduler it uses (and after flows, which adds to its My work). */
+export const order = 65;
+
+export const settings: CliConfigSettingDefinition[] = [
+    { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    { key: 'allowProjectCreation', label: 'Who may create projects', description: 'everyone: every account with tasks:use; admins: only tasks:admin', type: 'enum', default: 'everyone', validation: { options: ['everyone', 'admins'] } },
+    { key: 'deletedTaskDays', label: 'Deleted task days', description: 'A deleted task is kept this many days, then removed for good by the daily cleanup', type: 'number', default: 30, validation: { min: 1, max: 3650 } },
+    {
+        key: 'defaultStatuses',
+        label: 'Default statuses',
+        description: 'The statuses of a new project, in order: a list of { name, category (todo, active, done), color? }; it keeps at least one todo and one done status and at most 20',
+        type: 'json',
+        default: DEFAULT_STATUSES.map((s) => ({ name: s.name, category: s.category, color: s.color })),
+    },
+];
+
+export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+    const provider = await context.settings({ title: 'Tasks', description: 'Projects, tasks, a board and My work', settings });
+    const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
+    const readSettings = (): TasksSettings => {
+        const days = Number(provider.value('settings', 'deletedTaskDays'));
+        const raw = provider.value('settings', 'defaultStatuses');
+        const statuses: TasksSettings['defaultStatuses'] = Array.isArray(raw)
+            ? (raw as unknown[])
+                  .filter((s): s is { name: string; category: StatusCategory; color?: string | null } => !!s && typeof s === 'object' && typeof (s as { name?: unknown }).name === 'string' && CATEGORIES.includes((s as { category?: StatusCategory }).category as StatusCategory))
+                  .slice(0, LIMITS.statusesPerProject)
+            : DEFAULT_TASKS_SETTINGS.defaultStatuses;
+        return {
+            allowProjectCreation: text('allowProjectCreation') === 'admins' ? 'admins' : 'everyone',
+            deletedTaskDays: Number.isFinite(days) && days > 0 ? days : 30,
+            defaultStatuses: statuses.length ? statuses : DEFAULT_TASKS_SETTINGS.defaultStatuses,
+        };
+    };
+    const builder = new CliTasksBuilder();
+    const database = text('database');
+    if (database) {
+        const databases = context.services.get<CliDatabases>('databases');
+        if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before tasks, or empty the database setting');
+        builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
+    } else {
+        builder.useMemory();
+    }
+    builder.setSettings(readSettings).setAudit((entry) => context.audit(entry)).setLogger(context.logger);
+    const scheduler = context.services.get<TasksJobScheduler>('jobs.scheduler');
+    if (scheduler) builder.setScheduler(scheduler);
+    if (context.options.background === false) builder.background(false);
+    const configure = context.options.configure as ((builder: CliTasksBuilder) => void) | undefined;
+    if (typeof configure === 'function') configure(builder);
+    const result = builder.build();
+    await result.ready;
+    result.setServices(context.services);
+    if (typeof context.provide === 'function') context.provide('tasks', result.service);
+    else context.services.set('tasks', result.service);
+    (context.restart as { onShutdown?(name: string, fn: () => unknown): void }).onShutdown?.('tasks', () => result.dispose());
+    return result as unknown as CliPluginEntryResult;
+}

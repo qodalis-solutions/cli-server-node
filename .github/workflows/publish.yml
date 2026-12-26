@@ -54,6 +54,7 @@ jobs:
           cd ../messaging-fcm && npx tsc
           cd ../messaging-telegram && npx tsc
           cd ../flows && npx tsc
+          cd ../tasks && npx tsc
           cd ../events-database && npx tsc
           cd ../events-rabbitmq && npx tsc
           cd ../filesystem-json && npx tsc
@@ -157,6 +158,7 @@ jobs:
           publish_pkg plugins/messaging-fcm
           publish_pkg plugins/messaging-telegram
           publish_pkg plugins/flows
+          publish_pkg plugins/tasks
           publish_pkg plugins/events-database
           publish_pkg plugins/events-rabbitmq
           publish_pkg plugins/docker

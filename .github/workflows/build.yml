@@ -82,6 +82,7 @@ jobs:
           cd ../messaging-fcm && npx tsc
           cd ../messaging-telegram && npx tsc
           cd ../flows && npx tsc
+          cd ../tasks && npx tsc
           cd ../events-database && npx tsc
           cd ../events-rabbitmq && npx tsc
           cd ../filesystem-json && npx tsc

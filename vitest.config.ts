@@ -72,6 +72,10 @@ export default defineConfig({
                 __dirname,
                 'plugins/flows/index.ts',
             ),
+            '@qodalis/cli-server-plugin-tasks': path.resolve(
+                __dirname,
+                'plugins/tasks/index.ts',
+            ),
             '@qodalis/cli-server-plugin-messaging': path.resolve(
                 __dirname,
                 'plugins/messaging/index.ts',

@@ -59,6 +59,7 @@ describe('official plugins: dependencies', () => {
             reports: { optional: { 'data-explorer': '*', jobs: '*', messaging: '*' } },
             'reports-pdf': { requires: { reports: '*' } },
             'reports-xlsx': { requires: { reports: '*' } },
+            tasks: { requires: { databases: '*', users: '*' }, optional: { jobs: '*' } },
             'users-postgres': { requires: { users: 'before:*' } },
         });
     }, 30_000); // imports every official plugin: slow on a loaded machine

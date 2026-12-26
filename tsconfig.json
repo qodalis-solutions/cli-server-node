@@ -28,6 +28,7 @@
             "@qodalis/cli-server-plugin-identity": ["./plugins/identity/index.ts"],
             "@qodalis/cli-server-plugin-identity-github": ["./plugins/identity-github/index.ts"],
             "@qodalis/cli-server-plugin-flows": ["./plugins/flows/index.ts"],
+            "@qodalis/cli-server-plugin-tasks": ["./plugins/tasks/index.ts"],
             "@qodalis/cli-server-plugin-events-database": ["./plugins/events-database/index.ts"],
             "@qodalis/cli-server-plugin-events-rabbitmq": ["./plugins/events-rabbitmq/index.ts"],
             "@qodalis/cli-server-plugin-cache-redis": ["./plugins/cache-redis/index.ts"],

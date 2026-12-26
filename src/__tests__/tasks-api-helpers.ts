@@ -1,0 +1,97 @@
+/** The tasks plugin mounted on a server with the users plugin: callers with the permissions of a table, an `api` function and the events the plugin published. */
+import Database from 'better-sqlite3';
+import request from 'supertest';
+import type { CliEvent } from '@qodalis/cli-server-abstractions';
+import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
+import { protect } from './command-test-helpers';
+import { countingConnection } from './tasks-test-helpers';
+
+export const TASKS = '/api/v1/qcli/tasks';
+
+export interface TasksWorld {
+    cli: CliServerResult;
+    tasks: CliTasksPluginResult;
+    /** The statements the SQL store ran (empty for memory). */
+    statements: string[];
+    ids: Record<string, string>;
+    tokens: Record<string, string>;
+    events: CliEvent[];
+    api(method: 'get' | 'post' | 'put' | 'delete', path: string, who?: string, body?: object): request.Test;
+    dispose(): Promise<void>;
+}
+
+export interface WorldOptions {
+    store?: 'memory' | 'sql';
+    /** Users by name with their permissions (a group of their own holds them); the account `root` always exists. */
+    users?: Record<string, string[]>;
+    configure?: (builder: CliTasksBuilder) => void;
+    /** The server without the users plugin: everyone is the system. */
+    anonymous?: boolean;
+}
+
+const open: Array<() => Promise<void>> = [];
+
+/** Disposes every world started since the last call (`afterEach`). */
+export async function disposeWorlds(): Promise<void> {
+    for (const close of open.splice(0)) await close();
+}
+
+export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld> {
+    const cli = createCliServer({ allowAnonymousAdmin: true });
+    const builder = new CliTasksBuilder().background(false);
+    let db: Database.Database | undefined;
+    let statements: string[] = [];
+    if (options.store === 'sql') {
+        db = new Database(':memory:');
+        const counted = countingConnection(db);
+        statements = counted.statements;
+        builder.useConnection(counted.connection);
+    } else {
+        builder.useMemory();
+    }
+    options.configure?.(builder);
+    const tasks = builder.build();
+    cli.mountPlugin(tasks);
+    await tasks.ready;
+    const events: CliEvent[] = [];
+    cli.eventBus.subscribe('task:*', (e) => void events.push(e));
+    let tokens: Record<string, string> = {};
+    const ids: Record<string, string> = {};
+    if (!options.anonymous) {
+        const auth = await protect(cli, options.users ?? {});
+        tokens = auth.tokens;
+        for (const name of Object.keys(tokens)) ids[name] = (await auth.plugin.userStore.getUser(name))!.id;
+    }
+    const api: TasksWorld['api'] = (method, path, who, body) => {
+        let r = request(cli.app)[method](`${TASKS}${path}`);
+        if (who) r = r.set({ Authorization: `Bearer ${tokens[who]}` });
+        return body ? r.send(body) : r;
+    };
+    const dispose = async () => {
+        await tasks.dispose();
+        cli.eventSocketManager.dispose();
+        cli.logSocketManager.dispose();
+        db?.close();
+    };
+    open.push(dispose);
+    return { cli, tasks, statements, ids, tokens, events, api, dispose };
+}
+
+/** A project made by `who` with the given extra members; returns its view. */
+export async function makeProject(world: TasksWorld, who: string, body: Record<string, unknown> = {}): Promise<Record<string, any>> {
+    const res = await world.api('post', '/projects', who, { key: 'RB', name: 'RateBell', ...body });
+    if (res.status !== 201) throw new Error(`project: ${res.status} ${JSON.stringify(res.body)}`);
+    return res.body;
+}
+
+export async function makeTask(world: TasksWorld, who: string, project: string, body: Record<string, unknown> = {}): Promise<Record<string, any>> {
+    const res = await world.api('post', '/tasks', who, { project, title: 'A task', ...body });
+    if (res.status !== 201) throw new Error(`task: ${res.status} ${JSON.stringify(res.body)}`);
+    return res.body;
+}
+
+/** The status of a project by name. */
+export function statusOf(project: Record<string, any>, name: string): string {
+    return (project.statuses as Array<{ id: string; name: string }>).find((s) => s.name === name)!.id;
+}

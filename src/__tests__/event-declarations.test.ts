@@ -24,6 +24,7 @@ import { FLOWS_EVENTS } from '../../plugins/flows/events';
 import { JOBS_EVENTS, JOB_DEFINITION_EVENTS } from '../../plugins/jobs/events';
 import { MESSAGING_EVENTS } from '../../plugins/messaging/events';
 import { REPORTS_EVENTS } from '../../plugins/reports/events';
+import { TASKS_EVENTS } from '../../plugins/tasks/events';
 import { USERS_EVENTS } from '../../plugins/users/events';
 
 const decl = (type: string, extra: Partial<CliEventDeclaration> = {}): CliEventDeclaration => ({ type, description: type, group: 'T', ...extra });
@@ -204,6 +205,7 @@ describe('the catalog covers every type the code publishes', () => {
         ['jobs', [...JOBS_EVENTS, ...JOB_DEFINITION_EVENTS]],
         ['messaging', MESSAGING_EVENTS],
         ['reports', REPORTS_EVENTS],
+        ['tasks', TASKS_EVENTS],
         ['users', USERS_EVENTS],
     ];
     for (const [source, list] of sets) all.add(source, [...list]);
