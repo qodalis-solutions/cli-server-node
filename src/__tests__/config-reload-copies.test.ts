@@ -87,7 +87,9 @@ describe('settings reach every copy (contract 35.2)', () => {
         await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 77 } }, context);
         await until(() => seen.length === 1);
         expect(seen[0]).toMatchObject({ provider: 'billing', section: 'invoices', keys: ['dueDays'], origin: a.cli.instanceId });
-        expect(JSON.stringify(seen[0])).not.toContain('77');
+        // The value is nowhere in the event; `origin` (a random UUID) and `version` are left out of the scan, as a UUID can hold the digits 77 by chance
+        const { origin: _origin, version: _version, ...rest } = seen[0];
+        expect(JSON.stringify(rest)).not.toContain('77');
     });
 
     it('a section that cannot be read keeps its old value, is warned about and raises config:reload until a later reload works', async () => {
