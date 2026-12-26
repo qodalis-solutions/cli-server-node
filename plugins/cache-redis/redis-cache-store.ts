@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
 import { randomBytes } from 'crypto';
+import { RedisFailFast } from './fail-fast';
 import { cacheNamespaceOf, type CliCacheKeyInfo, type CliCacheStored, type CliCacheStoreStats, type ICliCacheStore } from '@qodalis/cli-server-abstractions';
 
 export const DEFAULT_REDIS_CACHE_KEY_PREFIX = 'qcli:cache:';
@@ -109,6 +110,8 @@ export class RedisCacheStore implements ICliCacheStore {
     readonly keyPrefix: string;
     private readonly ownsClient: boolean;
     private readonly now: () => number;
+    /** Contract 40: after a command was not answered, calls fail at once for a second. */
+    private readonly gate: RedisFailFast;
 
     constructor(options: RedisCacheStoreOptions) {
         if (options.client) {
@@ -125,6 +128,7 @@ export class RedisCacheStore implements ICliCacheStore {
         }
         this.keyPrefix = options.keyPrefix ?? `${DEFAULT_REDIS_CACHE_KEY_PREFIX}default:`;
         this.now = options.now ?? Date.now;
+        this.gate = new RedisFailFast(this.now);
     }
 
     private entryKey(key: string): string {
@@ -137,7 +141,7 @@ export class RedisCacheStore implements ICliCacheStore {
 
     /** Contacts Redis (connecting when the client connects lazily); rejects when it does not answer (contract 38). */
     async ping(): Promise<void> {
-        await this.client.ping();
+        await this.gate.probe(() => this.client.ping());
     }
 
     async stop(): Promise<void> {
@@ -151,7 +155,7 @@ export class RedisCacheStore implements ICliCacheStore {
 
     async get(key: string): Promise<CliCacheStored | undefined> {
         if (RedisCacheStore.internal(key)) return undefined;
-        const text = await this.client.get(this.entryKey(key));
+        const text = await this.gate.run(() => this.client.get(this.entryKey(key)));
         if (text === null) return undefined;
         const stored = JSON.parse(text) as CliCacheStored;
         return this.now() >= stored.staleUntil ? undefined : stored;
@@ -167,13 +171,13 @@ export class RedisCacheStore implements ICliCacheStore {
         const now = this.now();
         const px = Math.max(1, Math.ceil(entry.staleUntil - now));
         const tags = [...new Set(entry.tags)];
-        const replaced = await this.client.eval(SET_SCRIPT, 1 + tags.length, this.entryKey(key), ...tags.map((t) => this.tagPrefix + t), JSON.stringify(entry), px, key, this.tagPrefix, now, entry.staleUntil);
+        const replaced = await this.gate.run(() => this.client.eval(SET_SCRIPT, 1 + tags.length, this.entryKey(key), ...tags.map((t) => this.tagPrefix + t), JSON.stringify(entry), px, key, this.tagPrefix, now, entry.staleUntil));
         return Number(replaced) === 1;
     }
 
     async delete(key: string): Promise<boolean> {
         if (RedisCacheStore.internal(key)) return false;
-        const n = await this.client.eval(DELETE_SCRIPT, 1, this.entryKey(key), key, this.tagPrefix);
+        const n = await this.gate.run(() => this.client.eval(DELETE_SCRIPT, 1, this.entryKey(key), key, this.tagPrefix));
         return Number(n) > 0;
     }
 
@@ -181,7 +185,7 @@ export class RedisCacheStore implements ICliCacheStore {
         if (RedisCacheStore.internal(tag)) return 0;
         let deleted = 0;
         for (;;) {
-            const [done, remaining] = (await this.client.eval(DELETE_BY_TAG_SCRIPT, 1, this.tagPrefix + tag, this.keyPrefix, this.tagPrefix, TAG_BATCH, this.now())) as [number, number];
+            const [done, remaining] = (await this.gate.run(() => this.client.eval(DELETE_BY_TAG_SCRIPT, 1, this.tagPrefix + tag, this.keyPrefix, this.tagPrefix, TAG_BATCH, this.now()))) as [number, number];
             deleted += Number(done);
             if (Number(remaining) === 0) return deleted;
         }
@@ -193,7 +197,7 @@ export class RedisCacheStore implements ICliCacheStore {
         const match = `${globEscape(this.keyPrefix + prefix)}*`;
         const internal = `${this.keyPrefix}~`;
         do {
-            const [next, batch] = await this.client.scan(cursor, 'MATCH', match, 'COUNT', 500);
+            const [next, batch] = await this.gate.run(() => this.client.scan(cursor, 'MATCH', match, 'COUNT', 500));
             cursor = next;
             const keys = [...new Set(batch)].filter((k) => !k.startsWith(internal)).map((k) => k.slice(this.keyPrefix.length));
             if (keys.length) yield keys;
@@ -206,16 +210,16 @@ export class RedisCacheStore implements ICliCacheStore {
         for await (const keys of this.scanKeys(prefix)) {
             const pipe = this.client.pipeline();
             for (const key of keys) pipe.eval(DELETE_SCRIPT, 1, this.entryKey(key), key, this.tagPrefix);
-            const results = (await pipe.exec()) ?? [];
+            const results = this.gate.results((await this.gate.run(() => pipe.exec())) ?? []);
             deleted += results.filter(([err, n]) => !err && Number(n) > 0).length;
         }
         if (prefix === '') {
             // Everything: also the tag sets left behind
             let cursor = '0';
             do {
-                const [next, batch] = await this.client.scan(cursor, 'MATCH', `${globEscape(this.tagPrefix)}*`, 'COUNT', 500);
+                const [next, batch] = await this.gate.run(() => this.client.scan(cursor, 'MATCH', `${globEscape(this.tagPrefix)}*`, 'COUNT', 500));
                 cursor = next;
-                if (batch.length) await this.client.del(...batch);
+                if (batch.length) await this.gate.run(() => this.client.del(...batch));
             } while (cursor !== '0');
         }
         return deleted;
@@ -228,7 +232,7 @@ export class RedisCacheStore implements ICliCacheStore {
         for await (const keys of this.scanKeys(prefix)) {
             const pipe = this.client.pipeline();
             for (const key of keys) pipe.get(this.entryKey(key));
-            const results = (await pipe.exec()) ?? [];
+            const results = this.gate.results((await this.gate.run(() => pipe.exec())) ?? []);
             results.forEach(([err, text], i) => {
                 if (err || typeof text !== 'string') return;
                 const stored = JSON.parse(text) as CliCacheStored;
@@ -273,10 +277,10 @@ export class RedisCacheStore implements ICliCacheStore {
         if (RedisCacheStore.internal(key)) return undefined;
         const lockKey = `${this.keyPrefix}~lock:${key}`;
         const token = randomBytes(16).toString('hex');
-        const got = await this.client.set(lockKey, token, 'PX', Math.max(1, Math.floor(ms)), 'NX');
+        const got = await this.gate.run(() => this.client.set(lockKey, token, 'PX', Math.max(1, Math.floor(ms)), 'NX'));
         if (got !== 'OK') return undefined;
         return async () => {
-            await this.client.eval(UNLOCK_SCRIPT, 1, lockKey, token);
+            await this.gate.run(() => this.client.eval(UNLOCK_SCRIPT, 1, lockKey, token));
         };
     }
 }

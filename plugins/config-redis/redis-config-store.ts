@@ -9,6 +9,7 @@ import {
     type CliConfigValue,
     type ICliConfigStore,
 } from '@qodalis/cli-server-abstractions';
+import { RedisFailFast } from './fail-fast';
 
 /** The key prefix when none is given: `qcli:config:<provider>:<section>`. */
 export const DEFAULT_REDIS_CONFIG_KEY_PREFIX = 'qcli:config:';
@@ -48,6 +49,7 @@ return out
 export interface CliRedisConfigClient {
     hgetall(key: string): Promise<Record<string, string>>;
     eval(script: string, numberOfKeys: number, ...args: Array<string | number>): Promise<unknown>;
+    ping?(): Promise<unknown>;
     quit?(): Promise<unknown>;
     on?(event: 'error', listener: (err: Error) => void): unknown;
     /** Where it connects (ioredis' parsed options): shown by `describe()`, never the password. */
@@ -92,6 +94,8 @@ export class CliRedisConfigStore implements ICliConfigStore {
     private readonly maxRetries: number;
     private readonly ownsClient: boolean;
     readonly commandTimeoutMs: number;
+    /** Contract 40: after a command was not answered, calls fail at once for a second. */
+    private readonly gate = new RedisFailFast();
 
     constructor(options: CliRedisConfigStoreOptions) {
         const timeout = options.commandTimeoutMs;
@@ -136,12 +140,12 @@ export class CliRedisConfigStore implements ICliConfigStore {
     }
 
     async read(provider: string, section: string): Promise<CliConfigStoredSection> {
-        return parseHash(await this.client.hgetall(this.keyOf(provider, section)));
+        return parseHash(await this.gate.run(() => this.client.hgetall(this.keyOf(provider, section))));
     }
 
     async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {
         if (sections.length === 0) return [];
-        const reply = await this.client.eval(REDIS_CONFIG_VERSIONS_SCRIPT, sections.length, ...sections.map((s) => this.keyOf(s.provider, s.section)));
+        const reply = await this.gate.run(() => this.client.eval(REDIS_CONFIG_VERSIONS_SCRIPT, sections.length, ...sections.map((s) => this.keyOf(s.provider, s.section))));
         return Array.isArray(reply) ? reply.map((v) => Number(v) || 0) : sections.map(() => 0);
     }
 
@@ -158,14 +162,8 @@ export class CliRedisConfigStore implements ICliConfigStore {
                 throw new CliConfigConflictError(String(current.version));
             }
             const values = applyCliConfigChanges(current.values, changes);
-            const reply = await this.client.eval(
-                REDIS_CONFIG_WRITE_SCRIPT,
-                1,
-                key,
-                current.version,
-                JSON.stringify(values),
-                new Date().toISOString(),
-                this.ttlSeconds,
+            const reply = await this.gate.run(() =>
+                this.client.eval(REDIS_CONFIG_WRITE_SCRIPT, 1, key, current.version, JSON.stringify(values), new Date().toISOString(), this.ttlSeconds),
             );
             const [ok, version] = Array.isArray(reply) ? reply.map(Number) : [NaN, NaN];
             if (ok === 1) return { values: cloneCliConfigValue(values) as Record<string, CliConfigValue>, version };
@@ -174,6 +172,11 @@ export class CliRedisConfigStore implements ICliConfigStore {
             if (expectedVersion !== undefined) throw new CliConfigConflictError(String(version));
             if (attempt >= this.maxRetries) throw new Error(`config section ${provider}.${section}: too many concurrent writes`);
         }
+    }
+
+    /** Contacts Redis (always, whatever the fail-fast window); rejects when it does not answer. */
+    async ping(): Promise<void> {
+        await this.gate.probe(async () => (this.client.ping ? this.client.ping() : this.client.hgetall(`${this.keyPrefix}~ping`)));
     }
 
     /** Ends the client the store created from `url`; a client given to it is left open. */

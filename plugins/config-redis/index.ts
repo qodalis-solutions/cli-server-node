@@ -10,3 +10,4 @@ export {
 export { configRedisInstalledPlugin } from './package-info';
 /** The plugin's entry point (`builder.addPlugin(configRedisPluginEntry, options)`; what the marketplace loads). */
 export * as configRedisPluginEntry from './plugin';
+export { RedisUnavailableError, RedisFailFast, REDIS_FAIL_FAST_MS } from './fail-fast';
