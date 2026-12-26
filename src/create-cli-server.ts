@@ -1159,6 +1159,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             '/api/v1/qcli/cache',
             createCliCacheController({
                 cache,
+                copy: instanceId,
                 can: (req, permission) => {
                     const ctx = req.qcliServerAuth;
                     if (ctx && serverAuth) return authHasPermission(serverAuth, ctx, permission);

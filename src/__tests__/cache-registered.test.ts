@@ -63,7 +63,7 @@ describe('registered local caches', () => {
         expect((await clear(tokens.manager, { registered: 'demo.readonly' })).body).toMatchObject({ code: 'invalid_request' });
         expect((await clear(tokens.manager, { registered: 'demo.nothing' })).status).toBe(404);
         expect((await clear(tokens.manager, { registered: 'demo.graphs', all: true })).status).toBe(400);
-        expect((await clear(tokens.manager, { registered: 'demo.graphs' })).body).toEqual({ deleted: 2 });
+        expect((await clear(tokens.manager, { registered: 'demo.graphs' })).body).toEqual({ cleared: true, copy: cli.instanceId, deleted: 2 });
         expect(graphs()).toEqual([]);
         expect(audit.filter((a) => a.event === 'cache.clear').map((a) => a.details)).toEqual(['registered demo.graphs (this copy only): 2 cleared']);
     });

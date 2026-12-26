@@ -7,6 +7,8 @@ export interface CliCacheControllerDeps {
     /** Whether the caller holds the permission (every one on a server without sign-in, except admin ones for an anonymous caller). */
     can(req: Request, permission: string): boolean;
     audit?(req: Request, event: string, details: string): void;
+    /** The name of this copy, as its heartbeats say it (`instanceId`): a registered cache is cleared on this copy only and the answer names it (contract 36). */
+    copy?: string;
 }
 
 const READ = 'cache:read';
@@ -98,7 +100,7 @@ export function createCliCacheController(deps: CliCacheControllerDeps): Router {
             const after = deps.cache.registeredStats().find((s) => s.id === body.registered)?.entries ?? 0;
             const cleared = Math.max(0, before - after);
             deps.audit?.(req, 'cache.clear', `registered ${body.registered} (this copy only): ${cleared} cleared`);
-            return void res.json({ deleted: cleared });
+            return void res.json({ cleared: true, copy: deps.copy ?? '', deleted: cleared });
         }
         const cache = storeOf(req, res, body as Record<string, unknown>);
         if (!cache) return;

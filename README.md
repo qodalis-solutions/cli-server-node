@@ -1053,7 +1053,7 @@ With the Redis store nothing is announced by the service (the store is shared; t
 `cache.registerLocal({ name, title, stats: () => ({ entries, bytes?, hits?, misses? }), clear?: () => void })` (`name` is `<plugin>.<what>`, one per name; it returns the function that
 unregisters it, and the host drops a plugin's registrations when it stops). `GET /cache/stats` lists them in `stores` with `kind: "registered"`, `title`, `plugin`, `canClear` (and
 `unavailable: true` with zeros when `stats()` throws), never keys or values; they are this copy's numbers and cannot be chosen with `?store=`. One with a `clear` is emptied with
-`POST /cache/clear { "registered": "<name>" }` (answers `{ deleted }`, the entries it held less the ones it holds) or `cache clear --registered <name> --yes`; both need `cache:manage`,
+`POST /cache/clear { "registered": "<name>" }` (answers `{ cleared: true, copy, deleted }`: `copy` is the name this copy's heartbeats use, `deleted` the entries it held less the ones it holds; the cache is cleared on this copy only) or `cache clear --registered <name> --yes`; both need `cache:manage`,
 are audited (`cache.clear`, "registered <name> (this copy only)") and touch this copy only. `cache stats` prints them under "Kept in this process". Registered by the server's own
 plugins: `flows.compiled-graphs`, `flows.expressions`, `events-database.groups` (stats only: the plugin passes the function, the events code never calls the cache) and `docker.folder-checks`.
 
