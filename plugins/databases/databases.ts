@@ -37,6 +37,7 @@ export class CliDatabases {
     add(runner: CliMigrationRunner): void {
         if (this.runners.has(runner.name)) throw new Error(`migration database already added: ${runner.name}`);
         this.runners.set(runner.name, runner);
+        this.watch(runner);
     }
 
     /**
@@ -46,25 +47,32 @@ export class CliDatabases {
     setHealthServices(services: { get<T = unknown>(name: string): T | undefined }): void {
         for (const runner of this.runners.values()) {
             if (this.healthHandles.has(runner.name)) continue;
-            const handle = registerPluginHealth(services, `databases:${runner.name}`, `Database: ${runner.name}`, DIALECT_LABELS[runner.dialect] ?? runner.dialect);
-            this.healthHandles.set(runner.name, handle);
-            runner.wrapConnection((connection) => ({
-                ...connection,
-                session: async (fn) => {
-                    let opened = false;
-                    try {
-                        return await connection.session((db) => {
-                            opened = true;
-                            handle.ok();
-                            return fn(db);
-                        });
-                    } catch (err) {
-                        if (!opened) handle.failing(err);
-                        throw err;
-                    }
-                },
-            }));
+            this.healthHandles.set(runner.name, registerPluginHealth(services, `databases:${runner.name}`, `Database: ${runner.name}`, DIALECT_LABELS[runner.dialect] ?? runner.dialect));
         }
+    }
+
+    /**
+     * Wraps the connection of a database when it is added, so every user of it (the stores of the jobs, flows, reports, content and messaging
+     * plugins, the events transport) is seen, whenever they took the connection: the handle is looked up per session.
+     */
+    private watch(runner: CliMigrationRunner): void {
+        runner.wrapConnection((connection) => ({
+            ...connection,
+            session: async (fn) => {
+                const handle = this.healthHandles.get(runner.name);
+                let opened = false;
+                try {
+                    return await connection.session((db) => {
+                        opened = true;
+                        handle?.ok();
+                        return fn(db);
+                    });
+                } catch (err) {
+                    if (!opened) handle?.failing(err);
+                    throw err;
+                }
+            },
+        }));
     }
 
     /** Takes the entries out of the health list (the plugin stops). */
