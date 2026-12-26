@@ -77,27 +77,27 @@ describe('groups', () => {
         bus.subscribe('a:one', (e) => {
             calls.push(e.id);
             if (fail) throw new Error('x'.repeat(3000));
-        }, { group: 'test.dead', maxAttempts: 3 });
+        }, { group: 'test.dlq', maxAttempts: 3 });
         await bus.publish('a:one');
         await waitFor(() => calls.length === 3);
         await sleep(20);
-        const dead = await bus.deadLetters('test.dead', 1, 10);
+        const dead = await bus.deadLetters('test.dlq', 1, 10);
         expect(dead.total).toBe(1);
-        expect(dead.items[0]).toMatchObject({ id: calls[0], group: 'test.dead', attempts: 3 });
+        expect(dead.items[0]).toMatchObject({ id: calls[0], group: 'test.dlq', attempts: 3 });
         expect(dead.items[0].error).toHaveLength(2000);
         expect(dead.items[0].event.type).toBe('a:one');
         expect((await bus.transportStats()).groups[0].dead).toBe(1);
 
         fail = false;
-        expect(await bus.replay('test.dead')).toBe(1);
+        expect(await bus.replay('test.dlq')).toBe(1);
         await waitFor(() => calls.length === 4);
-        expect((await bus.deadLetters('test.dead', 1, 10)).total).toBe(0);
+        expect((await bus.deadLetters('test.dlq', 1, 10)).total).toBe(0);
 
         fail = true;
         await bus.publish('a:one');
         await sleep(60);
-        expect(await bus.discard('test.dead')).toBe(1);
-        expect((await bus.deadLetters('test.dead', 1, 10)).total).toBe(0);
+        expect(await bus.discard('test.dlq')).toBe(1);
+        expect((await bus.deadLetters('test.dlq', 1, 10)).total).toBe(0);
     });
 
     it('a handler over the time limit is a failed delivery', async () => {
@@ -396,7 +396,7 @@ describe('batch groups on the memory transport', () => {
     it('after maxAttempts every event of a failing batch is a dead letter', async () => {
         const bus = busWith(new MemoryEventTransport({ retryDelay: () => 5 }));
         await bus.start();
-        bus.subscribeBatch('a:*', () => { throw new Error('no'); }, { group: 'test.dead', maxAttempts: 2 });
+        bus.subscribeBatch('a:*', () => { throw new Error('no'); }, { group: 'test.dlq', maxAttempts: 2 });
         await bus.publish('a:one', { n: 1 });
         await bus.publish('a:one', { n: 2 });
         await sleep(100);

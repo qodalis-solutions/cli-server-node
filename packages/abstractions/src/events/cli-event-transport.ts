@@ -29,9 +29,12 @@ export interface CliEventSubscribeOptions {
 export const MIN_EVENT_RATE = 0.1;
 export const MAX_EVENT_RATE = 1000;
 
-/** A group name: `<plugin>.<purpose>`. */
-/** A name may not start with `paused.`: on RabbitMQ `<exchange>.paused.<group>` is the marker of a paused group (contract 32). */
-export const EVENT_GROUP_NAME = /^(?!paused\.)[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+/**
+ * A group name: `<plugin>.<purpose>`. It may not start with the segment `paused` or `instance`, may not end with the
+ * segment `dead` and may not contain the segment `retry` followed by another segment: on RabbitMQ those names are
+ * queues of another group or of a copy (contract 34).
+ */
+export const EVENT_GROUP_NAME = /^(?!(?:paused|instance)\.)(?!.*\.dead$)(?!.*\.retry\.)[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
 /** The fixed delays before the 2nd, 3rd, ... delivery of one event to one group; the last repeats. */
 export const EVENT_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 180_000, 1_080_000];
 export const DEFAULT_EVENT_ATTEMPTS = 5;

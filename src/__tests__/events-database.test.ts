@@ -333,9 +333,9 @@ function suite(name: string, backend: Backend): void {
             const a = await make(0, 'copy-a');
             const ok: string[] = [];
             await a.transport.addGroup(group('test.keep', 'k:ok', (e) => void ok.push(e.id)));
-            await a.transport.addGroup(group('test.dead', 'k:bad', () => { throw new Error('no'); }, 1));
+            await a.transport.addGroup(group('test.dlq', 'k:bad', () => { throw new Error('no'); }, 1));
             await a.transport.publish([event('k:ok'), event('k:bad')]);
-            await until(async () => ok.length === 1 && (await a.transport.stats()).groups.find((g) => g.group === 'test.dead')!.dead === 1);
+            await until(async () => ok.length === 1 && (await a.transport.stats()).groups.find((g) => g.group === 'test.dlq')!.dead === 1);
             await a.transport.idle();
             expect(await count('Events')).toBe(2);
             nowMs += 71 * 3_600_000;
@@ -345,7 +345,7 @@ function suite(name: string, backend: Backend): void {
             await a.transport.retention();
             // the delivered event is gone, the dead letter keeps its event
             expect(await count('Events')).toBe(1);
-            expect((await a.transport.deadLetters('test.dead', 1, 10)).items[0].event.type).toBe('k:bad');
+            expect((await a.transport.deadLetters('test.dlq', 1, 10)).items[0].event.type).toBe('k:bad');
         });
 
         it('instance groups of dead copies are removed with their deliveries; a copy that stops removes its own', async () => {
