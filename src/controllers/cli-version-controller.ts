@@ -1,8 +1,10 @@
 import { Router } from 'express';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import * as os from 'os';
 import * as path from 'path';
 
-const SERVER_VERSION = '2.0.0';
+/** The server's package version (every server package shares one). */
+const SERVER_VERSION: string = PACKAGE_VERSION;
 
 /** Shell part of `/capabilities`: `shellAuth` only when the shell is enabled. */
 export interface ShellCapabilities {

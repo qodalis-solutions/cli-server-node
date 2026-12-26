@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import * as os from 'os';
 import { CliStructuredOutput, ICliCommandProcessor, isStreamCapable } from '../abstractions';
 import {
@@ -18,7 +19,8 @@ import { createLogger } from '../utils/logger';
 import { CapabilitiesOptions, resolveShellCapabilities } from './cli-version-controller';
 
 const logger = createLogger('CliController');
-const SERVER_VERSION = '1.0.0';
+/** The server's package version (every server package shares one). */
+const SERVER_VERSION: string = PACKAGE_VERSION;
 
 /** Options of {@link createCliController}. */
 export interface CliControllerOptions extends CapabilitiesOptions {

@@ -7,6 +7,7 @@ import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import { CliProcessCommand } from '../abstractions/cli-process-command';
 import { CliStructuredOutput } from '../abstractions';
 import { Express } from 'express';
+import { version as PACKAGE_VERSION } from '../../package.json';
 
 function parseSseEvents(text: string): Array<{ event: string; data: any }> {
     return text
@@ -124,7 +125,7 @@ describe('CLI Controllers (integration)', () => {
             expect(res.body).toEqual({
                 supportedVersions: [1],
                 preferredVersion: 1,
-                serverVersion: '2.0.0',
+                serverVersion: PACKAGE_VERSION,
             });
         });
 
@@ -137,7 +138,7 @@ describe('CLI Controllers (integration)', () => {
         it('should return v1 version info', async () => {
             const res = await request(app).get('/api/v1/qcli/version').expect(200);
 
-            expect(res.body).toEqual({ version: '1.0.0' });
+            expect(res.body).toEqual({ version: PACKAGE_VERSION });
         });
     });
 
