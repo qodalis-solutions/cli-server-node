@@ -2,7 +2,8 @@
  * What only a real Redis shows (QCLI_TEST_REDIS, e.g. `redis://localhost:16381/15`): the Lua scripts of the cache and config stores really run, time
  * really ends entries, SCAN pages a large keyspace, values of any content and size round-trip, an eviction by `maxmemory` is harmless, copies sharing
  * the store see each other and do not announce, and a Redis that restarts or hangs fails cleanly. The restart and hang tests also need the container
- * that runs the Redis (`QCLI_TEST_REDIS_CONTAINER`, for `docker restart` and `docker pause`).
+ * that runs the Redis (`QCLI_TEST_REDIS_CONTAINER`, for `docker exec ... shutdown`, `docker restart` and `maxmemory`): they stop the Redis and change its
+ * memory limit for a moment, so with the container set run this file alone (`vitest run src/__tests__/redis-real.test.ts`), on a Redis nobody else uses.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import Redis from 'ioredis';
