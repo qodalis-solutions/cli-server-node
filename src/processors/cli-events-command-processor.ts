@@ -45,6 +45,15 @@ const groupParam = new CliCommandParameterDescriptor('group', 'The group, such a
 /** Control characters out of text printed to a terminal (an event is data someone published). */
 const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
 
+/** A table whose text cells are cleaned like titles are (contract 30): an event type, a source, a pattern or a key can carry what a person's terminal would act on. */
+function cleanTable(out: ICliOutput, rows: ReadonlyArray<unknown[]>, columns: Parameters<ICliOutput['table']>[1], options?: Parameters<ICliOutput['table']>[2]): void {
+    out.table(
+        rows.map((row) => row.map((cell) => (typeof cell === 'string' ? printable(cell) : cell))),
+        columns,
+        options,
+    );
+}
+
 /** A whole number from `min` to `max` in `--name`, else `fallback`. */
 function intArg(command: CliProcessCommand, name: string, fallback: number, min: number, max: number): number {
     const raw = command.args?.[name];
@@ -93,7 +102,7 @@ class EventsCatalogProcessor extends CliCommandProcessor {
             out.info('No events.');
             return 0;
         }
-        out.table(
+        cleanTable(out,
             items.map((e) => [e.type, e.group, e.source, audienceLabel(e.audience), e.description]),
             [col.code('Type'), col.text('Group'), col.text('Source'), col.code('Audience'), col.text('Description')],
             { page: { skip: (page - 1) * size, take: size }, total: all.length },
@@ -215,7 +224,7 @@ class EventsListProcessor extends CliCommandProcessor {
             out.info('No events.');
             return 0;
         }
-        out.table(
+        cleanTable(out,
             items.map((e) => [e.timestamp, e.type, e.source, printable(JSON.stringify(e.data)).slice(0, 120)]),
             [col.text('Time'), col.code('Type'), col.text('Source'), col.text('Data')],
             { page: { skip: (page - 1) * size, take: size }, total: all.length },
@@ -316,7 +325,7 @@ class EventsTransportProcessor extends CliCommandProcessor {
         }
         out.info(`Transport ${stats.name} (${stats.durable ? 'durable' : 'not durable'}), instance ${bus.instanceId}${stats.instances !== undefined ? `, ${stats.instances} instance(s)` : ''}`);
         if (stats.groups.length) {
-            out.table(
+            cleanTable(out,
                 stats.groups.map((g) => [g.group, g.pattern, g.source, g.pending, g.inFlight, g.dead, g.lastDeliveredAt ?? '']),
                 [col.code('Group'), col.code('Pattern'), col.text('Plugin'), col.number('Pending'), col.number('In flight'), col.number('Dead'), col.text('Last delivery')],
             );
@@ -348,7 +357,7 @@ class EventsConnectionsProcessor extends CliCommandProcessor {
             out.info('No connections.');
             return 0;
         }
-        out.table(
+        cleanTable(out,
             items.map((c) => [c.id, c.connectedAt, `v${c.protocol}`, printable(c.userName ?? ''), printable(c.address), c.subscriptions, c.sent, c.dropped]),
             [col.code('Id'), col.text('Connected'), col.text('Protocol'), col.text('User'), col.text('Address'), col.number('Subs'), col.number('Sent'), col.number('Dropped')],
             { page: { skip: (page - 1) * size, take: size }, total: all.length },
@@ -386,7 +395,7 @@ class EventsSubscribersProcessor extends CliCommandProcessor {
         if (!result.items.length) {
             out.info('No subscribers.');
         } else {
-            out.table(
+            cleanTable(out,
                 result.items.map((s) => [s.kind, s.pattern, printable(s.title ?? s.id ?? s.group ?? ''), s.source, s.count ?? '']),
                 [col.text('Kind'), col.code('Pattern'), col.text('Title'), col.text('Source'), col.number('Count')],
                 { page: { skip: (page - 1) * size, take: size }, total: result.total },
@@ -435,22 +444,22 @@ class EventsStatsProcessor extends CliCommandProcessor {
                 return 0;
             }
             if ('points' in answer && 'type' in answer) {
-                out.table([[answer.type, answer.published, answer.delivered, answer.rate, answer.lastPublishedAt ?? '']], [col.code('Type'), col.number('Published'), col.number('Delivered'), col.number('Per second'), col.text('Last published')]);
+                cleanTable(out, [[answer.type, answer.published, answer.delivered, answer.rate, answer.lastPublishedAt ?? '']], [col.code('Type'), col.number('Published'), col.number('Delivered'), col.number('Per second'), col.text('Last published')]);
             } else if ('points' in answer) {
-                out.table(
+                cleanTable(out,
                     [[answer.key, answer.kind, answer.delivered, answer.failed, answer.retried, answer.deadLettered, answer.pending, answer.inFlight, answer.dead, answer.rate]],
                     [col.code('Key'), col.text('Kind'), col.number('Delivered'), col.number('Failed'), col.number('Retried'), col.number('Dead lettered'), col.number('Pending'), col.number('In flight'), col.number('Dead'), col.number('Per second')],
                 );
                 if (answer.lastError) out.warning(`Last error${answer.lastFailedAt ? ` (${answer.lastFailedAt})` : ''}: ${printable(answer.lastError)}`);
             } else {
                 const t = answer.totals;
-                out.table(
+                cleanTable(out,
                     [[t.published, t.delivered, t.failed, t.pending, t.inFlight, t.dead, t.socketsSent, t.socketsDropped, t.connections, t.rates.published, t.rates.delivered, t.rates.failed]],
                     [col.number('Published'), col.number('Delivered'), col.number('Failed'), col.number('Pending'), col.number('In flight'), col.number('Dead'), col.number('Sockets sent'), col.number('Sockets dropped'), col.number('Connections'), col.number('Pub/s'), col.number('Del/s'), col.number('Fail/s')],
                 );
-                if (answer.types.length) out.table(answer.types.map((r) => [r.type, r.published, r.delivered, r.rate]), [col.code('Type'), col.number('Published'), col.number('Delivered'), col.number('Per second')]);
+                if (answer.types.length) cleanTable(out, answer.types.map((r) => [r.type, r.published, r.delivered, r.rate]), [col.code('Type'), col.number('Published'), col.number('Delivered'), col.number('Per second')]);
                 if (answer.subscribers.length) {
-                    out.table(
+                    cleanTable(out,
                         answer.subscribers.map((r) => [r.key, printable(r.title ?? ''), r.delivered, r.failed, r.pending, r.dead, r.rate]),
                         [col.code('Subscriber'), col.text('Title'), col.number('Delivered'), col.number('Failed'), col.number('Pending'), col.number('Dead'), col.number('Per second')],
                     );
@@ -499,7 +508,7 @@ class EventsTypesProcessor extends CliCommandProcessor {
                 out.info('No custom event types.');
                 return 0;
             }
-            out.table(items.map((e) => [e.type, audienceLabel(e.audience), e.description]), [col.code('Type'), col.code('Audience'), col.text('Description')]);
+            cleanTable(out, items.map((e) => [e.type, audienceLabel(e.audience), e.description]), [col.code('Type'), col.code('Audience'), col.text('Description')]);
             return 0;
         }
         if (!holds(ADMIN)) return fail(out, `forbidden: missing permission ${ADMIN}`);
@@ -559,7 +568,7 @@ class EventsDeadLettersProcessor extends CliCommandProcessor {
             out.info('No dead letters.');
             return 0;
         }
-        out.table(
+        cleanTable(out,
             result.items.map((d) => [d.id, d.event.type, d.attempts, d.failedAt, printable(d.error).slice(0, 100)]),
             [col.code('Id'), col.code('Type'), col.number('Attempts'), col.text('Failed'), col.text('Error')],
             { page: { skip: (page - 1) * size, take: size }, total: result.total },
@@ -627,7 +636,7 @@ class EventsGroupsProcessor extends CliCommandProcessor {
             out.info('No groups.');
             return 0;
         }
-        out.table(
+        cleanTable(out,
             items.map((g) => [g.group, g.pattern, g.state + (g.state === 'paused' && !g.durable ? ' (this copy only)' : ''), g.pending, g.inFlight, g.dead, g.ratePerSecond ?? '', g.parallel, g.system ? 'system' : '']),
             [col.code('Group'), col.code('Pattern'), col.text('State'), col.number('Pending'), col.number('In flight'), col.number('Dead'), col.number('Rate /s'), col.number('Parallel'), col.text('')],
             { page: { skip: (page - 1) * size, take: size }, total: all.length },
@@ -751,7 +760,7 @@ class EventsScheduledProcessor extends CliCommandProcessor {
             out.info('Nothing is scheduled.');
             return 0;
         }
-        out.table(
+        cleanTable(out,
             shown.map((e) => [e.id, e.type, e.notBefore, e.requestedAt, e.source]),
             [col.code('Id'), col.code('Type'), col.text('Due'), col.text('Asked'), col.text('Source')],
             { page: { skip: (page - 1) * size, take: size }, total },

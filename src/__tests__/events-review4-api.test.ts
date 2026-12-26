@@ -1,5 +1,8 @@
 /** Review 4 of the HTTP API, commands, permissions and what answers reveal (contract 30). */
 import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { cliEventLimitProblem } from '@qodalis/cli-server-abstractions';
 import request from 'supertest';
 import { CliEventBus } from '../services/cli-event-bus';
 import { EventWaiters } from '../../plugins/flows/wait-for-event';
@@ -98,4 +101,44 @@ describe('review 4 api #4: a group this copy did not declare', () => {
         waiters.dispose();
         expect(seen[0]).toMatchObject({ group: 'flows.waits', system: true, purge: true });
     });
+});
+
+describe('review 4 api #5: control characters in event types and in what the commands print', () => {
+    const evil = 'x:\u001b]0;pwned\u0007\u001b[2J';
+
+    it('the route refuses a type with control characters (400 invalid_event), immediate or delayed; the command refuses it too', async () => {
+        const cli = server();
+        const { tokens } = await protect(cli, { pub: ['events:read', 'events:publish', 'commands:execute'] });
+        await cli.startEvents();
+        for (const extra of [{}, { delaySeconds: 600 }]) {
+            const r = await request(cli.app).post(`${E}/publish`).set(bearer(tokens.pub)).send({ type: evil, data: {}, ...extra });
+            expect(r.status).toBe(400);
+            expect(r.body.code).toBe('invalid_event');
+        }
+        const cmd = await runCommand(cli, `events publish '${evil}'`, tokens.pub);
+        expect(cmd.text).not.toContain('Published');
+        await cli.eventBus.publish(evil);
+        expect(cli.eventBus.history().some((e) => e.type === evil)).toBe(false);
+    });
+
+    it('every cell of the events tables is cleaned: a source with an ESC sequence reaches the terminal as spaces', async () => {
+        const cli = server();
+        const { tokens } = await protect(cli, { adm: ['events:read', 'events:admin', 'commands:execute'] });
+        await cli.startEvents();
+        await cli.eventBus.scheduleEvent('t:x', {}, undefined, { notBefore: later(), source: 'plug\u001b[2Jin' });
+        for (const line of ['events scheduled', 'events stats', 'events groups', 'events subscribers']) {
+            const r = await runCommand(cli, line, tokens.adm);
+            expect(JSON.stringify(r)).not.toContain('\\u001b');
+        }
+        expect((await runCommand(cli, 'events scheduled', tokens.adm)).plain).toContain('plug [2Jin');
+    });
+});
+
+describe('the event type vectors shared with the Python and .NET servers', () => {
+    const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-queues-vectors.json'), 'utf8')).eventTypeValidation;
+    for (const c of vectors.cases as Array<{ type: string; refused: boolean }>) {
+        it(`${JSON.stringify(c.type).slice(0, 40)} is ${c.refused ? 'refused' : 'accepted'}`, () => {
+            expect(cliEventLimitProblem(c.type, {}) !== undefined).toBe(c.refused);
+        });
+    }
 });

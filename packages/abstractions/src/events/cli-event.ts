@@ -76,9 +76,13 @@ export interface CliEventPublishOptions {
 /** Limits the bus checks before a transport sees an event (contract 21.3). */
 export const CLI_EVENT_LIMITS = { type: 200, id: 64, source: 100, dataBytes: 256 * 1024 } as const;
 
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
+
 /** Why an event is beyond the limits (`undefined` when it is within them). The bus refuses such an event; the route and the command answer 400 `invalid_event`. */
 export function cliEventLimitProblem(type: string, data: Record<string, unknown> | undefined, options?: { id?: string; source?: string }): string | undefined {
     if (type.length > CLI_EVENT_LIMITS.type) return `the event type is longer than ${CLI_EVENT_LIMITS.type} characters`;
+    // A type is printed in terminals and tables: no control characters (contract 30)
+    if (CONTROL_CHARACTERS.test(type)) return 'the event type contains control characters';
     if (options?.id !== undefined && options.id.length > CLI_EVENT_LIMITS.id) return `the event id is longer than ${CLI_EVENT_LIMITS.id} characters`;
     if (options?.source !== undefined && options.source.length > CLI_EVENT_LIMITS.source) return `the event source is longer than ${CLI_EVENT_LIMITS.source} characters`;
     let size: number;
