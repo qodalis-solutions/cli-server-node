@@ -846,7 +846,7 @@ export class FlowsService {
     /** `GET /flows/stats` (contract 25.1): computed from the stored runs when asked. */
     async stats(caller: FlowsCaller, query: Record<string, unknown> = {}) {
         this.require(caller, FlowsPermissions.read);
-        const raw = query.range === undefined || query.range === '' ? DEFAULT_FLOW_STATS_RANGE : query.range;
+        const raw = query.range == null || query.range === '' ? DEFAULT_FLOW_STATS_RANGE : query.range;
         if (typeof raw !== 'string' || !Object.prototype.hasOwnProperty.call(FLOW_STATS_RANGES, raw)) throw FlowsError.invalidField('range', `range must be one of ${Object.keys(FLOW_STATS_RANGES).join(', ')}`);
         const range = raw as FlowStatsRange;
         const cache = this.cache;

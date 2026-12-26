@@ -147,6 +147,7 @@ describe('flows MCP tools', () => {
         expect(runs.structuredContent.total).toBe(2);
         const stats = await call('flows_stats', { range: '1h' }, tokens.reader);
         expect(stats.structuredContent).toMatchObject({ range: '1h', bucketSeconds: 60, runs: { completed: 2 } });
+        expect((await call('flows_stats', { range: null }, tokens.reader)).structuredContent).toMatchObject({ range: '24h' });
         expect((await call('flows_stats', { range: '2h' }, tokens.reader)).structuredContent.error).toBe('invalid_field');
         const got = await call('flows_run_get', { id: waited.structuredContent.id }, tokens.reader);
         expect(got.structuredContent).toMatchObject({ status: 'completed', stepsTotal: 2 });
