@@ -175,6 +175,7 @@ export class CliDockerBuilder {
             },
             setCache: (cache) => {
                 service.cache = cache;
+                service.registerCaches(cache);
             },
             [CLI_INSTALLED_PLUGIN]: dockerInstalledPlugin,
         };

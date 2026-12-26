@@ -189,6 +189,9 @@ export class CompiledCache {
     private readonly limitsByFlow = new Map<string, number>();
     /** How many definitions were compiled (tests count it). */
     compiles = 0;
+    /** Reads that found a graph and reads that did not (the Cache tab). */
+    hits = 0;
+    misses = 0;
 
     constructor(
         private readonly registry: FlowStepRegistry,
@@ -201,6 +204,8 @@ export class CompiledCache {
 
     peek(key: string): CompiledGraph | undefined {
         const hit = this.graphs.get(key);
+        if (hit) this.hits++;
+        else this.misses++;
         if (hit) {
             this.graphs.delete(key);
             this.graphs.set(key, hit);
@@ -225,6 +230,11 @@ export class CompiledCache {
     /** `maxConcurrentRuns` of the flow's newest compiled published version, else the default. */
     maxConcurrentRuns(flowId: string): number {
         return this.limitsByFlow.get(flowId) ?? DEFAULT_LIMITS.maxConcurrentRuns;
+    }
+
+    /** Drops every graph (an administrator cleared the cache; they compile again on use). */
+    clear(): void {
+        this.graphs.clear();
     }
 
     get size(): number {

@@ -421,6 +421,8 @@ export {
     renderTemplate,
     renderConfig,
     expressionRoots,
+    expressionCacheStats,
+    clearExpressionCaches,
     isBareSecretReference,
     renderCommandTemplate,
     readsSecrets,

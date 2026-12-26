@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import { checkEventTrigger, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
 import type {
     AuditEntry,
     CliAttentionItemInput,
@@ -390,6 +390,7 @@ export class CliFlowsBuilder {
         pluginSteps.collect(true);
 
         const compiled = new CompiledCache(registry);
+        const unregisterCaches: Array<() => void> = [];
         const secrets: FlowSecretResolver = createSecretResolver({ ...this.secretSources, service: (name) => this.secretServiceFn()?.get(name) });
         let permissionCatalog: { all(): Array<{ name: string }> } | undefined;
         const holder: { worker?: FlowWorker; triggers?: FlowTriggers; tasks?: FlowTasksService; subflows?: SubflowService; waiters?: EventWaiters; count?: (flowId: string, outcome: 'started' | 'resumed' | 'failed') => void } = {};
@@ -615,6 +616,12 @@ export class CliFlowsBuilder {
             },
             setCache: (cache) => {
                 service.cache = cache;
+                // The caches this plugin keeps in its own process (contract 35.4): visible and clearable, never their content
+                for (const off of unregisterCaches.splice(0)) off();
+                unregisterCaches.push(
+                    cache.registerLocal({ name: 'flows.compiled-graphs', title: 'Compiled flow graphs', stats: () => ({ entries: compiled.size, hits: compiled.hits, misses: compiled.misses }), clear: () => compiled.clear() }),
+                    cache.registerLocal({ name: 'flows.expressions', title: 'Parsed expressions and templates', stats: () => expressionCacheStats(), clear: () => clearExpressionCaches() }),
+                );
             },
             setEventSubscribers: (registrar) => {
                 unregisterSubscribers?.();
@@ -640,6 +647,7 @@ export class CliFlowsBuilder {
             },
             prune,
             dispose: () => (disposing ??= (async () => {
+                for (const off of unregisterCaches.splice(0)) off();
                 unsubscribePlugins?.();
                 unsubscribeActions?.();
                 unregisterSubscribers?.();

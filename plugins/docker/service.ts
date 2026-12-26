@@ -1809,6 +1809,17 @@ export class DockerService {
     }
 
     private readonly folderChecks = new Map<string, { at: number; forbidden: boolean }>();
+    private folderCheckHits = 0;
+    private folderCheckMisses = 0;
+    private unregisterCaches: Array<() => void> = [];
+
+    /** Shows the folder checks on the Cache tab (contract 35.4): their count and hit rate, clearable on this copy; dropped by {@link dispose}. */
+    registerCaches(cache: ICliCache): void {
+        for (const off of this.unregisterCaches.splice(0)) off();
+        this.unregisterCaches.push(
+            cache.registerLocal({ name: 'docker.folder-checks', title: 'Stack folder checks', stats: () => ({ entries: this.folderChecks.size, hits: this.folderCheckHits, misses: this.folderCheckMisses }), clear: () => this.folderChecks.clear() }),
+        );
+    }
 
     /**
      * Section 14.7: a stack folder that is the server's data folder or the plugin's, lies inside one, or contains one (found by device
@@ -1819,7 +1830,11 @@ export class DockerService {
         const targets = [this.options.serverDataDir, this.options.dataDir].filter((x): x is string => typeof x === 'string' && x !== '');
         if (!targets.length) return false;
         const cached = this.folderChecks.get(folder);
-        if (cached && Date.now() - cached.at < 10_000) return cached.forbidden;
+        if (cached && Date.now() - cached.at < 10_000) {
+            this.folderCheckHits++;
+            return cached.forbidden;
+        }
+        this.folderCheckMisses++;
         const ids = new Set<string>();
         const reals: string[] = [];
         for (const t of targets) {
@@ -2092,6 +2107,7 @@ export class DockerService {
      * finished, so nothing still writes to the private folders or the stack folders afterwards.
      */
     async dispose(): Promise<void> {
+        for (const off of this.unregisterCaches.splice(0)) off();
         this.stopSampler();
         for (let round = 0; round < 5; round++) {
             for (const p of Array.from(this.composeProcesses)) p.kill();

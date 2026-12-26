@@ -279,6 +279,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
     private ticking?: Promise<void>;
     private readonly wakeNames = new Set<string>();
     private cache?: { at: number; rows: GroupRow[] };
+    private groupRowHits = 0;
+    private groupRowMisses = 0;
     private readonly queue: Queued[] = [];
     private queued = 0;
     private flushTimer?: ReturnType<typeof setTimeout>;
@@ -547,10 +549,19 @@ export class DatabaseEventTransport implements ICliEventTransport {
         }
     }
 
+    /** The numbers of the group rows this copy keeps for a few seconds (the plugin shows them on the Cache tab; the transport itself never uses the cache service). */
+    groupRowStats(): { entries: number; hits: number; misses: number } {
+        return { entries: this.cache?.rows.length ?? 0, hits: this.groupRowHits, misses: this.groupRowMisses };
+    }
+
     private async groupRows(): Promise<GroupRow[]> {
         const ttl = this.options.groupCacheMs ?? 5000;
         const nowMs = Date.now();
-        if (this.cache && nowMs - this.cache.at < ttl) return this.cache.rows;
+        if (this.cache && nowMs - this.cache.at < ttl) {
+            this.groupRowHits++;
+            return this.cache.rows;
+        }
+        this.groupRowMisses++;
         const rows = await this.session((db, t, q) => db.query<Row>(`SELECT ${q('Name')}, ${q('Pattern')}, ${q('Source')}, ${q('Kind')}, ${q('MaxAttempts')}, ${q('SeenAt')} FROM ${t('EventGroups')}`));
         const mapped = rows.map((r) => ({ name: String(r.Name), pattern: String(r.Pattern), source: String(r.Source), kind: (String(r.Kind) === 'instance' ? 'instance' : 'group') as 'group' | 'instance', maxAttempts: num(r.MaxAttempts) || DEFAULT_EVENT_ATTEMPTS, seenAt: String(r.SeenAt) }));
         this.cache = { at: nowMs, rows: mapped };

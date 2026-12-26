@@ -349,15 +349,30 @@ class Parser {
 // Parse and cache
 
 const cache = new Map<string, FlowExpressionNode>();
+let parseHits = 0;
+let parseMisses = 0;
+
+/** What the parse caches hold (parsed expressions and templates) and how often they answered; for the Cache tab, never the text. */
+export function expressionCacheStats(): { entries: number; hits: number; misses: number } {
+    return { entries: cache.size + templateCache.size, hits: parseHits, misses: parseMisses };
+}
+
+/** Empties the parse caches (they fill again on use). */
+export function clearExpressionCaches(): void {
+    cache.clear();
+    templateCache.clear();
+}
 
 /** Parses an expression (a small LRU keeps the last 1000). Throws {@link FlowExpressionError}. */
 export function parseExpression(source: string): FlowExpressionNode {
     const hit = cache.get(source);
     if (hit) {
+        parseHits++;
         cache.delete(source);
         cache.set(source, hit);
         return hit;
     }
+    parseMisses++;
     if (source.length > MAX_EXPRESSION_LENGTH) throw new FlowExpressionError('expression_limit', `the expression is longer than ${MAX_EXPRESSION_LENGTH} characters`, 1);
     const ast = new Parser(tokenize(source)).parse();
     cache.set(source, ast);
@@ -664,10 +679,12 @@ const templateCache = new Map<string, FlowTemplate>();
 export function parseTemplate(template: string): FlowTemplate {
     const hit = templateCache.get(template);
     if (hit) {
+        parseHits++;
         templateCache.delete(template);
         templateCache.set(template, hit);
         return hit;
     }
+    parseMisses++;
     const parts: FlowTemplatePart[] = [];
     let text = '';
     let i = 0;

@@ -50,5 +50,16 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     }
     await transport.ready();
     // A result without routes: the server takes the transport from it (`MountablePlugin.eventTransport`)
-    return { prefix: '/events-database', router: Router(), eventTransport: transport } as unknown as CliPluginEntryResult;
+    let unregister: (() => void) | undefined;
+    return {
+        prefix: '/events-database',
+        router: Router(),
+        eventTransport: transport,
+        // The group rows are kept in the transport's own memory (the events never use the cache service); the plugin hands the cache tab a function that reads their numbers
+        setCache: (cache: { registerLocal(r: { name: string; title: string; stats(): { entries: number; hits?: number; misses?: number } }): () => void }) => {
+            unregister?.();
+            unregister = cache.registerLocal({ name: 'events-database.groups', title: 'Event groups read from the database', stats: () => transport.groupRowStats() });
+        },
+        dispose: () => unregister?.(),
+    } as unknown as CliPluginEntryResult;
 }
