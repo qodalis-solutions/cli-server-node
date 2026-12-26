@@ -1,0 +1,91 @@
+/**
+ * `/status/live` and `/status/ready` are the probes of an orchestrator: they answer 200 without credentials on every
+ * composition of the server, while `/status/copies` stays guarded. The .NET port had a bug exactly here: the admin plugin's
+ * guard over the `/status` prefix refused the probes, and the tests only covered the bare server.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import request from 'supertest';
+import { createCliServer, CliServerResult } from '../create-cli-server';
+import { CliUsersBuilder, UsersPluginResult } from '../../plugins/users/index';
+import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin';
+import { V1, ROOT_PASS } from './command-test-helpers';
+
+const ADMIN_USER = 'dashadmin';
+const ADMIN_PASS = 'dashpass';
+
+interface Host {
+    cli: CliServerResult;
+    users?: UsersPluginResult;
+    admin?: CliAdminPluginResult;
+}
+
+const hosts: Host[] = [];
+afterEach(async () => {
+    for (const h of hosts.splice(0)) {
+        h.admin?.dispose();
+        h.users?.dispose();
+        h.cli.copies.stop();
+        await h.cli.eventBus.stop();
+        h.cli.eventSocketManager.dispose();
+        h.cli.logSocketManager.dispose();
+    }
+});
+
+async function start(withUsers: boolean, withAdmin: boolean): Promise<Host> {
+    const cli = createCliServer();
+    const users = withUsers ? new CliUsersBuilder().setDefaultAdminPassword(ROOT_PASS).setIpRateLimit(10_000).build() : undefined;
+    await users?.ready;
+    let admin: CliAdminPluginResult | undefined;
+    if (withAdmin) {
+        const builder = new CliAdminBuilder().setCredentials(ADMIN_USER, ADMIN_PASS).setJwtSecret('test-secret');
+        if (users) builder.setAuthProvider(users.serverAuth);
+        admin = builder.build({ registry: cli.registry, eventSocketManager: cli.eventSocketManager, builder: cli.builder, broadcastFn: () => {} });
+        admin.logBuffer.restoreConsole();
+        cli.mountPlugin(admin); // the demo's order: admin first, then users
+    }
+    if (users) cli.mountPlugin(users);
+    await cli.startEvents();
+    const host = { cli, users, admin };
+    hosts.push(host);
+    return host;
+}
+
+describe('the probes need no credentials on every composition, the copies list stays guarded', () => {
+    // [name, users plugin, admin plugin]: the guard of /status/copies is the sign-in of the users plugin, as for every other
+    // admin route (a server without one, even with the admin plugin and its own Console credentials, answers like the rest of its API)
+    const compositions: Array<[string, boolean, boolean]> = [
+        ['no plugins', false, false],
+        ['the users plugin only', true, false],
+        ['the admin plugin only', false, true],
+        ['the admin and users plugins', true, true],
+    ];
+
+    for (const [name, withUsers, withAdmin] of compositions) {
+        it(`${name}: /status/live and /status/ready answer 200 without credentials${withUsers ? ', /status/copies is refused' : ''}`, async () => {
+            const { cli } = await start(withUsers, withAdmin);
+            const live = await request(cli.app).get(`${V1}/status/live`);
+            expect(live.status).toBe(200);
+            const ready = await request(cli.app).get(`${V1}/status/ready`);
+            expect(ready.status).toBe(200);
+            // nothing of the copy is revealed to a caller without credentials
+            expect(JSON.stringify([live.body, ready.body])).not.toContain(cli.instanceId);
+            const copies = await request(cli.app).get(`${V1}/status/copies`);
+            if (withUsers) {
+                expect(copies.status).toBe(401);
+                expect(JSON.stringify(copies.body)).not.toContain(cli.instanceId);
+            } else {
+                // no sign-in at all: the same open answer as the rest of the API
+                expect(copies.status).toBe(200);
+            }
+        });
+    }
+
+    it('with the users plugin the admin plugin does not refuse the probes to a caller whose token is wrong either', async () => {
+        const { cli } = await start(true, true);
+        for (const path of ['live', 'ready']) {
+            const res = await request(cli.app).get(`${V1}/status/${path}`).set('Authorization', 'Bearer not-a-token');
+            expect(res.status, path).toBe(200);
+        }
+        await request(cli.app).get(`${V1}/status/copies`).set('Authorization', 'Bearer not-a-token').expect(401);
+    });
+});
