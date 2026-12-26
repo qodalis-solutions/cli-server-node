@@ -1652,7 +1652,12 @@ validation messages (`must be a number`, `must be at least 1`, `must be one of: 
   **Settings reach every copy**: on a `config:changed` from another copy, the core's stored providers and the Console plugins' settings (admin plugin) read the
   named section again from the store and run its `apply` as a local save does; a copy ignores its own event. A section that cannot be read or applied keeps its
   old value, logs a warning and fails the health entry `config:reload` until a later reload of it works. The subscription is a system one titled "Reloads
-  changed settings" (source `core`, and the admin plugin's for `console-plugins`) in `GET /events/subscribers`.
+  changed settings" (source `core`, and the admin plugin's for `console-plugins`) in `GET /events/subscribers`. **A reload never puts an older value over a newer
+  one**: reloads and saves of one section run one at a time, and a snapshot is applied only when its version is newer than the one the copy holds. **Settings
+  catch up**: a failed reload is tried again after 5 s, 10 s, 20 s ... at most 5 minutes, until it works, and every 5 minutes each copy compares the versions of its
+  sections with the store (one query for all sections when the store has `versions(sections)`: the database and Redis stores and the memory and JSON file ones do;
+  a store without it makes the copy read every section) and reloads the ones that are behind, so a lost `config:changed` is repaired; `config:reload` fails while a
+  section is behind. Option `config: { catchUp: { retryBaseMs, retryMaxMs, checkIntervalMs } }` is for tests.
 - **MCP** (when `mcp` is on): `config_list` (the default store, providers with their `storage` and `store`, and section summaries) and `config_get` (`provider`,
   `section?`, `key?`), read-only, need `config:read`; `config_set` (`provider`, `section`, `changes`, `version?`)
   needs `config:write` and is not read-only, so the MCP client's `QCLI_READ_ONLY` and the endpoint's own
