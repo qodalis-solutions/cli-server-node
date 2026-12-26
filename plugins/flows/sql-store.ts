@@ -32,6 +32,8 @@ import {
     type FlowRunListRow,
     type FlowRunQuery,
     type FlowRunRecord,
+    type FlowStatsQuery,
+    type FlowStatsRows,
     type FlowRunState,
     type FlowRunStatus,
     type FlowRunStepRecord,
@@ -1305,6 +1307,60 @@ export class SqlFlowsStore implements FlowsStore {
             const total = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('FlowRuns')}${clause}`, params))[0]?.N);
             const rows = await db.query<Row>(`SELECT ${cols} FROM ${t('FlowRuns')}${clause} ORDER BY ${order}${p.sql}`, [...params, ...p.params]);
             return { items: rows.map(SqlFlowsStore.runList), total };
+        });
+    }
+
+    async runStats(query: FlowStatsQuery): Promise<FlowStatsRows> {
+        return this.session(async (db, t, q) => {
+            const runs = t('FlowRuns');
+            const range = `${q('CreatedAt')} >= ? AND ${q('CreatedAt')} < ?`;
+            const span = [query.from, query.to];
+            // Times are stored as ISO strings, so a bucket is a prefix of the string (minute: 16 characters, hour: 13); epoch arithmetic is not portable. The length is a literal: a parameter would make the SELECT and GROUP BY expressions differ on PostgreSQL
+            const length = query.bucketSeconds === 60 ? 16 : 13;
+            const bucket = `${db.dialect === 'mssql' ? 'SUBSTRING' : 'SUBSTR'}(${q('CreatedAt')}, 1, ${length})`;
+            const done = `COALESCE(${q('CompletedAt')}, ${q('CreatedAt')})`;
+            const flowRows = await db.query<Row>(`SELECT COUNT(*) AS ${q('Total')}, SUM(CASE WHEN ${q('Enabled')} = 1 THEN 1 ELSE 0 END) AS ${q('EnabledN')} FROM ${t('Flows')}`);
+            const nowRows = await db.query<Row>(`SELECT ${q('Status')}, COUNT(*) AS ${q('N')}, MIN(${q('WaitSince')}) AS ${q('Since')} FROM ${runs} WHERE ${q('Status')} IN (${marks(ACTIVE_RUN_STATUSES.length)}) GROUP BY ${q('Status')}`, [...ACTIVE_RUN_STATUSES]);
+            const flowGroups = await db.query<Row>(
+                `SELECT ${q('FlowId')}, ${q('FlowName')}, ${q('Status')}, COUNT(*) AS ${q('N')}, MAX(${q('CreatedAt')}) AS ${q('LastCreated')}, MAX(${done}) AS ${q('LastDone')} FROM ${runs} WHERE ${range} GROUP BY ${q('FlowId')}, ${q('FlowName')}, ${q('Status')}`,
+                span,
+            );
+            const bucketGroups = await db.query<Row>(`SELECT ${bucket} AS ${q('Bucket')}, ${q('Status')}, COUNT(*) AS ${q('N')} FROM ${runs} WHERE ${range} GROUP BY ${bucket}, ${q('Status')}`, span);
+            const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: query.sampleLimit, skip: 0 });
+            const sample = await db.query<Row>(
+                `SELECT ${q('FlowId')}, ${q('StartedAt')}, ${q('CompletedAt')} FROM ${runs} WHERE ${range} AND ${q('Status')} IN (${marks(FINISHED_RUN_STATUSES.length)}) AND ${q('StartedAt')} IS NOT NULL AND ${q('CompletedAt')} IS NOT NULL ORDER BY ${q('CompletedAt')} DESC, ${q('Id')} DESC${p.sql}`,
+                [...span, ...FINISHED_RUN_STATUSES, ...p.params],
+            );
+            const now: FlowStatsRows['now'] = { queued: 0, running: 0, waiting: 0, waitingSince: null };
+            for (const r of nowRows) {
+                const status = String(r.Status) as 'queued' | 'running' | 'waiting';
+                now[status] = num(r.N);
+                if (status === 'waiting') now.waitingSince = iso(r.Since);
+            }
+            const rest = query.bucketSeconds === 60 ? ':00.000Z' : ':00:00.000Z';
+            return {
+                flows: { total: num(flowRows[0]?.Total), enabled: num(flowRows[0]?.EnabledN) },
+                now,
+                byFlow: flowGroups.map((r) => ({ flowId: String(r.FlowId), flowName: String(r.FlowName), status: String(r.Status) as FlowRunStatus, runs: num(r.N), lastCreatedAt: iso(r.LastCreated) ?? '', lastDoneAt: iso(r.LastDone) ?? '' })),
+                byBucket: bucketGroups.map((r) => ({ at: `${String(r.Bucket)}${rest}`, status: String(r.Status) as FlowRunStatus, runs: num(r.N) })),
+                sample: sample.map((r) => ({ flowId: String(r.FlowId), startedAt: iso(r.StartedAt) ?? '', completedAt: iso(r.CompletedAt) ?? '' })),
+            };
+        });
+    }
+
+    async lastFailureCodes(flowIds: string[], from: string, to: string): Promise<Map<string, string | null>> {
+        const codes = new Map<string, string | null>();
+        if (flowIds.length === 0) return codes;
+        return this.session(async (db, t, q) => {
+            const p = SqlFlowsStore.paging(db.dialect, { page: 1, size: 1, skip: 0 });
+            for (const flowId of flowIds) {
+                const rows = await db.query<Row>(
+                    `SELECT ${q('ErrorJson')} FROM ${t('FlowRuns')} WHERE ${q('FlowId')} = ? AND ${q('Status')} IN (?, ?) AND ${q('CreatedAt')} >= ? AND ${q('CreatedAt')} < ? ORDER BY COALESCE(${q('CompletedAt')}, ${q('CreatedAt')}) DESC, ${q('Id')} DESC${p.sql}`,
+                    [flowId, 'failed', 'timed_out', from, to, ...p.params],
+                );
+                if (rows[0]) codes.set(flowId, json<FlowRunListRow['error']>(rows[0].ErrorJson, null)?.code ?? null);
+            }
+            return codes;
         });
     }
 

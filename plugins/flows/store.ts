@@ -277,6 +277,31 @@ export interface FlowRunQuery {
     paging: PageRequest;
 }
 
+/** The duration sample of `GET /flows/stats` holds at most this many finished runs (the most recently completed). */
+export const FLOW_STATS_SAMPLE_LIMIT = 5000;
+
+export interface FlowStatsQuery {
+    /** ISO times on `createdAt` (`from` inclusive, `to` exclusive). */
+    from: string;
+    to: string;
+    /** 60 or 3600: the width of the buckets runs are counted in by `createdAt`. */
+    bucketSeconds: 60 | 3600;
+    sampleLimit: number;
+}
+
+/** What the store groups for the stats answer; the service assembles the answer from it. */
+export interface FlowStatsRows {
+    flows: { total: number; enabled: number };
+    /** The runs in each active status at this moment (not limited by the range) and the oldest `waitSince` of the waiting ones. */
+    now: { queued: number; running: number; waiting: number; waitingSince: string | null };
+    /** Runs created in the range by flow id, the name stored on the run and status: how many, the latest `createdAt`, and the latest `completedAt ?? createdAt`. */
+    byFlow: Array<{ flowId: string; flowName: string; status: FlowRunStatus; runs: number; lastCreatedAt: string; lastDoneAt: string }>;
+    /** Runs created in the range by bucket start (an ISO time at a bucket boundary) and status; empty buckets are absent. */
+    byBucket: Array<{ at: string; status: FlowRunStatus; runs: number }>;
+    /** Finished runs created in the range with `startedAt` and `completedAt`, the most recently completed `sampleLimit` of them, newest first (ties: the larger run id first). */
+    sample: Array<{ flowId: string; startedAt: string; completedAt: string }>;
+}
+
 export interface FlowTaskActorKey {
     kind: 'user' | 'group' | 'permission';
     value: string;
@@ -420,6 +445,10 @@ export interface FlowsStore {
     getRun(id: string): Promise<FlowRunRecord | undefined>;
     /** Newest first. */
     listRuns(query: FlowRunQuery): Promise<FlowPage<FlowRunListRow>>;
+    /** The grouped counts and the duration sample behind `GET /flows/stats`: counts are grouped in the store, only the sample reads rows. */
+    runStats(query: FlowStatsQuery): Promise<FlowStatsRows>;
+    /** The error code of the most recent failed or timed-out run (by `completedAt ?? createdAt`, then the larger id) of each flow among the runs created in `[from, to)`; null when that run has no error code. A flow without such a run is absent. */
+    lastFailureCodes(flowIds: string[], from: string, to: string): Promise<Map<string, string | null>>;
     /** Sets `cancelRequested` on a `queued`, `running` or `waiting` run; false for a finished or unknown run. */
     requestCancel(runId: string): Promise<boolean>;
     /** The flag `requestCancel` set (one narrow read: `saveRun` never writes it, so a cancel made during a checkpoint is not lost). */

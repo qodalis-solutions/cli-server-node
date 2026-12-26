@@ -21,6 +21,7 @@ import {
     type PageRequest,
 } from '@qodalis/cli-server-abstractions';
 import { FlowsError } from './errors';
+import { DEFAULT_FLOW_STATS_RANGE, FLOW_STATS_RANGES, flowStats, type FlowStatsRange } from './stats';
 import {
     DEFAULT_LIMITS,
     FLOW_NAME_PATTERN,
@@ -833,6 +834,14 @@ export class FlowsService {
         const ctx = { store: this.store, now: () => this.nowDate(), active, maxConcurrent: (id: string) => limits.get(id) ?? Infinity };
         const items: Array<FlowRunListRow & { waitingFor?: FlowWaitingFor }> = await Promise.all(result.items.map(async (r) => ({ ...r, ...(await waitingFor(r, ctx).then((w) => (w ? { waitingFor: w } : {}))) })));
         return { items, total: result.total };
+    }
+
+    /** `GET /flows/stats` (contract 25.1): computed from the stored runs when asked. */
+    async stats(caller: FlowsCaller, query: Record<string, unknown> = {}) {
+        this.require(caller, FlowsPermissions.read);
+        const raw = query.range === undefined || query.range === '' ? DEFAULT_FLOW_STATS_RANGE : query.range;
+        if (typeof raw !== 'string' || !Object.prototype.hasOwnProperty.call(FLOW_STATS_RANGES, raw)) throw FlowsError.invalidField('range', `range must be one of ${Object.keys(FLOW_STATS_RANGES).join(', ')}`);
+        return flowStats(this.store, raw as FlowStatsRange, this.nowDate());
     }
 
     private async loadRun(id: string): Promise<FlowRunRecord> {

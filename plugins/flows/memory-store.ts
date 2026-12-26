@@ -20,6 +20,9 @@ import {
     type FlowRunRecord,
     type FlowRunState,
     type FlowRunStepRecord,
+    type FlowRunStatus,
+    type FlowStatsQuery,
+    type FlowStatsRows,
     type FlowEventWaitRow,
     type FlowEventWaitCount,
     type FlowStatePatch,
@@ -532,6 +535,56 @@ export class MemoryFlowsStore implements FlowsStore {
             )
             .map(runListRow);
         return page(rows, query.paging);
+    }
+
+    async runStats(query: FlowStatsQuery): Promise<FlowStatsRows> {
+        const now: FlowStatsRows['now'] = { queued: 0, running: 0, waiting: 0, waitingSince: null };
+        const byFlow = new Map<string, FlowStatsRows['byFlow'][number]>();
+        const byBucket = new Map<string, FlowStatsRows['byBucket'][number]>();
+        const finished: Array<{ id: string; flowId: string; startedAt: string; completedAt: string }> = [];
+        const width = query.bucketSeconds * 1000;
+        for (const run of this.runs.values()) {
+            if (run.status === 'queued' || run.status === 'running' || run.status === 'waiting') {
+                now[run.status] += 1;
+                if (run.status === 'waiting' && run.waitSince && (now.waitingSince === null || run.waitSince < now.waitingSince)) now.waitingSince = run.waitSince;
+            }
+            if (run.createdAt < query.from || run.createdAt >= query.to) continue;
+            const done = run.completedAt ?? run.createdAt;
+            const key = `${run.flowId}\u0000${run.flowName}\u0000${run.status}`;
+            const row = byFlow.get(key);
+            if (row) {
+                row.runs += 1;
+                if (run.createdAt > row.lastCreatedAt) row.lastCreatedAt = run.createdAt;
+                if (done > row.lastDoneAt) row.lastDoneAt = done;
+            } else byFlow.set(key, { flowId: run.flowId, flowName: run.flowName, status: run.status, runs: 1, lastCreatedAt: run.createdAt, lastDoneAt: done });
+            const at = new Date(Math.floor(Date.parse(run.createdAt) / width) * width).toISOString();
+            const bucket = byBucket.get(`${at}\u0000${run.status}`);
+            if (bucket) bucket.runs += 1;
+            else byBucket.set(`${at}\u0000${run.status}`, { at, status: run.status, runs: 1 });
+            if (FINISHED_RUN_STATUSES.includes(run.status) && run.startedAt && run.completedAt) finished.push({ id: run.id, flowId: run.flowId, startedAt: run.startedAt, completedAt: run.completedAt });
+        }
+        finished.sort((a, b) => (a.completedAt < b.completedAt ? 1 : a.completedAt > b.completedAt ? -1 : a.id < b.id ? 1 : -1));
+        const flows = [...this.flows.values()];
+        return {
+            flows: { total: flows.length, enabled: flows.filter((f) => f.enabled).length },
+            now,
+            byFlow: [...byFlow.values()],
+            byBucket: [...byBucket.values()],
+            sample: finished.slice(0, query.sampleLimit).map(({ flowId, startedAt, completedAt }) => ({ flowId, startedAt, completedAt })),
+        };
+    }
+
+    async lastFailureCodes(flowIds: string[], from: string, to: string): Promise<Map<string, string | null>> {
+        const wanted = new Set(flowIds);
+        const latest = new Map<string, FlowRunRecord>();
+        for (const run of this.runs.values()) {
+            if (!wanted.has(run.flowId) || (run.status !== 'failed' && run.status !== 'timed_out') || run.createdAt < from || run.createdAt >= to) continue;
+            const best = latest.get(run.flowId);
+            const done = run.completedAt ?? run.createdAt;
+            const bestDone = best ? best.completedAt ?? best.createdAt : '';
+            if (!best || done > bestDone || (done === bestDone && run.id > best.id)) latest.set(run.flowId, run);
+        }
+        return new Map([...latest].map(([flowId, run]) => [flowId, run.error?.code ?? null]));
     }
 
     async requestCancel(runId: string): Promise<boolean> {
