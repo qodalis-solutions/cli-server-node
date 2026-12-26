@@ -102,3 +102,15 @@ describe('the probes need no credentials on every composition, the copies list s
         expect(copies.status).toBe(403);
     });
 });
+
+describe('a problem of the copies that ended leaves no health entry behind', () => {
+    it('reports it as failing, then removes the entry when it is resolved', async () => {
+        const { cli } = await start(false, false);
+        const health = cli.builder.serviceHealth;
+        const report = (cli.copies as unknown as { source: { report: (k: string, t: string, f: boolean, d?: string) => void } }).source.report;
+        report('no_consumer:g', 'No copy consumes g', true, 'detail');
+        expect(health.get('copies:no_consumer:g')?.state).toBe('failing');
+        report('no_consumer:g', 'no_consumer:g', false);
+        expect(health.get('copies:no_consumer:g')).toBeUndefined();
+    });
+});

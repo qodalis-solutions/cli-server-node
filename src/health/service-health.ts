@@ -56,6 +56,11 @@ export class CliServiceHealth implements ICliServiceHealth {
         this.count(s, now, true);
     }
 
+    /** Forgets an entry (a problem that ended and will not be reported again under that name). */
+    unregister(id: string): void {
+        this.services.delete(id);
+    }
+
     get(id: string): CliServiceHealthEntry | undefined {
         const s = this.services.get(id);
         return s ? this.entry(s) : undefined;

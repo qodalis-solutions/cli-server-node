@@ -754,7 +754,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             if (failing) {
                 builder.serviceHealth.register(id, title, detail);
                 builder.serviceHealth.reportFailure(id, detail ?? title);
-            } else if (builder.serviceHealth.get(id)) builder.serviceHealth.reportOk(id);
+            } else builder.serviceHealth.unregister(id);
         },
     });
     const remoteLogs = new RemoteLogs(eventBus, () => builder.pluginServices.get<(entry: RemoteLogEntry) => void>(LOGS_REMOTE_SERVICE));
