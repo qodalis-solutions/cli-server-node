@@ -1,6 +1,7 @@
 /**
  * Circular buffer capturing application logs for the Qodalis Console.
  */
+import { format } from 'util';
 
 /** A single log entry captured by the ring buffer. */
 export interface LogEntry {
@@ -266,7 +267,7 @@ export class LogRingBuffer {
             this.push({
                 timestamp: new Date().toISOString(),
                 level: 'INFO',
-                message: args.map(String).join(' '),
+                message: format(...args),
                 source: 'console',
             });
             this._origLog!.apply(console, args);
@@ -276,14 +277,14 @@ export class LogRingBuffer {
             this.push({
                 timestamp: new Date().toISOString(),
                 level: 'WARN',
-                message: args.map(String).join(' '),
+                message: format(...args),
                 source: 'console',
             });
             this._origWarn!.apply(console, args);
         };
 
         console.error = (...args: unknown[]) => {
-            const message = args.map(String).join(' ');
+            const message = format(...args);
             // Node prints its process warnings (deprecations, experimental features) through console.error
             const nodeWarning = isNodeWarning(message);
             this.push({

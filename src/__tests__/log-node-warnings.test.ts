@@ -42,4 +42,21 @@ describe('LogRingBuffer console capture', () => {
         expect(error.level).toBe('ERROR');
         expect(error.source).toBe('console');
     });
+
+    it('formats printf-style arguments like console does, in every captured line', () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        buffer = new LogRingBuffer();
+        buffer.interceptConsole();
+
+        console.warn('[EventSocket] %s: the fields %s are not in its schema', 'order:created', 'secret, note');
+        console.log('[X] done %d items (%j)', 3, { a: 1 });
+        console.error('[X] failed: %s', 'disk full', 'extra');
+
+        const messages = buffer.query({}).entries.map(e => e.message);
+        expect(messages).toContain('[EventSocket] order:created: the fields secret, note are not in its schema');
+        expect(messages).toContain('[X] done 3 items ({"a":1})');
+        expect(messages).toContain('[X] failed: disk full extra');
+    });
 });
