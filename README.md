@@ -790,12 +790,12 @@ details in the plugin's README.
 | id | name | description | `ok` when | `failing` when |
 |---|---|---|---|---|
 | `events` | Events | the transport in use: `memory`, `database (PostgreSQL)`, `RabbitMQ` | the transport started | it cannot start or a publish or read fails; `ok` again after it recovered |
-| `cache` | Cache | the store in use: `memory`, `Redis`, `hybrid (memory and Redis)` | the store started | a store call fails |
+| `cache` | Cache | the store in use: `memory`, `Redis`, `hybrid (memory and Redis)` | the store started; for Redis and the hybrid store, after a ping at start answered | a store call fails, or the ping at start did |
 | `config` | Settings store | the store in use (`JSON file (qcli-config.json)`, `Redis (...)`); listed only when settings are stored, not while they stay in memory | the store was read | it could not be read |
 | `config:reload` | Settings reload | only while a section is behind | | a section could not be reloaded |
 | `copies:<key>` | | the problems of [Copies](#copies-heartbeats-and-problems) | | the problem holds |
 
-`events` and `cache` are `ok` as soon as they started (the start is their first check). Plugins list what they reach outside the process the same way, with `registerPluginHealth(services, id, name, description)` (`@qodalis/cli-server-abstractions`; the registry is the plugin service `health`): registered at start, `ok` after the first successful use or an existing cheap check, `failing` after a failed one, removed when the plugin stops. No plugin adds a periodic network check of its own for this. Ids are `<plugin>` or `<plugin>:<what>`:
+`events` and `cache` are `ok` as soon as they started and really answered (the start is their first check: the memory store at once, Redis and the hybrid store only after a ping at start, `failing` with the error when it fails; the events transports connect at start). An entry is never `ok` before what it describes was started or contacted. Plugins list what they reach outside the process the same way, with `registerPluginHealth(services, id, name, description)` (`@qodalis/cli-server-abstractions`; the registry is the plugin service `health`): registered at start, `ok` after the first successful use or an existing cheap check, `failing` after a failed one, removed when the plugin stops (`unregister`: reports for that id that arrive later, such as a request still in flight, are ignored until it is registered again; an id that was never registered is created by its first report; a removed Docker host leaves at once; a Docker request that timed out or was aborted on a working connection does not mark the host failing, only a failed connection does). No plugin adds a periodic network check of its own for this. Ids are `<plugin>` or `<plugin>:<what>`:
 
 | plugin | id | name | description | `ok` after | `failing` after |
 |---|---|---|---|---|---|
@@ -1680,10 +1680,10 @@ validation messages (`must be a number`, `must be at least 1`, `must be one of: 
   named section again from the store and run its `apply` as a local save does; a copy ignores its own event. A section that cannot be read or applied keeps its
   old value, logs a warning and fails the health entry `config:reload` until a later reload of it works. The subscription is a system one titled "Reloads
   changed settings" (source `core`, and the admin plugin's for `console-plugins`) in `GET /events/subscribers`. **A reload never puts an older value over a newer
-  one**: reloads and saves of one section run one at a time, and a snapshot is applied only when its version is newer than the one the copy holds. **Settings
+  one**: reloads and saves of one section run one at a time, and a snapshot is applied when its version differs from the one the copy holds (a store that lost a section counts again from 1, so a newer-only rule would leave the copy on the old value for ever). **Settings
   catch up**: a failed reload is tried again after 5 s, 10 s, 20 s ... at most 5 minutes, until it works, and every 5 minutes each copy compares the versions of its
   sections with the store (one query for all sections when the store has `versions(sections)`: the database and Redis stores and the memory and JSON file ones do;
-  a store without it makes the copy read every section) and reloads the ones that are behind, so a lost `config:changed` is repaired; `config:reload` fails while a
+  a store without it makes the copy read every section) and reloads the ones whose version differs, so a lost `config:changed` is repaired; `config:reload` fails while a
   section is behind. Option `config: { catchUp: { retryBaseMs, retryMaxMs, checkIntervalMs } }` is for tests.
 - **MCP** (when `mcp` is on): `config_list` (the default store, providers with their `storage` and `store`, and section summaries) and `config_get` (`provider`,
   `section?`, `key?`), read-only, need `config:read`; `config_set` (`provider`, `section`, `changes`, `version?`)
