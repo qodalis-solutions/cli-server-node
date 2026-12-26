@@ -74,11 +74,14 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
     private readonly table: string;
     private readonly schema?: string;
 
-    /** `ready` resolves once the table exists (the transport's migrations, or the runner of its own source). */
+    /**
+     * `ready` resolves once the table exists (the transport's migrations, or the runner of its own source). Given as a function it is called on every use, so one
+     * that failed (a database that was down at start) is tried again instead of failing every later call until a restart.
+     */
     constructor(
         private readonly connection: CliSqlConnection,
         options: ScheduledTableOptions,
-        private readonly ready: Promise<void> = Promise.resolve(),
+        private readonly ready: Promise<void> | (() => Promise<void>) = Promise.resolve(),
         private readonly clock?: () => Date,
     ) {
         this.table = qcliTableName('ScheduledEvents', options);
@@ -86,7 +89,7 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
     }
 
     private async session<T>(fn: (db: CliSqlSession, t: string, q: (n: string) => string) => Promise<T>): Promise<T> {
-        await this.ready;
+        await (typeof this.ready === 'function' ? this.ready() : this.ready);
         return this.connection.session((db) => fn(db, quoteTable(db.dialect, this.table, this.schema), (n) => quoteIdent(db.dialect, n)));
     }
 

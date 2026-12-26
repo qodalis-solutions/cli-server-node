@@ -59,15 +59,12 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
 
     it('pause: the consumer is cancelled, the events wait in the queue, resume delivers them; another copy follows through the store and the announcement', async () => {
         const exchange = exchangeOf();
-        let stored: string[] = [];
-        const groupStates = { durable: true, read: async () => [...stored], set: async (name: string, paused: boolean) => void (stored = paused ? [...new Set([...stored, name])] : stored.filter((n) => n !== name)) };
-        const a = await copy('a', exchange, { groupStates, stateRefreshMs: 60_000 });
-        const b = await copy('b', exchange, { groupStates, stateRefreshMs: 60_000 });
+        const a = await copy('a', exchange, { stateRefreshMs: 60_000 });
+        const b = await copy('b', exchange, { stateRefreshMs: 60_000 });
         const handled: string[] = [];
         await a.transport.addGroup(group('test.work', 't:*', () => void handled.push('a')));
         await b.transport.addGroup(group('test.work', 't:*', () => void handled.push('b')));
         expect(await a.transport.setGroupState('test.work', 'paused')).toEqual({ durable: true });
-        expect(stored).toEqual(['test.work']);
         await sleep(300); // the announcement reaches b
         await a.transport.publish(Array.from({ length: 4 }, (_, i) => event('t:job', i)));
         await sleep(500);
@@ -78,11 +75,15 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
         expect((await a.transport.stats()).groups[0]).not.toHaveProperty('state');
     });
 
-    it('without a shared store the pause is in this process and the answer says durable: false', async () => {
-        const { transport } = await copy('a', exchangeOf());
+    it('a pause is a marker queue in the broker: the answer says durable: true and a copy started later sees it', async () => {
+        const exchange = exchangeOf();
+        const { transport } = await copy('a', exchange);
         await transport.addGroup(group('test.work', 't:*', () => undefined));
-        expect(await transport.setGroupState('test.work', 'paused')).toEqual({ durable: false });
-        expect((await transport.stats()).groups[0]).toMatchObject({ state: 'paused', pauseDurable: false });
+        expect(await transport.setGroupState('test.work', 'paused')).toEqual({ durable: true });
+        expect((await transport.stats()).groups[0]).toMatchObject({ state: 'paused', pauseDurable: true });
+        const later = await copy('later', exchange);
+        await later.transport.addGroup(group('test.work', 't:*', () => undefined));
+        expect((await later.transport.stats()).groups[0]).toMatchObject({ state: 'paused' });
     });
 
     it('pause with deliveries the broker already pushed: they go back to the queue and no attempt is counted', async () => {
