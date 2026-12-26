@@ -675,7 +675,8 @@ export class DatabaseEventTransport implements ICliEventTransport {
                 g.bucket?.take(claimed.length, this.now().getTime());
                 // Paused between the claim and the start: the claim is given back, and it was not an attempt
                 if (claimed.length && g.paused && !g.instance) {
-                    await this.releaseClaims(claimed);
+                    // If the release fails the lease runs out and the claim counts as an attempt; the other groups of this pass are still served
+                    await this.releaseClaims(claimed).catch((err) => this.host?.log.warn(`giving back the claimed deliveries of ${g.name} failed; they are delivered when their lease runs out`, err));
                     break;
                 }
                 if (claimed.length && g.group?.batch) this.runBatch(g, claimed);

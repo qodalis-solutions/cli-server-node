@@ -134,6 +134,36 @@ function suite(name: string, backend: Backend): void {
             await expect(bus.purgeGroup('plug.work', { confirm: 'plug.work' })).rejects.toMatchObject({ status: 409, code: 'not_purgeable' });
             await bus.stop();
         });
+
+        it('transports #11: a failed release of claims (the database blips) is logged and the pass goes on with the other groups', async () => {
+            const { make } = await rig();
+            const logs: string[] = [];
+            const a = await make(0, 'copy-a');
+            (a as unknown as { host: CliEventTransportHost }).host.log.warn = (m: string) => void logs.push(m);
+            const handled: string[] = [];
+            await a.addGroup(group('test.one', 't:*', () => void handled.push('one')));
+            await a.addGroup(group('test.two', 'u:*', () => void handled.push('two')));
+            const inner = a as unknown as { claim(g: { name: string }, limit: number): Promise<unknown[]>; releaseClaims(c: unknown[]): Promise<void> };
+            const claim = inner.claim.bind(a);
+            let paused = false;
+            inner.claim = async (g, limit) => {
+                const claimed = await claim(g, limit);
+                if (!paused && claimed.length && g.name === 'test.one') {
+                    paused = true;
+                    await a.setGroupState('test.one', 'paused');
+                }
+                return claimed;
+            };
+            inner.releaseClaims = async () => {
+                throw new Error('the database blipped');
+            };
+            await a.publish([event('t:job', 1)]);
+            await until(() => paused);
+            await a.publish([event('u:job', 1)]);
+            // The other group is served in spite of the failed release
+            await until(() => handled.includes('two'));
+            expect(logs.join(' ')).toContain('test.one');
+        });
     });
 }
 
