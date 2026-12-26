@@ -491,7 +491,8 @@ describe('package.json qodalis blocks', () => {
             expect(entry.plugin, name).toMatchObject({ id: pkg.qodalis.plugin, package: pkg.name });
             expect(pkg.qodalis, `${name}: run npm run sync:plugin-config`).toEqual(expectedQodalisBlock(pkg.qodalis, entry));
         }
-    });
+        // it imports (and transforms) the entry of every plugin: about 4 s alone, more than the default 5 s in a full run
+    }, 60_000);
 
     it('needsConfiguration for plugins with a required setting without default (users-postgres, config-redis, data explorer sources)', () => {
         const flag = (name: string) => JSON.parse(readFileSync(join(ROOT, 'plugins', name, 'package.json'), 'utf8')).qodalis.config?.needsConfiguration === true;
