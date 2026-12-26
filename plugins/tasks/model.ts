@@ -262,6 +262,23 @@ export function parseMentions(text: string): string[] {
     return out;
 }
 
+// ---------------------------------------------------------------------------------------------------------------- dates
+
+/**
+ * A due or start time as written (`2026-12-30`, `2026-12-30T08:15`, `2026-12-30T08:15:30.5Z`, `2026-12-30 08:15:30+02:00`; no zone: UTC) as
+ * ISO 8601 UTC text with milliseconds, or null when it is not a real date (31 February, hour 24, other formats).
+ */
+export function parseDateText(value: string): string | null {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(value);
+    if (!m) return null;
+    const [y, mo, d, h, mi, sec] = [m[1], m[2], m[3], m[4] ?? '0', m[5] ?? '0', m[6] ?? '0'].map(Number);
+    // `new Date` rolls 31 February over to March: the parts are checked on their own
+    const daysIn = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    if (mo < 1 || mo > 12 || d < 1 || d > daysIn || h > 23 || mi > 59 || sec > 59) return null;
+    const parsed = new Date(m[4] === undefined ? `${m[1]}-${m[2]}-${m[3]}T00:00:00.000Z` : m[8] ? value.replace(' ', 'T') : `${value.replace(' ', 'T')}Z`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 // ---------------------------------------------------------------------------------------------------------------- records
 
 export interface ProjectRecord {

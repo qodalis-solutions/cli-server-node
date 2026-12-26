@@ -1,0 +1,4057 @@
+{
+  "version": 1,
+  "about": "Shared vectors of the tasks plugin (spec 2026-12-26-tasks-plugin-design.md, section 14): the Node, Python and .NET plugins are judged by this file. Everything here is deterministic. Ranks: base-62 digits 0-9A-Za-z in ASCII order, no trailing 0; the middle digit rounds up ((a + b + 1) div 2, integers). A text length is its Unicode code points.",
+  "ranks": {
+    "between": [
+      {
+        "a": null,
+        "b": null,
+        "expect": "V"
+      },
+      {
+        "a": "1",
+        "b": "2",
+        "expect": "1V"
+      },
+      {
+        "a": "a",
+        "b": "b",
+        "expect": "aV"
+      },
+      {
+        "a": "1",
+        "b": "1V",
+        "expect": "1G"
+      },
+      {
+        "a": "V",
+        "b": "W",
+        "expect": "VV"
+      },
+      {
+        "a": "5",
+        "b": "505",
+        "expect": "503"
+      },
+      {
+        "a": "a",
+        "b": "z",
+        "expect": "n"
+      },
+      {
+        "a": "0V",
+        "b": "1",
+        "expect": "0l"
+      },
+      {
+        "a": null,
+        "b": "V",
+        "expect": "U"
+      },
+      {
+        "a": null,
+        "b": "1",
+        "expect": "0V"
+      },
+      {
+        "a": "V",
+        "b": null,
+        "expect": "W"
+      },
+      {
+        "a": "z",
+        "b": null,
+        "expect": "zV"
+      },
+      {
+        "a": "A",
+        "b": "B",
+        "expect": "AV"
+      },
+      {
+        "a": "zz",
+        "b": null,
+        "expect": "zzV"
+      },
+      {
+        "a": "0V",
+        "b": null,
+        "expect": "1"
+      },
+      {
+        "a": null,
+        "b": "01",
+        "expect": "00V"
+      },
+      {
+        "a": "y",
+        "b": "z",
+        "expect": "yV"
+      },
+      {
+        "a": "z",
+        "b": "zV",
+        "expect": "zG"
+      },
+      {
+        "a": "zV",
+        "b": "zW",
+        "expect": "zVV"
+      },
+      {
+        "a": "Vz",
+        "b": "W",
+        "expect": "VzV"
+      },
+      {
+        "a": "1",
+        "b": "3",
+        "expect": "2"
+      },
+      {
+        "a": "G",
+        "b": "M",
+        "expect": "J"
+      },
+      {
+        "a": "M",
+        "b": "S",
+        "expect": "P"
+      },
+      {
+        "a": "abc",
+        "b": "abd",
+        "expect": "abcV"
+      },
+      {
+        "a": "abc",
+        "b": "b",
+        "expect": "ao"
+      },
+      {
+        "a": "a",
+        "b": "a1",
+        "expect": "a0V"
+      },
+      {
+        "a": "0001",
+        "b": "001",
+        "expect": "000W"
+      },
+      {
+        "a": null,
+        "b": "z",
+        "expect": "y"
+      },
+      {
+        "a": "zzz",
+        "b": null,
+        "expect": "zzzV"
+      },
+      {
+        "a": "V",
+        "b": "VV",
+        "expect": "VG"
+      },
+      {
+        "a": "VV",
+        "b": "W",
+        "expect": "Vl"
+      }
+    ],
+    "invalid": [
+      {
+        "a": "b",
+        "b": "a"
+      },
+      {
+        "a": "a",
+        "b": "a"
+      },
+      {
+        "a": "a0",
+        "b": "b"
+      },
+      {
+        "a": "a",
+        "b": "b0"
+      },
+      {
+        "a": "",
+        "b": "a"
+      },
+      {
+        "a": "a",
+        "b": ""
+      },
+      {
+        "a": "a",
+        "b": "b!"
+      },
+      {
+        "a": "é",
+        "b": "z"
+      },
+      {
+        "a": "V",
+        "b": "V"
+      },
+      {
+        "a": "W",
+        "b": "V"
+      }
+    ],
+    "sequences": [
+      {
+        "name": "append after the last 70 times, starting from an empty column",
+        "start": [
+          null,
+          null
+        ],
+        "op": "last = between(last, null)",
+        "times": 70,
+        "expect": [
+          "V",
+          "W",
+          "X",
+          "Y",
+          "Z",
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "g",
+          "h",
+          "i",
+          "j",
+          "k",
+          "l",
+          "m",
+          "n",
+          "o",
+          "p",
+          "q",
+          "r",
+          "s",
+          "t",
+          "u",
+          "v",
+          "w",
+          "x",
+          "y",
+          "z",
+          "zV",
+          "zW",
+          "zX",
+          "zY",
+          "zZ",
+          "za",
+          "zb",
+          "zc",
+          "zd",
+          "ze",
+          "zf",
+          "zg",
+          "zh",
+          "zi",
+          "zj",
+          "zk",
+          "zl",
+          "zm",
+          "zn",
+          "zo",
+          "zp",
+          "zq",
+          "zr",
+          "zs",
+          "zt",
+          "zu",
+          "zv",
+          "zw",
+          "zx",
+          "zy",
+          "zz",
+          "zzV",
+          "zzW",
+          "zzX",
+          "zzY",
+          "zzZ",
+          "zza",
+          "zzb",
+          "zzc"
+        ]
+      },
+      {
+        "name": "prepend before the first 70 times, starting from an empty column",
+        "start": [
+          null,
+          null
+        ],
+        "op": "first = between(null, first)",
+        "times": 70,
+        "expect": [
+          "V",
+          "U",
+          "T",
+          "S",
+          "R",
+          "Q",
+          "P",
+          "O",
+          "N",
+          "M",
+          "L",
+          "K",
+          "J",
+          "I",
+          "H",
+          "G",
+          "F",
+          "E",
+          "D",
+          "C",
+          "B",
+          "A",
+          "9",
+          "8",
+          "7",
+          "6",
+          "5",
+          "4",
+          "3",
+          "2",
+          "1",
+          "0V",
+          "0U",
+          "0T",
+          "0S",
+          "0R",
+          "0Q",
+          "0P",
+          "0O",
+          "0N",
+          "0M",
+          "0L",
+          "0K",
+          "0J",
+          "0I",
+          "0H",
+          "0G",
+          "0F",
+          "0E",
+          "0D",
+          "0C",
+          "0B",
+          "0A",
+          "09",
+          "08",
+          "07",
+          "06",
+          "05",
+          "04",
+          "03",
+          "02",
+          "01",
+          "00V",
+          "00U",
+          "00T",
+          "00S",
+          "00R",
+          "00Q",
+          "00P",
+          "00O"
+        ]
+      },
+      {
+        "name": "insert 70 times right after V, each new rank above the previous one (upper = between(V, upper), starting with upper = W)",
+        "start": [
+          "V",
+          "W"
+        ],
+        "op": "upper = between(V, upper)",
+        "times": 70,
+        "expect": [
+          "VV",
+          "VG",
+          "V8",
+          "V4",
+          "V2",
+          "V1",
+          "V0V",
+          "V0G",
+          "V08",
+          "V04",
+          "V02",
+          "V01",
+          "V00V",
+          "V00G",
+          "V008",
+          "V004",
+          "V002",
+          "V001",
+          "V000V",
+          "V000G",
+          "V0008",
+          "V0004",
+          "V0002",
+          "V0001",
+          "V0000V",
+          "V0000G",
+          "V00008",
+          "V00004",
+          "V00002",
+          "V00001",
+          "V00000V",
+          "V00000G",
+          "V000008",
+          "V000004",
+          "V000002",
+          "V000001",
+          "V000000V",
+          "V000000G",
+          "V0000008",
+          "V0000004",
+          "V0000002",
+          "V0000001",
+          "V0000000V",
+          "V0000000G",
+          "V00000008",
+          "V00000004",
+          "V00000002",
+          "V00000001",
+          "V00000000V",
+          "V00000000G",
+          "V000000008",
+          "V000000004",
+          "V000000002",
+          "V000000001",
+          "V000000000V",
+          "V000000000G",
+          "V0000000008",
+          "V0000000004",
+          "V0000000002",
+          "V0000000001",
+          "V0000000000V",
+          "V0000000000G",
+          "V00000000008",
+          "V00000000004",
+          "V00000000002",
+          "V00000000001",
+          "V00000000000V",
+          "V00000000000G",
+          "V000000000008",
+          "V000000000004"
+        ]
+      }
+    ],
+    "spread": [
+      {
+        "count": 0,
+        "expect": []
+      },
+      {
+        "count": 1,
+        "expect": [
+          "V"
+        ]
+      },
+      {
+        "count": 2,
+        "expect": [
+          "K",
+          "e"
+        ]
+      },
+      {
+        "count": 3,
+        "expect": [
+          "F",
+          "U",
+          "j"
+        ]
+      },
+      {
+        "count": 10,
+        "expect": [
+          "5",
+          "A",
+          "F",
+          "K",
+          "P",
+          "U",
+          "Z",
+          "e",
+          "j",
+          "o"
+        ]
+      },
+      {
+        "count": 61,
+        "expect": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "9",
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P",
+          "Q",
+          "R",
+          "S",
+          "T",
+          "U",
+          "V",
+          "W",
+          "X",
+          "Y",
+          "Z",
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "g",
+          "h",
+          "i",
+          "j",
+          "k",
+          "l",
+          "m",
+          "n",
+          "o",
+          "p",
+          "q",
+          "r",
+          "s",
+          "t",
+          "u",
+          "v",
+          "w",
+          "x",
+          "y",
+          "z"
+        ]
+      },
+      {
+        "count": 62,
+        "expect": [
+          "0z",
+          "1y",
+          "2x",
+          "3w",
+          "4v",
+          "5u",
+          "6t",
+          "7s",
+          "8r",
+          "9q",
+          "Ap",
+          "Bo",
+          "Cn",
+          "Dm",
+          "El",
+          "Fk",
+          "Gj",
+          "Hi",
+          "Ih",
+          "Jg",
+          "Kf",
+          "Le",
+          "Md",
+          "Nc",
+          "Ob",
+          "Pa",
+          "QZ",
+          "RY",
+          "SX",
+          "TW",
+          "UV",
+          "VU",
+          "WT",
+          "XS",
+          "YR",
+          "ZQ",
+          "aP",
+          "bO",
+          "cN",
+          "dM",
+          "eL",
+          "fK",
+          "gJ",
+          "hI",
+          "iH",
+          "jG",
+          "kF",
+          "lE",
+          "mD",
+          "nC",
+          "oB",
+          "pA",
+          "q9",
+          "r8",
+          "s7",
+          "t6",
+          "u5",
+          "v4",
+          "w3",
+          "x2",
+          "y1",
+          "z"
+        ]
+      },
+      {
+        "count": 63,
+        "expect": [
+          "0y",
+          "1w",
+          "2u",
+          "3s",
+          "4q",
+          "5o",
+          "6m",
+          "7k",
+          "8i",
+          "9g",
+          "Ae",
+          "Bc",
+          "Ca",
+          "DY",
+          "EW",
+          "FU",
+          "GS",
+          "HQ",
+          "IO",
+          "JM",
+          "KK",
+          "LI",
+          "MG",
+          "NE",
+          "OC",
+          "PA",
+          "Q8",
+          "R6",
+          "S4",
+          "T2",
+          "U",
+          "Uy",
+          "Vw",
+          "Wu",
+          "Xs",
+          "Yq",
+          "Zo",
+          "am",
+          "bk",
+          "ci",
+          "dg",
+          "ee",
+          "fc",
+          "ga",
+          "hY",
+          "iW",
+          "jU",
+          "kS",
+          "lQ",
+          "mO",
+          "nM",
+          "oK",
+          "pI",
+          "qG",
+          "rE",
+          "sC",
+          "tA",
+          "u8",
+          "v6",
+          "w4",
+          "x2",
+          "y",
+          "yy"
+        ]
+      }
+    ],
+    "afterBefore": [
+      {
+        "a": "V",
+        "after": "W",
+        "before": "U"
+      },
+      {
+        "a": "y",
+        "after": "z",
+        "before": "x"
+      },
+      {
+        "a": "z",
+        "after": "zV",
+        "before": "y"
+      },
+      {
+        "a": "zz",
+        "after": "zzV",
+        "before": "y"
+      },
+      {
+        "a": "zV",
+        "after": "zW",
+        "before": "y"
+      },
+      {
+        "a": "1",
+        "after": "2",
+        "before": "0V"
+      },
+      {
+        "a": "a5",
+        "after": "b",
+        "before": "Z"
+      }
+    ],
+    "renumber": [
+      {
+        "length": 64,
+        "expect": false
+      },
+      {
+        "length": 65,
+        "expect": true
+      },
+      {
+        "length": 1,
+        "expect": false
+      }
+    ],
+    "order": [
+      {
+        "name": "by rank, then id (text order)",
+        "items": [
+          {
+            "id": "b",
+            "rank": "V"
+          },
+          {
+            "id": "a",
+            "rank": "V"
+          },
+          {
+            "id": "c",
+            "rank": "U"
+          },
+          {
+            "id": "A",
+            "rank": "V"
+          },
+          {
+            "id": "d",
+            "rank": "a"
+          },
+          {
+            "id": "e",
+            "rank": "Z"
+          }
+        ],
+        "expect": [
+          "c",
+          "A",
+          "a",
+          "b",
+          "e",
+          "d"
+        ]
+      }
+    ]
+  },
+  "refs": {
+    "parse": [
+      {
+        "input": "RB-42",
+        "expect": {
+          "kind": "ref",
+          "key": "RB",
+          "number": 42
+        }
+      },
+      {
+        "input": "AB-1",
+        "expect": {
+          "kind": "ref",
+          "key": "AB",
+          "number": 1
+        }
+      },
+      {
+        "input": "A1-5",
+        "expect": {
+          "kind": "ref",
+          "key": "A1",
+          "number": 5
+        }
+      },
+      {
+        "input": "ABCDEFGHIJ-2147483647",
+        "expect": {
+          "kind": "ref",
+          "key": "ABCDEFGHIJ",
+          "number": 2147483647
+        }
+      },
+      {
+        "input": "3f2a9c1e-8b7d-4e5f-9a10-0123456789ab",
+        "expect": {
+          "kind": "id",
+          "id": "3f2a9c1e-8b7d-4e5f-9a10-0123456789ab"
+        }
+      },
+      {
+        "input": "RB-2147483648",
+        "expect": null
+      },
+      {
+        "input": "RB-0",
+        "expect": null
+      },
+      {
+        "input": "RB-042",
+        "expect": null
+      },
+      {
+        "input": "RB-",
+        "expect": null
+      },
+      {
+        "input": "RB--1",
+        "expect": null
+      },
+      {
+        "input": "RB-1 ",
+        "expect": null
+      },
+      {
+        "input": " RB-1",
+        "expect": null
+      },
+      {
+        "input": "rb-42",
+        "expect": null
+      },
+      {
+        "input": "Rb-42",
+        "expect": null
+      },
+      {
+        "input": "R-1",
+        "expect": null
+      },
+      {
+        "input": "1A-5",
+        "expect": null
+      },
+      {
+        "input": "ABCDEFGHIJK-1",
+        "expect": null
+      },
+      {
+        "input": "RB_1",
+        "expect": null
+      },
+      {
+        "input": "RB-1.5",
+        "expect": null
+      },
+      {
+        "input": "RB-1e3",
+        "expect": null
+      },
+      {
+        "input": "3F2A9C1E-8B7D-4E5F-9A10-0123456789AB",
+        "expect": null
+      },
+      {
+        "input": "3f2a9c1e8b7d4e5f9a100123456789ab",
+        "expect": null
+      },
+      {
+        "input": "",
+        "expect": null
+      },
+      {
+        "input": "null",
+        "expect": null
+      }
+    ],
+    "projectKeys": {
+      "valid": [
+        "AB",
+        "A1",
+        "RB",
+        "ABCDEFGHIJ",
+        "Z9Z9",
+        "X0"
+      ],
+      "invalid": [
+        "A",
+        "a1",
+        "Ab",
+        "1A",
+        "ABCDEFGHIJK",
+        "A-B",
+        "A_B",
+        "",
+        "AB ",
+        " AB",
+        "AB\n",
+        "É1"
+      ]
+    }
+  },
+  "access": {
+    "roleIn": [
+      {
+        "name": "tasks:admin is admin everywhere, even without tasks:use",
+        "project": {
+          "private": true
+        },
+        "members": [],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": false,
+          "admin": true
+        },
+        "expect": "admin"
+      },
+      {
+        "name": "no tasks:use, no access, even for a member",
+        "project": {
+          "private": false
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u1",
+            "role": "admin"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": false,
+          "admin": false
+        },
+        "expect": null
+      },
+      {
+        "name": "a public project is viewer for every tasks:use holder",
+        "project": {
+          "private": false
+        },
+        "members": [],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": "viewer"
+      },
+      {
+        "name": "a private project is hidden from a non-member",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u2",
+            "role": "admin"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": null
+      },
+      {
+        "name": "a member user has their role",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u1",
+            "role": "member"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": "member"
+      },
+      {
+        "name": "a viewer member of a public project stays viewer",
+        "project": {
+          "private": false
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u1",
+            "role": "viewer"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": "viewer"
+      },
+      {
+        "name": "a member of a public project has their role, not viewer",
+        "project": {
+          "private": false
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u1",
+            "role": "admin"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": "admin"
+      },
+      {
+        "name": "a group member has the role of the group, group names compare without case",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "group",
+            "subjectId": "Team",
+            "role": "member"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [
+            "team"
+          ],
+          "use": true,
+          "admin": false
+        },
+        "expect": "member"
+      },
+      {
+        "name": "a group the caller is not in gives nothing",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "group",
+            "subjectId": "Team",
+            "role": "admin"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [
+            "ops"
+          ],
+          "use": true,
+          "admin": false
+        },
+        "expect": null
+      },
+      {
+        "name": "the best role of the user and their groups",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u1",
+            "role": "viewer"
+          },
+          {
+            "kind": "group",
+            "subjectId": "Ops",
+            "role": "admin"
+          },
+          {
+            "kind": "group",
+            "subjectId": "Dev",
+            "role": "member"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [
+            "dev",
+            "ops"
+          ],
+          "use": true,
+          "admin": false
+        },
+        "expect": "admin"
+      },
+      {
+        "name": "the best role: the user over a lower group",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u1",
+            "role": "admin"
+          },
+          {
+            "kind": "group",
+            "subjectId": "Ops",
+            "role": "viewer"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [
+            "ops"
+          ],
+          "use": true,
+          "admin": false
+        },
+        "expect": "admin"
+      },
+      {
+        "name": "a user id is not a group name",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "group",
+            "subjectId": "u1",
+            "role": "member"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": null
+      },
+      {
+        "name": "a group name is not a user id",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "team",
+            "role": "member"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [
+            "team"
+          ],
+          "use": true,
+          "admin": false
+        },
+        "expect": null
+      },
+      {
+        "name": "no user id (the system) matches no user member",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "u1",
+            "role": "member"
+          }
+        ],
+        "subject": {
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": null
+      },
+      {
+        "name": "user ids compare exactly",
+        "project": {
+          "private": true
+        },
+        "members": [
+          {
+            "kind": "user",
+            "subjectId": "U1",
+            "role": "member"
+          }
+        ],
+        "subject": {
+          "userId": "u1",
+          "groups": [],
+          "use": true,
+          "admin": false
+        },
+        "expect": null
+      }
+    ]
+  },
+  "moves": [
+    {
+      "name": "an empty column: the first card",
+      "window": {
+        "last": null
+      },
+      "expect": {
+        "rank": "V",
+        "renumber": false
+      }
+    },
+    {
+      "name": "no neighbour named: the end of the column",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "M"
+        }
+      },
+      "expect": {
+        "rank": "N",
+        "renumber": false
+      }
+    },
+    {
+      "name": "before the first card",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "M"
+        },
+        "before": {
+          "anchor": {
+            "id": "a",
+            "rank": "M"
+          },
+          "prev": null
+        }
+      },
+      "expect": {
+        "rank": "L",
+        "renumber": false
+      }
+    },
+    {
+      "name": "before a card with a card above it",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "G"
+          }
+        }
+      },
+      "expect": {
+        "rank": "J",
+        "renumber": false
+      }
+    },
+    {
+      "name": "after the last card",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "M"
+        },
+        "after": {
+          "anchor": {
+            "id": "c",
+            "rank": "M"
+          },
+          "next": null
+        }
+      },
+      "expect": {
+        "rank": "N",
+        "renumber": false
+      }
+    },
+    {
+      "name": "after a card with a card below it",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "after": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "next": {
+            "id": "c",
+            "rank": "S"
+          }
+        }
+      },
+      "expect": {
+        "rank": "P",
+        "renumber": false
+      }
+    },
+    {
+      "name": "both named, after above before: between them",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "prev": {
+            "id": "x",
+            "rank": "K"
+          }
+        },
+        "after": {
+          "anchor": {
+            "id": "a",
+            "rank": "G"
+          },
+          "next": {
+            "id": "x",
+            "rank": "K"
+          }
+        }
+      },
+      "expect": {
+        "rank": "J",
+        "renumber": false
+      }
+    },
+    {
+      "name": "both named in the wrong order: before alone",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "G"
+          }
+        },
+        "after": {
+          "anchor": {
+            "id": "c",
+            "rank": "S"
+          },
+          "next": null
+        }
+      },
+      "expect": {
+        "rank": "J",
+        "renumber": false
+      }
+    },
+    {
+      "name": "both named on the same card: before alone",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "G"
+          }
+        },
+        "after": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "next": {
+            "id": "c",
+            "rank": "S"
+          }
+        }
+      },
+      "expect": {
+        "rank": "J",
+        "renumber": false
+      }
+    },
+    {
+      "name": "ties: equal ranks break by id (a below b)",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "M"
+          }
+        }
+      },
+      "expect": {
+        "tie": true
+      }
+    },
+    {
+      "name": "ties after: the card below has the same rank",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "after": {
+          "anchor": {
+            "id": "a",
+            "rank": "M"
+          },
+          "next": {
+            "id": "b",
+            "rank": "M"
+          }
+        }
+      },
+      "expect": {
+        "tie": true
+      }
+    },
+    {
+      "name": "a stored rank that is not a rank asks for the renumbering",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "S"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "M"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "g0"
+          }
+        }
+      },
+      "expect": {
+        "tie": true
+      }
+    },
+    {
+      "name": "a rank that would pass 64 characters is kept and asks for the renumbering after the write",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "W"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "W"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "Vzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+          }
+        }
+      },
+      "expect": {
+        "rank": "VzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+        "renumber": true
+      }
+    },
+    {
+      "name": "a rank of exactly 64 characters does not",
+      "window": {
+        "last": {
+          "id": "c",
+          "rank": "W"
+        },
+        "after": {
+          "anchor": {
+            "id": "a",
+            "rank": "Vzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+          },
+          "next": {
+            "id": "b",
+            "rank": "W"
+          }
+        }
+      },
+      "expect": {
+        "rank": "VzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+        "renumber": false
+      }
+    }
+  ],
+  "statusRules": {
+    "completedAt": [
+      {
+        "from": null,
+        "to": "done",
+        "current": null,
+        "now": "N",
+        "expect": "N",
+        "name": "a new task in a done status"
+      },
+      {
+        "from": null,
+        "to": "todo",
+        "current": null,
+        "now": "N",
+        "expect": null,
+        "name": "a new task in a todo status"
+      },
+      {
+        "from": null,
+        "to": "active",
+        "current": null,
+        "now": "N",
+        "expect": null,
+        "name": "a new task in an active status"
+      },
+      {
+        "from": "todo",
+        "to": "done",
+        "current": null,
+        "now": "N",
+        "expect": "N",
+        "name": "enters done from todo"
+      },
+      {
+        "from": "active",
+        "to": "done",
+        "current": null,
+        "now": "N",
+        "expect": "N",
+        "name": "enters done from active"
+      },
+      {
+        "from": "done",
+        "to": "todo",
+        "current": "C",
+        "now": "N",
+        "expect": null,
+        "name": "leaves done for todo"
+      },
+      {
+        "from": "done",
+        "to": "active",
+        "current": "C",
+        "now": "N",
+        "expect": null,
+        "name": "leaves done for active"
+      },
+      {
+        "from": "done",
+        "to": "done",
+        "current": "C",
+        "now": "N",
+        "expect": "C",
+        "name": "stays done: keeps the time"
+      },
+      {
+        "from": "done",
+        "to": "done",
+        "current": null,
+        "now": "N",
+        "expect": "N",
+        "name": "stays done without a time: gets one"
+      },
+      {
+        "from": "todo",
+        "to": "active",
+        "current": null,
+        "now": "N",
+        "expect": null,
+        "name": "todo to active"
+      },
+      {
+        "from": "active",
+        "to": "todo",
+        "current": null,
+        "now": "N",
+        "expect": null,
+        "name": "active to todo"
+      }
+    ],
+    "deleteStatus": [
+      {
+        "name": "moveTo is required",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "review",
+        "moveTo": null,
+        "expect": "move_to_required"
+      },
+      {
+        "name": "moveTo empty is missing",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "review",
+        "moveTo": "",
+        "expect": "move_to_required"
+      },
+      {
+        "name": "not itself",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "review",
+        "moveTo": "review",
+        "expect": "move_to_same"
+      },
+      {
+        "name": "a status of the project",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "review",
+        "moveTo": "nowhere",
+        "expect": "move_to_unknown"
+      },
+      {
+        "name": "an active status goes",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "review",
+        "moveTo": "done",
+        "expect": null
+      },
+      {
+        "name": "one of two todo statuses goes",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "backlog",
+        "moveTo": "todo",
+        "expect": null
+      },
+      {
+        "name": "one of two done statuses goes",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "cancelled",
+        "moveTo": "done",
+        "expect": null
+      },
+      {
+        "name": "the only todo status stays",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "a",
+            "category": "active"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "id": "t",
+        "moveTo": "a",
+        "expect": "last_of_category"
+      },
+      {
+        "name": "the only done status stays",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "a",
+            "category": "active"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "id": "d",
+        "moveTo": "t",
+        "expect": "last_of_category"
+      },
+      {
+        "name": "an active status goes from a minimal workflow",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "a",
+            "category": "active"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "id": "a",
+        "moveTo": "t",
+        "expect": null
+      }
+    ],
+    "changeCategory": [
+      {
+        "name": "todo to active with another todo left",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "id": "backlog",
+        "category": "active",
+        "expect": null
+      },
+      {
+        "name": "the only todo to active",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "id": "t",
+        "category": "active",
+        "expect": "last_of_category"
+      },
+      {
+        "name": "the only done to todo",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "id": "d",
+        "category": "todo",
+        "expect": "last_of_category"
+      },
+      {
+        "name": "active to done",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "a",
+            "category": "active"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "id": "a",
+        "category": "done",
+        "expect": null
+      },
+      {
+        "name": "the same category",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "id": "t",
+        "category": "todo",
+        "expect": null
+      }
+    ],
+    "workflow": [
+      {
+        "name": "the six defaults",
+        "statuses": [
+          {
+            "id": "backlog",
+            "category": "todo"
+          },
+          {
+            "id": "todo",
+            "category": "todo"
+          },
+          {
+            "id": "progress",
+            "category": "active"
+          },
+          {
+            "id": "review",
+            "category": "active"
+          },
+          {
+            "id": "done",
+            "category": "done"
+          },
+          {
+            "id": "cancelled",
+            "category": "done"
+          }
+        ],
+        "expect": []
+      },
+      {
+        "name": "no todo",
+        "statuses": [
+          {
+            "id": "a",
+            "category": "active"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          }
+        ],
+        "expect": [
+          "a project keeps at least one todo status"
+        ]
+      },
+      {
+        "name": "no done",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "a",
+            "category": "active"
+          }
+        ],
+        "expect": [
+          "a project keeps at least one done status"
+        ]
+      },
+      {
+        "name": "neither",
+        "statuses": [
+          {
+            "id": "a",
+            "category": "active"
+          }
+        ],
+        "expect": [
+          "a project keeps at least one todo status",
+          "a project keeps at least one done status"
+        ]
+      },
+      {
+        "name": "20 statuses",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          },
+          {
+            "id": "a0",
+            "category": "active"
+          },
+          {
+            "id": "a1",
+            "category": "active"
+          },
+          {
+            "id": "a2",
+            "category": "active"
+          },
+          {
+            "id": "a3",
+            "category": "active"
+          },
+          {
+            "id": "a4",
+            "category": "active"
+          },
+          {
+            "id": "a5",
+            "category": "active"
+          },
+          {
+            "id": "a6",
+            "category": "active"
+          },
+          {
+            "id": "a7",
+            "category": "active"
+          },
+          {
+            "id": "a8",
+            "category": "active"
+          },
+          {
+            "id": "a9",
+            "category": "active"
+          },
+          {
+            "id": "a10",
+            "category": "active"
+          },
+          {
+            "id": "a11",
+            "category": "active"
+          },
+          {
+            "id": "a12",
+            "category": "active"
+          },
+          {
+            "id": "a13",
+            "category": "active"
+          },
+          {
+            "id": "a14",
+            "category": "active"
+          },
+          {
+            "id": "a15",
+            "category": "active"
+          },
+          {
+            "id": "a16",
+            "category": "active"
+          },
+          {
+            "id": "a17",
+            "category": "active"
+          }
+        ],
+        "expect": []
+      },
+      {
+        "name": "21 statuses",
+        "statuses": [
+          {
+            "id": "t",
+            "category": "todo"
+          },
+          {
+            "id": "d",
+            "category": "done"
+          },
+          {
+            "id": "a0",
+            "category": "active"
+          },
+          {
+            "id": "a1",
+            "category": "active"
+          },
+          {
+            "id": "a2",
+            "category": "active"
+          },
+          {
+            "id": "a3",
+            "category": "active"
+          },
+          {
+            "id": "a4",
+            "category": "active"
+          },
+          {
+            "id": "a5",
+            "category": "active"
+          },
+          {
+            "id": "a6",
+            "category": "active"
+          },
+          {
+            "id": "a7",
+            "category": "active"
+          },
+          {
+            "id": "a8",
+            "category": "active"
+          },
+          {
+            "id": "a9",
+            "category": "active"
+          },
+          {
+            "id": "a10",
+            "category": "active"
+          },
+          {
+            "id": "a11",
+            "category": "active"
+          },
+          {
+            "id": "a12",
+            "category": "active"
+          },
+          {
+            "id": "a13",
+            "category": "active"
+          },
+          {
+            "id": "a14",
+            "category": "active"
+          },
+          {
+            "id": "a15",
+            "category": "active"
+          },
+          {
+            "id": "a16",
+            "category": "active"
+          },
+          {
+            "id": "a17",
+            "category": "active"
+          },
+          {
+            "id": "a18",
+            "category": "active"
+          }
+        ],
+        "expect": [
+          "a project has at most 20 statuses"
+        ]
+      }
+    ],
+    "defaultStatus": [
+      {
+        "name": "the first todo by position",
+        "statuses": [
+          {
+            "id": "x",
+            "category": "done",
+            "position": 0
+          },
+          {
+            "id": "b",
+            "category": "todo",
+            "position": 1
+          },
+          {
+            "id": "c",
+            "category": "todo",
+            "position": 2
+          }
+        ],
+        "expect": "b"
+      },
+      {
+        "name": "by position, not by order of the list",
+        "statuses": [
+          {
+            "id": "c",
+            "category": "todo",
+            "position": 2
+          },
+          {
+            "id": "b",
+            "category": "todo",
+            "position": 1
+          }
+        ],
+        "expect": "b"
+      },
+      {
+        "name": "ties by id",
+        "statuses": [
+          {
+            "id": "b",
+            "category": "todo",
+            "position": 1
+          },
+          {
+            "id": "a",
+            "category": "todo",
+            "position": 1
+          }
+        ],
+        "expect": "a"
+      },
+      {
+        "name": "no todo status",
+        "statuses": [
+          {
+            "id": "x",
+            "category": "done",
+            "position": 0
+          }
+        ],
+        "expect": null
+      }
+    ]
+  },
+  "limits": {
+    "cases": [
+      {
+        "limit": "title",
+        "n": 300,
+        "ok": true
+      },
+      {
+        "limit": "title",
+        "n": 301,
+        "ok": false
+      },
+      {
+        "limit": "title",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "title",
+        "n": -1,
+        "ok": false
+      },
+      {
+        "limit": "description",
+        "n": 50000,
+        "ok": true
+      },
+      {
+        "limit": "description",
+        "n": 50001,
+        "ok": false
+      },
+      {
+        "limit": "description",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "description",
+        "n": -1,
+        "ok": false
+      },
+      {
+        "limit": "comment",
+        "n": 50000,
+        "ok": true
+      },
+      {
+        "limit": "comment",
+        "n": 50001,
+        "ok": false
+      },
+      {
+        "limit": "comment",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "comment",
+        "n": -1,
+        "ok": false
+      },
+      {
+        "limit": "labelsPerProject",
+        "n": 50,
+        "ok": true
+      },
+      {
+        "limit": "labelsPerProject",
+        "n": 51,
+        "ok": false
+      },
+      {
+        "limit": "labelsPerProject",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "labelsPerProject",
+        "n": -1,
+        "ok": false
+      },
+      {
+        "limit": "statusesPerProject",
+        "n": 20,
+        "ok": true
+      },
+      {
+        "limit": "statusesPerProject",
+        "n": 21,
+        "ok": false
+      },
+      {
+        "limit": "statusesPerProject",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "statusesPerProject",
+        "n": -1,
+        "ok": false
+      },
+      {
+        "limit": "assigneesPerTask",
+        "n": 20,
+        "ok": true
+      },
+      {
+        "limit": "assigneesPerTask",
+        "n": 21,
+        "ok": false
+      },
+      {
+        "limit": "assigneesPerTask",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "assigneesPerTask",
+        "n": -1,
+        "ok": false
+      },
+      {
+        "limit": "labelsPerTask",
+        "n": 10,
+        "ok": true
+      },
+      {
+        "limit": "labelsPerTask",
+        "n": 11,
+        "ok": false
+      },
+      {
+        "limit": "labelsPerTask",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "labelsPerTask",
+        "n": -1,
+        "ok": false
+      },
+      {
+        "limit": "bulkRefs",
+        "n": 200,
+        "ok": true
+      },
+      {
+        "limit": "bulkRefs",
+        "n": 201,
+        "ok": false
+      },
+      {
+        "limit": "bulkRefs",
+        "n": 0,
+        "ok": true
+      },
+      {
+        "limit": "bulkRefs",
+        "n": -1,
+        "ok": false
+      }
+    ],
+    "textLength": [
+      {
+        "text": "",
+        "expect": 0
+      },
+      {
+        "text": "abc",
+        "expect": 3
+      },
+      {
+        "text": "é",
+        "expect": 1
+      },
+      {
+        "text": "é",
+        "expect": 2
+      },
+      {
+        "text": "😀",
+        "expect": 1
+      },
+      {
+        "text": "😀😀a",
+        "expect": 3
+      },
+      {
+        "text": "日本語",
+        "expect": 3
+      }
+    ]
+  },
+  "mentions": [
+    {
+      "text": "Hi @ann",
+      "expect": [
+        "ann"
+      ]
+    },
+    {
+      "text": "@ann and @Bob, and @ann again",
+      "expect": [
+        "ann",
+        "Bob"
+      ]
+    },
+    {
+      "text": "mail bob@example.com",
+      "expect": []
+    },
+    {
+      "text": "ping @ann.",
+      "expect": [
+        "ann"
+      ]
+    },
+    {
+      "text": "ping @ann-",
+      "expect": [
+        "ann"
+      ]
+    },
+    {
+      "text": "a.b @a.b.c-d",
+      "expect": [
+        "a.b.c-d"
+      ]
+    },
+    {
+      "text": "in `code @ann` only",
+      "expect": []
+    },
+    {
+      "text": "fenced\n```\n@ann\n```\nthen @bob",
+      "expect": [
+        "bob"
+      ]
+    },
+    {
+      "text": "(@ann) and \"@bob\" and [@cy]",
+      "expect": [
+        "ann",
+        "bob",
+        "cy"
+      ]
+    },
+    {
+      "text": "@@ann",
+      "expect": []
+    },
+    {
+      "text": "x@ann",
+      "expect": []
+    },
+    {
+      "text": "@",
+      "expect": []
+    },
+    {
+      "text": "@_under and @9lives",
+      "expect": [
+        "_under",
+        "9lives"
+      ]
+    },
+    {
+      "text": "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa @bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expect": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
+    },
+    {
+      "text": "",
+      "expect": []
+    }
+  ],
+  "dates": [
+    {
+      "input": "2026-12-30",
+      "expect": "2026-12-30T00:00:00.000Z"
+    },
+    {
+      "input": "2026-12-30T08:15",
+      "expect": "2026-12-30T08:15:00.000Z"
+    },
+    {
+      "input": "2026-12-30T08:15:30Z",
+      "expect": "2026-12-30T08:15:30.000Z"
+    },
+    {
+      "input": "2026-12-30T08:15:30.5Z",
+      "expect": "2026-12-30T08:15:30.500Z"
+    },
+    {
+      "input": "2026-12-30 08:15:30",
+      "expect": "2026-12-30T08:15:30.000Z"
+    },
+    {
+      "input": "2026-12-30T10:00:00+02:00",
+      "expect": "2026-12-30T08:00:00.000Z"
+    },
+    {
+      "input": "2028-02-29",
+      "expect": "2028-02-29T00:00:00.000Z"
+    },
+    {
+      "input": "2026-02-29",
+      "expect": null
+    },
+    {
+      "input": "2026-02-31",
+      "expect": null
+    },
+    {
+      "input": "2026-04-31",
+      "expect": null
+    },
+    {
+      "input": "2026-13-01",
+      "expect": null
+    },
+    {
+      "input": "2026-00-10",
+      "expect": null
+    },
+    {
+      "input": "2026-12-00",
+      "expect": null
+    },
+    {
+      "input": "2026-12-30T24:00",
+      "expect": null
+    },
+    {
+      "input": "2026-12-30T08:60",
+      "expect": null
+    },
+    {
+      "input": "30/12/2026",
+      "expect": null
+    },
+    {
+      "input": "tomorrow",
+      "expect": null
+    },
+    {
+      "input": "2026-12-30T",
+      "expect": null
+    },
+    {
+      "input": "",
+      "expect": null
+    }
+  ],
+  "myWorkOrder": [
+    {
+      "name": "urgent first, then newest, then kind, then id",
+      "items": [
+        {
+          "priority": "low",
+          "createdAt": "2026-12-01T00:00:00.000Z",
+          "kind": "assigned",
+          "id": "RB-1"
+        },
+        {
+          "priority": "urgent",
+          "createdAt": "2026-11-01T00:00:00.000Z",
+          "kind": "assigned",
+          "id": "RB-2"
+        },
+        {
+          "priority": "medium",
+          "createdAt": "2026-12-05T00:00:00.000Z",
+          "kind": "due",
+          "id": "RB-3"
+        },
+        {
+          "priority": "low",
+          "createdAt": "2026-12-02T00:00:00.000Z",
+          "kind": "watching",
+          "id": "RB-4"
+        },
+        {
+          "priority": null,
+          "createdAt": "2026-12-09T00:00:00.000Z",
+          "kind": "assigned",
+          "id": "RB-5"
+        }
+      ],
+      "expect": [
+        "RB-2",
+        "RB-3",
+        "RB-4",
+        "RB-1",
+        "RB-5"
+      ]
+    },
+    {
+      "name": "equal priority and time: by kind, then id",
+      "items": [
+        {
+          "priority": "high",
+          "createdAt": "T",
+          "kind": "watching",
+          "id": "B"
+        },
+        {
+          "priority": "high",
+          "createdAt": "T",
+          "kind": "assigned",
+          "id": "B"
+        },
+        {
+          "priority": "high",
+          "createdAt": "T",
+          "kind": "assigned",
+          "id": "A"
+        },
+        {
+          "priority": "high",
+          "createdAt": "T",
+          "kind": "approval",
+          "id": "Z"
+        }
+      ],
+      "expect": [
+        "Z",
+        "A",
+        "B",
+        "B"
+      ]
+    },
+    {
+      "name": "no priority is none",
+      "items": [
+        {
+          "priority": null,
+          "createdAt": "T2",
+          "kind": "assigned",
+          "id": "a"
+        },
+        {
+          "priority": "none",
+          "createdAt": "T3",
+          "kind": "assigned",
+          "id": "b"
+        },
+        {
+          "priority": "low",
+          "createdAt": "T1",
+          "kind": "assigned",
+          "id": "c"
+        }
+      ],
+      "expect": [
+        "c",
+        "b",
+        "a"
+      ]
+    }
+  ],
+  "lists": {
+    "sortFields": [
+      "created",
+      "updated",
+      "due",
+      "priority",
+      "title",
+      "number"
+    ],
+    "defaultSort": "-updated",
+    "invalidSorts": [
+      "name",
+      "--created",
+      "created:desc",
+      "+created",
+      " created"
+    ],
+    "dueFilters": [
+      "overdue",
+      "today",
+      "week",
+      "none"
+    ],
+    "pageSize": {
+      "default": 20,
+      "min": 1,
+      "max": 100
+    },
+    "boardPageSize": 50,
+    "bulkMax": 200
+  },
+  "permissionMatrix": {
+    "about": "Every route, for every caller and both kinds of project. World: the users below (a group of their own holds their permissions), two projects made by root (PUB not private, PRV private) where viewer, member and projectAdmin are members with that role (root is admin too). The case runs the request as the actor and compares the HTTP status. `prepare` lists what a fresh case makes first, as root: task (a task in the project; {ref}, {version}), project (a new project of the same kind, same members, in place of {key}; version 1), archived (archive it), status ({extraStatusId}), label ({labelId}), ownComment (a comment on the task by the actor when the actor has role member or admin in the project, else by root; {commentId}), otherComment (by root; the actor is never its author). Other placeholders: {key}, {doneStatusId} (the Done status), {newKey} (a free valid key), {unique} (a number that is new in every case), $members (the world members of the project, as the members list), $statusIds (the project statuses in order). Hidden and missing are 404 with the same body; no tasks:use or tasks:admin at all is 403 on every route.",
+    "actors": {
+      "none": [],
+      "outsider": [
+        "tasks:use"
+      ],
+      "viewer": [
+        "tasks:use"
+      ],
+      "member": [
+        "tasks:use"
+      ],
+      "projectAdmin": [
+        "tasks:use"
+      ],
+      "tasksAdmin": [
+        "tasks:admin"
+      ]
+    },
+    "projects": {
+      "public": {
+        "key": "PUB",
+        "private": false
+      },
+      "private": {
+        "key": "PRV",
+        "private": true
+      }
+    },
+    "members": {
+      "viewer": "viewer",
+      "member": "member",
+      "projectAdmin": "admin"
+    },
+    "routes": [
+      {
+        "id": "project.create",
+        "method": "POST",
+        "path": "/projects",
+        "body": {
+          "key": "{newKey}",
+          "name": "New"
+        },
+        "scope": "global",
+        "minimum": "use",
+        "success": 201,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 201,
+            "viewer": 201,
+            "member": 201,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          },
+          "private": {
+            "none": 403,
+            "outsider": 201,
+            "viewer": 201,
+            "member": 201,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          }
+        }
+      },
+      {
+        "id": "project.list",
+        "method": "GET",
+        "path": "/projects",
+        "scope": "global",
+        "minimum": "use",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "my-work",
+        "method": "GET",
+        "path": "/my-work",
+        "scope": "global",
+        "minimum": "use",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "project.get",
+        "method": "GET",
+        "path": "/projects/{key}",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "project.update",
+        "method": "PUT",
+        "path": "/projects/{key}",
+        "body": {
+          "name": "Renamed",
+          "expectedVersion": 1
+        },
+        "prepare": [
+          "project"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "project.archive",
+        "method": "POST",
+        "path": "/projects/{key}/archive",
+        "prepare": [
+          "project"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "project.unarchive",
+        "method": "POST",
+        "path": "/projects/{key}/unarchive",
+        "prepare": [
+          "project",
+          "archived"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "project.delete",
+        "method": "DELETE",
+        "path": "/projects/{key}",
+        "query": "?confirm={key}",
+        "prepare": [
+          "project"
+        ],
+        "scope": "project",
+        "minimum": "tasksAdmin",
+        "success": 204,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 403,
+            "tasksAdmin": 204
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 403,
+            "tasksAdmin": 204
+          }
+        }
+      },
+      {
+        "id": "members.get",
+        "method": "GET",
+        "path": "/projects/{key}/members",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "members.put",
+        "method": "PUT",
+        "path": "/projects/{key}/members",
+        "body": {
+          "members": "$members"
+        },
+        "scope": "project",
+        "minimum": "admin",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "statuses.get",
+        "method": "GET",
+        "path": "/projects/{key}/statuses",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "statuses.post",
+        "method": "POST",
+        "path": "/projects/{key}/statuses",
+        "body": {
+          "name": "Extra {unique}",
+          "category": "active"
+        },
+        "scope": "project",
+        "minimum": "admin",
+        "success": 201,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          }
+        }
+      },
+      {
+        "id": "statuses.put",
+        "method": "PUT",
+        "path": "/projects/{key}/statuses/{extraStatusId}",
+        "body": {
+          "name": "Renamed {unique}"
+        },
+        "prepare": [
+          "status"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "statuses.delete",
+        "method": "DELETE",
+        "path": "/projects/{key}/statuses/{extraStatusId}",
+        "query": "?moveTo={doneStatusId}",
+        "prepare": [
+          "status"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 204,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          }
+        }
+      },
+      {
+        "id": "statuses.order",
+        "method": "PUT",
+        "path": "/projects/{key}/statuses/order",
+        "body": {
+          "ids": "$statusIds"
+        },
+        "scope": "project",
+        "minimum": "admin",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "labels.get",
+        "method": "GET",
+        "path": "/projects/{key}/labels",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "labels.post",
+        "method": "POST",
+        "path": "/projects/{key}/labels",
+        "body": {
+          "name": "label {unique}"
+        },
+        "scope": "project",
+        "minimum": "admin",
+        "success": 201,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          }
+        }
+      },
+      {
+        "id": "labels.put",
+        "method": "PUT",
+        "path": "/projects/{key}/labels/{labelId}",
+        "body": {
+          "name": "renamed {unique}"
+        },
+        "prepare": [
+          "label"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "labels.delete",
+        "method": "DELETE",
+        "path": "/projects/{key}/labels/{labelId}",
+        "prepare": [
+          "label"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 204,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          }
+        }
+      },
+      {
+        "id": "board.get",
+        "method": "GET",
+        "path": "/projects/{key}/board",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "board.page",
+        "method": "GET",
+        "path": "/projects/{key}/board/{doneStatusId}",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "tasks.list.project",
+        "method": "GET",
+        "path": "/tasks",
+        "query": "?project={key}",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "task.create",
+        "method": "POST",
+        "path": "/tasks",
+        "body": {
+          "project": "{key}",
+          "title": "A task"
+        },
+        "scope": "project",
+        "minimum": "member",
+        "success": 201,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 201,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 201,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          }
+        }
+      },
+      {
+        "id": "task.get",
+        "method": "GET",
+        "path": "/tasks/{ref}",
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "task.update",
+        "method": "PUT",
+        "path": "/tasks/{ref}",
+        "body": {
+          "title": "Renamed",
+          "expectedVersion": "{version}"
+        },
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "member",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "task.delete",
+        "method": "DELETE",
+        "path": "/tasks/{ref}",
+        "query": "?expectedVersion={version}",
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 204,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          }
+        }
+      },
+      {
+        "id": "task.move",
+        "method": "POST",
+        "path": "/tasks/{ref}/move",
+        "body": {
+          "statusId": "{doneStatusId}"
+        },
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "member",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "task.bulk",
+        "method": "POST",
+        "path": "/tasks/bulk",
+        "body": {
+          "refs": [
+            "{ref}"
+          ],
+          "set": {
+            "priority": "low"
+          }
+        },
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "member",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        },
+        "expectResult": {
+          "public": {
+            "none": null,
+            "outsider": {
+              "ok": false,
+              "error": "forbidden"
+            },
+            "viewer": {
+              "ok": false,
+              "error": "forbidden"
+            },
+            "member": {
+              "ok": true
+            },
+            "projectAdmin": {
+              "ok": true
+            },
+            "tasksAdmin": {
+              "ok": true
+            }
+          },
+          "private": {
+            "none": null,
+            "outsider": {
+              "ok": false,
+              "error": "not_found"
+            },
+            "viewer": {
+              "ok": false,
+              "error": "forbidden"
+            },
+            "member": {
+              "ok": true
+            },
+            "projectAdmin": {
+              "ok": true
+            },
+            "tasksAdmin": {
+              "ok": true
+            }
+          }
+        }
+      },
+      {
+        "id": "comments.list",
+        "method": "GET",
+        "path": "/tasks/{ref}/comments",
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "comments.add",
+        "method": "POST",
+        "path": "/tasks/{ref}/comments",
+        "body": {
+          "body": "hello"
+        },
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "member",
+        "success": 201,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 201,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 201,
+            "projectAdmin": 201,
+            "tasksAdmin": 201
+          }
+        }
+      },
+      {
+        "id": "comment.edit.own",
+        "method": "PUT",
+        "path": "/tasks/{ref}/comments/{commentId}",
+        "body": {
+          "body": "edited"
+        },
+        "prepare": [
+          "task",
+          "ownComment"
+        ],
+        "scope": "project",
+        "minimum": "member",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "comment.edit.other",
+        "method": "PUT",
+        "path": "/tasks/{ref}/comments/{commentId}",
+        "body": {
+          "body": "edited"
+        },
+        "prepare": [
+          "task",
+          "otherComment"
+        ],
+        "scope": "project",
+        "minimum": "never",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 403,
+            "tasksAdmin": 403
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 403,
+            "tasksAdmin": 403
+          }
+        }
+      },
+      {
+        "id": "comment.delete.own",
+        "method": "DELETE",
+        "path": "/tasks/{ref}/comments/{commentId}",
+        "prepare": [
+          "task",
+          "ownComment"
+        ],
+        "scope": "project",
+        "minimum": "member",
+        "success": 204,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 204,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 204,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          }
+        }
+      },
+      {
+        "id": "comment.delete.other",
+        "method": "DELETE",
+        "path": "/tasks/{ref}/comments/{commentId}",
+        "prepare": [
+          "task",
+          "otherComment"
+        ],
+        "scope": "project",
+        "minimum": "admin",
+        "success": 204,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 403,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 403,
+            "member": 403,
+            "projectAdmin": 204,
+            "tasksAdmin": 204
+          }
+        }
+      },
+      {
+        "id": "activity.list",
+        "method": "GET",
+        "path": "/tasks/{ref}/activity",
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "watch.put",
+        "method": "PUT",
+        "path": "/tasks/{ref}/watch",
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "watch.delete",
+        "method": "DELETE",
+        "path": "/tasks/{ref}/watch",
+        "prepare": [
+          "task"
+        ],
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      },
+      {
+        "id": "people.list",
+        "method": "GET",
+        "path": "/people",
+        "query": "?project={key}",
+        "scope": "project",
+        "minimum": "viewer",
+        "success": 200,
+        "expect": {
+          "public": {
+            "none": 403,
+            "outsider": 200,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          },
+          "private": {
+            "none": 403,
+            "outsider": 404,
+            "viewer": 200,
+            "member": 200,
+            "projectAdmin": 200,
+            "tasksAdmin": 200
+          }
+        }
+      }
+    ]
+  }
+}
