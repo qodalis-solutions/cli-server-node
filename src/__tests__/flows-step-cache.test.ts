@@ -194,3 +194,58 @@ describe('the cache.invalidate step at run time', () => {
         expect(r.isAvailable('cache.invalidate')).toBe(false);
     });
 });
+
+describe('the key of the step cache (contract 39)', () => {
+    const config = { url: 'https://rates.example/eur', cache: { key: 'EUR', ttlSeconds: 600 } };
+    const counted = () => {
+        let runs = 0;
+        return { runs: () => runs, execute: async (): Promise<FlowStepResult> => ({ port: 'out', output: { status: 200, n: ++runs } }) };
+    };
+
+    it('the entry key under flows.steps carries a hex HMAC, not the sha256 of the old scheme', async () => {
+        const { deps, steps, stepKey } = rig();
+        const { execute } = counted();
+        await withStepCache(execute, deps)(ctx(config, 'f1', 'get', false));
+        const secret = (await stepKey.get())!;
+        const expected = stepCacheEntryKey('f1', 1, 'get', 'EUR', stepCacheRequest('http', config), secret);
+        expect(await steps.get(expected)).toMatchObject({ status: 200, n: 1 });
+        const old = `f1:1:get:${createHash('sha256').update(`EUR\u0000${createHash('sha256').update(stepCacheRequest('http', config), 'utf8').digest('hex')}`, 'utf8').digest('hex')}`;
+        expect(expected).not.toBe(old);
+        expect(await steps.get(old)).toBeUndefined();
+    });
+
+    it('a lost key entry: a new key is made and the old results are never hit (they expire by their TTL)', async () => {
+        const { deps, steps, service, stepKey, advance } = rig();
+        const step = counted();
+        const wrapped = withStepCache(step.execute, deps);
+        const first = (await wrapped(ctx(config, 'f1', 'get', false))) as any;
+        expect(first.output.cached).toBeUndefined();
+        expect(((await wrapped(ctx(config, 'f1', 'get', false))) as any).output.cached).toBe(true);
+        const oldKey = (await stepKey.get())!;
+        // the entry is lost (a clear everywhere, an eviction) and the event that says so reaches the process
+        expect(await service.namespace('flows.steps-key').delete('key')).toBe(true);
+        stepKey.invalidated({ origin: 'b', namespace: 'flows.steps-key', keys: ['flows.steps-key:key'] });
+        const again = (await wrapped(ctx(config, 'f1', 'get', false))) as any;
+        expect(again.output.cached).toBeUndefined();
+        expect(step.runs()).toBe(2);
+        const newKey = (await stepKey.get())!;
+        expect(newKey.equals(oldKey)).toBe(false);
+        // the old result is still stored, under the old key's name, and nothing reads it
+        const oldName = stepCacheEntryKey('f1', 1, 'get', 'EUR', stepCacheRequest('http', config), oldKey);
+        expect(await steps.get(oldName)).toMatchObject({ n: 1 });
+        expect(((await wrapped(ctx(config, 'f1', 'get', false))) as any).output).toMatchObject({ n: 2, cached: true });
+        advance(601);
+        expect(await steps.get(oldName)).toBeUndefined();
+    });
+
+    it('a key that cannot be had never fails the step and never reaches the log: the step runs, uncached', async () => {
+        const warnings: string[] = [];
+        const step = counted();
+        const wrapped = withStepCache(step.execute, { cache: () => ({}) as never, key: async () => { throw new Error('the cache is down'); } });
+        const c = { ...ctx(config, 'f1', 'get', false), logger: { debug: () => undefined, info: () => undefined, warn: (m: string) => void warnings.push(m), error: () => undefined } } as FlowStepContext;
+        expect(((await wrapped(c)) as any).output.n).toBe(1);
+        expect(((await wrapped(c)) as any).output.n).toBe(2);
+        expect(warnings).toHaveLength(2);
+        expect(warnings.join('\n')).toContain('the cache is down');
+    });
+});

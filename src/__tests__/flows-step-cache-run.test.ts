@@ -7,7 +7,7 @@ import { guardedFetch, type GuardedFetchFn } from '@qodalis/cli-server-abstracti
 import { createCliServer } from '../create-cli-server';
 import { CliFlowsBuilder } from '../../plugins/flows/index';
 import { SYSTEM_CALLER } from '../../plugins/flows/service';
-import { V1 } from './command-test-helpers';
+import { V1, runCommand } from './command-test-helpers';
 
 const closers: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -122,6 +122,59 @@ describe('the cache option of action.http in runs', () => {
         await t.api('post', '/rates/publish', {});
         expect((await t.run('EUR')).status).toBe('failed');
         expect((await t.run('EUR')).status).toBe('failed');
+        expect(t.calls()).toBe(2);
+    });
+});
+
+describe('the key of the step cache stays secret (contract 39)', () => {
+    it('the keys list, the entry route, the command, the stats and the runs never show it; clearing everything is harmless', async () => {
+        const t = await rig();
+        await t.api('post', '', { name: 'rates', definition: t.definition() });
+        await t.api('post', '/rates/publish', {});
+        const first = await t.run('EUR');
+        const secret = (await t.cli.cache.get<string>('flows.steps-key:key'))!;
+        expect(Buffer.from(secret, 'base64').length).toBe(32);
+        const listing = (await request(t.cli.app).get(`${V1}/cache/keys?namespace=flows.steps-key`).expect(200)).body;
+        expect(listing.items).toHaveLength(1);
+        expect(listing.items[0]).toMatchObject({ key: 'flows.steps-key:key', private: true });
+        const entry = (await request(t.cli.app).get(`${V1}/cache/entry?key=${encodeURIComponent('flows.steps-key:key')}`).expect(200)).body;
+        expect(entry).toMatchObject({ key: 'flows.steps-key:key', private: true, value: '' });
+        const everything = [
+            JSON.stringify(listing),
+            JSON.stringify(entry),
+            JSON.stringify((await request(t.cli.app).get(`${V1}/cache/stats`)).body),
+            JSON.stringify((await request(t.cli.app).get(`${V1}/cache/keys?namespace=flows.steps`)).body),
+            JSON.stringify(await runCommand(t.cli, 'cache get flows.steps-key:key')),
+            JSON.stringify(first),
+            JSON.stringify((await t.api('get', `/runs/${first.id}/steps`)).body),
+            JSON.stringify((await t.api('get', '/rates')).body),
+        ].join('\n');
+        expect(everything).not.toContain(secret);
+        expect(everything).not.toContain(encodeURIComponent(secret));
+        // "Clear everything" removes the key entry with the results: the process keeps its copy, and the next run just calls and stores again
+        expect((await request(t.cli.app).post(`${V1}/cache/clear`).send({ all: true }).expect(200)).body.deleted).toBeGreaterThanOrEqual(2);
+        expect(await t.cli.cache.get('flows.steps-key:key')).toBeUndefined();
+        expect((await t.run('EUR')).output.cached).toBeUndefined();
+        expect((await t.run('EUR')).output.cached).toBe(true);
+        expect(t.calls()).toBe(2);
+    });
+
+    it('the server announces a lost key and the flows plugin drops its copy: a cache:invalidated for the namespace reaches it through the bus', async () => {
+        const t = await rig();
+        await t.api('post', '', { name: 'rates', definition: t.definition() });
+        await t.api('post', '/rates/publish', {});
+        await t.run('EUR');
+        const before = (await t.cli.cache.get<string>('flows.steps-key:key'))!;
+        await t.cli.cache.deleteByPrefix('flows.steps-key:');
+        await t.cli.eventBus.publish('cache:invalidated', { origin: 'another-copy', namespace: 'flows.steps-key', all: true });
+        for (let i = 0; i < 100 && !(await t.cli.cache.get('flows.steps-key:key')); i++) {
+            await t.run('EUR');
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        const after = await t.cli.cache.get<string>('flows.steps-key:key');
+        expect(after).toBeTruthy();
+        expect(after).not.toBe(before);
+        // the first run after the loss called again: the old result is never hit
         expect(t.calls()).toBe(2);
     });
 });
