@@ -3,6 +3,8 @@ import type { CliEventBus } from '../services/cli-event-bus';
 import { sumEvents, type CopiesService, type Heartbeat } from './copies';
 import type { CliEventSubscribersRegistry } from './cli-event-subscribers';
 import {
+    MAX_UNDECLARED_TYPES,
+    OTHER_UNDECLARED_TYPE,
     historyWindow,
     rateOf,
     statsAnswer,
@@ -170,11 +172,46 @@ function flagOf(value: unknown, name: string): boolean {
 }
 
 /** What the other copies did, added to this copy's rows and totals (contract 29.1). */
-function addCopies(others: readonly Heartbeat[], rows: SubscriberStatsRow[], typeRows: TypeStatsRow[], groupKeys: Map<string, { key: string; pattern: string; source: string }>, items: Map<string, CliEventSubscriber>): { published: number; delivered: number; failed: number } {
+/**
+ * The types of the other copies added to the rows, in one pass (a map). A peer's undeclared names obey the same budget as this copy's own: 200 names,
+ * the rest go to `(other undeclared)`, so a heartbeat cannot push real types out of the numbers or make the answer large.
+ */
+export function addPeerTypes(typeRows: TypeStatsRow[], peerTypes: ReadonlyMap<string, number>, declared: (type: string) => boolean): void {
+    const byType = new Map<string, TypeStatsRow>();
+    for (const row of typeRows) byType.set(row.type, row);
+    let undeclared = 0;
+    for (const row of typeRows) if (row.type !== OTHER_UNDECLARED_TYPE && !declared(row.type)) undeclared++;
+    const bump = (row: TypeStatsRow, n: number) => void (row.published = Math.min(row.published + n, Number.MAX_SAFE_INTEGER));
+    for (const [type, published] of peerTypes) {
+        let row = byType.get(type);
+        if (!row) {
+            let name = type;
+            if (!declared(type)) {
+                if (undeclared < MAX_UNDECLARED_TYPES) undeclared++;
+                else name = OTHER_UNDECLARED_TYPE;
+            }
+            row = byType.get(name);
+            if (!row) {
+                row = { type: name, published: 0, delivered: 0, rate: 0 };
+                byType.set(name, row);
+                typeRows.push(row);
+            }
+        }
+        bump(row, published);
+    }
+}
+
+function addCopies(others: readonly Heartbeat[], rows: SubscriberStatsRow[], typeRows: TypeStatsRow[], groupKeys: Map<string, { key: string; pattern: string; source: string }>, items: Map<string, CliEventSubscriber>, declared: (type: string) => boolean): { published: number; delivered: number; failed: number } {
     const sum = sumEvents(others);
+    const byKey = new Map<string, SubscriberStatsRow>();
+    const byGroup = new Map<string, SubscriberStatsRow>();
+    for (const r of rows) {
+        byKey.set(r.key, r);
+        if (r.group && r.kind === 'handler' && !byGroup.has(r.group)) byGroup.set(r.group, r);
+    }
     for (const g of sum.groups.values()) {
         const at = groupKeys.get(g.group);
-        const row = at ? rows.find((r) => r.key === at.key) : rows.find((r) => r.group === g.group && r.kind === 'handler');
+        const row = at ? byKey.get(at.key) : byGroup.get(g.group);
         if (row) {
             row.delivered += g.delivered;
             row.failed += g.failed;
@@ -185,11 +222,7 @@ function addCopies(others: readonly Heartbeat[], rows: SubscriberStatsRow[], typ
             rows.push({ key: at.key, kind: 'handler', source: at.source, group: g.group, ...(item?.title ? { title: item.title } : {}), delivered: g.delivered, failed: g.failed, retried: g.retried, deadLettered: g.dead, pending: 0, inFlight: 0, dead: 0, rate: 0 });
         }
     }
-    for (const [type, published] of sum.types) {
-        const row = typeRows.find((t) => t.type === type);
-        if (row) row.published += published;
-        else typeRows.push({ type, published, delivered: 0, rate: 0 });
-    }
+    addPeerTypes(typeRows, sum.types, declared);
     return { published: sum.published, delivered: sum.delivered, failed: sum.failed };
 }
 
@@ -218,13 +251,13 @@ export async function eventStats(ctx: StatsContext, query: { types?: unknown; su
         rowsOut = [];
         typesOut = [];
         own = { published: 0, delivered: 0, failed: 0 };
-        added = addCopies([other], rowsOut, typesOut, groupKeys, items);
+        added = addCopies([other], rowsOut, typesOut, groupKeys, items, ctx.declared);
         for (const r of rowsOut) {
             const g = gauges.get(r.key);
             if (g) Object.assign(r, { pending: g.pending, inFlight: g.inFlight, dead: g.dead });
         }
     } else if (!copy && ctx.copies) {
-        added = addCopies(ctx.copies.heartbeats().slice(1), rowsOut, typesOut, groupKeys, items);
+        added = addCopies(ctx.copies.heartbeats().slice(1), rowsOut, typesOut, groupKeys, items, ctx.declared);
     }
     const totalGauges = { pending: 0, inFlight: 0, dead: 0 };
     for (const g of gauges.values()) {

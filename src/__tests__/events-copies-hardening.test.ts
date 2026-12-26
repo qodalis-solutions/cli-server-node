@@ -134,3 +134,29 @@ describe('the copies service against a hostile peer', () => {
         expect(service.build().status.cpu).toBe(samples);
     });
 });
+
+describe('summed type rows', () => {
+    it('keep the budget of 200 undeclared names, the rest is "(other undeclared)", and a forged count cannot overflow', async () => {
+        const { addPeerTypes } = await import('../events/cli-event-stats-api');
+        const rows = [{ type: 'job:done', published: 5, delivered: 0, rate: 0 }];
+        const declared = (t: string) => t.includes(':');
+        const peer = new Map<string, number>([['job:done', 3], ['job:new', 2]]);
+        for (let i = 0; i < 1000; i++) peer.set(`junk${i}`, Number.MAX_SAFE_INTEGER);
+        const started = Date.now();
+        addPeerTypes(rows, peer, declared);
+        expect(rows.find((r) => r.type === 'job:done')?.published).toBe(8);
+        expect(rows.find((r) => r.type === 'job:new')?.published).toBe(2);
+        expect(rows.filter((r) => r.type.startsWith('junk'))).toHaveLength(200);
+        expect(rows.find((r) => r.type === '(other undeclared)')?.published).toBe(Number.MAX_SAFE_INTEGER);
+        expect(rows).toHaveLength(1 + 1 + 200 + 1);
+        expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    it('count the undeclared names this copy already has toward the budget', async () => {
+        const { addPeerTypes } = await import('../events/cli-event-stats-api');
+        const rows = Array.from({ length: 190 }, (_, i) => ({ type: `mine${i}`, published: 1, delivered: 0, rate: 0 }));
+        addPeerTypes(rows, new Map(Array.from({ length: 30 }, (_, i) => [`theirs${i}`, 1] as [string, number])), () => false);
+        expect(rows.filter((r) => r.type.startsWith('theirs'))).toHaveLength(10);
+        expect(rows.find((r) => r.type === '(other undeclared)')?.published).toBe(20);
+    });
+});
