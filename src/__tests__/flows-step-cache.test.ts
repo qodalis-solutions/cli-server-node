@@ -99,6 +99,22 @@ describe('what a step stores and when it answers from the cache', () => {
             for (const call of c.calls) {
                 if (call.op === 'advance') advance(call.seconds);
                 else if (call.op === 'invalidateFlow') await steps.deleteByTag(stepCacheTag(call.flowId));
+                else if (call.op === 'together') {
+                    // `count` calls start at once (each execution takes about 20 ms); the n-th execution gets results[min(n, len-1)]
+                    let executions = 0;
+                    const slow = async (): Promise<FlowStepResult> => {
+                        const result = call.results[Math.min(executions++, call.results.length - 1)];
+                        await new Promise((r) => setTimeout(r, 20));
+                        if (result.error) throw new FlowStepError(result.error, 'failed');
+                        return { port: 'out', output: expand(result.output) };
+                    };
+                    const keys: string[] = call.keys ?? [call.key];
+                    const wrapped = withStepCache(slow, deps, call.kind ?? 'http');
+                    const outcomes = await Promise.allSettled(Array.from({ length: call.count }, (_, i) => wrapped(ctx({ cache: { key: keys[i % keys.length], ttlSeconds: call.ttlSeconds } }, call.flowId, call.nodeId, false, call.version ?? 1))));
+                    expect(executions, `${c.name}: executed`).toBe(call.expect.executed);
+                    expect(outcomes.filter((o) => o.status === 'fulfilled' && (o.value as any).output?.cached === true).length, `${c.name}: cached`).toBe(call.expect.cached);
+                    expect(outcomes.filter((o) => o.status === 'rejected').length, `${c.name}: failed`).toBe(call.expect.failed);
+                }
                 else {
                     next = call.result;
                     const before = executed;
@@ -123,7 +139,7 @@ describe('what a step stores and when it answers from the cache', () => {
         const config = { cache: { key: 'k', ttlSeconds: 10 } };
         const none = withStepCache(execute, { cache: () => undefined, key: async () => undefined });
         expect(((await none(ctx(config, 'f', 'n', false))) as any).output).toEqual({ n: 1 });
-        const broken = { get: async () => { throw new Error('down'); }, set: async () => { throw new Error('down'); } } as never;
+        const broken = { get: async () => { throw new Error('down'); }, set: async () => { throw new Error('down'); }, getOrCreate: async () => { throw new Error('down'); } } as never;
         const wrapped = withStepCache(execute, { cache: () => broken, key: async () => Buffer.alloc(32, 1) });
         expect(((await wrapped(ctx(config, 'f', 'n', false))) as any).output).toEqual({ n: 2 });
         // a step without the option is untouched

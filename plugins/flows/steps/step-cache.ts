@@ -68,10 +68,31 @@ export interface StepCacheDeps {
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
+/** The call of this caller failed: the error is shared by the callers that waited on it, and each of them calls in turn (contract 40). */
+class StepCallFailed extends Error {
+    constructor(readonly original: unknown) {
+        super(original instanceof Error ? original.message : String(original));
+    }
+}
+
+/** The call of this caller succeeded but its result must not be stored (not the `out` port, no output, too large): thrown out of `getOrCreate` so nothing is kept. */
+class StepResultNotStored extends Error {}
+
+/** Whether a result is stored: a success on the `out` port with an output (not absent, not null) of at most 256 KB. */
+const storable = (result: FlowStepResult): boolean =>
+    'port' in result && result.port === 'out' && result.output !== undefined && result.output !== null && Buffer.byteLength(JSON.stringify(result.output) ?? '') <= STEP_CACHE_MAX_BYTES;
+
+const hitOutput = (hit: unknown): FlowStepResult => ({ port: 'out', output: isObject(hit) ? { ...hit, cached: true } : { value: hit, cached: true } });
+
 /**
  * Wraps the executor of `action.http` (GET) and `action.command` with the `cache: { key, ttlSeconds }` option: a hit skips the call and
  * answers the stored output with `cached: true`; a success with an output (not absent, not null) of at most 256 KB is stored under the key and the flow's tag. A debug run reads
  * but never stores. A cache that fails never fails the step.
+ *
+ * One call per key (contract 40): the call is the factory of `getOrCreate`, so concurrent first runs of one key (in this process by its single flight,
+ * on other copies by the store's lock) make one call and the others answer its stored result. A call that fails is not stored: the callers that waited
+ * on it call in turn, the next waiter first. The wait is bounded by the step's own timeout (`ctx.timeoutMs`: it is also the lock's time). A store that
+ * cannot be reached does not take the lock (the cache runs the factory at once, uncached).
  */
 export function withStepCache(execute: (ctx: FlowStepContext) => Promise<FlowStepResult>, deps: StepCacheDeps, kind: StepCacheKind = 'http'): (ctx: FlowStepContext) => Promise<FlowStepResult> {
     return async (ctx) => {
@@ -89,20 +110,59 @@ export function withStepCache(execute: (ctx: FlowStepContext) => Promise<FlowSte
         }
         if (!secret) return execute(ctx);
         const entryKey = stepCacheEntryKey(ctx.flow.id, ctx.flow.version, ctx.nodeId, key, stepCacheRequest(kind, ctx.config), secret);
-        try {
-            const hit = await cache.get<unknown>(entryKey);
-            if (hit !== undefined) return { port: 'out', output: isObject(hit) ? { ...hit, cached: true } : { value: hit, cached: true } };
-        } catch (err) {
-            ctx.logger.warn(`flows: reading the step cache failed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        const result = await execute(ctx);
-        if (!ctx.debug && 'port' in result && result.port === 'out' && result.output !== undefined && result.output !== null && Buffer.byteLength(JSON.stringify(result.output) ?? '') <= STEP_CACHE_MAX_BYTES) {
+        const warn = (what: string, err: unknown) => ctx.logger.warn(`flows: ${what} failed: ${err instanceof Error ? err.message : String(err)}`);
+        if (ctx.debug) {
+            // A debug run reads and never stores (and so never holds the lock)
             try {
-                await cache.set(entryKey, result.output, { ttl, tags: [stepCacheTag(ctx.flow.id)] });
+                const hit = await cache.get<unknown>(entryKey);
+                if (hit !== undefined) return hitOutput(hit);
             } catch (err) {
-                ctx.logger.warn(`flows: storing a step result in the cache failed: ${err instanceof Error ? err.message : String(err)}`);
+                warn('reading the step cache', err);
+            }
+            return execute(ctx);
+        }
+        const seconds = Math.max(1, Math.ceil((ctx.timeoutMs && ctx.timeoutMs > 0 ? ctx.timeoutMs : 300_000) / 1000));
+        for (;;) {
+            let called = false;
+            let own: FlowStepResult | undefined;
+            try {
+                const value = await cache.getOrCreate<unknown>(
+                    entryKey,
+                    async () => {
+                        called = true;
+                        try {
+                            own = await execute(ctx);
+                        } catch (err) {
+                            throw new StepCallFailed(err);
+                        }
+                        // Not stored: thrown out, the result travels in `own`
+                        if (!storable(own)) throw new StepResultNotStored();
+                        return (own as { output: unknown }).output;
+                    },
+                    { ttl, tags: [stepCacheTag(ctx.flow.id)], lockSeconds: seconds, factoryTimeout: seconds + 5 },
+                );
+                return called ? own! : hitOutput(value);
+            } catch (err) {
+                if (called) {
+                    if (err instanceof StepCallFailed) throw err.original;
+                    if (err instanceof StepResultNotStored) return own!;
+                    // The call succeeded but the cache could not keep it: the step is served uncached; a call that did not finish in the cache's time fails the step
+                    if (own !== undefined) {
+                        warn('storing a step result in the cache', err);
+                        return own;
+                    }
+                    throw err;
+                }
+                // A caller that waited on another's call: its result was not stored, so this one calls (without the lock: nothing will be stored)
+                if (err instanceof StepResultNotStored) return execute(ctx);
+                // The call of the caller it waited on failed: this one calls in turn (the next waiter), unless the run was cancelled meanwhile
+                if (err instanceof StepCallFailed) {
+                    if (ctx.signal.aborted) throw err.original;
+                    continue;
+                }
+                warn('the step cache', err);
+                return execute(ctx);
             }
         }
-        return result;
     };
 }
