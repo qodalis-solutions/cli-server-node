@@ -72,7 +72,7 @@ async function mcpCall(cli: CliServerResult, name: string, args: Record<string, 
 
 describe('anonymousAdminRefusal', () => {
     it('names the refused permissions, nothing for the others', () => {
-        expect(ANONYMOUS_ADMIN_PERMISSIONS).toEqual(['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart', 'cache:manage']);
+        expect(ANONYMOUS_ADMIN_PERMISSIONS).toEqual(['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart', 'cache:manage', 'events:operate']);
         expect(anonymousAdminRefusal(['commands:execute', 'config:read'])).toBeUndefined();
         expect(anonymousAdminRefusal([])).toBeUndefined();
         expect(anonymousAdminRefusal(['admin:access', 'PLUGINS:INSTALL', 'config:write'])).toBe(

@@ -2,9 +2,10 @@
  * Permissions that install code or change the server's configuration. On a server no auth provider
  * protects, a caller without sign-in (an anonymous `/execute`, the MCP endpoint, a terminal) is refused
  * them unless the host sets `createCliServer({ allowAnonymousAdmin: true })`: anyone who can reach the
- * server could otherwise install a plugin, which runs code in the server, or rewrite its settings.
+ * server could otherwise install a plugin, which runs code in the server, or rewrite its settings. `events:operate` stops every flow and job
+ * (pause) and loses events (purge, discard), so it is on the list too (contract 30).
  */
-export const ANONYMOUS_ADMIN_PERMISSIONS: readonly string[] = ['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart', 'cache:manage'];
+export const ANONYMOUS_ADMIN_PERMISSIONS: readonly string[] = ['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart', 'cache:manage', 'events:operate'];
 
 /** The option of `createCliServer` that lets anonymous callers use {@link ANONYMOUS_ADMIN_PERMISSIONS}. */
 export const ALLOW_ANONYMOUS_ADMIN_OPTION = 'allowAnonymousAdmin';

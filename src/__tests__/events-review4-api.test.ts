@@ -215,3 +215,18 @@ describe('review 4 api #7: refusals and failures of operate actions are audited,
         expect(got[2]).toMatch(/^events\.publish t:now [0-9a-f-]{36}$/);
     });
 });
+
+describe('review 4 api #8: events:operate is not open to anonymous callers of an unprotected server', () => {
+    it('pause and purge are refused without sign-in unless allowAnonymousAdmin is set; the command too', async () => {
+        const closed = server({ allowAnonymousAdmin: false });
+        closed.eventBus.subscribe('w:*', () => undefined, { group: 'w.work' });
+        await closed.startEvents();
+        await request(closed.app).post(`${E}/groups/w.work/pause`).expect(403);
+        await request(closed.app).post(`${E}/groups/w.work/purge`).expect(403);
+        expect((await runCommand(closed, 'events group pause w.work')).text).toMatch(/sign-in required/);
+        const open_ = server({ allowAnonymousAdmin: true });
+        open_.eventBus.subscribe('w:*', () => undefined, { group: 'w.work' });
+        await open_.startEvents();
+        await request(open_.app).post(`${E}/groups/w.work/pause`).expect(200);
+    });
+});
