@@ -1,5 +1,28 @@
 import type { CliEventSubscriberOutcome, CliEventSubscriberDraft, CliEventSubscriberEntry, CliEventSubscribersProvider, CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
+import { EVENT_SUBSCRIBER_KINDS } from '@qodalis/cli-server-abstractions';
 import { isOfficialSource } from './official-plugins';
+
+const KINDS: readonly string[] = EVENT_SUBSCRIBER_KINDS;
+const optionalText = (v: unknown): boolean => v === undefined || typeof v === 'string';
+
+/** Whether a provider's entry has the shape of a draft: a known kind, a pattern that is text, text where text is expected, a whole count. */
+export function validDraft(draft: unknown): draft is CliEventSubscriberDraft {
+    if (typeof draft !== 'object' || draft === null || Array.isArray(draft)) return false;
+    const d = draft as Record<string, unknown>;
+    return (
+        typeof d.kind === 'string' &&
+        KINDS.includes(d.kind) &&
+        typeof d.pattern === 'string' &&
+        d.pattern !== '' &&
+        optionalText(d.id) &&
+        optionalText(d.title) &&
+        optionalText(d.link) &&
+        optionalText(d.group) &&
+        optionalText(d.readPermission) &&
+        (d.count === undefined || (typeof d.count === 'number' && Number.isInteger(d.count) && d.count >= 0)) &&
+        (d.system === undefined || typeof d.system === 'boolean')
+    );
+}
 
 /** A provider that takes longer than this is left out of the answer (contract 26.1). */
 export const SUBSCRIBERS_PROVIDER_TIMEOUT_MS = 2000;
@@ -57,6 +80,12 @@ export class CliEventSubscribersRegistry {
                 try {
                     const drafts = await this.ask(registration);
                     for (const draft of drafts) {
+                        // A malformed entry (no pattern, a pattern that is not text, an unknown kind, ...) is left out and the answer is incomplete; it never fails the route
+                        if (!validDraft(draft)) {
+                            incomplete = true;
+                            this.log.warn(`events: an entry of the subscribers of ${registration.source}${registration.group ? ` (${registration.group})` : ''} is malformed and left out`);
+                            continue;
+                        }
                         const { system, ...rest } = draft;
                         // `system` is for the core and the official plugins, as for a subscription
                         entries.push({ ...rest, source: registration.source, ...(system && isOfficialSource(registration.source) ? { system: true } : {}) });

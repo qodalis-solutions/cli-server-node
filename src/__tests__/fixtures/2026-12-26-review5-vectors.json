@@ -82,5 +82,115 @@
         "official": false
       }
     ]
+  },
+  "providerEntries": {
+    "about": "An entry a plugin's subscribers provider returns is checked: a known kind (flow, flow-wait, job, handler, socket), a pattern that is non-empty text, text for id/title/link/group/readPermission when present, a whole count of 0 or more when present, a boolean system when present. A malformed entry is left out, the answer is `incomplete: true` and the route never fails.",
+    "cases": [
+      {
+        "name": "minimal handler",
+        "entry": {
+          "kind": "handler",
+          "pattern": "a:*"
+        },
+        "valid": true
+      },
+      {
+        "name": "full flow",
+        "entry": {
+          "kind": "flow",
+          "pattern": "user:*",
+          "id": "f1",
+          "title": "Welcome",
+          "link": "/flows/f1",
+          "readPermission": "flows:read"
+        },
+        "valid": true
+      },
+      {
+        "name": "flow-wait with count",
+        "entry": {
+          "kind": "flow-wait",
+          "pattern": "x:y",
+          "id": "f1",
+          "count": 3
+        },
+        "valid": true
+      },
+      {
+        "name": "no pattern",
+        "entry": {
+          "kind": "handler"
+        },
+        "valid": false
+      },
+      {
+        "name": "pattern is a number",
+        "entry": {
+          "kind": "handler",
+          "pattern": 5
+        },
+        "valid": false
+      },
+      {
+        "name": "empty pattern",
+        "entry": {
+          "kind": "handler",
+          "pattern": ""
+        },
+        "valid": false
+      },
+      {
+        "name": "unknown kind",
+        "entry": {
+          "kind": "webhook",
+          "pattern": "a:*"
+        },
+        "valid": false
+      },
+      {
+        "name": "title is not text",
+        "entry": {
+          "kind": "handler",
+          "pattern": "a:*",
+          "title": {
+            "x": 1
+          }
+        },
+        "valid": false
+      },
+      {
+        "name": "negative count",
+        "entry": {
+          "kind": "flow-wait",
+          "pattern": "a:*",
+          "count": -1
+        },
+        "valid": false
+      },
+      {
+        "name": "fractional count",
+        "entry": {
+          "kind": "flow-wait",
+          "pattern": "a:*",
+          "count": 1.5
+        },
+        "valid": false
+      },
+      {
+        "name": "not an object",
+        "entry": "handler",
+        "valid": false
+      },
+      {
+        "name": "null",
+        "entry": null,
+        "valid": false
+      },
+      {
+        "name": "an array",
+        "entry": [],
+        "valid": false
+      }
+    ]
   }
 }

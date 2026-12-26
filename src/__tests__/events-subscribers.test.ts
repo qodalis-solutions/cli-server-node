@@ -146,6 +146,19 @@ describe('GET /events/subscribers', () => {
         await request(cli.app).get(`${E}/subscribers`).set(bearer(tokens.admin)).expect(200);
     });
 
+    it('a malformed entry is left out, the answer is incomplete and the route does not fail', async () => {
+        const cli = server();
+        registrar(cli, 'sloppy').register(undefined, () => [{ kind: 'handler' } as never, { kind: 'handler', pattern: 7 } as never, { kind: 'handler', pattern: 'ok:*' }, null as never]);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const answer = await list(cli);
+            expect(answer.incomplete).toBe(true);
+            expect(own(answer.items)).toEqual([{ kind: 'handler', pattern: 'ok:*', source: 'sloppy', key: 'sloppy~ok%3A%2A' }]);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it('a throwing provider is left out and the answer is incomplete; the rest is answered and the group is still replaced', async () => {
         const cli = server();
         cli.eventBus.subscribe('*', () => undefined, { group: 'bad.group', source: 'bad' });

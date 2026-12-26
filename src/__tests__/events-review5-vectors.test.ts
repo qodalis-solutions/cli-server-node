@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import { OFFICIAL_PLUGIN_IDS, isOfficialSource } from '../events/official-plugins';
+import { validDraft } from '../events/cli-event-subscribers';
 import { CliEventBus } from '../services/cli-event-bus';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-review5-vectors.json'), 'utf8'));
@@ -24,4 +25,10 @@ describe('who is official', () => {
         expect(subs.find((s) => s.title === 'official')?.system).toBe(true);
         expect(subs.find((s) => s.title === 'lookalike')?.system).toBeUndefined();
     });
+});
+
+describe('a malformed provider entry', () => {
+    for (const c of vectors.providerEntries.cases as Array<{ name: string; entry: unknown; valid: boolean }>) {
+        it(`${c.name}: ${c.valid ? 'kept' : 'left out'}`, () => expect(validDraft(c.entry)).toBe(c.valid));
+    }
 });
