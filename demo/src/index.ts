@@ -23,6 +23,7 @@ import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
 import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
 import { CliReportsBuilder } from '@qodalis/cli-server-plugin-reports';
 import { CliFlowsBuilder } from '@qodalis/cli-server-plugin-flows';
+import { CliTasksBuilder, SYSTEM_CALLER } from '@qodalis/cli-server-plugin-tasks';
 import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
 import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
 import { COMMANDS_EXECUTOR_SERVICE, DATA_EXPLORER_SERVICE, type CliPluginCommandExecutor, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
@@ -449,7 +450,7 @@ const usersPlugin = new CliUsersBuilder()
 // its data in memory, so nothing survives a restart; this brings it back). Demo-only passwords: ann and bob both use "demo".
 // ann is in finance, bob is in it, and root is in both next to admin.
 void usersPlugin.ready.then(async () => {
-    const tasks = ['commands:execute', 'flows:read', 'flows:tasks'];
+    const tasks = ['commands:execute', 'flows:read', 'flows:tasks', 'tasks:use'];
     for (const name of ['finance', 'it']) {
         if (!(await usersPlugin.groupStore.getGroup(name))) await usersPlugin.groupStore.createGroup({ name, description: `Demo group for the example flows' tasks (${name})`, permissions: tasks });
     }
@@ -689,6 +690,29 @@ const flowsPlugin = new CliFlowsBuilder()
     .setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry }))
     .build();
 mountPlugin(flowsPlugin);
+
+// Tasks: projects with a board, tasks, comments and My work (/api/v1/qcli/tasks), kept in the demo SQLite database (tables QcliTasks*).
+// A project DEMO with a few tasks is made at the start when the database holds no project yet (anyone with tasks:use sees it).
+const tasksPlugin = new CliTasksBuilder().useDatabase(databasesPlugin, 'demo').setAudit((entry) => usersPlugin.auditStore.log({ timestamp: Date.now(), ...entry })).build();
+mountPlugin(tasksPlugin);
+void tasksPlugin.ready
+    .then(async () => {
+        const service = tasksPlugin.service;
+        if ((await service.listProjects(SYSTEM_CALLER, { archived: 'all', size: 1 })).total > 0) return;
+        await service.createProject(SYSTEM_CALLER, { key: 'DEMO', name: 'Demo project', description: 'A few tasks to try the board, the list and My work.' });
+        const statuses = (await service.listStatuses(SYSTEM_CALLER, 'DEMO')).items;
+        const status = (name: string) => statuses.find((s) => s.name === name)!.id;
+        const bug = await service.addLabel(SYSTEM_CALLER, 'DEMO', { name: 'bug', color: '#ef4444' });
+        const seed: Array<Record<string, unknown>> = [
+            { title: 'Write the welcome page', priority: 'high', description: 'Short and friendly.' },
+            { title: 'Fix the sign-in redirect', priority: 'urgent', labels: [bug.id], statusId: status('In progress') },
+            { title: 'Review the pricing copy', priority: 'medium', statusId: status('Review'), dueAt: new Date(Date.now() + 3 * 86_400_000).toISOString() },
+            { title: 'Set up the staging server', priority: 'low', statusId: status('Done') },
+            { title: 'Plan the next release', priority: 'none', statusId: status('To do') },
+        ];
+        for (const task of seed) await service.createTask(SYSTEM_CALLER, { project: 'DEMO', ...task });
+    })
+    .catch((err) => console.error('[demo] seeding the demo project failed:', err));
 restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);
 
 // -----------------------------------------------------------
