@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import type { CliEvent, CliEventRelay } from '@qodalis/cli-server-abstractions';
 import { CliDatabases, CliMigrationRunner, postgresConnection, sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import { CliEventBus } from '../services/cli-event-bus';
+import { MemoryEventTransport } from '../events/memory-event-transport';
 
 const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
 
@@ -86,6 +87,38 @@ function suite(name: string, open: () => Promise<{ connections: CliSqlConnection
             expect(await rows()).toBe(0);
             expect(seen).toHaveLength(1);
             expect(seen[0]).toMatchObject({ id, type: 'o:committed', source: 'orders', correlationId: 'c1', data: { n: 2 } });
+        });
+
+        it('a full paused group fails nobody: publishChecked and the relay succeed, the row is relayed once and the other groups get the event once (contract 33)', async () => {
+            const bus = new CliEventBus({ transport: new MemoryEventTransport({ maxPending: 2 }) });
+            const other: string[] = [];
+            const everyone: string[] = [];
+            bus.subscribe('o:*', () => undefined, { group: 'o.slow' });
+            bus.subscribe('o:*', (e) => void other.push(e.id), { group: 'o.other' });
+            bus.subscribe('o:*', (e) => void everyone.push(e.id));
+            await bus.start();
+            await bus.setGroupState('o.slow', 'paused');
+            let relayed = 0;
+            const { outbox, rows, connection } = await rig({
+                publish: async (t, d, a, o) => {
+                    relayed++;
+                    await bus.publishDurable(t, d, a, o, true);
+                },
+            });
+            for (let i = 0; i < 4; i++) await expect(bus.publishChecked('o:direct', { i })).resolves.toBeUndefined();
+            await tx(connection, async (db) => {
+                for (let i = 0; i < 3; i++) await outbox.enqueue(db, 'o:row', { i });
+            });
+            expect(await outbox.relayOnce()).toBe(3);
+            expect(await outbox.relayOnce()).toBe(0);
+            expect(await rows()).toBe(0);
+            expect(relayed).toBe(3);
+            await bus.idle();
+            expect(other).toHaveLength(7);
+            expect(new Set(other).size).toBe(7);
+            expect(everyone).toHaveLength(7);
+            await bus.setGroupState('o.slow', 'running');
+            await bus.stop();
         });
 
         it('rows relay in the order they were enqueued, and stay while the transport refuses', async () => {
