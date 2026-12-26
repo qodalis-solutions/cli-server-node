@@ -864,7 +864,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         } catch (err) {
             cachePing = (err as Error)?.message || String(err);
         }
-        if (cachePing !== undefined) cacheHealth.failing(`the cache store does not answer: ${cachePing}`);
+        if (cachePing !== undefined) cache.markFailing(`the cache store does not answer: ${cachePing}`);
         else if (!cacheFailing) builder.serviceHealth.reportOk('cache');
         // Settings kept in a store (not in memory): listed with the store in use, ok once the store was read
         if (builder.config.registry.hasDefaultStore) {

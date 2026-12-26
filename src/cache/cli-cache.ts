@@ -1,4 +1,5 @@
 import { MemoryCacheStore } from './memory-cache-store';
+import { RecoveryPing } from '../health-recovery';
 import {
     CACHE_INVALIDATED_EVENT,
     CACHE_MAX_TAGS,
@@ -155,15 +156,29 @@ export class CliCache implements ICliCache {
     private recovered(): void {
         if (!this.failing) return;
         this.failing = false;
+        this.recovery.stop();
         this.health?.ok();
     }
 
-    private fail(err: unknown): void {
+    private fail(err: unknown, message?: string): void {
         if (!this.failing) {
             this.failing = true;
-            this.health?.failing(`the cache store ${this.store.name} failed: ${(err as Error)?.message ?? err}`);
+            this.health?.failing(message ?? `the cache store ${this.store.name} failed: ${(err as Error)?.message ?? err}`);
+            // Contract 40: a store that can be pinged is pinged every 5 seconds until it answers, so an idle server recovers too
+            if (this.store.ping) this.recovery.start();
         }
     }
+
+    /** The store did not answer when the server started: the health entry fails with `message` and the store is pinged until it answers. */
+    markFailing(message: string): void {
+        this.fail(undefined, message);
+    }
+
+    /** Pings a failing store every 5 seconds (contract 40); the answer turns the entry ok. */
+    private readonly recovery = new RecoveryPing(
+        () => this.store.ping!(),
+        () => this.recovered(),
+    );
 
     /** One store call; a failure is reported and answers `fallback`. */
     private async guard<T>(call: () => Promise<T>, fallback: T): Promise<T> {
@@ -729,6 +744,7 @@ export class CliCache implements ICliCache {
     }
 
     async stop(): Promise<void> {
+        this.recovery.stop();
         this.offAnnounce?.();
         this.offAnnounce = undefined;
         this.announcing = false;
