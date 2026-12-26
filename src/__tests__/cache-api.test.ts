@@ -71,6 +71,28 @@ describe('GET /cache/entry and POST /cache/clear', () => {
         expect(JSON.stringify(shown)).not.toContain('SECRET');
     });
 
+    it('a private namespace shows key, size, expiry and tags, never the value: the entry route, the command and the keys list (contract 36)', async () => {
+        const { cli, tokens } = await rig();
+        const secrets = cli.cache.namespace('vault', { private: true });
+        await secrets.set('k1', { token: 'SECRET-IN-VAULT' }, { tags: ['t'] });
+        const entry = (await request(cli.app).get(`${V1}/cache/entry?key=vault:k1`).set(bearer(tokens.manager)).expect(200)).body;
+        expect(entry).toMatchObject({ key: 'vault:k1', private: true, tags: ['vault:t'] });
+        expect(entry.size).toBeGreaterThan(10);
+        expect(entry.expiresAt).toMatch(/^\d{4}-/);
+        expect(entry.value === undefined || entry.value === '').toBe(true);
+        expect(JSON.stringify(entry)).not.toContain('SECRET');
+        const keys = (await request(cli.app).get(`${V1}/cache/keys?namespace=vault`).set(bearer(tokens.reader)).expect(200)).body;
+        expect(keys.items[0]).toMatchObject({ key: 'vault:k1', private: true });
+        const shown = await runCommand(cli, 'cache get vault:k1', tokens.manager);
+        expect(JSON.stringify(shown)).not.toContain('SECRET');
+        expect(JSON.stringify(shown)).toContain('private');
+        // a nested namespace of a private one is private too, and the step results of the flows plugin are
+        await cli.cache.namespace('flows.steps').set('f:1', { auth: 'SECRET-STEP' });
+        expect(JSON.stringify((await request(cli.app).get(`${V1}/cache/entry?key=${encodeURIComponent('flows.steps:f:1')}`).set(bearer(tokens.manager)).expect(200)).body)).not.toContain('SECRET');
+        await secrets.namespace('inner').set('x', 'SECRET-INNER');
+        expect(JSON.stringify((await request(cli.app).get(`${V1}/cache/entry?key=vault:inner:x`).set(bearer(tokens.manager)).expect(200)).body)).not.toContain('SECRET');
+    });
+
     it('clear takes exactly one of key, tag, namespace and all; it needs cache:manage and is audited with what was cleared', async () => {
         const { cli, tokens, audit } = await rig();
         const clear = (token: string, body: object) => request(cli.app).post(`${V1}/cache/clear`).set(bearer(token)).send(body);

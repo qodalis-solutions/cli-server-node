@@ -8,7 +8,7 @@ import {
     type ICliCommandProcessor,
     type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
-import { type CliCache, isPrivateCacheKey } from '../cache/cli-cache';
+import type { CliCache } from '../cache/cli-cache';
 import { getCliCaller } from '../auth/cli-caller';
 
 const READ = 'cache:read';
@@ -126,9 +126,9 @@ class CacheGetProcessor extends CliCommandProcessor {
             return fail(out, (err as Error).message);
         }
         if (!entry) return fail(out, `no cache entry ${printable(key)}`);
-        if (isPrivateCacheKey(entry.key)) return out.info(`${printable(entry.key)}: private, ${entry.bytes} bytes; its value is never shown`), 0;
-        out.info(`${printable(entry.key)}: ${entry.bytes} bytes, expires ${entry.expiresAt}${entry.tags.length ? `, tags ${entry.tags.map(printable).join(', ')}` : ''}`);
-        if (isPrivateCacheKey(entry.key)) return out.info('private: an answer kept for one token; its value is never shown'), 0;
+        const tags = entry.tags.length ? `, tags ${entry.tags.map(printable).join(', ')}` : '';
+        if (target.isPrivate(entry.key)) return out.info(`${printable(entry.key)}: private, ${entry.bytes} bytes, expires ${entry.expiresAt}${tags}; its value is never shown`), 0;
+        out.info(`${printable(entry.key)}: ${entry.bytes} bytes, expires ${entry.expiresAt}${tags}`);
         out.text(printable(entry.value.length > 4096 ? `${entry.value.slice(0, 4096)} ...` : entry.value));
         return 0;
     }

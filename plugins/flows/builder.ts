@@ -388,7 +388,7 @@ export class CliFlowsBuilder {
             catalog: { find: (type: string) => this.catalogFn()?.find(type) },
             notifications: this.notificationsFn,
             // The cache service as plugins get it (set when the plugin is mounted): step results live in its namespace flows.steps
-            stepCache: () => cacheService?.namespace(STEP_CACHE_NAMESPACE),
+            stepCache: () => cacheService?.namespace(STEP_CACHE_NAMESPACE, { private: true }),
             cacheService: () => cacheService,
             cacheNamespaces: () => settings().cacheNamespaces,
         };
@@ -570,7 +570,7 @@ export class CliFlowsBuilder {
         if (bus) start();
 
         const page = flowsConsolePage(this.consoleDir);
-        service.stepCache = () => cacheService?.namespace(STEP_CACHE_NAMESPACE);
+        service.stepCache = () => cacheService?.namespace(STEP_CACHE_NAMESPACE, { private: true });
         return {
             prefix: FLOWS_PREFIX,
             router: createFlowsController(service, registry, actions, tasks, webhooks),

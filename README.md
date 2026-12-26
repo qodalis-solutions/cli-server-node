@@ -1102,8 +1102,12 @@ events; the cache time bounds anything an event cannot reach (a store written to
 |---|---|---|
 | `GET /stats` | `cache:read` | backend, shared, lists, entries, bytes, limits, `defaultTtl`, counters per namespace |
 | `GET /keys?namespace&q&page&size` | `cache:read` | `{ items: [{ key, bytes, expiresAt, tags }], total }` sorted by key |
-| `GET /entry?key` | `cache:manage` | the entry with its value (cut at 4,096 characters, `truncated`) |
+| `GET /entry?key` | `cache:manage` | the entry with its value (cut at 4,096 characters, `truncated`); a private entry answers `{ key, private: true, size, expiresAt, tags }` and no value |
 | `POST /clear` `{ key }` or `{ tag }` or `{ namespace }` or `{ all: true }` | `cache:manage` | `{ deleted }`; audited as `cache.clear` |
+
+**Private namespaces.** `cache.namespace('vault', { private: true })` declares a namespace (and every namespace inside it) private: the Cache page, `GET /cache/entry` and `cache get` show its
+entries' key, size, expiry and tags, never the value. The flows plugin keeps the results of cached steps in the private namespace `flows.steps`. The value is stored as it was
+produced (a masked value would break the steps that use it): with a Redis store it is at rest there like any cached answer, so keep that Redis where only the server can reach it.
 
 Commands: `cache stats`, `cache keys [--namespace] [--q]`, `cache get <key>`, `cache clear --key|--tag|--namespace|--all --yes`.
 

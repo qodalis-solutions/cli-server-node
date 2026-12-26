@@ -41,8 +41,11 @@ export interface ICliCache {
     getOrCreate<T>(key: string, factory: () => Promise<T>, options?: CliCacheOptions): Promise<T>;
     deleteByTag(tag: string): Promise<number>;
     deleteByPrefix(prefix: string): Promise<number>;
-    /** A view whose keys, prefixes and tags are prefixed with `name:`. */
-    namespace(name: string): ICliCache;
+    /**
+     * A view whose keys, prefixes and tags are prefixed with `name:`. `{ private: true }` declares the namespace private (contract 36): the Cache page,
+     * `GET /cache/entry` and the `cache` command show its entries' key, size, expiry and tags, never the value. Use it for what holds secrets.
+     */
+    namespace(name: string, options?: { private?: boolean }): ICliCache;
     /** Deletes tags when an event arrives (a broadcast subscription; `title` says what it does in `GET /events/subscribers`); returns the unsubscribe function. */
     invalidateOn(pattern: string, tags: (event: CliEvent) => string[], options?: { title?: string }): () => void;
     /** Deletes the entries under these prefixes (of this view) when an event arrives; returns the unsubscribe function. */

@@ -94,11 +94,14 @@ export class CliCache implements ICliCache {
     readonly local!: CliCache;
     /** The caches plugins keep in their own process and registered (contract 35.4), by name; one table for the cache and its `local`. */
     private registrations = new Map<string, { registration: CliLocalCacheRegistration; owner?: string }>();
+    /** The key prefixes (`name:`) of the namespaces declared private (contract 36); one set for the cache, its `local` and the views of its stores. */
+    private privatePrefixes = new Set<string>(['flows.steps:']);
 
     constructor(init: CliCacheInit) {
         if (init.local !== false) {
             const local = new CliCache({ store: new MemoryCacheStore({ maxEntries: 5000, maxBytes: 16 * 1024 * 1024 }), defaultTtl: init.defaultTtl, maxEntryBytes: init.maxEntryBytes, now: init.now, local: false });
             local.registrations = this.registrations;
+            local.privatePrefixes = this.privatePrefixes;
             (this as { local: CliCache }).local = local;
         }
         this.store = init.store;
@@ -443,7 +446,7 @@ export class CliCache implements ICliCache {
      * The namespace of a plugin: one owner each (contract 20.1). A second owner of the same name is a mount error naming both, so a plugin cannot
      * end up writing in another's namespace (`@anyone/cli-server-plugin-users` would otherwise share `users`).
      */
-    namespaceFor(name: string, owner: string): ICliCache {
+    namespaceFor(name: string, owner: string, options?: { private?: boolean }): ICliCache {
         const allowed = RESERVED_NAMESPACES[name];
         if (allowed !== undefined && !allowed.includes(owner)) throw new Error(`the cache namespace ${name} is reserved for the server: ${owner} cannot use it`);
         const current = this.namespaceOwners.get(name);
@@ -451,13 +454,27 @@ export class CliCache implements ICliCache {
         this.namespaceOwners.set(name, owner);
         const problem = cacheKeyProblem(name);
         if (problem || name.includes(':')) throw new Error('a namespace is text without `:` or control characters');
+        if (options?.private) this.privatePrefixes.add(`${name}:`);
         return new CliCacheView(this, `${name}:`, owner);
     }
 
-    namespace(name: string): ICliCache {
+    namespace(name: string, options?: { private?: boolean }): ICliCache {
         const problem = cacheKeyProblem(name);
         if (problem || name.includes(':')) throw new Error('a namespace is text without `:` or control characters');
+        if (options?.private) this.privatePrefixes.add(`${name}:`);
         return new CliCacheView(this, `${name}:`);
+    }
+
+    /** Declares a namespace (a prefix ending in `:`) private; used by the views for nested namespaces. */
+    declarePrivate(prefix: string): void {
+        this.privatePrefixes.add(prefix);
+    }
+
+    /** Whether the entry's value is never shown: a private namespace (or one inside it), or what {@link isPrivateCacheKey} says. */
+    isPrivate(key: string): boolean {
+        if (isPrivateCacheKey(key)) return true;
+        for (const prefix of this.privatePrefixes) if (key.startsWith(prefix)) return true;
+        return false;
     }
 
     invalidateOn(pattern: string, tags: (event: CliEvent) => string[], options?: { title?: string }): () => void {
@@ -523,7 +540,10 @@ export class CliCache implements ICliCache {
         if (id === 'local') return this.local;
         const level = id === 'memory' ? this.memoryLevel() : undefined;
         if (!level) return undefined;
-        if (!this.memoryView || this.memoryView.store !== level) this.memoryView = new CliCache({ store: level, defaultTtl: this.defaultTtl, maxEntryBytes: this.maxEntryBytes, local: false });
+        if (!this.memoryView || this.memoryView.store !== level) {
+            this.memoryView = new CliCache({ store: level, defaultTtl: this.defaultTtl, maxEntryBytes: this.maxEntryBytes, local: false });
+            this.memoryView.privatePrefixes = this.privatePrefixes;
+        }
         return this.memoryView;
     }
 
@@ -714,7 +734,8 @@ class CliCacheView implements ICliCache {
         return this.root.deleteByPrefix(this.prefix + prefix);
     }
 
-    namespace(name: string): ICliCache {
+    namespace(name: string, options?: { private?: boolean }): ICliCache {
+        if (options?.private) this.root.declarePrivate(`${this.prefix}${name}:`);
         return new CliCacheView(this.root, `${this.prefix}${name}:`);
     }
 
@@ -784,9 +805,9 @@ export class CliCachePluginService implements ICliCache {
         return this.target.deleteByPrefix(prefix);
     }
 
-    namespace(name: string): ICliCache {
+    namespace(name: string, options?: { private?: boolean }): ICliCache {
         if (name in RESERVED_NAMESPACES) throw new Error(`the cache namespace ${name} is reserved for the server`);
-        return this.target.namespace(name);
+        return this.target.namespace(name, options);
     }
 
     invalidateOn(pattern: string, tags: (event: CliEvent) => string[], options?: { title?: string }): () => void {
