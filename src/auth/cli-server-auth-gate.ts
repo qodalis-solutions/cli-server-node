@@ -38,6 +38,8 @@ const PUBLIC_GET = new Set([
     '/api/cli/versions',
     '/api/v1/qcli/version',
     '/api/v1/qcli/capabilities',
+    '/api/v1/qcli/status/live',
+    '/api/v1/qcli/status/ready',
     '/health',
     '/healthz',
     '/api/health',

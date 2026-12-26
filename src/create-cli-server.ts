@@ -25,6 +25,10 @@ import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage
 import { DATA_EXPLORER_FACADE_SERVICE, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, createDataExplorerController, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
 import type { DataExplorerSavedQueryStore } from '@qodalis/cli-server-plugin-data-explorer';
 import { createLogger } from './utils/logger';
+import { CopiesService } from './events/copies';
+import { RemoteLogs, LOGS_REMOTE_SERVICE, type RemoteLogEntry } from './events/remote-logs';
+import { createCliCopiesController } from './controllers/cli-copies-controller';
+import { version as SERVER_PACKAGE_VERSION } from '../package.json';
 import {
     CliServerAuthContext,
     CliServerRuntimeOptions,
@@ -230,6 +234,13 @@ export interface MountablePlugin {
     cacheStore?: ICliCacheStore;
     /** Receives the server's cache, already the namespace of the plugin's id, when mounted. */
     setCache?(cache: ICliCache): void;
+    /** Resolves when the plugin finished starting (`GET /status/ready` waits for it); a rejection keeps the server not ready. */
+    ready?: Promise<unknown>;
+    /**
+     * What this copy runs of the plugin's background work, for its heartbeat (contract 29.1): `true` it runs, `false` it is mounted but does not,
+     * `null` nothing to run here. Read on every heartbeat.
+     */
+    copyRuns?: { jobs?: () => boolean | null; flows?: () => boolean | null; outbox?: () => boolean | null };
     /** Receives the server's event bus when mounted (the jobs and audit plugins publish their events on it). */
     setEventBus?(eventBus: ICliEventBus): void;
     /** Hands the plugin its handle on the subscribers registry (`GET /events/subscribers`); the server stamps the plugin's source. */
@@ -432,6 +443,8 @@ export interface CliServerResult {
     executor: CliCommandExecutorService;
     eventSocketManager: CliEventSocketManager;
     logSocketManager: CliLogSocketManager;
+    /** The copies of this server and what each says (contract 29.1): heartbeats, `copies()`, `problems()`. */
+    copies: CopiesService;
     /**
      * The server's event bus: publish events (`eventBus.publish(type, data, audience)`)
      * or react to them in code (`eventBus.subscribe('job:*', handler)`). The events
@@ -711,6 +724,45 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     customEventTypes.onChanged = () => void eventBus.publish('events:types-changed', {}).catch(() => undefined);
     eventBus.subscribe('events:types-changed', () => reloadCustomTypes(), { title: 'Reloads the custom event types', system: true });
     setInterval(reloadCustomTypes, 60_000).unref?.();
+    // Every copy is visible (contract 29.1): heartbeats, the copies list, the problems and `/status/live` and `/ready`
+    const mountedRuns: NonNullable<MountablePlugin['copyRuns']>[] = [];
+    const mountedReady: Array<{ done: boolean; failed: boolean }> = [];
+    let eventsStarted = false;
+    let lastCpu = { cpu: process.cpuUsage(), wall: process.hrtime.bigint() };
+    const copies = new CopiesService(eventBus, {
+        version: builder.appInfo.version ?? SERVER_PACKAGE_VERSION,
+        plugins: () => builder.installedPlugins.map((p) => `${p.id}@${p.version ?? '?'}`),
+        runs: () => {
+            const of = (name: 'jobs' | 'flows' | 'outbox'): boolean | null => {
+                const fns = mountedRuns.map((r) => r[name]).filter((f): f is () => boolean | null => typeof f === 'function');
+                const values = fns.map((f) => f()).filter((v): v is boolean => v !== null);
+                return values.length ? values.some(Boolean) : null;
+            };
+            return { jobs: of('jobs'), flows: of('flows'), outbox: of('outbox') };
+        },
+        failing: () => builder.serviceHealth.list().filter((s) => s.state === 'failing' && !s.id.startsWith('copies:')).map((s) => ({ id: s.id, name: s.name, ...(s.lastError ? { error: s.lastError } : {}) })),
+        status: () => {
+            const cpu = process.cpuUsage();
+            const wall = process.hrtime.bigint();
+            const elapsedUs = Number(wall - lastCpu.wall) / 1000;
+            const usedUs = cpu.user + cpu.system - lastCpu.cpu.user - lastCpu.cpu.system;
+            lastCpu = { cpu, wall };
+            return { cpu: elapsedUs > 0 ? Math.round((usedUs / elapsedUs) * 10000) / 100 : null, memory: Math.round((process.memoryUsage().rss / 1024 / 1024) * 100) / 100 };
+        },
+        eventsFailing: () => eventsFailing,
+        report: (key, title, failing, detail) => {
+            const id = `copies:${key}`;
+            if (failing) {
+                builder.serviceHealth.register(id, title, detail);
+                builder.serviceHealth.reportFailure(id, detail ?? title);
+            } else if (builder.serviceHealth.get(id)) builder.serviceHealth.reportOk(id);
+        },
+    });
+    const remoteLogs = new RemoteLogs(eventBus, () => builder.pluginServices.get<(entry: RemoteLogEntry) => void>(LOGS_REMOTE_SERVICE));
+    builder.attention.register({
+        name: 'copies',
+        getAsync: () => copies.problems().map((p) => ({ id: `copies:${p.key}`, level: p.kind === 'no_consumer' ? ('error' as const) : ('warning' as const), title: p.title, detail: p.detail, time: new Date(p.since).toISOString(), path: '/events', source: 'copies' })),
+    });
     // The cache: memory by default; a store plugin (cache-redis) replaces the store while mounting
     const envNumber = (name: string): number | undefined => {
         const n = Number(process.env[name]);
@@ -758,6 +810,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             throw new Error(`cache.backend is ${wantedCacheBackend} but no plugin provides that store: mount the cache-redis plugin`);
         }
         await cache.start({ instanceId, bus: eventBus.systemView('cache') });
+        copies.start();
+        remoteLogs.start();
+        eventsStarted = true;
     };
     eventSocketManager.setEventBus(eventBus);
     eventSocketManager.setStats(eventBus.stats);
@@ -818,6 +873,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         isProtected: () => !!serverAuth?.protectServer,
         allowAnonymousAdmin: () => allowAnonymousAdmin,
         closeSockets: async (code, reason) => {
+            eventsStarted = false;
+            copies.stop();
+            remoteLogs.stop();
             await eventBus.stop();
             await cache.stop();
             await eventSocketManager.broadcastDisconnect(code, reason);
@@ -1024,6 +1082,21 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         // System notifications: every signed-in user, each sees those whose permission they hold
         app.use('/api/v1/qcli/notifications', createNotificationsController(notifications, (req) => notificationViewer(req.qcliServerAuth)));
 
+        // The copies and the probes (contract 29.1): before the admin plugin's own /status routes; live and ready are public, copies needs admin:access
+        app.use(
+            '/api/v1/qcli/status',
+            createCliCopiesController({
+                copies,
+                ready: () => eventsStarted && mountedReady.every((r) => r.done && !r.failed),
+                transport: () => eventBus.transportName,
+                can: (req, permission) => {
+                    const ctx = req.qcliServerAuth;
+                    if (ctx && serverAuth) return authHasPermission(serverAuth, ctx, permission);
+                    return !anonymousRefusal([permission]);
+                },
+            }),
+        );
+
         // The event catalog
         routePermissions.push({ path: '/api/v1/qcli/events', read: 'events:read' });
         app.use(
@@ -1042,6 +1115,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 signInRequired: () => !!serverAuth,
                 connections: () => eventSocketManager.getConnections(),
                 subscribers: eventSubscribers,
+                copies,
                 audit: (req, event, details) => {
                     const actor = req.qcliServerAuth?.userName ?? 'anonymous';
                     void builder.auditSink?.({ timestamp: Date.now(), event, username: actor, actor, details });
@@ -1363,6 +1437,12 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         plugin.setServices?.(builder.pluginServices);
         plugin.setNotifications?.(notifications);
         for (const share of plugin.shared ?? []) if (!builder.pluginServices.has(share.name)) builder.pluginServices.set(share.name, share.value);
+        if (plugin.copyRuns) mountedRuns.push(plugin.copyRuns);
+        if (plugin.ready && typeof (plugin.ready as Promise<unknown>).then === 'function') {
+            const state = { done: false, failed: false };
+            mountedReady.push(state);
+            (plugin.ready as Promise<unknown>).then(() => (state.done = true), () => ((state.done = true), (state.failed = true)));
+        }
         plugin.setEventBus?.(cliEventBusWithSource(eventBus, pluginSource));
         plugin.setEventSubscribers?.(eventSubscribers.forSource(pluginSource));
         plugin.setCache?.(cache.namespaceFor(pluginSource.replace(/^@[^/]+\/(cli-server-plugin-)?/, '').replace(/[^a-z0-9._-]/gi, '-') || 'plugin', pluginSource));
@@ -1460,7 +1540,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         void serverPlugins.whenLoaded().then((states) => syncPluginNotifications(notifications, states));
     });
 
-    return { app, registry, builder, instanceId, cache, startEvents, executor, eventSocketManager, logSocketManager, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
+    return { app, registry, builder, instanceId, cache, startEvents, executor, eventSocketManager, logSocketManager, copies, eventBus, serverOptions, mountPlugin, setAuth, mcp, config: builder.config, restart, serverPlugins, notifications, serviceHealth: builder.serviceHealth, attention: builder.attention };
 }
 
 /** Duck-typed check (the jobs plugin may be a different package copy than the server's). */

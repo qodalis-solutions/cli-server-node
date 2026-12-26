@@ -1,5 +1,6 @@
 import { eventSubscriberKey, queryEventSubscribers, type CliEventSubscriber } from '@qodalis/cli-server-abstractions';
 import type { CliEventBus } from '../services/cli-event-bus';
+import { sumEvents, type CopiesService, type Heartbeat } from './copies';
 import type { CliEventSubscribersRegistry } from './cli-event-subscribers';
 import {
     historyWindow,
@@ -30,6 +31,8 @@ export interface EventStatsAnswer {
     enabled: true;
     instanceId: string;
     instances: number;
+    /** The copies whose heartbeat is counted (1 with `?copy=`); absent without a copies service. */
+    copies?: number;
     since: string;
     totals: StatsTotals;
     types: TypeStatsRow[];
@@ -75,6 +78,8 @@ export interface StatsContext {
     /** Whether a type is declared (a declared type that was never published answers zeros). */
     declared: (type: string) => boolean;
     now?: () => number;
+    /** The copies (contract 29.1): the numbers are summed over them, or read for one with `?copy=`. */
+    copies?: CopiesService;
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -87,17 +92,22 @@ async function visibleItems(ctx: StatsContext): Promise<Map<string, CliEventSubs
     return map;
 }
 
-async function gaugesOf(bus: CliEventBus): Promise<{ gauges: Map<string, GroupGauges>; instances: number }> {
+async function gaugesOf(bus: CliEventBus): Promise<{ gauges: Map<string, GroupGauges>; instances: number; groupKeys: Map<string, { key: string; pattern: string; source: string }> }> {
     const gauges = new Map<string, GroupGauges>();
+    const groupKeys = new Map<string, { key: string; pattern: string; source: string }>();
     let instances = 1;
     try {
         const t = await bus.transportStats();
         instances = t.instances ?? 1;
-        for (const g of t.groups) gauges.set(eventSubscriberKey({ kind: 'handler', pattern: g.pattern, source: g.source, group: g.group })!, { pending: g.pending, inFlight: g.inFlight, dead: g.dead });
+        for (const g of t.groups) {
+            const key = eventSubscriberKey({ kind: 'handler', pattern: g.pattern, source: g.source, group: g.group })!;
+            gauges.set(key, { pending: g.pending, inFlight: g.inFlight, dead: g.dead });
+            groupKeys.set(g.group, { key, pattern: g.pattern, source: g.source });
+        }
     } catch {
         // The transport does not answer: no backlog numbers
     }
-    return { gauges, instances };
+    return { gauges, instances, groupKeys };
 }
 
 function subscriberRow(c: SubscriberCounter, gauges: Map<string, GroupGauges>, item: CliEventSubscriber | undefined): SubscriberStatsRow | undefined {
@@ -151,15 +161,61 @@ function limitOf(raw: unknown, name: string, fallback: number, max: number): num
     return n;
 }
 
-/** `GET /events/stats` (and the command's overview). */
-export async function eventStats(ctx: StatsContext, query: { types?: unknown; subscribers?: unknown }): Promise<EventStatsAnswer | EventStatsDisabled> {
+/** What the other copies did, added to this copy's rows and totals (contract 29.1). */
+function addCopies(others: readonly Heartbeat[], rows: SubscriberStatsRow[], typeRows: TypeStatsRow[], groupKeys: Map<string, { key: string; pattern: string; source: string }>, items: Map<string, CliEventSubscriber>): { published: number; delivered: number; failed: number } {
+    const sum = sumEvents(others);
+    for (const g of sum.groups.values()) {
+        const at = groupKeys.get(g.group);
+        const row = at ? rows.find((r) => r.key === at.key) : rows.find((r) => r.group === g.group && r.kind === 'handler');
+        if (row) {
+            row.delivered += g.delivered;
+            row.failed += g.failed;
+            row.retried += g.retried;
+            row.deadLettered += g.dead;
+        } else if (at) {
+            const item = items.get(at.key);
+            rows.push({ key: at.key, kind: 'handler', source: at.source, group: g.group, ...(item?.title ? { title: item.title } : {}), delivered: g.delivered, failed: g.failed, retried: g.retried, deadLettered: g.dead, pending: 0, inFlight: 0, dead: 0, rate: 0 });
+        }
+    }
+    for (const [type, published] of sum.types) {
+        const row = typeRows.find((t) => t.type === type);
+        if (row) row.published += published;
+        else typeRows.push({ type, published, delivered: 0, rate: 0 });
+    }
+    return { published: sum.published, delivered: sum.delivered, failed: sum.failed };
+}
+
+/** `GET /events/stats` (and the command's overview): the numbers of every copy added together; `copy` asks for one copy's. */
+export async function eventStats(ctx: StatsContext, query: { types?: unknown; subscribers?: unknown; copy?: unknown }): Promise<EventStatsAnswer | EventStatsDisabled> {
     const stats = ctx.bus.stats;
     if (!stats) return { enabled: false };
     const nTypes = limitOf(query.types, 'types', 10, 100);
     const nSubs = limitOf(query.subscribers, 'subscribers', 10, 100);
+    const copy = typeof query.copy === 'string' && query.copy ? query.copy : undefined;
+    if (query.copy !== undefined && !copy) throw new StatsLookupError(400, 'invalid_request', 'copy must be the instance id of a copy');
+    const other = copy && copy !== ctx.bus.instanceId ? ctx.copies?.heartbeatOf(copy) : undefined;
+    if (copy && copy !== ctx.bus.instanceId && !other) throw new StatsLookupError(404, 'unknown_copy', `no copy ${copy.slice(0, 100)} sent a heartbeat in the last 2 minutes`);
     const { rows, instances } = await allSubscriberRows(ctx);
     const typeRows = [...stats.allTypes()].map((c) => stats.typeRow(c));
-    const { gauges } = await gaugesOf(ctx.bus);
+    const { gauges, groupKeys } = await gaugesOf(ctx.bus);
+    const items = await visibleItems(ctx);
+    let added = { published: 0, delivered: 0, failed: 0 };
+    let rowsOut = rows;
+    let typesOut = typeRows;
+    let own = { published: stats.totalsOf().published, delivered: stats.totalsOf().delivered, failed: stats.totalsOf().failed };
+    if (other) {
+        // One other copy: its heartbeat is all that is known, the backlog is the transport's and is shared
+        rowsOut = [];
+        typesOut = [];
+        own = { published: 0, delivered: 0, failed: 0 };
+        added = addCopies([other], rowsOut, typesOut, groupKeys, items);
+        for (const r of rowsOut) {
+            const g = gauges.get(r.key);
+            if (g) Object.assign(r, { pending: g.pending, inFlight: g.inFlight, dead: g.dead });
+        }
+    } else if (!copy && ctx.copies) {
+        added = addCopies(ctx.copies.heartbeats().slice(1), rowsOut, typesOut, groupKeys, items);
+    }
     const totalGauges = { pending: 0, inFlight: 0, dead: 0 };
     for (const g of gauges.values()) {
         totalGauges.pending += g.pending;
@@ -167,16 +223,17 @@ export async function eventStats(ctx: StatsContext, query: { types?: unknown; su
         totalGauges.dead += g.dead;
     }
     const t = stats.totalsOf();
-    const answer = statsAnswer(typeRows, rows, { types: nTypes, subscribers: nSubs });
+    const answer = statsAnswer(typesOut, rowsOut, { types: nTypes, subscribers: nSubs });
     // The delayed events waiting for their time (contract 28.1): per type, and in all
     const scheduled = await ctx.bus.scheduledCounts().catch(() => ({}) as Record<string, number>);
     const scheduledTotal = Object.values(scheduled).reduce((n, c) => n + c, 0);
     return {
         enabled: true,
-        instanceId: ctx.bus.instanceId,
+        instanceId: other ? other.instanceId : ctx.bus.instanceId,
         instances,
+        ...(ctx.copies ? { copies: copy ? 1 : ctx.copies.heartbeats().length } : {}),
         since: iso(stats.since),
-        totals: { published: t.published, delivered: t.delivered, failed: t.failed, ...totalGauges, socketsSent: stats.socketsSent, socketsDropped: stats.socketsDropped, connections: ctx.connections(), rates: t.rates, scheduled: scheduledTotal },
+        totals: { published: own.published + added.published, delivered: own.delivered + added.delivered, failed: own.failed + added.failed, ...totalGauges, socketsSent: other ? 0 : stats.socketsSent, socketsDropped: other ? 0 : stats.socketsDropped, connections: other ? 0 : ctx.connections(), rates: other ? { published: 0, delivered: 0, failed: 0 } : t.rates, scheduled: scheduledTotal },
         types: answer.types.map((row) => ({ ...row, scheduled: scheduled[row.type] ?? 0 })),
         subscribers: answer.subscribers,
     };

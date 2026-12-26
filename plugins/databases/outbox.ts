@@ -176,6 +176,11 @@ export class CliEventOutbox {
         this.timer.unref?.();
     }
 
+    /** The relay is on. */
+    get isRunning(): boolean {
+        return this.timer !== undefined;
+    }
+
     stop(): void {
         if (this.timer) clearInterval(this.timer);
         this.timer = undefined;

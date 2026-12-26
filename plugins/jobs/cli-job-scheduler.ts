@@ -360,6 +360,10 @@ export class CliJobScheduler implements ICliJobScheduler {
     private readonly _storage: ICliJobStorageProvider;
     private _eventBus: ICliEventBus | null = null;
     private _running = false;
+    /** The scheduler is started: this copy runs the jobs (contract 29.1). */
+    get isRunning(): boolean {
+        return this._running;
+    }
     /** The global history limits, undefined when none is set. */
     private _historyRule?: JobHistoryRule;
     private _historyLimits: JobHistoryLimits = {};

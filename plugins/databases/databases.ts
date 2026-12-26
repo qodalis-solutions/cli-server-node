@@ -67,6 +67,11 @@ export class CliDatabases {
      * the caller's transaction and a relay publishes it afterwards, in order, from one copy at a time. The first call adds the
      * migration source `qcli-events-outbox` to the database and starts the relay.
      */
+    /** Whether this copy relays the event outboxes: null when there is none, else whether they all run (contract 29.1). */
+    outboxRunning(): boolean | null {
+        return this.outboxes.size ? [...this.outboxes.values()].every((o) => o.isRunning) : null;
+    }
+
     outbox(name: string, options: CliEventOutboxOptions = {}): CliEventOutbox {
         const known = this.outboxes.get(name);
         if (known) return known;

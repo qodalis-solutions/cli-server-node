@@ -23,6 +23,8 @@ export const DATABASES_PERMISSION_ENTRIES = [
 ];
 
 export interface CliDatabasesPluginResult {
+    /** What this copy runs of the plugin's background work, for its heartbeat (contract 29.1). */
+    copyRuns?: { jobs?: () => boolean | null; flows?: () => boolean | null; outbox?: () => boolean | null };
     prefix: typeof DATABASES_PREFIX;
     router: Router;
     /** `databases:read` for GET, `databases:migrate` for up and down (enforced on a protected server). */
@@ -150,6 +152,7 @@ export class CliDatabasesBuilder {
             dashboardPages: page ? [page] : [],
             mcpProviders: [new DatabasesMcpToolProvider(databases)],
             databases,
+            copyRuns: { outbox: () => databases.outboxRunning() },
             flowSteps: { plugin: 'databases', steps: createDatabasesFlowSteps(() => databases) },
             setEventBus: (bus) => databases.setEventBus(bus),
             setEventRelay: (relay) => databases.setEventRelay(relay),

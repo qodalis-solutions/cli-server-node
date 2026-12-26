@@ -45,6 +45,11 @@ export class FlowWorker {
         this.timer = options.timer ?? REAL_TIMER;
     }
 
+    /** The worker's loop is on: this copy runs the flows (contract 29.1). */
+    get isStarted(): boolean {
+        return this.started && !this.draining;
+    }
+
     get running(): number {
         return this.inFlight.size;
     }

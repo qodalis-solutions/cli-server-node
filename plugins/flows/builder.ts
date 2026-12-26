@@ -63,6 +63,8 @@ const DAY_MS = 86_400_000;
 export type FlowsPluginScheduler = FlowsJobScheduler;
 
 export interface CliFlowsPluginResult {
+    /** What this copy runs of the plugin's background work, for its heartbeat (contract 29.1). */
+    copyRuns?: { jobs?: () => boolean | null; flows?: () => boolean | null; outbox?: () => boolean | null };
     /** The API (`/api/v1/qcli/flows`). */
     prefix: typeof FLOWS_PREFIX;
     router: Router;
@@ -590,6 +592,7 @@ export class CliFlowsBuilder {
                 },
             ],
             service,
+            copyRuns: { flows: () => worker.isStarted },
             webhooks,
             actions,
             tasks,

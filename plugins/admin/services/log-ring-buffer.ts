@@ -8,6 +8,10 @@ export interface LogEntry {
     level: 'INFO' | 'WARN' | 'ERROR' | 'DEBUG';
     message: string;
     source: string;
+    /** The name of the copy that wrote it, for a line forwarded from another copy (contract 29.1); absent for this copy's own. */
+    copy?: string;
+    /** That copy's instance id. */
+    instanceId?: string;
 }
 
 /** Filtering and pagination parameters for querying the log buffer. */

@@ -11,7 +11,7 @@ import { createConfigController } from './controllers/config-controller';
 import { createLogsController } from './controllers/logs-controller';
 import { createWsClientsController, WsClientsDeps } from './controllers/ws-clients-controller';
 import { ModuleRegistry, IRegistryLike, IBuilderLike } from './services/module-registry';
-import { LogRingBuffer } from './services/log-ring-buffer';
+import { LogRingBuffer, type LogEntry } from './services/log-ring-buffer';
 import { StatusSampler } from './services/status-sampler';
 import { AdminConfig } from './services/admin-config';
 import { createAdminAuthConfigProvider, createConsoleConfigProvider, createLogsConfigProvider } from './services/admin-config-providers';
@@ -69,6 +69,8 @@ export interface CliAdminBuildDeps {
 }
 
 export interface CliAdminPluginResult {
+    /** Services the plugin shares with the others: `logs.remote` takes a warning or error forwarded from another copy (contract 29.1). */
+    shared?: Array<{ name: string; value: unknown }>;
     /** Default mount prefix for the API router. */
     prefix: '/api/v1/qcli';
     /** Default mount prefix for the Qodalis Console (the admin SPA). */
@@ -337,6 +339,7 @@ export class CliAdminBuilder {
                 ? ({ type, ...data }) => void eventBus.publish(String(type), data)
                 : (msg) => eventSocketManager.broadcastMessage(msg));
         logBuffer.setBroadcastFn(broadcast);
+        // A warning or error of another copy, forwarded over the events transport (contract 29.1), joins this buffer with the copy's name
         logBuffer.interceptConsole();
 
         // Create auth middleware
@@ -640,6 +643,7 @@ export class CliAdminBuilder {
                 icon: '🛠️',
                 processors: [adminCommand, new AttentionProcessor(() => builder.attention)],
             },
+            shared: [{ name: 'logs.remote', value: (entry: LogEntry) => logBuffer.push(entry) }],
             marketplace,
             serverMarketplace,
             assetRoutes: marketplace ? [{ prefix: CONSOLE_MODULES_PREFIX, handler: marketplace.handler }] : [],

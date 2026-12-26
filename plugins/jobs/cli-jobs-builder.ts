@@ -68,6 +68,8 @@ export interface CliJobsPluginResult {
     /** The sources of job files (`addJobFiles`, `addJobDirectory`, the settings). */
     sources: JobFileSources;
     /** Resolves once the stored definitions are registered and the job files loaded; rejects when a source with `failOnError` fails or the store cannot be read. */
+    /** What this copy runs of the plugin's background work, for its heartbeat (contract 29.1). */
+    copyRuns?: { jobs?: () => boolean | null; flows?: () => boolean | null; outbox?: () => boolean | null };
     ready: Promise<void>;
     /** The `jobs` terminal command (`jobs list`, `jobs definitions ...`). */
     module: ICliModule;
@@ -325,6 +327,7 @@ export class CliJobsBuilder {
             prefix: '/api/v1/qcli/jobs',
             router,
             scheduler,
+            copyRuns: { jobs: () => scheduler.isRunning },
             installedPlugin: jobsInstalledPlugin,
             events: [...JOBS_EVENTS, ...JOB_DEFINITION_EVENTS],
             consolePages: page ? [page] : [],

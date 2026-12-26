@@ -159,6 +159,8 @@ export class CliEventBus implements ICliEventBus {
     private readonly _trusted = new Map<string, Set<string>>();
 
     readonly instanceId: string;
+    /** How many copies consume a group, from their heartbeats (contract 29.1); set by the copies service. Without it only this copy counts. */
+    consumersOf?: (group: string) => number;
     private _transport: ICliEventTransport;
     private _transportStarted = false;
     private _starting?: Promise<void>;
@@ -238,6 +240,11 @@ export class CliEventBus implements ICliEventBus {
             // The transport does not answer: the gauges are left out of this point
         }
         return { now: Date.now(), gauges };
+    }
+
+    /** The groups this copy consumes (contract 29.1: what its heartbeat says). */
+    consumedGroups(): string[] {
+        return [...this._groups.values()].filter((g) => g.consume !== false).map((g) => g.name);
     }
 
     get transportName(): string {
@@ -337,7 +344,7 @@ export class CliEventBus implements ICliEventBus {
     }
     /**
      * The groups of the transport as `GET /events/groups` shows them (contract 28.3). A copy's own broadcast group (`instance.*`) is not a queue and is never listed.
-     * `consumers` is this copy when it consumes the group (0 otherwise): the other copies are not counted in this version (contract 29 is not built).
+     * `consumers` is how many copies consume the group, from their heartbeats (this copy alone when there is no copies service).
      */
     async listGroups(): Promise<CliEventGroupInfo[]> {
         const stats = await this._transport.stats();
@@ -362,7 +369,7 @@ export class CliEventBus implements ICliEventBus {
                     pending: g.pending,
                     inFlight: g.inFlight,
                     dead: g.dead,
-                    consumers: local && local.consume !== false ? 1 : 0,
+                    consumers: this.consumersOf ? this.consumersOf(g.group) : local && local.consume !== false ? 1 : 0,
                 };
             });
     }
@@ -377,7 +384,7 @@ export class CliEventBus implements ICliEventBus {
         if (meta) return { ...(meta.title ? { title: meta.title } : {}), system: meta.system === true, purge: meta.purge, ...(meta.pauseEffect ? { pauseEffect: meta.pauseEffect } : {}) };
         const official = EVENT_GROUP_DECLARATIONS[group];
         if (stored) return { ...(stored.title ? { title: stored.title } : {}), system: stored.system === true, purge: stored.purge !== false, ...(stored.pauseEffect ? { pauseEffect: stored.pauseEffect } : {}) };
-        if (official) return { system: official.system, purge: official.purge, pauseEffect: official.pauseEffect };
+        if (official) return { title: official.title, system: official.system, purge: official.purge, pauseEffect: official.pauseEffect };
         return { system: true, purge: true };
     }
 

@@ -22,6 +22,7 @@ import { StatsInputError } from '../events/cli-event-stats';
 import { eventStats, eventStatsHistory, eventSubscriberStats, eventTypeStats, StatsLookupError, type StatsContext } from '../events/cli-event-stats-api';
 import { CliEventGroupError, CliEventScheduleError, type CliEventBus } from '../services/cli-event-bus';
 import type { CliEventConnection } from '../services/cli-event-socket-manager';
+import type { CopiesService } from '../events/copies';
 
 export interface CliEventsControllerDeps {
     catalog: CliEventCatalog;
@@ -37,6 +38,8 @@ export interface CliEventsControllerDeps {
     /** Who reacts to events (contract 26). */
     subscribers: CliEventSubscribersRegistry;
     audit?(req: Request, event: string, details: string): void;
+    /** The copies of the server (contract 29.1): the numbers are summed over them. */
+    copies?: CopiesService;
 }
 
 const READ = 'events:read';
@@ -217,6 +220,7 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         can: (permission) => deps.can(req, permission),
         connections: () => deps.connections().length,
         declared: (type) => deps.catalog.find(type) !== undefined,
+        ...(deps.copies ? { copies: deps.copies } : {}),
     });
     const statsRoute = (handler: (req: Request) => unknown | Promise<unknown>) => async (req: Request, res: Response) => {
         if (!need(req, res, ADMIN)) return;
