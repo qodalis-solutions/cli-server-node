@@ -49,7 +49,8 @@ export interface TaskQuery {
     /** A status id, or its name (case-insensitive, any project). */
     statusId?: string;
     statusName?: string;
-    category?: StatusCategory;
+    /** A category, or `open`: every status that is not `done`. */
+    category?: StatusCategory | 'open';
     assigneeId?: string;
     reporterId?: string;
     /** A label id, or its name (case-insensitive, any project). */
@@ -57,6 +58,9 @@ export interface TaskQuery {
     labelName?: string;
     priority?: Priority;
     due?: 'overdue' | 'today' | 'week' | 'none';
+    /** Due from this time (inclusive) and before that one (exclusive): the daily reminders' windows. */
+    dueFrom?: string;
+    dueTo?: string;
     /** The parent task's id, or `none`: top-level tasks. */
     parentId?: string | 'none';
     q?: string;
@@ -231,6 +235,8 @@ export interface TasksStore {
     removeWatcher(taskId: string, userId: string): Promise<void>;
     listWatchers(taskId: string): Promise<string[]>;
     markMentionsRead(taskId: string, userId: string, now: string): Promise<void>;
+    /** Marks every unread mention of the user read; returns how many mentions were unread. */
+    markAllMentionsRead(userId: string, now: string): Promise<number>;
 
     // ---- my work
     myWork(kind: MyWorkKind, query: MyWorkQuery): Promise<MyWorkRow[]>;

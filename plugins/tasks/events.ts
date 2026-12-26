@@ -27,5 +27,6 @@ export const TASKS_EVENTS: CliEventDeclaration[] = [
     { type: 'task:moved', description: 'A task changed status or place on the board (every status change is a move: the move route, an update, a bulk change, a status deleted with its tasks moved)', group: 'Tasks', audience: 'authenticated', sample: { ...SAMPLE, fields: ['status'], fromStatusId: 's1', toStatusId: 's2', fromCategory: 'todo', toCategory: 'active' }, schema: FIELDS },
     { type: 'task:deleted', description: 'A task was deleted', group: 'Tasks', audience: 'authenticated', sample: SAMPLE, schema: FIELDS },
     { type: 'task:commented', description: 'A comment was added, edited or deleted on a task', group: 'Tasks', audience: 'authenticated', sample: SAMPLE, schema: FIELDS },
+    { type: 'task:mentions-read', description: 'A person read their unread mentions (their My work count changed); sent to that person only', group: 'Tasks', audience: 'authenticated', sample: { actor: { id: 'u1', name: 'ann' }, marked: 3 }, schema: eventFields({ actor: 'object', marked: 'integer' }) },
     { type: 'task:project-changed', description: 'A project, its members, workflow or labels changed', group: 'Tasks', audience: 'authenticated', sample: { projectId: 'p1', projectKey: 'RB', actor: { id: 'u1', name: 'ann' }, version: 2, fields: ['members'] }, schema: FIELDS },
 ];

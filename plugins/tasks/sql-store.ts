@@ -695,7 +695,8 @@ export class SqlTasksStore implements TasksStore {
             if (query.projectId) add(`t.${q('ProjectId')} = ?`, query.projectId);
             if (query.statusId) add(`t.${q('StatusId')} = ?`, query.statusId);
             if (query.statusName) add(`LOWER(st.${q('Name')}) = ?`, query.statusName.toLowerCase());
-            if (query.category) add(`st.${q('Category')} = ?`, query.category);
+            if (query.category === 'open') add(`st.${q('Category')} <> 'done'`);
+            else if (query.category) add(`st.${q('Category')} = ?`, query.category);
             if (query.assigneeId) add(`EXISTS (SELECT 1 FROM ${t('Assignees')} a WHERE a.${q('TaskId')} = t.${q('Id')} AND a.${q('UserId')} = ?)`, query.assigneeId);
             if (query.reporterId) add(`t.${q('ReporterId')} = ?`, query.reporterId);
             if (query.labelId) add(`EXISTS (SELECT 1 FROM ${t('TaskLabels')} tl WHERE tl.${q('TaskId')} = t.${q('Id')} AND tl.${q('LabelId')} = ?)`, query.labelId);
@@ -707,6 +708,8 @@ export class SqlTasksStore implements TasksStore {
             else if (query.due === 'overdue') add(`t.${q('DueAt')} < ? AND st.${q('Category')} <> 'done'`, query.now);
             else if (query.due === 'today') add(`t.${q('DueAt')} >= ? AND t.${q('DueAt')} < ?`, query.startOfToday, query.endOfToday);
             else if (query.due === 'week') add(`t.${q('DueAt')} >= ? AND t.${q('DueAt')} < ?`, query.startOfToday, query.endOfWeek);
+            if (query.dueFrom !== undefined) add(`t.${q('DueAt')} >= ?`, query.dueFrom);
+            if (query.dueTo !== undefined) add(`t.${q('DueAt')} < ?`, query.dueTo);
             if (query.q?.trim()) {
                 const like = `%${likeEscape(query.q.trim().toLowerCase())}%`;
                 const ref = query.qRef ? ` OR (p.${q('Key')} = ? AND t.${q('Number')} = ?)` : '';
@@ -970,6 +973,14 @@ export class SqlTasksStore implements TasksStore {
 
     async markMentionsRead(taskId: string, userId: string, now: string): Promise<void> {
         await this.session(({ db, t, q }) => db.query(`UPDATE ${t('Mentions')} SET ${q('ReadAt')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('TaskId')} = ? AND ${q('UserId')} = ? AND ${q('ReadAt')} IS NULL`, [now, now, taskId, userId]));
+    }
+
+    async markAllMentionsRead(userId: string, now: string): Promise<number> {
+        return this.session(async ({ db, t, q }) => {
+            const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Mentions')} WHERE ${q('UserId')} = ? AND ${q('ReadAt')} IS NULL`, [userId]))[0]?.N);
+            if (n) await db.query(`UPDATE ${t('Mentions')} SET ${q('ReadAt')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('UserId')} = ? AND ${q('ReadAt')} IS NULL`, [now, now, userId]);
+            return n;
+        });
     }
 
     // ------------------------------------------------------------------ my work

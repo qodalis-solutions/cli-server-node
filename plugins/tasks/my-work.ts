@@ -79,6 +79,24 @@ export class MyWorkRegistry {
         return this.providers.map((p) => p.source);
     }
 
+    /** The counts of every provider, each bounded in time (the menu badge): a provider that fails or is slow is named in `unavailable`. */
+    async counts(user: MyWorkUser): Promise<{ totals: Record<string, number>; unavailable: string[] }> {
+        const totals: Record<string, number> = {};
+        const unavailable: string[] = [];
+        await Promise.all(
+            this.providers.map(async (p) => {
+                try {
+                    const counts = await within(Promise.resolve(p.count(user)), this.timeoutMs, `the My work provider ${p.source}`);
+                    for (const k of p.kinds) totals[k] = Math.max(0, Number(counts?.[k]) || 0);
+                } catch (err) {
+                    unavailable.push(p.source);
+                    this.warn(`tasks: ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }),
+        );
+        return { totals, unavailable: unavailable.sort() };
+    }
+
     /** The items and counts of the providers (all, or the one that owns `kind`), each bounded in time; the others still answer. */
     async collect(user: MyWorkUser, kind: string | undefined, limit: number): Promise<{ items: MyWorkItem[]; totals: Record<string, number>; unavailable: string[] }> {
         const asked = kind === undefined ? this.providers : this.providers.filter((p) => p.kinds.includes(kind));

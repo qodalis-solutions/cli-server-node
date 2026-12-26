@@ -128,6 +128,8 @@ export function createTasksController(service: TasksService): Router {
 
     // ---- one inbox, and who can be named
     router.get('/my-work', wrap(async (req, res) => void res.json(await service.myWorkList(c(req), query(req)))));
+    router.get('/my-work/count', wrap(async (req, res) => void res.json(await service.myWorkCount(c(req)))));
+    router.post('/my-work/mentions/read', wrap(async (req, res) => void res.json(await service.markMentionsRead(c(req), body(req)))));
     router.get('/people', wrap(async (req, res) => void res.json(await service.peopleList(c(req), query(req)))));
 
     router.use(tasksErrorHandler);

@@ -280,7 +280,7 @@ export class MemoryTasksStore implements TasksStore {
         const status = this.statuses.get(t.statusId);
         if (q.statusId && t.statusId !== q.statusId) return false;
         if (q.statusName && status?.name.toLowerCase() !== q.statusName.toLowerCase()) return false;
-        if (q.category && status?.category !== q.category) return false;
+        if (q.category === 'open' ? status?.category === 'done' : q.category && status?.category !== q.category) return false;
         if (q.assigneeId && !t.assignees.includes(q.assigneeId)) return false;
         if (q.reporterId && t.reporterId !== q.reporterId) return false;
         if (q.labelId && !t.labels.includes(q.labelId)) return false;
@@ -297,6 +297,7 @@ export class MemoryTasksStore implements TasksStore {
                 if (q.due === 'week' && !(t.dueAt >= q.startOfToday && t.dueAt < q.endOfWeek)) return false;
             }
         }
+        if ((q.dueFrom !== undefined || q.dueTo !== undefined) && (t.dueAt === null || (q.dueFrom !== undefined && t.dueAt < q.dueFrom) || (q.dueTo !== undefined && t.dueAt >= q.dueTo))) return false;
         const needle = q.q?.trim().toLowerCase();
         if (needle) {
             const refMatch = !!q.qRef && project.key === q.qRef.key && t.number === q.qRef.number;
@@ -448,6 +449,12 @@ export class MemoryTasksStore implements TasksStore {
 
     async markMentionsRead(taskId: string, userId: string, now: string): Promise<void> {
         for (const m of this.mentions) if (m.taskId === taskId && m.userId === userId && m.readAt === null) m.readAt = now;
+    }
+
+    async markAllMentionsRead(userId: string, now: string): Promise<number> {
+        let n = 0;
+        for (const m of this.mentions) if (m.userId === userId && m.readAt === null) (m.readAt = now), n++;
+        return n;
     }
 
     // ------------------------------------------------------------------ my work

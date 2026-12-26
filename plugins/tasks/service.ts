@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'crypto';
-import { PagingError, hasCliPermission, pagingOf, type ICliCache, type ICliEventBus, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
+import { PagingError, hasCliPermission, pagingOf, type ICliCache, type ICliEventBus, type ICliNotifications, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
 import { userHolds, type DirectoryUser, type TasksDirectory } from './directory';
 import { TasksError } from './errors';
 import {
@@ -42,6 +42,8 @@ import {
     type TaskRecord,
 } from './model';
 import { MyWorkRegistry, type MyWorkItem } from './my-work';
+import { DEFAULT_NOTIFY_SETTINGS, TasksNotifier, type NotifyContent, type NotifySettings, type NotifySituation } from './notifications';
+import { reminderKind, reminderWindows } from './when';
 import {
     KeyTakenError,
     StatusGoneError,
@@ -74,6 +76,8 @@ export interface TasksSettings {
     allowProjectCreation: 'everyone' | 'admins';
     deletedTaskDays: number;
     defaultStatuses: Array<{ name: string; category: StatusCategory; color?: string | null }>;
+    /** Per kind of notification: sent or not (default: all sent). */
+    notify?: Partial<NotifySettings>;
 }
 
 export const DEFAULT_TASKS_SETTINGS: TasksSettings = { allowProjectCreation: 'everyone', deletedTaskDays: 30, defaultStatuses: DEFAULT_STATUSES.map((s) => ({ ...s })) };
@@ -87,6 +91,10 @@ export interface TasksServiceOptions {
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     /** How long a My work provider may take before it is left out (default 2000 ms). */
     myWorkTimeoutMs?: number;
+    /** The server's notifications (the Console's bell), read live; without them nobody is notified. */
+    notifications?: () => ICliNotifications | undefined;
+    /** The time zone of the daily reminders' days (default: the server's). */
+    timeZone?: string;
 }
 
 export interface PersonView {
@@ -221,9 +229,19 @@ export class TasksService {
     /** The server's cache, the namespace `tasks` (set when mounted). */
     cache?: ICliCache;
     readonly myWork: MyWorkRegistry;
+    private readonly notifier: TasksNotifier;
 
     constructor(private readonly options: TasksServiceOptions) {
         this.store = options.store;
+        this.notifier = new TasksNotifier({
+            notifications: () => options.notifications?.(),
+            users: async () => {
+                const dir = this.directory();
+                return dir ? this.directoryUsers(dir) : [];
+            },
+            settings: () => ({ ...DEFAULT_NOTIFY_SETTINGS, ...(this.settings.notify ?? {}) }),
+            logger: options.logger,
+        });
         this.myWork = new MyWorkRegistry(options.myWorkTimeoutMs ?? 2000, (m) => options.logger?.warn(m));
     }
 
@@ -559,6 +577,24 @@ export class TasksService {
             void Promise.resolve(this.options.audit?.({ event: `tasks.${action}`, username: access.actorName, actor: access.actorName, ...(access.userId ? { actorId: access.userId } : {}), target })).catch(() => undefined);
         } catch {
             // an audit that fails never stops the work
+        }
+    }
+
+    // ------------------------------------------------------------------ notifications
+
+    /** Tells the people a write concerns (never the actor, never someone who cannot see the project now); a failure is logged, never thrown. */
+    private async tell(access: Access, ctx: ProjectContext, task: { id: string; number: number; title: string }, situation: Omit<NotifySituation, 'canSee' | 'enabled' | 'actorId'>, content: Partial<NotifyContent>, token: string): Promise<void> {
+        await this.notifier.deliver(ctx.project, ctx.members, { ...situation, actorId: access.userId }, { ref: formatRef(ctx.project.key, task.number), taskId: task.id, projectKey: ctx.project.key, taskTitle: task.title, actorName: access.actorName, ...content }, token);
+    }
+
+    /** Withdraws the due and overdue notifications of a task whose reminders no longer apply (it is done, its due time moved, it was deleted). */
+    private resolveDueNotes(taskId: string, assignees: readonly string[], dueAt: string | null): void {
+        const notifications = this.options.notifications?.();
+        if (!notifications || !dueAt) return;
+        try {
+            for (const user of assignees) for (const kind of ['due', 'overdue']) notifications.resolve(`tasks.${kind}:${taskId}:${user}:${dueAt.slice(0, 10)}`);
+        } catch (err) {
+            this.options.logger?.warn(`tasks: withdrawing reminders: ${String(err)}`);
         }
     }
 
@@ -956,6 +992,7 @@ export class TasksService {
             ),
         );
         await this.emit('task:created', access, ctx, { task });
+        await this.tell(access, ctx, task, { assigned: assignees, mentioned: mentions.map((m) => m.userId) }, { excerpt: fields.description }, `v${task.version}`);
         return this.taskView(task);
     }
 
@@ -964,19 +1001,41 @@ export class TasksService {
         const ctx = await this.task(access, ref, 'viewer');
         const [view, watchers] = await Promise.all([this.taskView(ctx.task), this.store.listWatchers(ctx.task.id)]);
         // Opening a task reads the mentions of the caller on it
-        if (access.userId) await this.store.markMentionsRead(ctx.task.id, access.userId, this.stamp());
+        if (access.userId) {
+            await this.store.markMentionsRead(ctx.task.id, access.userId, this.stamp());
+            await this.dropCounts(access.userId);
+        }
         return { ...view, watching: !!access.userId && watchers.includes(access.userId) };
     }
 
     async updateTask(caller: TasksCaller, ref: string, input: unknown) {
+        return this.writeTask(caller, ref, input, true);
+    }
+
+    /**
+     * The same write without a version from the caller: for a terminal command or a tool, where nobody holds an older view of the task
+     * (it writes on the version it reads, and reads again when someone else wrote in between). The routes keep `expectedVersion`.
+     */
+    async updateTaskLatest(caller: TasksCaller, ref: string, input: unknown) {
+        return this.writeTask(caller, ref, input, false);
+    }
+
+    private async writeTask(caller: TasksCaller, ref: string, input: unknown, versioned: boolean) {
         const access = await this.access(caller);
-        const ctx = await this.task(access, ref, 'member');
         const body = this.bodyOf(input);
-        const expected = this.version(body.expectedVersion);
-        if (ctx.task.version !== expected) throw TasksError.conflict({ task: await this.taskView(ctx.task) });
-        const fields = await this.updateInput(body, ctx, ctx.task);
-        const done = await this.applyUpdate(access, ctx, fields, expected);
-        return this.taskView(done);
+        for (let attempt = 1; ; attempt++) {
+            const ctx = await this.task(access, ref, 'member');
+            const expected = versioned ? this.version(body.expectedVersion) : ctx.task.version;
+            if (ctx.task.version !== expected) throw TasksError.conflict({ task: await this.taskView(ctx.task) });
+            // The four relative fields become the final lists, unless the body gives a full list itself
+            const rel = await this.relativeLists(body, ctx);
+            const fields = await this.updateInput({ ...rel, ...body }, ctx, ctx.task);
+            try {
+                return await this.taskView(await this.applyUpdate(access, ctx, fields, expected));
+            } catch (err) {
+                if (versioned || attempt >= 3 || !(err instanceof TasksError) || err.code !== 'conflict' || err.field) throw err;
+            }
+        }
     }
 
     /** Writes the changes of `fields` over the task: activity rows, `completedAt` and the place at the end of the column for a status change, mentions, watchers. Nothing changed: nothing written. */
@@ -1046,13 +1105,36 @@ export class TasksService {
         if (statusMove) await this.emit('task:moved', access, ctx, { task: result.value, fields: ['status'], move: statusMove });
         const others = changed.filter((f) => f !== 'status');
         if (others.length) await this.emit('task:updated', access, ctx, { task: result.value, fields: others });
+        if (statusMove?.to.category === 'done' || set.dueAt !== undefined) this.resolveDueNotes(task.id, task.assignees, task.dueAt);
+        await this.tell(
+            access,
+            ctx,
+            result.value,
+            {
+                assigned: assignees?.filter((a) => !task.assignees.includes(a)),
+                mentioned: newMentions,
+                // The watchers as they are after the write (a person just assigned is one)
+                statusAudience: statusMove ? await this.store.listWatchers(task.id) : undefined,
+            },
+            { excerpt: set.description, statusName: statusMove?.to.name },
+            `v${result.value.version}`,
+        );
         return result.value;
     }
 
     async deleteTask(caller: TasksCaller, ref: string, expectedVersion: unknown) {
+        return this.removeTask(caller, ref, expectedVersion, true);
+    }
+
+    /** {@link deleteTask} on the version it reads (a terminal command or a tool). */
+    async deleteTaskLatest(caller: TasksCaller, ref: string) {
+        return this.removeTask(caller, ref, undefined, false);
+    }
+
+    private async removeTask(caller: TasksCaller, ref: string, expectedVersion: unknown, versioned: boolean) {
         const access = await this.access(caller);
         const ctx = await this.task(access, ref, 'admin');
-        const expected = this.version(expectedVersion);
+        const expected = versioned ? this.version(expectedVersion) : ctx.task.version;
         if (ctx.task.version !== expected) throw TasksError.conflict({ task: await this.taskView(ctx.task) });
         const result = await this.store.softDeleteTask(ctx.task.id, expected, this.activity(ctx.task.id, access, this.stamp(), 'deleted', null), this.stamp());
         if (!result.ok) {
@@ -1060,6 +1142,7 @@ export class TasksService {
             throw TasksError.conflict({ task: await this.taskView(result.current) });
         }
         this.audit(access, 'task.delete', formatRef(ctx.project.key, ctx.task.number));
+        this.resolveDueNotes(ctx.task.id, ctx.task.assignees, ctx.task.dueAt);
         await this.emit('task:deleted', access, ctx, { task: result.value });
     }
 
@@ -1102,6 +1185,10 @@ export class TasksService {
         const result = await this.guardStatus(() => this.store.updateTask(task.id, { set, place: { statusId: to.id, before, after }, activity, watchers: [], mentions: [], now }));
         if (!result.ok) throw TasksError.notFound();
         await this.emit('task:moved', access, ctx, { task: result.value, fields, move: { from: statuses.find((s) => s.id === task.statusId), to } });
+        if (to.id !== task.statusId) {
+            if (to.category === 'done') this.resolveDueNotes(task.id, task.assignees, task.dueAt);
+            await this.tell(access, ctx, result.value, { statusAudience: await this.store.listWatchers(task.id) }, { statusName: to.name }, `v${result.value.version}`);
+        }
         return result.value;
     }
 
@@ -1128,21 +1215,10 @@ export class TasksService {
             try {
                 // Each task is checked on its own: visible, writable, in a project that takes the change
                 const ctx = await this.task(access, ref, 'member');
-                const names = (set.removeAssignees as string[] | undefined) ?? [];
-                const removeIds = names.length ? await this.resolveNames(names, ctx.task.assignees) : [];
-                const patch: Record<string, unknown> = {};
+                const patch: Record<string, unknown> = { ...(await this.relativeLists(set, ctx)) };
                 if (set.statusId !== undefined) patch.statusId = set.statusId;
                 if (set.priority !== undefined) patch.priority = set.priority;
                 if (set.dueAt !== undefined) patch.dueAt = set.dueAt;
-                if (set.addAssignees !== undefined || set.removeAssignees !== undefined) {
-                    const add = set.addAssignees ? await this.people(set.addAssignees, 'addAssignees', ctx, LIMITS.assigneesPerTask) : [];
-                    patch.assignees = unique([...ctx.task.assignees.filter((a) => !removeIds.includes(a)), ...add]);
-                }
-                if (set.addLabels !== undefined || set.removeLabels !== undefined) {
-                    const known = await this.store.listLabels(ctx.project.id);
-                    const pick = (list: unknown) => ((list as string[] | undefined) ?? []).map((x) => known.find((l) => l.id === x || l.name.toLowerCase() === x.toLowerCase())?.id ?? x);
-                    patch.labels = unique([...ctx.task.labels.filter((l) => !pick(set.removeLabels).includes(l)), ...pick(set.addLabels)]);
-                }
                 const fields = await this.updateInput(patch, ctx, ctx.task);
                 const done = await this.applyUpdate(access, ctx, fields, ctx.task.version);
                 results.push({ ref, ok: true, task: await this.taskView(done) });
@@ -1152,6 +1228,28 @@ export class TasksService {
             }
         }
         return { results, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
+    }
+
+    /**
+     * `addAssignees`, `removeAssignees`, `addLabels` and `removeLabels` of a write (a bulk `set`, a terminal command's edit) as the final lists
+     * of the task: people by id or name, labels by id or name; the people added must be able to see the project.
+     */
+    private async relativeLists(set: Record<string, unknown>, ctx: TaskContext): Promise<{ assignees?: string[]; labels?: string[] }> {
+        const out: { assignees?: string[]; labels?: string[] } = {};
+        for (const f of ['addAssignees', 'removeAssignees', 'addLabels', 'removeLabels']) {
+            if (set[f] !== undefined && (!Array.isArray(set[f]) || (set[f] as unknown[]).some((x) => typeof x !== 'string'))) throw TasksError.invalidField(f, `${f} must be a list`);
+        }
+        if (set.addAssignees !== undefined || set.removeAssignees !== undefined) {
+            const removeIds = await this.resolveNames((set.removeAssignees as string[] | undefined) ?? [], ctx.task.assignees);
+            const add = set.addAssignees ? await this.people(set.addAssignees, 'addAssignees', ctx, LIMITS.assigneesPerTask) : [];
+            out.assignees = unique([...ctx.task.assignees.filter((a) => !removeIds.includes(a)), ...add]);
+        }
+        if (set.addLabels !== undefined || set.removeLabels !== undefined) {
+            const known = await this.store.listLabels(ctx.project.id);
+            const pick = (list: unknown) => ((list as string[] | undefined) ?? []).map((x) => known.find((l) => l.id === x || l.name.toLowerCase() === x.toLowerCase())?.id ?? x);
+            out.labels = unique([...ctx.task.labels.filter((l) => !pick(set.removeLabels).includes(l)), ...pick(set.addLabels)]);
+        }
+        return out;
     }
 
     private async resolveNames(names: string[], among: string[]): Promise<string[]> {
@@ -1199,7 +1297,7 @@ export class TasksService {
             else q.statusName = status;
         }
         const category = str('category');
-        if (category) q.category = this.oneOf(category, 'category', CATEGORIES);
+        if (category) q.category = this.oneOf(category, 'category', [...CATEGORIES, 'open'] as const);
         const priority = str('priority');
         if (priority) q.priority = this.oneOf(priority, 'priority', PRIORITIES);
         const due = str('due');
@@ -1307,6 +1405,7 @@ export class TasksService {
         const comment: CommentRecord = { id, taskId: ctx.task.id, authorId: access.actorId, body: text, editedAt: null, deletedAt: null, createdAt: now, updatedAt: now };
         await this.store.insertComment(comment, this.activity(ctx.task.id, access, now, 'commented', null), mentions, []);
         await this.emit('task:commented', access, ctx, { task: ctx.task });
+        await this.tell(access, ctx, ctx.task, { mentioned: mentions.map((m) => m.userId), commentAudience: unique([...(await this.store.listWatchers(ctx.task.id)), ...ctx.task.assignees]) }, { excerpt: text }, comment.id);
         return this.commentView(comment, await this.names([comment.authorId]));
     }
 
@@ -1330,6 +1429,7 @@ export class TasksService {
         const updated = await this.store.updateComment(comment.id, { body: text, editedAt: now }, this.activity(ctx.task.id, access, now, 'comment_edited', null), mentions, now);
         if (!updated) throw TasksError.notFound();
         await this.emit('task:commented', access, ctx, { task: ctx.task });
+        await this.tell(access, ctx, ctx.task, { mentioned: mentions.map((m) => m.userId) }, { excerpt: text }, comment.id);
         return this.commentView(updated, await this.names([updated.authorId]));
     }
 
@@ -1403,6 +1503,108 @@ export class TasksService {
             unavailable: provided.unavailable,
             items: items.slice(paging.skip, paging.skip + paging.size),
         };
+    }
+
+    /** Drops the cached My work counts of one person (their mentions were read). */
+    private async dropCounts(userId: string): Promise<void> {
+        await this.cache?.deleteByTag(`mywork:${userId}`).catch((err) => this.options.logger?.warn(`tasks: dropping cached counts: ${String(err)}`));
+    }
+
+    /**
+     * The number of things waiting on the caller, for a menu badge: counts only, per kind (`assigned`, `due`, `mentioned`, `watching` and the
+     * kinds of the providers), and `total`, what is waiting on them: assigned, mentioned and every provider's kinds (`due` is a part of
+     * `assigned` and `watching` is only for information). Cached for 10 seconds per person; any task write and the person's own reading of
+     * mentions drop it, so it follows what they do at once.
+     */
+    async myWorkCount(caller: TasksCaller) {
+        const access = await this.access(caller);
+        const run = async () => {
+            const now = this.now();
+            const q = { userId: access.userId ?? NIL_ID, scope: access.scope, limit: 0, now: now.toISOString(), dueBefore: new Date(now.getTime() + 3 * DAY_MS).toISOString() };
+            const [own, provided] = await Promise.all([access.userId ? this.store.myWorkCounts(q) : Promise.resolve({ assigned: 0, due: 0, mentioned: 0, watching: 0 }), this.myWork.counts(caller)]);
+            const totals: Record<string, number> = { ...own, ...provided.totals };
+            const waiting = own.assigned + own.mentioned + Object.entries(provided.totals).reduce((n, [, v]) => n + v, 0);
+            return { total: waiting, totals, unavailable: provided.unavailable };
+        };
+        const cache = this.cache;
+        if (!cache) return run();
+        return cache.getOrCreate(`mywork-count:${access.identity}`, run, { ttl: LIST_CACHE_SECONDS, tags: ['lists', ...(access.userId ? [`mywork:${access.userId}`] : [])] });
+    }
+
+    /**
+     * Marks the caller's unread mentions read: `{ ids: [<task ref or id>, ...] }` (the id of a `mentioned` item of My work is its task's ref) or
+     * `{ all: true }` (`{ ids: 'all' }` too). A task the caller cannot see is skipped. Answers the counts as they are now.
+     */
+    async markMentionsRead(caller: TasksCaller, input: unknown) {
+        const access = await this.access(caller);
+        const body = this.bodyOf(input);
+        const all = body.all === true || body.ids === 'all';
+        if (!all && (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.some((x) => typeof x !== 'string'))) throw TasksError.invalidField('ids', 'ids must be a list of task refs, or "all"');
+        if (!all && (body.ids as string[]).length > LIMITS.bulkRefs) throw TasksError.invalidField('ids', `ids has at most ${LIMITS.bulkRefs} tasks`);
+        if (!access.userId) throw TasksError.invalidRequest('only a signed-in account has mentions');
+        const now = this.stamp();
+        let marked = 0;
+        if (all) {
+            marked = await this.store.markAllMentionsRead(access.userId, now);
+        } else {
+            for (const ref of unique(body.ids as string[])) {
+                try {
+                    const ctx = await this.task(access, ref, 'viewer');
+                    await this.store.markMentionsRead(ctx.task.id, access.userId, now);
+                    marked++;
+                } catch (err) {
+                    if (!(err instanceof TasksError)) throw err;
+                }
+            }
+        }
+        await this.dropCounts(access.userId);
+        try {
+            await this.bus?.publish('task:mentions-read', { actor: { id: access.actorId, name: access.actorName }, marked }, { userIds: [access.userId] });
+        } catch (err) {
+            this.options.logger?.warn(`tasks: publishing task:mentions-read: ${String(err)}`);
+        }
+        const counts = await this.store.myWorkCounts({ userId: access.userId, scope: access.scope, limit: 0, now: this.stamp(), dueBefore: new Date(this.now().getTime() + 3 * DAY_MS).toISOString() });
+        return { marked, mentioned: counts.mentioned };
+    }
+
+    // ------------------------------------------------------------------ the daily reminders
+
+    /**
+     * Tells the assignees of the open tasks due tomorrow and those that became overdue in the last 7 days (the days are the server's time
+     * zone's). Each person is told once per task and due day (the notification's key is the situation), and only if they can see the
+     * project now and the kind is on. Run by the daily job at 08:00; without the notifications service or the users plugin nobody is told.
+     */
+    async sendDueReminders(): Promise<{ checked: number; due: number; overdue: number; notified: number }> {
+        const result = { checked: 0, due: 0, overdue: 0, notified: 0 };
+        if (!this.notifier.available) return result;
+        const now = this.now();
+        const w = reminderWindows(now, this.options.timeZone);
+        const bounds = { now: now.toISOString(), startOfToday: w.startOfToday.toISOString(), endOfToday: w.startOfTomorrow.toISOString(), endOfWeek: w.startOfTomorrow.toISOString() };
+        const projects = new Map<string, { project: ProjectRecord; members: MemberRecord[] } | null>();
+        for (const [kind, from, to] of [
+            ['due', w.startOfTomorrow, w.startOfDayAfter],
+            ['overdue', w.overdueFrom, w.startOfToday],
+        ] as const) {
+            for (let page = 1; ; page++) {
+                const paging = pagingOf({ page, size: 100 });
+                const found = await this.store.listTasks({ scope: { all: true }, category: 'open', dueFrom: from.toISOString(), dueTo: to.toISOString(), sort: { field: 'due', desc: false }, paging, ...bounds });
+                for (const row of found.items) {
+                    result.checked++;
+                    if (!row.dueAt || reminderKind(row.dueAt, w) !== kind || !row.assignees.length) continue;
+                    if (!projects.has(row.projectId)) {
+                        const project = await this.store.getProject({ id: row.projectId });
+                        projects.set(row.projectId, project && !project.archivedAt ? { project, members: await this.store.getMembers(project.id) } : null);
+                    }
+                    const known = projects.get(row.projectId);
+                    if (!known) continue;
+                    const told = await this.notifier.deliver(known.project, known.members, { [kind]: row.assignees }, { ref: formatRef(known.project.key, row.number), taskId: row.id, projectKey: known.project.key, taskTitle: row.title, dueAt: row.dueAt }, row.dueAt.slice(0, 10));
+                    result[kind]++;
+                    result.notified += told.length;
+                }
+                if (page * 100 >= found.total) break;
+            }
+        }
+        return result;
     }
 
     private async taskItems(rows: MyWorkRow[]): Promise<MyWorkItem[]> {
