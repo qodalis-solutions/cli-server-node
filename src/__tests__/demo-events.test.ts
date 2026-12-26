@@ -41,10 +41,10 @@ describe('the demo events', () => {
         const dead = await request(cli.app).get('/api/v1/qcli/events/dead-letters?group=demo.always-fails').expect(200);
         expect(dead.body.total).toBe(1);
         expect(dead.body.items[0]).toMatchObject({ attempts: 3, error: 'the demo group always fails', event: { type: 'demo:fail' } });
-        expect((await request(cli.app).post('/api/v1/qcli/events/dead-letters/replay').send({ group: 'demo.always-fails' }).expect(200)).body).toEqual({ replayed: 1 });
+        expect((await request(cli.app).post('/api/v1/qcli/events/dead-letters/replay').send({ group: 'demo.always-fails' }).expect(200)).body).toMatchObject({ replayed: 1, more: false });
         await sleep(150);
         expect((await request(cli.app).get('/api/v1/qcli/events/dead-letters?group=demo.always-fails')).body.total).toBe(1);
-        expect((await request(cli.app).post('/api/v1/qcli/events/dead-letters/discard').send({ group: 'demo.always-fails' }).expect(200)).body).toEqual({ discarded: 1 });
+        expect((await request(cli.app).post('/api/v1/qcli/events/dead-letters/discard').send({ group: 'demo.always-fails' }).expect(200)).body).toMatchObject({ discarded: 1, more: false });
         expect((await runCommand(cli, 'demo order')).exitCode).toBe(0);
     });
 });

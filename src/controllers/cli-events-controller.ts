@@ -147,11 +147,11 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
     router.delete('/scheduled/:id', async (req, res) => {
         const id = req.params.id;
         if (!deps.can(req, OPERATE)) {
-            deps.audit?.(req, 'events.scheduled.cancel', `${id.slice(0, 64)} refused forbidden`);
+            deps.audit?.(req, 'events.scheduled.cancel', `${auditText(id, 64)} refused forbidden`);
             return void refuse(res, OPERATE);
         }
         const gone = () => {
-            deps.audit?.(req, 'events.scheduled.cancel', `${id.slice(0, 64)} refused unknown_scheduled`);
+            deps.audit?.(req, 'events.scheduled.cancel', `${auditText(id, 64)} refused unknown_scheduled`);
             return res.status(404).json({ error: `no scheduled event ${id} (it may have gone out already)`, code: 'unknown_scheduled' });
         };
         // Cancelling needs that the caller could see the row (contract 30)
@@ -266,16 +266,19 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
     });
 
     // Operating a group (contract 28.2): `events:operate`, audited with who, group and count (or old and new state); a system group needs `confirm=<group>`
-    const operate = (action: (req: Request, group: string, confirm: string | undefined) => Promise<{ body: unknown; audit: string }>, event: string) => async (req: Request, res: Response) => {
-        const group = req.params.group;
+    const operate = (action: (req: Request, group: string, confirm: string | undefined) => Promise<{ body: unknown; audit: string }>, event: string, groupOf: (req: Request) => unknown = (req) => req.params.group) => async (req: Request, res: Response) => {
+        const asked = groupOf(req);
+        // What goes into an audit entry is cleaned and cut: it comes from the caller
+        const group = auditText(asked);
         if (!deps.can(req, OPERATE)) {
             deps.audit?.(req, event, `${group} refused forbidden`);
             return void refuse(res, OPERATE);
         }
+        if (typeof asked !== 'string' || !asked) return void res.status(400).json({ error: 'group is required', code: 'group_required' });
         const raw = typeof req.query.confirm === 'string' ? req.query.confirm : (req.body as { confirm?: unknown } | undefined)?.confirm;
         const confirm = typeof raw === 'string' ? raw : undefined;
         try {
-            const done = await action(req, group, confirm);
+            const done = await action(req, asked, confirm);
             deps.audit?.(req, event, `${group} ${done.audit}`);
             res.json(done.body);
         } catch (err) {
@@ -284,7 +287,7 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
                 deps.audit?.(req, event, `${group} refused ${err.code}`);
                 return void res.status(err.status).json({ error: err.message, code: err.code });
             }
-            deps.audit?.(req, event, `${group} failed ${String((err as Error)?.message ?? err).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200)}`);
+            deps.audit?.(req, event, `${group} failed ${auditText((err as Error)?.message ?? err)}`);
             // Express 4 does not catch a rejected async handler: answer here, with no detail of the failure
             return void res.status(500).json({ error: `${group}: the action failed`, code: 'action_failed' });
         }
@@ -382,20 +385,35 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         if (!(await knownGroup(deps.bus, group))) return void res.status(404).json({ error: `unknown group ${group}`, code: 'unknown_group' });
         res.json(await deps.bus.deadLetters(group, p.page, p.size));
     });
+    // The older routes by ids (or, without ids, the whole group) obey the same rules as the group's actions: `events:operate`, no anonymous caller on a
+    // server without sign-in, `confirm=<group>` for a system group, 500 a call, audited (contract 32)
     for (const action of ['replay', 'discard'] as const) {
-        router.post(`/dead-letters/${action}`, async (req, res) => {
-            if (!need(req, res, ADMIN)) return;
-            const { group, ids } = (req.body ?? {}) as { group?: unknown; ids?: unknown };
-            if (typeof group !== 'string' || !group) return void res.status(400).json({ error: 'group is required', code: 'group_required' });
-            if (ids !== undefined && !(Array.isArray(ids) && ids.every((i) => typeof i === 'string'))) return void res.status(400).json({ error: 'ids is a list of ids', code: 'invalid_request' });
-            if (!(await knownGroup(deps.bus, group))) return void res.status(404).json({ error: `unknown group ${group}`, code: 'unknown_group' });
-            const count = action === 'replay' ? await deps.bus.replay(group, ids as string[] | undefined) : await deps.bus.discard(group, ids as string[] | undefined);
-            deps.audit?.(req, `events.${action}`, `${group} ${count}`);
-            res.json(action === 'replay' ? { replayed: count } : { discarded: count });
-        });
+        router.post(
+            `/dead-letters/${action}`,
+            operate(
+                async (req, group, confirm) => {
+                    const { ids, before } = (req.body ?? {}) as { ids?: unknown; before?: unknown };
+                    if (ids !== undefined && !(Array.isArray(ids) && ids.every((i) => typeof i === 'string'))) throw new CliEventGroupError(400, 'invalid_request', 'ids is a list of ids');
+                    const key = action === 'replay' ? 'replayed' : 'discarded';
+                    if (ids !== undefined && (ids as string[]).length > 0) {
+                        const done = await deps.bus.actOnDeadLetterIds(group, action, ids as string[], { confirm });
+                        return { body: { [key]: done.count }, audit: String(done.count) };
+                    }
+                    const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm, ...(typeof before === 'string' && before.length <= 40 ? { before } : {}) });
+                    return { body: { [key]: done.count, more: done.more, before: done.before }, audit: `${done.count}${done.more ? '+' : ''}` };
+                },
+                `events.${action}`,
+                (req) => ((req.body ?? {}) as { group?: unknown }).group,
+            ),
+        );
     }
 
     return router;
+}
+
+/** Text from a caller as it goes into an audit entry: no control characters, cut. */
+function auditText(value: unknown, max = 200): string {
+    return String(typeof value === 'string' ? value : '').replace(/[\u0000-\u001f\u007f-\u009f\p{Cf}\u2028\u2029]/gu, ' ').slice(0, max);
 }
 
 async function knownGroup(bus: CliEventBus, group: string): Promise<boolean> {

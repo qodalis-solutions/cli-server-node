@@ -44,7 +44,7 @@ const pageParams = [
 const groupParam = new CliCommandParameterDescriptor('group', 'The group, such as flows.triggers', true, 'string');
 
 /** Control characters out of text printed to a terminal (an event is data someone published). */
-const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\p{Cf}\u2028\u2029]/gu, ' ');
 
 /** A table whose text cells are cleaned like titles are (contract 30): an event type, a source, a pattern or a key can carry what a person's terminal would act on. */
 function cleanTable(out: ICliOutput, rows: ReadonlyArray<unknown[]>, columns: Parameters<ICliOutput['table']>[1], options?: Parameters<ICliOutput['table']>[2]): void {
@@ -582,12 +582,18 @@ class EventsDeadLettersProcessor extends CliCommandProcessor {
     }
 }
 
+/**
+ * `events dead-letters replay|discard --id <id>... | --all [--confirm <group>]` (events:operate, like the group actions: no anonymous caller on a
+ * server without sign-in, a system group needs its name in --confirm, 500 a call, audited). `--all` is the group's replay-all / discard-all.
+ */
 class EventsDeadLetterActionProcessor extends CliCommandProcessor {
-    requiredPermissions = [ADMIN];
+    requiredPermissions = [OPERATE];
     parameters = [
         groupParam,
-        new CliCommandParameterDescriptor('id', 'A dead letter id (repeat for several)', false, 'string'),
-        new CliCommandParameterDescriptor('all', 'Every dead letter of the group', false, 'boolean'),
+        new CliCommandParameterDescriptor('id', 'A dead letter id (repeat for several, at most 500)', false, 'string'),
+        new CliCommandParameterDescriptor('all', 'Up to 500 dead letters of the group (the group\'s replay-all / discard-all)', false, 'boolean'),
+        new CliCommandParameterDescriptor('confirm', 'The group name again: a system group (flows, jobs, identity) needs it', false, 'string'),
+        new CliCommandParameterDescriptor('before', '--all: the time a repeated run began (printed when more are left)', false, 'string'),
         new CliCommandParameterDescriptor('yes', 'Confirm (discard)', false, 'boolean', ['y']),
     ];
 
@@ -595,6 +601,7 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
         readonly command: 'replay' | 'discard',
         readonly description: string,
         private readonly bus: () => CliEventBus | undefined,
+        private readonly audit?: (event: string, details: string) => void,
     ) {
         super();
     }
@@ -606,11 +613,35 @@ class EventsDeadLetterActionProcessor extends CliCommandProcessor {
         if (!group) return fail(out, '--group is required');
         const ids = many(command, 'id');
         if (!ids.length && !command.args?.all) return fail(out, 'one of --id and --all is required');
-        if (!(await bus.transportStats()).groups.some((g) => g.group === group)) return fail(out, `unknown group ${group}`);
         if (this.command === 'discard' && !command.args?.yes) return fail(out, `this deletes dead letters of ${group}: add --yes to confirm`);
-        const count = this.command === 'replay' ? await bus.replay(group, ids.length ? ids : undefined) : await bus.discard(group, ids.length ? ids : undefined);
-        out.success(`${this.command === 'replay' ? 'Replayed' : 'Discarded'} ${count} dead letter(s) of ${group}.`);
-        return 0;
+        const confirm = text(command, 'confirm');
+        const event = `events.${this.command}`;
+        const shown = printable(group).slice(0, 200);
+        try {
+            let count: number;
+            let audit: string;
+            let more = '';
+            if (ids.length) {
+                count = (await bus.actOnDeadLetterIds(group, this.command, ids, { confirm })).count;
+                audit = String(count);
+            } else {
+                const before = text(command, 'before');
+                const done = await bus.actOnAllDeadLetters(group, this.command, { confirm, ...(before ? { before } : {}) });
+                count = done.count;
+                audit = `${done.count}${done.more ? '+' : ''}`;
+                if (done.more) more = `; more are left: run it again with --before ${done.before}`;
+            }
+            out.success(`${this.command === 'replay' ? 'Replayed' : 'Discarded'} ${count} dead letter(s) of ${shown}${more}.`);
+            this.audit?.(event, `${shown} ${audit}`);
+            return 0;
+        } catch (err) {
+            if (err instanceof CliEventGroupError) {
+                this.audit?.(event, `${shown} refused ${err.code}`);
+                return fail(out, `${err.code}: ${err.message}`);
+            }
+            this.audit?.(event, `${shown} failed ${printable((err as Error)?.message ?? err).slice(0, 200)}`);
+            throw err;
+        }
     }
 }
 
@@ -675,6 +706,7 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
         const [group] = getPositionals(command);
         if (!group) return fail(out, `usage: events group ${this.command} <group> [--confirm <group>]`);
         const confirm = text(command, 'confirm');
+        const shownGroup = printable(group).slice(0, 200);
         try {
             let audit: string;
             if (this.command === 'pause' || this.command === 'resume') {
@@ -694,15 +726,15 @@ class EventsGroupActionProcessor extends CliCommandProcessor {
                 out.success(`${action === 'replay' ? 'Replayed' : 'Discarded'} ${done.count} dead letter(s) of ${group}${done.more ? `; more are left: run it again with --before ${done.before}` : ''}.`);
                 audit = `${done.count}${done.more ? '+' : ''}`;
             }
-            this.audit?.(`events.group.${this.command}`, `${group} ${audit}`);
+            this.audit?.(`events.group.${this.command}`, `${shownGroup} ${audit}`);
             return 0;
         } catch (err) {
             // Every attempt leaves an entry (contract 30)
             if (err instanceof CliEventGroupError) {
-                this.audit?.(`events.group.${this.command}`, `${group} refused ${err.code}`);
+                this.audit?.(`events.group.${this.command}`, `${shownGroup} refused ${err.code}`);
                 return fail(out, `${err.code}: ${err.message}`);
             }
-            this.audit?.(`events.group.${this.command}`, `${group} failed ${printable((err as Error)?.message ?? err).slice(0, 200)}`);
+            this.audit?.(`events.group.${this.command}`, `${shownGroup} failed ${printable((err as Error)?.message ?? err).slice(0, 200)}`);
             throw err;
         }
     }
@@ -843,8 +875,8 @@ export class CliEventsCommandProcessor extends CliCommandProcessor {
             ...(subscribers ? [new EventsSubscribersProcessor(subscribers), new EventsStatsProcessor(bus, subscribers, connections, (type) => catalog.find(type) !== undefined)] : []),
             new EventsTypesProcessor(custom),
             new EventsDeadLettersProcessor(bus),
-            new EventsDeadLetterActionProcessor('replay', 'Puts dead letters of a group back for delivery (--id <id>... or --all)', bus),
-            new EventsDeadLetterActionProcessor('discard', 'Deletes dead letters of a group (--id <id>... or --all, with --yes)', bus),
+            new EventsDeadLetterActionProcessor('replay', 'Puts dead letters of a group back for delivery (--id <id>... or --all)', bus, audit),
+            new EventsDeadLetterActionProcessor('discard', 'Deletes dead letters of a group (--id <id>... or --all, with --yes)', bus, audit),
             new EventsGroupsProcessor(bus),
             new EventsGroupProcessor(bus, audit),
             new EventsScheduledProcessor(catalog, bus),

@@ -441,6 +441,18 @@ export class CliEventBus implements ICliEventBus {
         return { count, more, before };
     }
 
+    /**
+     * Replays or discards the named dead letters of a group (at most 500 ids a call): the same rules as the group's other actions, a system group
+     * needs `confirm` (contract 32). Answers how many were found and acted on.
+     */
+    async actOnDeadLetterIds(name: string, action: 'replay' | 'discard', ids: string[], options: { confirm?: string } = {}): Promise<{ count: number }> {
+        const info = await this.requireGroup(name);
+        this._confirmed(info, options.confirm);
+        if (ids.length > DEAD_LETTER_BATCH) throw new CliEventGroupError(400, 'too_many_ids', `at most ${DEAD_LETTER_BATCH} ids a call: use ${action}-all for more`);
+        const count = action === 'replay' ? await this._transport.replay(name, ids) : await this._transport.discard(name, ids);
+        return { count };
+    }
+
     /** One listed group; undefined for an unknown one and for a broadcast (instance) group, which every action treats as unknown. */
     async findGroup(name: string): Promise<CliEventGroupInfo | undefined> {
         if (isInstanceGroup(name)) return undefined;

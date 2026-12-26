@@ -137,7 +137,7 @@ describe('permissions on a protected server', () => {
             ['get', '/connections', 'events:admin'],
             ['post', '/types', 'events:admin'],
             ['get', '/dead-letters?group=x.y', 'events:admin'],
-            ['post', '/dead-letters/replay', 'events:admin'],
+            ['post', '/dead-letters/replay', 'events:operate'],
             ['post', '/publish', 'events:publish'],
         ] as const) {
             const res = await (request(cli.app) as any)[method](`${E}${path}`).set(bearer(tokens.reader)).send({});
@@ -200,7 +200,7 @@ describe('dead letters', () => {
         expect(list.body).toMatchObject({ total: 1, items: [{ group: 'demo.worker', attempts: 1, error: 'boom', event: { type: 'demo:open' } }] });
         heal();
         const replayed = await request(cli.app).post(`${E}/dead-letters/replay`).send({ group: 'demo.worker' }).expect(200);
-        expect(replayed.body).toEqual({ replayed: 1 });
+        expect(replayed.body).toMatchObject({ replayed: 1, more: false });
         await sleep(30);
         expect((await request(cli.app).get(`${E}/dead-letters?group=demo.worker`)).body.total).toBe(0);
         const again = server();
