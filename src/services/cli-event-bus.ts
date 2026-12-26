@@ -179,6 +179,7 @@ export class CliEventBus implements ICliEventBus {
         if (_options.stats !== false) {
             this.stats = new CliEventStats();
             this.stats.declared = (type) => this._options.catalog?.()?.find(type) !== undefined;
+            this.stats.internal = (type) => this._options.catalog?.()?.find(type)?.audience === 'internal';
         }
         // The default transport is usable at once; a transport plugin replaces it before the server starts the bus
         this._transport = _options.transport ?? new MemoryEventTransport();
@@ -463,7 +464,7 @@ export class CliEventBus implements ICliEventBus {
                 await this._chain.run(event, () => entry.handler(event));
                 if (stats && !entry.unlisted) {
                     stats.deliveredTo(stats.subscriber(entry.statKey, entry.statMeta), Date.now());
-                    stats.typeDelivered(event.type);
+                    if (!event.local) stats.typeDelivered(event.type);
                 }
             } catch (err) {
                 if (stats && !entry.unlisted) stats.failedFor(stats.subscriber(entry.statKey, entry.statMeta), Date.now(), String((err as Error)?.message ?? err));
@@ -713,7 +714,7 @@ export class CliEventBus implements ICliEventBus {
 
     /** The rest of a publish once the event is built: this copy's subscribers, then the transport. */
     private async _publishPrepared(event: CliEvent): Promise<void> {
-        this.stats?.publish(event.type, Date.now());
+        if (!event.local) this.stats?.publish(event.type, Date.now());
         this._remember(event);
         await this._runBroadcast(event);
         // A local event never leaves this copy: no group, no transport
@@ -764,7 +765,8 @@ export class CliEventBus implements ICliEventBus {
         // ownership like any publish; an event the bus refuses for good (ownership, limits, hops) throws `CliEventRefusedError` instead of vanishing, so the relay can remove the row
         const event = this._prepare(type, data, audience, options, strict);
         if (!event) return;
-        this.stats?.publish(type, Date.now());
+        // A local event never leaves this copy: it is not traffic of the deployment, so it is not counted as published (contract 4.2, 27)
+        if (!event.local) this.stats?.publish(type, Date.now());
         if (!event.local) {
             if (this._stopped || !this._transportStarted) throw new Error('the events transport is not started');
             try {

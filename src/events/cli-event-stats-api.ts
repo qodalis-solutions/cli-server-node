@@ -161,6 +161,14 @@ function limitOf(raw: unknown, name: string, fallback: number, max: number): num
     return n;
 }
 
+/** A true/false query value: absent is true; `0`/`false` is false, `1`/`true` is true, anything else is a 400. */
+function flagOf(value: unknown, name: string): boolean {
+    if (value === undefined) return true;
+    if (value === '0' || value === 'false') return false;
+    if (value === '1' || value === 'true') return true;
+    throw new StatsLookupError(400, 'invalid_request', `${name} must be 0, 1, true or false`);
+}
+
 /** What the other copies did, added to this copy's rows and totals (contract 29.1). */
 function addCopies(others: readonly Heartbeat[], rows: SubscriberStatsRow[], typeRows: TypeStatsRow[], groupKeys: Map<string, { key: string; pattern: string; source: string }>, items: Map<string, CliEventSubscriber>): { published: number; delivered: number; failed: number } {
     const sum = sumEvents(others);
@@ -186,11 +194,13 @@ function addCopies(others: readonly Heartbeat[], rows: SubscriberStatsRow[], typ
 }
 
 /** `GET /events/stats` (and the command's overview): the numbers of every copy added together; `copy` asks for one copy's. */
-export async function eventStats(ctx: StatsContext, query: { types?: unknown; subscribers?: unknown; copy?: unknown }): Promise<EventStatsAnswer | EventStatsDisabled> {
+export async function eventStats(ctx: StatsContext, query: { types?: unknown; subscribers?: unknown; copy?: unknown; internal?: unknown }): Promise<EventStatsAnswer | EventStatsDisabled> {
     const stats = ctx.bus.stats;
     if (!stats) return { enabled: false };
     const nTypes = limitOf(query.types, 'types', 10, 100);
     const nSubs = limitOf(query.subscribers, 'subscribers', 10, 100);
+    // `?internal=0|false` leaves the declared internal types out of `types` (the totals still count them)
+    const includeInternal = flagOf(query.internal, 'internal');
     const copy = typeof query.copy === 'string' && query.copy ? query.copy : undefined;
     if (query.copy !== undefined && !copy) throw new StatsLookupError(400, 'invalid_request', 'copy must be the instance id of a copy');
     const other = copy && copy !== ctx.bus.instanceId ? ctx.copies?.heartbeatOf(copy) : undefined;
@@ -223,7 +233,8 @@ export async function eventStats(ctx: StatsContext, query: { types?: unknown; su
         totalGauges.dead += g.dead;
     }
     const t = stats.totalsOf();
-    const answer = statsAnswer(typesOut, rowsOut, { types: nTypes, subscribers: nSubs });
+    for (const row of typesOut) if (stats.internal?.(row.type)) row.internal = true;
+    const answer = statsAnswer(typesOut, rowsOut, { types: nTypes, subscribers: nSubs, includeInternal });
     // The delayed events waiting for their time (contract 28.1): per type, and in all
     const scheduled = await ctx.bus.scheduledCounts().catch(() => ({}) as Record<string, number>);
     const scheduledTotal = Object.values(scheduled).reduce((n, c) => n + c, 0);
@@ -268,6 +279,7 @@ export async function eventTypeStats(ctx: StatsContext, type: string): Promise<E
     const c = stats.typeCounter(type);
     if (!c && !ctx.declared(type)) throw new StatsLookupError(404, 'unknown_type', `no event type ${type} was published or declared`);
     const row: TypeStatsRow = c ? stats.typeRow(c) : { type, published: 0, delivered: 0, rate: 0 };
+    if (stats.internal?.(type)) row.internal = true;
     const now = Math.floor((ctx.now?.() ?? Date.now()) / 1000);
     const points = stats.history('type', type, { from: now - 3600, to: now, step: 10 })?.map(pointJson) ?? [];
     const scheduled = (await ctx.bus.scheduledCounts().catch(() => ({}) as Record<string, number>))[type] ?? 0;

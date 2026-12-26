@@ -152,6 +152,8 @@ export interface TypeStatsRow {
     delivered: number;
     rate: number;
     lastPublishedAt?: string;
+    /** The type's declared audience is `internal` (heartbeats, forwarded logs, ...): traffic of the server itself. */
+    internal?: true;
 }
 
 /** What a subscriber's row holds. */
@@ -207,9 +209,11 @@ export interface StatsTotals {
 export function statsAnswer(
     types: readonly TypeStatsRow[],
     subscribers: readonly SubscriberStatsRow[],
-    limits: { types: number; subscribers: number },
+    limits: { types: number; subscribers: number; includeInternal?: boolean },
 ): { types: TypeStatsRow[]; subscribers: SubscriberStatsRow[] } {
-    return { types: orderTypes(types).slice(0, limits.types), subscribers: orderSubscribers(subscribers).slice(0, limits.subscribers) };
+    // `includeInternal: false` leaves the declared internal types out of the rows (the totals still count them)
+    const rows = limits.includeInternal === false ? types.filter((t) => !t.internal) : types;
+    return { types: orderTypes(rows).slice(0, limits.types), subscribers: orderSubscribers(subscribers).slice(0, limits.subscribers) };
 }
 
 /** The busiest keys of one interval (`BUSIEST_PER_INTERVAL`): activity first, then backlog, then the name; only those with something to show. */
@@ -218,6 +222,16 @@ export function busiest<T extends { name: string; activity: number; backlog: num
         .filter((c) => c.activity > 0 || c.backlog > 0)
         .sort((a, b) => b.activity - a.activity || b.backlog - a.backlog || compare(a.name, b.name))
         .slice(0, n);
+}
+
+/**
+ * The busiest keys of one interval across tiers: the first tier takes what it can (its own busiest order, at most `n`), the next only what is left.
+ * Types use declared non-internal, then declared internal, then undeclared (contract 27 and 30).
+ */
+export function busiestTiered<T extends { name: string; activity: number; backlog: number }>(tiers: ReadonlyArray<readonly T[]>, n = BUSIEST_PER_INTERVAL): T[] {
+    const out: T[] = [];
+    for (const tier of tiers) out.push(...busiest(tier, Math.max(0, n - out.length)));
+    return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -322,6 +336,8 @@ export class CliEventStats {
     private readonly subs = new Lru<SubscriberCounter>(MAX_COUNTED_SUBSCRIBERS);
     /** Says whether a type is declared (in the catalog). Without it every type counts as declared. Declared types are bounded by the catalog; a publisher's invented ones are not. */
     declared?: (type: string) => boolean;
+    /** Says whether a type is declared with the audience `internal`. Without it no type is internal. */
+    internal?: (type: string) => boolean;
     private readonly undeclared = new Map<string, TypeCounter>();
     private otherUndeclared?: TypeCounter;
     private published = 0;
@@ -491,8 +507,10 @@ export class CliEventStats {
         this.totalSeries.add([t, dp, dd, df, pending, inFlight, dead]);
         this.totalSeries.compact(t);
 
-        const typeCandidates: Array<{ name: string; activity: number; backlog: number; c: TypeCounter; dp: number; dd: number }> = [];
-        const undeclaredCandidates: typeof typeCandidates = [];
+        type TypeCandidate = { name: string; activity: number; backlog: number; c: TypeCounter; dp: number; dd: number };
+        const publicTypes: TypeCandidate[] = [];
+        const internalTypes: TypeCandidate[] = [];
+        const undeclaredTypes: TypeCandidate[] = [];
         for (const c of this.allTypes()) {
             const p = c.published - c.sp;
             const d = c.delivered - c.sd;
@@ -500,12 +518,11 @@ export class CliEventStats {
             c.sd = c.delivered;
             pushRing(c.ring, p);
             if (!p && !d) continue;
-            // Declared types come first in the busiest list: invented ones only fill what is left (contract 30)
+            // Declared types come first in the busiest list, the server's own (internal) ones after them: invented ones only fill what is left (contract 27, 30)
             const isDeclared = this.types.peek(c.type) === c;
-            (isDeclared ? typeCandidates : undeclaredCandidates).push({ name: c.type, activity: p + d, backlog: 0, c, dp: p, dd: d });
+            (!isDeclared ? undeclaredTypes : this.internal?.(c.type) ? internalTypes : publicTypes).push({ name: c.type, activity: p + d, backlog: 0, c, dp: p, dd: d });
         }
-        const pickedTypes = busiest(typeCandidates);
-        for (const b of [...pickedTypes, ...busiest(undeclaredCandidates).slice(0, Math.max(0, BUSIEST_PER_INTERVAL - pickedTypes.length))]) this.record(this.typeSeries, b.name, [t, b.dp, b.dd, 0, 0, 0, 0]);
+        for (const b of busiestTiered([publicTypes, internalTypes, undeclaredTypes])) this.record(this.typeSeries, b.name, [t, b.dp, b.dd, 0, 0, 0, 0]);
 
         const subCandidates: Array<{ name: string; activity: number; backlog: number; c: SubscriberCounter; dd: number; df: number; g?: GroupGauges }> = [];
         for (const c of this.subs.values()) {

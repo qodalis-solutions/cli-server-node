@@ -17,6 +17,7 @@ import {
     StatsInputError,
     StatsSeries,
     busiest,
+    busiestTiered,
     foldPoints,
     historyWindow,
     rateOf,
@@ -44,6 +45,7 @@ describe('the vectors shared with the Python and .NET servers', () => {
     }
     for (const c of file.ordering) it(`ordering: ${c.name}`, () => expect(statsAnswer(c.types, c.subscribers, c.limits)).toEqual(c.expected));
     for (const c of file.busiest) it(`busiest: ${c.name}`, () => expect(busiest(c.candidates, c.n)).toEqual(c.expected));
+    for (const c of file.busiestTiers) it(`busiestTiers: ${c.name}`, () => expect(busiestTiered(c.tiers, c.n)).toEqual(c.expected));
     for (const c of file.windows) {
         it(`window: ${c.name}`, () => {
             if (c.error) {
@@ -451,6 +453,64 @@ describe('GET /events/subscribers lists one entry per key', () => {
             expect(cache[0].count).toBe(2);
             expect(cache[0].title).toBe('Forgets cached sign-ins');
             expect(body.items.find((i) => i.key === 'other~user%3A%2A')!.count).toBeUndefined();
+        } finally {
+            cli.eventSocketManager.dispose();
+            cli.logSocketManager.dispose();
+            cli.eventBus.stats?.stop();
+        }
+    });
+});
+
+
+describe('internal traffic in the numbers (contract 27)', () => {
+    const T0 = 1_700_000_000_000;
+
+    it('the 50 busiest history keeps declared non-internal types in preference to internal ones', () => {
+        const stats = new CliEventStats(T0);
+        stats.declared = () => true;
+        stats.internal = (type) => type.startsWith('int:');
+        for (let i = 0; i < 30; i++) for (let n = 0; n < 100; n++) stats.publish(`int:${i}`, T0);
+        for (let i = 0; i < 45; i++) stats.publish(`pub:${i}`, T0);
+        stats.sample({ now: T0 + 10_000, gauges: noGauges });
+        const t = Math.floor(T0 / 1000);
+        const has = (type: string) => stats.history('type', type, { from: t, to: t + 100, step: 10 }) !== undefined;
+        expect(Array.from({ length: 45 }, (_, i) => has(`pub:${i}`)).every(Boolean)).toBe(true);
+        expect(Array.from({ length: 30 }, (_, i) => has(`int:${i}`)).filter(Boolean)).toHaveLength(BUSIEST_PER_INTERVAL - 45);
+    });
+
+    it('a local event is not published traffic: no counter, no total', async () => {
+        const bus = new CliEventBus();
+        let seen = 0;
+        bus.subscribe('log:*', () => void seen++, { source: 'core' });
+        await bus.publish('log:entry', { level: 'INFO' }, undefined, { local: true });
+        await bus.publish('real:event');
+        expect(seen).toBe(1);
+        expect(bus.stats!.typeCounter('log:entry')).toBeUndefined();
+        expect(bus.stats!.totalsOf()).toMatchObject({ published: 1, delivered: 0 });
+        expect(bus.stats!.typeCounter('real:event')).toMatchObject({ published: 1 });
+    });
+
+    it('rows carry internal for a declared internal type, ?internal=0 leaves them out of types but not out of the totals', async () => {
+        const cli = createCliServer({ allowAnonymousAdmin: true });
+        try {
+            for (let i = 0; i < 5; i++) await cli.eventBus.publish('server:heartbeat', { n: i });
+            await cli.eventBus.publish('order:created', {});
+            const all = (await request(cli.app).get(`${E}/stats?types=100`).expect(200)).body;
+            const rowOf = (body: { types: Array<{ type: string; internal?: boolean }> }, type: string) => body.types.find((t) => t.type === type);
+            expect(rowOf(all, 'server:heartbeat')).toMatchObject({ published: 5, internal: true });
+            expect(rowOf(all, 'order:created')).toBeDefined();
+            expect(rowOf(all, 'order:created')!.internal).toBeUndefined();
+            for (const q of ['internal=0', 'internal=false']) {
+                const body = (await request(cli.app).get(`${E}/stats?types=100&${q}`).expect(200)).body;
+                expect(rowOf(body, 'server:heartbeat')).toBeUndefined();
+                expect(rowOf(body, 'order:created')).toBeDefined();
+                expect(body.totals.published).toBe(all.totals.published);
+            }
+            const kept = (await request(cli.app).get(`${E}/stats?types=100&internal=1`).expect(200)).body;
+            expect(rowOf(kept, 'server:heartbeat')).toBeDefined();
+            await request(cli.app).get(`${E}/stats?internal=maybe`).expect(400);
+            const one = (await request(cli.app).get(`${E}/types/server:heartbeat/stats`).expect(200)).body;
+            expect(one).toMatchObject({ type: 'server:heartbeat', internal: true });
         } finally {
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
