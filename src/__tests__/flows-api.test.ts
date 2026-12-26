@@ -101,6 +101,27 @@ describe('flows API', () => {
         expect((await api('get', `/${id}`)).status).toBe(404);
     });
 
+    it('GET /stats: the answer, 400 for a bad range, and the route is not taken for a flow id', async () => {
+        const { api } = await start({ reader: ['flows:read'], nobody: [] });
+        const made = await api('post', '', 'root', { name: 'f', definition: hello });
+        const id = made.body.id as string;
+        await api('post', `/${id}/publish`, 'root');
+        const started = await api('post', `/${id}/run`, 'root', { input: { name: 'Ana' } });
+        await finished(api, started.body.runId, 'root');
+        const stats = await api('get', '/stats', 'reader');
+        expect(stats.status).toBe(200);
+        expect(stats.body).toMatchObject({ range: '24h', bucketSeconds: 3600, flows: { total: 1, enabled: 0 }, runs: { total: 1, completed: 1, active: 0 }, durationMs: { sample: 1 } });
+        expect(stats.body.buckets).toHaveLength(24);
+        expect(stats.body.topFlows).toMatchObject([{ flowId: id, flowName: 'f', runs: 1, failed: 0 }]);
+        expect((await api('get', '/stats?range=1h', 'reader')).body).toMatchObject({ range: '1h', bucketSeconds: 60 });
+        expect((await api('get', '/stats?range=7d', 'reader')).body.buckets).toHaveLength(168);
+        const bad = await api('get', '/stats?range=2h', 'reader');
+        expect(bad.status).toBe(400);
+        expect(bad.body).toMatchObject({ error: 'invalid_field' });
+        expect((await api('get', '/stats?range=a&range=b', 'reader')).status).toBe(400);
+        expect((await api('get', '/stats', 'nobody')).status).toBe(403);
+    });
+
     it('every route is refused without its permission', async () => {
         const { api } = await start({ reader: ['flows:read'], runner: ['flows:read', 'flows:run'], nobody: [] });
         const made = await api('post', '', 'root', { name: 'f', definition: hello });
@@ -112,6 +133,7 @@ describe('flows API', () => {
             ['get', '/steps', 'nobody'],
             ['get', `/${id}`, 'nobody'],
             ['get', '/runs', 'nobody'],
+            ['get', '/stats', 'nobody'],
             ['post', '', 'reader', { name: 'g' }],
             ['put', `/${id}`, 'reader', { title: 'x', expectedRevision: 1 }],
             ['delete', `/${id}`, 'reader'],

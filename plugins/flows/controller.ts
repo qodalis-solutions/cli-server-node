@@ -151,6 +151,8 @@ export function createFlowsController(service: FlowsService, registry: FlowStepR
         );
         router.post('/actions/:id/test', wrap(async (req, res) => void res.json(await actions.test(callerOf(req), req.params.id, body(req)))));
     }
+    // Before `/:id`, which would take `stats` for a flow id
+    router.get('/stats', wrap(async (req, res) => void res.json(await service.stats(callerOf(req), req.query as Record<string, unknown>))));
     router.get('/runs', wrap(async (req, res) => void res.json(await service.runs(callerOf(req), req.query as Record<string, unknown>))));
     router.get('/runs/:id', wrap(async (req, res) => void res.json(await service.run(callerOf(req), req.params.id))));
     router.get('/runs/:id/steps', wrap(async (req, res) => void res.json(await service.steps(callerOf(req), req.params.id, req.query as Record<string, unknown>))));

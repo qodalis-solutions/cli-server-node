@@ -222,6 +222,14 @@ export class FlowsMcpToolProvider {
                 call: guarded(async (args, caller) => json(await s.runs(caller, { flow: args.flow, status: args.status, waitingFor: args.waitingFor, waitingOver: args.waitingOver, debug: args.debug, page: args.page, size: args.size }))),
             },
             {
+                name: 'flows_stats',
+                description: 'The health of the flows over a range (1h, 24h or 7d): flows and enabled ones, runs now, runs in the range by status, durations, runs per bucket, the busiest flows and the failing ones',
+                inputSchema: schema({ range: { type: 'string', description: 'The range: 1h, 24h (default) or 7d' } }),
+                requiredPermissions: [FlowsPermissions.read],
+                annotations: { readOnlyHint: true },
+                call: guarded(async (args, caller) => json(await s.stats(caller, { range: args.range }))),
+            },
+            {
                 name: 'flows_run_get',
                 description: 'One run (status, input, output, error, state) with its first 100 steps (status, attempt, port, error per step)',
                 inputSchema: schema({ id: { type: 'string', description: 'The run id' } }, ['id']),

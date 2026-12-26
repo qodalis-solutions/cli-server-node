@@ -28,7 +28,7 @@ afterEach(async () => {
     }
 });
 
-const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_run_get', 'flows_run_explain', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test', 'flows_tasks', 'flows_task_get', 'flows_task_complete'];
+const TOOLS = ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_import', 'flows_export', 'flows_validate', 'flows_save_draft', 'flows_publish', 'flows_set_enabled', 'flows_run', 'flows_runs', 'flows_stats', 'flows_run_get', 'flows_run_explain', 'flows_run_retry', 'flows_run_cancel', 'flows_actions_list', 'flows_action_get', 'flows_action_save', 'flows_action_delete', 'flows_action_test', 'flows_tasks', 'flows_task_get', 'flows_task_complete'];
 
 async function start() {
     const cli = createCliServer({ allowAnonymousAdmin: true, mcp: true });
@@ -70,7 +70,7 @@ describe('flows MCP tools', () => {
         }
         const perm = Object.fromEntries(tools.map((t) => [t.name, t.requiredPermissions[0]]));
         expect(perm).toMatchObject({ flows_list: 'flows:read', flows_steps: 'flows:read', flows_save_draft: 'flows:edit', flows_publish: 'flows:publish', flows_set_enabled: 'flows:publish', flows_run: 'flows:run', flows_run_retry: 'flows:run', flows_run_cancel: 'flows:run', flows_run_get: 'flows:read', flows_sources: 'flows:admin' });
-        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_export', 'flows_validate', 'flows_runs', 'flows_run_get', 'flows_run_explain', 'flows_actions_list', 'flows_action_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
+        for (const name of ['flows_list', 'flows_get', 'flows_steps', 'flows_sources', 'flows_schema', 'flows_check_yaml', 'flows_export', 'flows_validate', 'flows_runs', 'flows_stats', 'flows_run_get', 'flows_run_explain', 'flows_actions_list', 'flows_action_get']) expect(tools.find((t) => t.name === name)!.annotations).toEqual({ readOnlyHint: true });
         expect(tools.find((t) => t.name === 'flows_save_draft')!.description).toMatch(/validate.*save the draft.*publish.*run/is);
         expect(tools.find((t) => t.name === 'flows_run')!.inputSchema.properties.wait).toMatchObject({ type: 'boolean' });
     });
@@ -81,8 +81,8 @@ describe('flows MCP tools', () => {
         const names = async (token: string) => (await rpc('tools/list', {}, token)).body.result.tools.map((t: any) => t.name).filter((n: string) => own.has(n));
         expect((await names(tokens.root)).sort()).toEqual([...TOOLS].sort());
         expect(await names(tokens.none)).toEqual([]);
-        expect((await names(tokens.reader)).sort()).toEqual(['flows_action_get', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run_explain', 'flows_run_get', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
-        expect((await names(tokens.runner)).sort()).toEqual(['flows_action_get', 'flows_action_test', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_explain', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_schema', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.reader)).sort()).toEqual(['flows_action_get', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run_explain', 'flows_run_get', 'flows_runs', 'flows_schema', 'flows_stats', 'flows_steps', 'flows_validate']);
+        expect((await names(tokens.runner)).sort()).toEqual(['flows_action_get', 'flows_action_test', 'flows_actions_list', 'flows_check_yaml', 'flows_export', 'flows_get', 'flows_list', 'flows_run', 'flows_run_cancel', 'flows_run_explain', 'flows_run_get', 'flows_run_retry', 'flows_runs', 'flows_schema', 'flows_stats', 'flows_steps', 'flows_validate']);
     });
 
     it('flows_run_explain answers why a run failed and where a run is stuck', async () => {
@@ -145,6 +145,9 @@ describe('flows MCP tools', () => {
         expect((await call('flows_steps', {}, tokens.reader)).structuredContent.items.map((s: any) => s.type)).toContain('control.if');
         const runs = await call('flows_runs', { flow: 'hello', status: 'completed' }, tokens.reader);
         expect(runs.structuredContent.total).toBe(2);
+        const stats = await call('flows_stats', { range: '1h' }, tokens.reader);
+        expect(stats.structuredContent).toMatchObject({ range: '1h', bucketSeconds: 60, runs: { completed: 2 } });
+        expect((await call('flows_stats', { range: '2h' }, tokens.reader)).structuredContent.error).toBe('invalid_field');
         const got = await call('flows_run_get', { id: waited.structuredContent.id }, tokens.reader);
         expect(got.structuredContent).toMatchObject({ status: 'completed', stepsTotal: 2 });
         expect(got.structuredContent.steps).toHaveLength(2);
