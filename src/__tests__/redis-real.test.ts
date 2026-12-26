@@ -395,3 +395,26 @@ describe.skipIf(!URL || !CONTAINER)('a Redis that restarts', () => {
         expect(rejections).toEqual([]);
     }, 90_000);
 });
+
+describe.skipIf(!URL)('no pool to run out of (contract 40: callers wait for the client, they never fail past a size)', () => {
+    it('500 and 5,000 concurrent calls on one store all complete: ioredis keeps one connection and queues the commands, nothing fails with "no connection"', async () => {
+        const store = cacheStore();
+        const config = configStore();
+        const states: string[] = [];
+        const cache = new CliCache({ store, health: { ok: () => states.push('ok'), failing: () => states.push('failing') } });
+        for (const n of [500, 5000]) {
+            const started = Date.now();
+            const results = await Promise.allSettled([
+                ...Array.from({ length: n }, (_, i) => cache.getOrCreate(`app:k${n}:${i}`, async () => ({ i }))),
+                ...Array.from({ length: n }, (_, i) => store.get(`g${i}`)),
+                ...Array.from({ length: Math.min(n, 500) }, (_, i) => config.read('p', `s${i % 50}`)),
+            ]);
+            expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+            expect(Date.now() - started).toBeLessThan(15_000);
+        }
+        expect(states).toEqual([]);
+        const info = await raw().client('LIST');
+        // one connection per store (cache, config) and the raw one: nothing opened a connection per call
+        expect(String(info).split('\n').filter(Boolean).length).toBeLessThan(40);
+    }, 60_000);
+});
