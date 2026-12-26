@@ -904,7 +904,7 @@ The existing subscribers are groups: `flows.triggers`, `flows.waits` (waits are 
 | Route (`/api/v1/qcli/events`) | Permission | Answer |
 |---|---|---|
 | `GET /catalog?q&source&page&size` | `events:read` | the declarations (a type whose audience the caller is not in has no `schema` or `sample`) |
-| `POST /publish` `{ type, data? }` | `events:publish` | 201 `{ id, type }`; 403 `reserved_event_type`, 400 `invalid_data` |
+| `POST /publish` `{ type, data? }` | `events:publish` | 201 `{ id, type }`; 403 `reserved_event_type` (a declared type that is not `publishable`: the core types `cache:invalidated`, `config:changed`, `server:heartbeat`, `log:remote`, `events:group-changed` and the plugins' `flows:actions-changed`, `messaging:providers-changed` belong to the server; `events publish` and a flow's publish-event step refuse them the same way), 400 `invalid_data` |
 | `GET/POST /types`, `PUT/DELETE /types/{type}` | `events:read` to list, `events:admin` to change | custom `app:…` types (at most 200), kept in the config store |
 | `GET /transport` | `events:read` | `{ name, durable, instanceId, groups }` |
 | `GET /history?type&q&correlationId` | `events:read` | the last 1,000 events this copy saw, newest first, by the caller's audience and schema (`events:admin`: all, with all data) |
