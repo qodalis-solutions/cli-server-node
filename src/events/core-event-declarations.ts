@@ -56,7 +56,7 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         description: 'A setting changed (API, config command or MCP)',
         group: 'Config',
         audience: { permission: 'config:read' },
-        schema: eventFields({ provider: 'string', section: 'string', keys: 'array', version: 'string', requiresRestart: 'boolean', store: 'string', user: 'string' }),
+        schema: eventFields({ provider: 'string', section: 'string', keys: 'array', version: 'string', requiresRestart: 'boolean', store: 'string', user: 'string', origin: 'string' }),
         sample: { provider: 'server', section: 'general', keys: ['name'], version: 3, requiresRestart: false },
     },
     {

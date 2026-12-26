@@ -1,0 +1,136 @@
+/** Settings reach every copy (contract 35.2): a section saved on one copy is read again by the others on `config:changed`. */
+import { afterEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { CliStoredConfigProvider, InMemoryConfigStore, type CliConfigStoredSection, type CliConfigValue, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
+import { createCliServer, type CliServerResult } from '../create-cli-server';
+import { Hub, HubTransport } from './copies-test-helpers';
+
+const V1 = '/api/v1/qcli';
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(condition: () => boolean, ms = 4000): Promise<void> {
+    const end = Date.now() + ms;
+    while (!condition()) {
+        if (Date.now() > end) throw new Error('timed out waiting for the condition');
+        await sleep(10);
+    }
+}
+
+/** One store of the settings that every copy of a test shares; a copy's view of it can be broken. */
+class SharedStore implements ICliConfigStore {
+    readonly source = 'database' as const;
+    broken = false;
+    constructor(private readonly inner: InMemoryConfigStore) {}
+    read(provider: string, section: string): Promise<CliConfigStoredSection> {
+        if (this.broken) return Promise.reject(new Error('the store is down'));
+        return this.inner.read(provider, section);
+    }
+    write(provider: string, section: string, changes: Record<string, CliConfigValue | null>, expectedVersion?: number): Promise<CliConfigStoredSection> {
+        return this.inner.write(provider, section, changes, expectedVersion);
+    }
+}
+
+describe('settings reach every copy (contract 35.2)', () => {
+    const open: CliServerResult[] = [];
+    afterEach(async () => {
+        for (const cli of open.splice(0)) {
+            cli.copies.stop();
+            await cli.eventBus.stop();
+            await cli.cache.stop();
+            cli.eventSocketManager.dispose();
+            cli.logSocketManager.dispose();
+        }
+    });
+
+    async function rig() {
+        const hub = new Hub();
+        const data = new InMemoryConfigStore();
+        const make = async () => {
+            const store = new SharedStore(data);
+            const applied: number[] = [];
+            const provider = new CliStoredConfigProvider({
+                id: 'billing',
+                title: 'Billing',
+                sections: [{ id: 'invoices', settings: [{ key: 'dueDays', type: 'number', default: 30, apply: (v) => void applied.push(v as number) }] }],
+            });
+            const cli = createCliServer({ allowAnonymousAdmin: true, config: { store } });
+            cli.builder.addConfigProvider(provider);
+            cli.eventBus.useTransport(new HubTransport(hub));
+            open.push(cli);
+            await cli.startEvents();
+            await cli.config.ready();
+            return { cli, store, provider, applied };
+        };
+        return { a: await make(), b: await make() };
+    }
+
+    const context = { hasPermission: () => true };
+
+    it('a section saved on A is seen on B, whose apply runs; A does not reload its own change', async () => {
+        const { a, b } = await rig();
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 45 } }, context);
+        await until(() => b.provider.value('invoices', 'dueDays') === 45);
+        expect(b.applied).toEqual([45]);
+        // A applied its own save once; the event it published itself did not make it read the section again
+        await sleep(100);
+        expect(a.applied).toEqual([45]);
+        expect(a.provider.value('invoices', 'dueDays')).toBe(45);
+    });
+
+    it('config:changed carries the section and the keys, never the values', async () => {
+        const { a } = await rig();
+        const seen: Array<Record<string, unknown>> = [];
+        a.cli.eventBus.subscribe('config:changed', (e) => void seen.push(e.data));
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 77 } }, context);
+        await until(() => seen.length === 1);
+        expect(seen[0]).toMatchObject({ provider: 'billing', section: 'invoices', keys: ['dueDays'], origin: a.cli.instanceId });
+        expect(JSON.stringify(seen[0])).not.toContain('77');
+    });
+
+    it('a section that cannot be read keeps its old value, is warned about and raises config:reload until a later reload works', async () => {
+        const { a, b } = await rig();
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 40 } }, context);
+        await until(() => b.provider.value('invoices', 'dueDays') === 40);
+        b.store.broken = true;
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 50 } }, context);
+        await until(() => b.cli.serviceHealth.list().some((s) => s.id === 'config:reload' && s.state === 'failing'));
+        expect(b.provider.value('invoices', 'dueDays')).toBe(40);
+        expect(b.applied).toEqual([40]);
+        b.store.broken = false;
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 60 } }, context);
+        await until(() => b.provider.value('invoices', 'dueDays') === 60);
+        expect(b.cli.serviceHealth.list().find((s) => s.id === 'config:reload')?.state).toBe('ok');
+    });
+
+    it('a section whose apply throws keeps its old value and fails the same entry', async () => {
+        const hub = new Hub();
+        const data = new InMemoryConfigStore();
+        const make = async (boom: boolean) => {
+            const provider = new CliStoredConfigProvider({
+                id: 'billing',
+                title: 'Billing',
+                sections: [{ id: 'invoices', settings: [{ key: 'dueDays', type: 'number', default: 30, apply: (v) => { if (boom && v === 99) throw new Error('refused'); } }] }],
+            });
+            const cli = createCliServer({ allowAnonymousAdmin: true, config: { store: new SharedStore(data) } });
+            cli.builder.addConfigProvider(provider);
+            cli.eventBus.useTransport(new HubTransport(hub));
+            open.push(cli);
+            await cli.startEvents();
+            await cli.config.ready();
+            return { cli, provider };
+        };
+        const a = await make(false);
+        const b = await make(true);
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 99 } }, context);
+        await until(() => b.cli.serviceHealth.list().some((s) => s.id === 'config:reload' && s.state === 'failing'));
+        expect(b.provider.value('invoices', 'dueDays')).toBe(30);
+    });
+
+    it('the reload is a system subscription with its title, listed on every copy', async () => {
+        const { b } = await rig();
+        const subs = b.cli.eventBus.subscriptions().filter((s) => s.title === 'Reloads changed settings');
+        expect(subs).toEqual([expect.objectContaining({ pattern: 'config:changed', source: 'core', system: true })]);
+        const res = await request(b.cli.app).get(`${V1}/events/subscribers`).expect(200);
+        const items = (res.body.items ?? res.body) as Array<{ title?: string; system?: boolean }>;
+        expect(items.some((s) => s.title === 'Reloads changed settings' && s.system === true)).toBe(true);
+    });
+});

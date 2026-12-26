@@ -13,6 +13,7 @@ import { createCliEventsController } from './controllers/cli-events-controller';
 import { createCliCacheController } from './controllers/cli-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
 import { CliCache, CliCachePluginService } from './cache/cli-cache';
+import { CONFIG_RELOAD_HEALTH_ID, CONFIG_RELOAD_TITLE, ConfigReloader } from './config/config-reloader';
 import { MemoryCacheStore } from './cache/memory-cache-store';
 import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from './events/cli-event-catalog';
 import { CliEventSubscribersRegistry } from './events/cli-event-subscribers';
@@ -727,6 +728,26 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     customEventTypes.onChanged = () => void eventBus.publish('events:types-changed', {}).catch(() => undefined);
     eventBus.subscribe('events:types-changed', () => reloadCustomTypes(), { title: 'Reloads the custom event types', system: true });
     setInterval(reloadCustomTypes, 60_000).unref?.();
+    // Settings saved on another copy are read again here (contract 35.2); the admin plugin does the same for the Console plugins' settings
+    let configReloadFailing = false;
+    const configReloader = new ConfigReloader({
+        registry: builder.config.registry,
+        instanceId,
+        health: {
+            ok: () => {
+                if (!configReloadFailing) return;
+                configReloadFailing = false;
+                builder.serviceHealth.reportOk(CONFIG_RELOAD_HEALTH_ID);
+            },
+            failing: (message) => {
+                configReloadFailing = true;
+                builder.serviceHealth.reportFailure(CONFIG_RELOAD_HEALTH_ID, message);
+            },
+        },
+        warn: (message) => console.warn(`[config] ${message}`),
+    });
+    builder.configReloader = configReloader;
+    eventBus.systemView('core').subscribe('config:changed', configReloader.handler('core'), { title: CONFIG_RELOAD_TITLE });
     // Every copy is visible (contract 29.1): heartbeats, the copies list, the problems and `/status/live` and `/ready`
     const mountedRuns: NonNullable<MountablePlugin['copyRuns']>[] = [];
     const mountedReady: Array<{ done: boolean; failed: boolean }> = [];

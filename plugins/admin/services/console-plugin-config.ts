@@ -187,6 +187,8 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
     readonly title = 'Console plugins';
     readonly description = 'Settings of the Console plugins installed from the plugin store';
     readonly order = 85;
+    /** The admin plugin subscribes to `config:changed` for this provider (contract 35.2); the core leaves it to it. */
+    readonly reloadSource = 'admin';
     readonly storage: CliConfigProviderStorage = { ...CLI_CONFIG_STORE_STORAGE };
     private readonly sections = new Map<string, PluginSection>();
     private readonly cache = new Map<string, CliConfigStoredSection>();
@@ -198,6 +200,15 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
     /** The store the server attached; undefined before the provider is registered. */
     get store(): ICliConfigStore | undefined {
         return this._attached;
+    }
+
+    /** Another copy changed a section: reads it again from the store. Whether the values differ; a store that cannot be read keeps the old ones and throws. */
+    async reloadSection(sectionId: string): Promise<boolean> {
+        if (!this.sections.has(sectionId)) return false;
+        const fresh = await this.ensureStore().read(this.id, sectionId);
+        const old = this.cache.get(sectionId);
+        this.cache.set(sectionId, fresh);
+        return !old || JSON.stringify(old.values) !== JSON.stringify(fresh.values);
     }
 
     /** Called by the server when the provider is registered, with the store it resolved. */

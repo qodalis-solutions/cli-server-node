@@ -396,6 +396,12 @@ export class CliAdminBuilder {
         // Console plugins from the marketplace: pages added and removed at runtime, served from this server
         let bus = eventBus;
         let marketplace: ConsoleMarketplace | undefined;
+        // The Console plugins' settings saved on another copy are read again here (contract 35.2): once there is a bus and the provider
+        let reloadOff: (() => void) | undefined;
+        const subscribeReload = (): void => {
+            if (reloadOff || !bus || !marketplace || !builder.configReloader) return;
+            reloadOff = bus.subscribe(CLI_CONFIG_CHANGED_EVENT, builder.configReloader.handler(marketplace.config.reloadSource), { title: 'Reloads changed settings', system: true });
+        };
         // Kept in the server's data directory unless the marketplace names its own folder
         const dataDir = builder.serverPlugins?.dataDir ?? resolve(process.env[QCLI_DATA_DIR_ENV] || 'qcli-data');
         const explicitConsoleDir = this._marketplace !== false ? this._marketplace.dir : undefined;
@@ -424,11 +430,14 @@ export class CliAdminBuilder {
                     updates?.refreshInstalled();
                 },
                 publishConfigChanged: (data) => {
-                    if (bus) void bus.publish(CLI_CONFIG_CHANGED_EVENT, data);
-                    else eventSocketManager.broadcastMessage({ type: CLI_CONFIG_CHANGED_EVENT, ...data });
+                    // `origin`: the copies that did not save it read the section again (contract 35.2)
+                    const withOrigin = builder.instanceId ? { ...data, origin: builder.instanceId } : data;
+                    if (bus) void bus.publish(CLI_CONFIG_CHANGED_EVENT, withOrigin);
+                    else eventSocketManager.broadcastMessage({ type: CLI_CONFIG_CHANGED_EVENT, ...withOrigin });
                 },
             });
             marketplace.load();
+            subscribeReload();
             // Served at the new path and the old one (Consoles before the rename); the same route permissions guard both
             const marketplaceRouter = createConsoleMarketplaceController(marketplace);
             router.use('/console/marketplace', authMiddleware, marketplaceRouter);
@@ -649,6 +658,7 @@ export class CliAdminBuilder {
             assetRoutes: marketplace ? [{ prefix: CONSOLE_MODULES_PREFIX, handler: marketplace.handler }] : [],
             setEventBus: (eventBus: ICliEventBus) => {
                 bus ??= eventBus;
+                subscribeReload();
             },
             updates,
             mcpProviders: updates ? [updatesMcpProvider(updates)] : [],

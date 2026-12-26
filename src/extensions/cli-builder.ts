@@ -156,6 +156,9 @@ export class CliBuilder {
 
     /** The app's name, version and build time (`GET /status` -> `app`); `createCliServer({ app })` sets it. */
     appInfo: CliAppInfo = resolveAppInfo();
+    /** Reads a settings section again on `config:changed` from another copy (set by `createCliServer`; the admin plugin uses it for its own providers). */
+    configReloader?: import('../config/config-reloader').ConfigReloader;
+
     /** This copy's id (`instanceId` option, `QCLI_INSTANCE_ID`, else a UUID made at start). */
     instanceId = '';
     /** This deployment's id (`deploymentId` option, `QCLI_DEPLOYMENT_ID`), when set. */
@@ -176,6 +179,7 @@ export class CliBuilder {
     readonly config: CliConfigService = new CliConfigService(this.configRegistry, {
         audit: () => this.auditSink,
         eventBus: () => this._configEventBus?.(),
+        instanceId: () => this.instanceId || undefined,
         restart: () => this.restart,
     });
 

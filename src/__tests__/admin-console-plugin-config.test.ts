@@ -250,7 +250,7 @@ describe('Console plugin settings: install', () => {
         expect(events.map((e) => ({ type: e.type, data: e.data, audience: e.audience }))).toEqual([
             {
                 type: 'config:changed',
-                data: { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds', 'mode'], version: '1', requiresRestart: false, store: 'memory', user: 'admin' },
+                data: { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds', 'mode'], version: '1', requiresRestart: false, store: 'memory', origin: expect.any(String), user: 'admin' },
                 audience: { permission: 'config:read' },
             },
         ]);
@@ -351,7 +351,7 @@ describe('Console plugin settings: update and remove', () => {
         expect(section.entries.map((e: { key: string; source: string }) => `${e.key}:${e.source}`)).toEqual(['refreshSeconds:default', 'columns:runtime', 'theme:default']);
         expect(JSON.parse(readFileSync(join(h.dir, 'installed.json'), 'utf8')).plugins[0].config).toEqual(parseConsolePluginConfig(SETTINGS_V2));
         expect(events.map((e) => e.data)).toEqual([
-            { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds', 'mode'], version: '2', requiresRestart: false, store: 'memory', user: 'admin' },
+            { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds', 'mode'], version: '2', requiresRestart: false, store: 'memory', origin: expect.any(String), user: 'admin' },
         ]);
         expect(h.audit.find((a) => a.event === 'console.plugin.update')?.properties).toEqual({
             name: TICKETS,
@@ -448,7 +448,7 @@ describe('Console plugin settings: update and remove', () => {
         expect((await request(h.cli.app).get(`${BASE}/installed/${TICKETS}/config`).set(auth(h.token))).status).toBe(404);
         expect((await request(h.cli.app).patch(`${SECTION}`).set(auth(h.token)).send({ changes: { mode: 'full' } })).status).toBe(404);
         expect(events.map((e) => e.data)).toEqual([
-            { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds', 'mode'], version: '2', requiresRestart: false, store: 'memory', user: 'admin' },
+            { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds', 'mode'], version: '2', requiresRestart: false, store: 'memory', origin: expect.any(String), user: 'admin' },
         ]);
 
         await request(h.cli.app).post(`${BASE}/installed`).set(auth(h.token)).send({ name: TICKETS }).expect(201);
@@ -561,8 +561,8 @@ describe('Console plugin settings: through the config providers', () => {
             ].join('\n'),
         );
         expect(events.map((e) => ({ type: e.type, data: e.data }))).toEqual([
-            { type: 'config:changed', data: { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds'], version: '1', requiresRestart: false, store: 'memory' } },
-            { type: 'config:changed', data: { provider: 'console-plugins', section: 'tickets', keys: ['columns'], version: '2', requiresRestart: false, store: 'memory' } },
+            { type: 'config:changed', data: { provider: 'console-plugins', section: 'tickets', keys: ['refreshSeconds'], version: '1', requiresRestart: false, store: 'memory', origin: expect.any(String) } },
+            { type: 'config:changed', data: { provider: 'console-plugins', section: 'tickets', keys: ['columns'], version: '2', requiresRestart: false, store: 'memory', origin: expect.any(String) } },
         ]);
         expect(h.audit.filter((a) => a.event === 'config.update').map((a) => [a.target, a.properties?.changes])).toEqual([
             ['config:console-plugins.tickets', [{ key: 'refreshSeconds', old: 30, new: 60 }]],

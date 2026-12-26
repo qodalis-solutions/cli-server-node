@@ -54,6 +54,8 @@ export interface IBuilderLike {
     /** This copy's id (`CliBuilder.instanceId`). */
     readonly instanceId?: string;
     readonly serviceHealth?: import('@qodalis/cli-server-abstractions').ICliServiceHealth;
+    /** Reads settings sections again on `config:changed` from another copy (`CliBuilder.configReloader`, contract 35.2). */
+    readonly configReloader?: { handler(source?: string): (event: import('@qodalis/cli-server-abstractions').CliEvent) => Promise<void> };
     readonly attention?: import('@qodalis/cli-server-abstractions').ICliAttentionService;
     readonly serverOptions?: { readonly externalAuthentication?: boolean; readonly jobsEnabled?: boolean };
     /**

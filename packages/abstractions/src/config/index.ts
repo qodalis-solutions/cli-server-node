@@ -65,5 +65,7 @@ export {
     CliStoredConfigProviderOptions,
     CliConfigSettingDefinition,
     CliConfigSectionDefinition,
+    CliReloadableConfigProvider,
+    isReloadableConfigProvider,
     createCustomConfigProvider,
 } from './stored-config-provider';

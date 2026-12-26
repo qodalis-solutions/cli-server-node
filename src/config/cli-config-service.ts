@@ -43,6 +43,8 @@ export interface CliConfigServiceOptions {
     audit?: () => CliConfigAuditSink | undefined;
     /** The event bus `config:changed` is published on, read on every change. */
     eventBus?: () => ICliEventBus | undefined;
+    /** This copy's id, sent as `origin` in `config:changed` so the other copies read the section again and this one does not (contract 35.2). */
+    instanceId?: () => string | undefined;
     /** The restart service: a change to a `requiresRestart` entry is marked pending (`config:<provider>.<section>.<key>`). */
     restart?: () => ICliServerRestart | undefined;
 }
@@ -288,6 +290,7 @@ export class CliConfigService implements ICliConfigService {
                 provider: provider.id,
                 section: sectionId,
                 keys: [...result.applied],
+                ...(this.options.instanceId?.() ? { origin: this.options.instanceId() } : {}),
                 version: result.version,
                 requiresRestart: result.requiresRestart,
                 ...(storeKind ? { store: storeKind } : {}),

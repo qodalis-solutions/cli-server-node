@@ -54,6 +54,21 @@ export interface CliConfigSettingDefinition {
     apply?(value: CliConfigValue): void;
 }
 
+/**
+ * A provider that can read one of its sections again from its store when another copy of the server changed it (contract 35.2). `reloadSource` names
+ * the plugin that subscribes to `config:changed` for this provider (default: the core does, for every provider that has `reloadSection`).
+ */
+export interface CliReloadableConfigProvider {
+    readonly id: string;
+    readonly reloadSource?: string;
+    /** Reads the section again and applies what changed; whether anything did. Throws when it cannot, leaving the section as it was. */
+    reloadSection(sectionId: string): Promise<boolean>;
+}
+
+export function isReloadableConfigProvider(provider: unknown): provider is CliReloadableConfigProvider {
+    return typeof (provider as Partial<CliReloadableConfigProvider> | undefined)?.reloadSection === 'function';
+}
+
 /** A section of a {@link CliStoredConfigProvider}. */
 export interface CliConfigSectionDefinition {
     id: string;
@@ -224,6 +239,41 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         if (!setting) return section?.allowCustomKeys && isStored ? 'setting' : undefined;
         if (setting.mutable !== false && isStored) return 'setting';
         return setting.source === 'code' || setting.source === 'environment' ? 'code' : 'default';
+    }
+
+    /**
+     * Reads a section again from the store and runs the `apply` of every setting whose effective value changed (another copy of the server saved it,
+     * contract 35.2). Answers whether anything changed. A store that cannot be read, or an `apply` that throws, leaves the section as it was (the
+     * values already applied are applied back) and throws.
+     */
+    async reloadSection(sectionId: string): Promise<boolean> {
+        const section = this.section(sectionId);
+        if (!section) return false;
+        await this.loading;
+        const fresh = await this.ensureStore().read(this.id, sectionId);
+        const old = this.cache.get(sectionId);
+        const effective = (values: Record<string, CliConfigValue> | undefined, setting: CliConfigSettingDefinition): CliConfigValue =>
+            values && Object.prototype.hasOwnProperty.call(values, setting.key) ? cloneCliConfigValue(values[setting.key]) : cloneCliConfigValue(setting.default ?? null);
+        const changed = section.settings.filter((s) => s.mutable !== false && JSON.stringify(effective(old?.values, s)) !== JSON.stringify(effective(fresh.values, s)));
+        const custom = section.allowCustomKeys === true && JSON.stringify(old?.values ?? {}) !== JSON.stringify(fresh.values);
+        const done: CliConfigSettingDefinition[] = [];
+        try {
+            for (const setting of changed) {
+                setting.apply?.(effective(fresh.values, setting));
+                done.push(setting);
+            }
+        } catch (err) {
+            for (const setting of done) {
+                try {
+                    setting.apply?.(effective(old?.values, setting));
+                } catch {
+                    // the old value could not be applied back either: nothing more to do
+                }
+            }
+            throw err;
+        }
+        this.cache.set(sectionId, fresh);
+        return changed.length > 0 || custom;
     }
 
     /**
