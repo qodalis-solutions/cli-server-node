@@ -366,10 +366,6 @@ export class TasksService {
         return n;
     }
 
-    private onlyFields(body: Record<string, unknown>, allowed: readonly string[]): void {
-        for (const key of Object.keys(body)) if (!allowed.includes(key)) throw TasksError.invalidField(key, `unknown field ${key}`);
-    }
-
     private bodyOf(value: unknown): Record<string, unknown> {
         return isObject(value) ? value : {};
     }
@@ -591,7 +587,6 @@ export class TasksService {
         const access = await this.access(caller);
         if (this.settings.allowProjectCreation === 'admins' && !access.subject.admin) throw TasksError.forbidden(TASKS_PERMISSIONS.admin);
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['key', 'name', 'description', 'private', 'members']);
         if (typeof body.key !== 'string' || !PROJECT_KEY_PATTERN.test(body.key)) throw TasksError.invalidField('key', 'key is 2 to 10 upper-case letters and digits, starting with a letter');
         const name = this.text(body.name, 'name', LIMITS.projectName, { min: 1 });
         const description = body.description === undefined ? '' : this.text(body.description, 'description', LIMITS.projectDescription, { trim: false });
@@ -635,7 +630,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.project(access, ref, 'admin');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['key', 'name', 'description', 'private', 'expectedVersion']);
         const expected = this.version(body.expectedVersion);
         if (body.key !== undefined && body.key !== ctx.project.key) throw TasksError.invalidField('key', 'the key of a project cannot be changed');
         const patch: Partial<Pick<ProjectRecord, 'name' | 'description' | 'private'>> = {};
@@ -755,7 +749,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.project(access, ref, 'admin');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['name', 'category', 'color']);
         const existing = await this.store.listStatuses(ctx.project.id);
         if (existing.length >= LIMITS.statusesPerProject) throw TasksError.invalidField('statuses', `a project has at most ${LIMITS.statusesPerProject} statuses`);
         const status: StatusRecord = {
@@ -782,7 +775,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.project(access, ref, 'admin');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['name', 'category', 'color']);
         const { status, all } = await this.statusOf(ctx, id);
         const next: StatusRecord = { ...status };
         if (body.name !== undefined) next.name = this.statusName(body.name, all, status.id);
@@ -847,7 +839,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.project(access, ref, 'admin');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['name', 'color']);
         const existing = await this.store.listLabels(ctx.project.id);
         if (existing.length >= LIMITS.labelsPerProject) throw TasksError.invalidField('labels', `a project has at most ${LIMITS.labelsPerProject} labels`);
         const label: LabelRecord = { id: randomUUID(), projectId: ctx.project.id, name: this.labelName(body.name, existing), color: this.color(body.color, 'color') };
@@ -860,7 +851,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.project(access, ref, 'admin');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['name', 'color']);
         const existing = await this.store.listLabels(ctx.project.id);
         const label = existing.find((l) => l.id === id);
         if (!label) throw TasksError.notFound();
@@ -928,7 +918,6 @@ export class TasksService {
     async createTask(caller: TasksCaller, input: unknown) {
         const access = await this.access(caller);
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['project', ...UPDATE_FIELDS, 'source', 'sourceRef']);
         const ctx = await this.project(access, body.project, 'member');
         if ((body.source !== undefined || body.sourceRef !== undefined) && !access.subject.admin) throw TasksError.forbidden(TASKS_PERMISSIONS.admin);
         if (body.title === undefined) throw TasksError.invalidField('title', 'title is required');
@@ -985,7 +974,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.task(access, ref, 'member');
         const body = this.bodyOf(input);
-        this.onlyFields(body, [...UPDATE_FIELDS, 'expectedVersion']);
         const expected = this.version(body.expectedVersion);
         if (ctx.task.version !== expected) throw TasksError.conflict({ task: await this.taskView(ctx.task) });
         const fields = await this.updateInput(body, ctx, ctx.task);
@@ -1092,7 +1080,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.task(access, ref, 'member');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['statusId', 'before', 'after']);
         const statuses = await this.store.listStatuses(ctx.project.id);
         const to = typeof body.statusId === 'string' ? statuses.find((s) => s.id === body.statusId) : undefined;
         if (!to) throw TasksError.invalidField('statusId', 'statusId must be a status of this project');
@@ -1125,13 +1112,12 @@ export class TasksService {
     async bulk(caller: TasksCaller, input: unknown) {
         const access = await this.access(caller);
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['refs', 'set']);
         if (!Array.isArray(body.refs) || body.refs.length === 0 || body.refs.some((r) => typeof r !== 'string')) throw TasksError.invalidField('refs', 'refs must be a list of task refs');
         if (body.refs.length > LIMITS.bulkRefs) throw TasksError.invalidField('refs', `refs has at most ${LIMITS.bulkRefs} tasks`);
         const set = this.bodyOf(body.set);
         const allowed = ['statusId', 'priority', 'addAssignees', 'removeAssignees', 'addLabels', 'removeLabels', 'dueAt'];
-        this.onlyFields(set, allowed);
-        if (!Object.keys(set).length) throw TasksError.invalidField('set', 'set must name at least one change');
+        // What the body says besides these changes is ignored, like every unknown field
+        if (!allowed.some((key) => set[key] !== undefined)) throw TasksError.invalidField('set', 'set must name at least one change');
         // The shape of the change is checked once, whatever the tasks
         if (set.priority !== undefined) this.oneOf(set.priority, 'set.priority', PRIORITIES);
         if (set.dueAt !== undefined) this.date(set.dueAt, 'set.dueAt');
@@ -1315,7 +1301,6 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.task(access, ref, 'member');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['body']);
         const text = this.text(body.body, 'body', LIMITS.comment, { min: 1, trim: false });
         if (!text.trim()) throw TasksError.invalidField('body', 'body is required');
         const now = this.stamp();
@@ -1340,7 +1325,6 @@ export class TasksService {
         // Everyone edits their own comments; nobody edits another's
         if (comment.authorId !== access.actorId) throw TasksError.forbidden('to edit only your own comments');
         const body = this.bodyOf(input);
-        this.onlyFields(body, ['body']);
         const text = this.text(body.body, 'body', LIMITS.comment, { min: 1, trim: false });
         if (!text.trim()) throw TasksError.invalidField('body', 'body is required');
         const now = this.stamp();

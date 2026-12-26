@@ -56,6 +56,8 @@ All under `/api/v1/qcli/tasks`. Lists are `{ items, total }` with `page`/`size` 
 | `PUT/DELETE /tasks/{ref}/watch` | viewer | Watching (the reporter and assignees watch automatically) |
 | `GET /my-work`, `GET /people` | use | The caller's work (`assigned`, `due`, `mentioned`, `watching` and kinds other plugins add); people for pickers |
 
+A body field the API does not know is ignored (a client may send back what it read).
+
 Limits (400 `invalid_field` naming the field): title 300, description and comment 50000 characters (Unicode code points),
 20 statuses and 50 labels per project, 20 assignees and 10 labels per task, 200 refs per bulk call. Subtasks are one level
 deep, in the same project. Deleting a task is soft (kept `deletedTaskDays`, default 30, then removed by the cleanup).

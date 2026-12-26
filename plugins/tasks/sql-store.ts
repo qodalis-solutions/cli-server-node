@@ -64,19 +64,47 @@ interface Types {
     long: string;
     time: string;
     int: string;
+    /** `Tasks.Source` and `Tasks.SourceRef`: limits of 64 and 200 code points; SQL Server counts UTF-16 units, so twice as wide there. */
+    source: string;
+    sourceRef: string;
     /** Compared and sorted by code unit in every database (a ranks' order is ASCII order). */
     rank: string;
 }
 
 const TYPES: Record<CliSqlDialect, Types> = {
-    postgres: { key: 'varchar(64)', short: 'varchar(64)', name: 'varchar(200)', title: 'varchar(1200)', long: 'text', time: 'varchar(30)', int: 'integer', rank: 'varchar(100) COLLATE "C"' },
-    mysql: { key: 'varchar(64)', short: 'varchar(64)', name: 'varchar(200)', title: 'varchar(1200)', long: 'longtext', time: 'varchar(30)', int: 'int', rank: 'varchar(100) CHARACTER SET ascii COLLATE ascii_bin' },
-    mssql: { key: 'nvarchar(64)', short: 'nvarchar(64)', name: 'nvarchar(200)', title: 'nvarchar(1200)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int', rank: 'varchar(100) COLLATE Latin1_General_BIN2' },
-    sqlite: { key: 'TEXT', short: 'TEXT', name: 'TEXT', title: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER', rank: 'TEXT' },
+    postgres: { key: 'varchar(64)', short: 'varchar(64)', name: 'varchar(200)', source: 'varchar(64)', sourceRef: 'varchar(200)', title: 'varchar(1200)', long: 'text', time: 'varchar(30)', int: 'integer', rank: 'varchar(100) COLLATE "C"' },
+    mysql: { key: 'varchar(64)', short: 'varchar(64)', name: 'varchar(200)', source: 'varchar(64)', sourceRef: 'varchar(200)', title: 'varchar(1200)', long: 'longtext', time: 'varchar(30)', int: 'int', rank: 'varchar(100) CHARACTER SET ascii COLLATE ascii_bin' },
+    mssql: { key: 'nvarchar(64)', short: 'nvarchar(64)', name: 'nvarchar(200)', source: 'nvarchar(128)', sourceRef: 'nvarchar(400)', title: 'nvarchar(1200)', long: 'nvarchar(max)', time: 'varchar(30)', int: 'int', rank: 'varchar(100) COLLATE Latin1_General_BIN2' },
+    sqlite: { key: 'TEXT', short: 'TEXT', name: 'TEXT', source: 'TEXT', sourceRef: 'TEXT', title: 'TEXT', long: 'TEXT', time: 'TEXT', int: 'INTEGER', rank: 'TEXT' },
 };
 
 function tableNames(options: TasksTableOptions): Record<TableBase, string> {
     return Object.fromEntries(TASKS_TABLES.map((base) => [base, qcliTableName(`Tasks${base}`, options)])) as Record<TableBase, string>;
+}
+
+interface TableIndex {
+    base: TableBase;
+    name: string;
+    sql: string;
+}
+
+/** True when the table has an index of this name. */
+async function indexExists(db: CliSqlSession, table: string, index: string, schema?: string): Promise<boolean> {
+    switch (db.dialect) {
+        case 'postgres':
+            return (await db.query('SELECT 1 FROM pg_indexes WHERE indexname = ? AND tablename = ? AND schemaname = COALESCE(?, current_schema())', [index, table, schema ?? null])).length > 0;
+        case 'mysql':
+            return (await db.query('SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?', [table, index])).length > 0;
+        case 'mssql':
+            return (
+                (await db.query(
+                    'SELECT 1 AS x FROM sys.indexes i JOIN sys.tables t ON t.object_id = i.object_id JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE i.name = ? AND t.name = ? AND s.name = COALESCE(?, SCHEMA_NAME())',
+                    [index, table, schema ?? null],
+                )).length > 0
+            );
+        case 'sqlite':
+            return (await db.query("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ? AND tbl_name = ?", [index, table])).length > 0;
+    }
 }
 
 /** The tasks tables as migrations (source `qcli-tasks`, migration `1`). */
@@ -94,13 +122,18 @@ export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSo
                 const qt = (base: TableBase) => quoteTable(d, names[base], schema);
                 const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
                 const stamps = [col('CreatedAt', t.time), col('UpdatedAt', t.time)];
-                const index = (base: TableBase, name: string, columns: string[], unique = false) =>
-                    `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(`${unique ? 'UX' : 'IX'}_${names[base]}_${name}`)} ON ${qt(base)} (${columns.map(q).join(', ')})`;
-                const create = async (base: TableBase, columns: string[], primaryKey: string[], indexes: string[] = []) => {
+                const index = (base: TableBase, name: string, columns: string[], unique = false): TableIndex => ({
+                    base,
+                    name: `${unique ? 'UX' : 'IX'}_${names[base]}_${name}`,
+                    sql: `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(`${unique ? 'UX' : 'IX'}_${names[base]}_${name}`)} ON ${qt(base)} (${columns.map(q).join(', ')})`,
+                });
+                // A table and its indexes are checked one by one: a run that stopped after the table (or after some indexes) is completed by the next
+                const create = async (base: TableBase, columns: string[], primaryKey: string[], indexes: TableIndex[] = []) => {
                     const table = names[base];
-                    if (await tableExists(db, table, schema)) return;
-                    await db.exec(`CREATE TABLE ${qt(base)} (${[...columns, ...stamps, `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${primaryKey.map(q).join(', ')})`].join(', ')})`);
-                    for (const statement of indexes) await db.exec(statement);
+                    if (!(await tableExists(db, table, schema))) {
+                        await db.exec(`CREATE TABLE ${qt(base)} (${[...columns, ...stamps, `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${primaryKey.map(q).join(', ')})`].join(', ')})`);
+                    }
+                    for (const idx of indexes) if (!(await indexExists(db, table, idx.name, schema))) await db.exec(idx.sql);
                 };
                 await create(
                     'Projects',
@@ -125,8 +158,8 @@ export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSo
                     'Tasks',
                     [
                         col('Id', t.key), col('ProjectId', t.key), col('Number', t.int), col('Title', t.title), col('Description', t.long), col('StatusId', t.key), col('Priority', t.short), col('ReporterId', t.key, true),
-                        col('ParentId', t.key, true), col('DueAt', t.time, true), col('StartAt', t.time, true), col('Rank', t.rank), col('CompletedAt', t.time, true), col('Version', t.int), col('Source', t.short, true),
-                        col('SourceRef', t.name, true), col('DeletedAt', t.time, true),
+                        col('ParentId', t.key, true), col('DueAt', t.time, true), col('StartAt', t.time, true), col('Rank', t.rank), col('CompletedAt', t.time, true), col('Version', t.int), col('Source', t.source, true),
+                        col('SourceRef', t.sourceRef, true), col('DeletedAt', t.time, true),
                     ],
                     ['Id'],
                     [
@@ -198,8 +231,8 @@ const json = (v: unknown): unknown => {
 };
 const stringify = (v: unknown): string | null => (v === undefined || v === null ? null : JSON.stringify(v));
 const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
-/** `!` is the escape character in every dialect (a backslash is one in some and a literal in others). */
-const likeEscape = (text: string) => text.replace(/[!%_]/g, (c) => `!${c}`);
+/** `!` is the escape character in every dialect (a backslash is one in some and a literal in others); `[` too, for SQL Server, where it opens a character class. */
+export const likeEscape = (text: string) => text.replace(/[!%_[]/g, (c) => `!${c}`);
 const chunks = <T>(list: T[], size = 400): T[][] => {
     const out: T[][] = [];
     for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));

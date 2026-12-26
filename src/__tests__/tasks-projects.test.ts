@@ -31,7 +31,6 @@ describe.each(['memory', 'sql'] as const)('tasks projects (%s)', (store) => {
         }
         expect((await w.api('post', '/projects', 'ann', { key: 'RB' })).body).toMatchObject({ error: 'invalid_field', field: 'name' });
         expect((await w.api('post', '/projects', 'ann', { key: 'RB', name: 'x'.repeat(101) })).body).toMatchObject({ error: 'invalid_field', field: 'name' });
-        expect((await w.api('post', '/projects', 'ann', { key: 'RB', name: 'x', extra: 1 })).body).toMatchObject({ error: 'invalid_field', field: 'extra' });
         for (const key of ['AB', 'A1', 'ABCDEFGHIJ', 'Z9Z9']) expect((await w.api('post', '/projects', 'ann', { key, name: 'ok' })).status, key).toBe(201);
         const again = await w.api('post', '/projects', 'bob', { key: 'AB', name: 'other' });
         expect(again.status).toBe(409);

@@ -97,7 +97,7 @@ describe.each(['memory', 'sql'] as const)('tasks (%s)', (store) => {
             expect((await post({ statusId: 'nope' })).body).toMatchObject({ field: 'statusId' });
             expect((await post({ labels: ['00000000-0000-4000-8000-000000000001'] })).body).toMatchObject({ field: 'labels' });
             expect((await post({ labels: 'bug' })).body).toMatchObject({ field: 'labels' });
-            expect((await post({ colour: 'red' })).body).toMatchObject({ error: 'invalid_field', field: 'colour' });
+            expect((await post({ colour: 'red' })).status).toBe(201); // unknown fields are ignored
             // a status of another project
             const other = await makeProject(w, 'ann', { key: 'OT', name: 'Other' });
             expect((await post({ statusId: statusOf(other, 'Done') })).body).toMatchObject({ field: 'statusId' });
@@ -324,14 +324,13 @@ describe.each(['memory', 'sql'] as const)('tasks (%s)', (store) => {
             }
         });
 
-        it('checks the status, reads the body strictly, and needs member rights', async () => {
+        it('checks the status, ignores unknown body fields, and needs member rights', async () => {
             const w = await world();
             const p = await team(w, { private: true });
             await makeTask(w, 'bob', 'RB');
             const mv = (who: string, body: object) => w.api('post', '/tasks/RB-1/move', who, body);
             expect((await mv('bob', {})).body).toMatchObject({ error: 'invalid_field', field: 'statusId' });
             expect((await mv('bob', { statusId: 'x' })).body).toMatchObject({ field: 'statusId' });
-            expect((await mv('bob', { statusId: statusOf(p, 'Done'), place: 1 })).body).toMatchObject({ field: 'place' });
             expect((await mv('cy', { statusId: statusOf(p, 'Done') })).status).toBe(403);
             expect((await mv('dee', { statusId: statusOf(p, 'Done') })).status).toBe(404);
             // into done: completed; out: cleared; the activity records the status change only
@@ -454,7 +453,7 @@ describe.each(['memory', 'sql'] as const)('tasks (%s)', (store) => {
             expect(bad.body.results[0]).toMatchObject({ ok: false, error: 'invalid_field', field: 'statusId' });
         });
 
-        it('at most 200 refs, at least one, a change that names something, known keys only', async () => {
+        it('at most 200 refs, at least one, a change that names something, unknown keys ignored', async () => {
             const w = await world();
             await team(w);
             const refs = (n: number) => Array.from({ length: n }, (_, i) => `RB-${i + 1}`);
@@ -464,7 +463,7 @@ describe.each(['memory', 'sql'] as const)('tasks (%s)', (store) => {
             expect(over.body).toMatchObject({ error: 'invalid_field', field: 'refs' });
             expect((await w.api('post', '/tasks/bulk', 'bob', { refs: [], set: { priority: 'low' } })).body).toMatchObject({ field: 'refs' });
             expect((await w.api('post', '/tasks/bulk', 'bob', { refs: ['RB-1'], set: {} })).body).toMatchObject({ field: 'set' });
-            expect((await w.api('post', '/tasks/bulk', 'bob', { refs: ['RB-1'], set: { title: 'x' } })).body).toMatchObject({ field: 'title' });
+            expect((await w.api('post', '/tasks/bulk', 'bob', { refs: ['RB-1'], set: { title: 'x' } })).body).toMatchObject({ field: 'set' });
             expect((await w.api('post', '/tasks/bulk', 'bob', { refs: ['RB-1'], set: { priority: 'now' } })).body).toMatchObject({ field: 'set.priority' });
             expect((await w.api('post', '/tasks/bulk', 'bob', { refs: [5], set: { priority: 'low' } })).body).toMatchObject({ field: 'refs' });
             expect((await w.api('post', '/tasks/bulk', 'bob', { refs: ['RB-1'], set: { addAssignees: 'ann' } })).body).toMatchObject({ field: 'set.addAssignees' });

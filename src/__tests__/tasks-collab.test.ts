@@ -71,7 +71,7 @@ describe.each(['memory', 'sql'] as const)('tasks: people and lists (%s)', (store
             expect((await post('')).body).toMatchObject({ field: 'body' });
             expect((await post('   ')).body).toMatchObject({ field: 'body' });
             expect((await post(7)).body).toMatchObject({ field: 'body' });
-            expect((await w.api('post', '/tasks/RB-1/comments', 'bob', { body: 'x', extra: 1 })).body).toMatchObject({ field: 'extra' });
+            expect((await w.api('post', '/tasks/RB-1/comments', 'bob', { body: 'x', extra: 1 })).status).toBe(201);
         });
     });
 
