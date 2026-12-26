@@ -530,7 +530,8 @@ describe('flows service: runs', () => {
         expect((await t.service.runs(admin, { from: '2999-01-01T00:00:00Z' })).total).toBe(0);
         await fails(t.service.runs(admin, { status: 'bogus' }), 400, 'invalid_field', 'status');
         await fails(t.service.runs(admin, { from: 'yesterday' }), 400, 'invalid_field', 'from');
-        await fails(t.service.runs(admin, { flow: 'nope' }), 404, 'not_found');
+        // a value that names no flow is used as a flow id: an empty page, not 404
+        expect((await t.service.runs(admin, { flow: 'nope' })).total).toBe(0);
         void other;
     });
 
