@@ -7,6 +7,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest
 import http from 'http';
 import * as fs from 'fs';
 import * as os from 'os';
+import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { format } from 'util';
 import express from 'express';
@@ -902,13 +903,19 @@ describe('C3: environment, cwd, shell', () => {
         process.env.SECRET_X = 'super-secret-value';
         process.env.ALLOWED_X = 'allowed-value';
         process.env.QCLI_SHELL_ID = 'from-server-env';
+        // The shell is the user's own (zsh reads ~/.zshenv in every run, bash ~/.bashrc), so a developer's profile adds its own
+        // variables (ANDROID_HOME, ...). The server's secrets are what must not leak: the shell gets an empty home to keep the
+        // list of names a fact of the server and not of the machine the test runs on.
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-shell-home-'));
         const h = await start({
             shell: {
                 allowAnonymous: true,
-                env: { allow: ['ALLOWED_X', 'QCLI_SHELL_ID'], set: { FOO_SET: 'bar', QCLI_SHELL_ID: 'from-config' } },
+                env: { allow: ['ALLOWED_X', 'QCLI_SHELL_ID'], set: { FOO_SET: 'bar', QCLI_SHELL_ID: 'from-config', HOME: home } },
             },
         });
         const out = await run(h.port, 'env');
+        fs.rmSync(home, { recursive: true, force: true });
+        expect(out).toContain(`HOME=${home}`);
         // the cleanup marker is always the server's own, unique per shell
         const marker = /^QCLI_SHELL_ID=(.*?)\r?$/m.exec(out)?.[1];
         expect(marker).toMatch(/^[0-9a-f]{32}$/);
