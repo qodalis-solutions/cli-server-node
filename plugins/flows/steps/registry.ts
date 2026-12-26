@@ -140,6 +140,8 @@ export interface BuiltInStepDeps {
     notifications?: () => ICliNotifications | undefined;
     /** The view of the cache namespace `flows.steps` that keeps step results (the `cache` option of `action.http` and `action.command`); undefined: the option is ignored. */
     stepCache?: () => ICliCache | undefined;
+    /** The key the step results' entry keys are keyed with (contract 39); without it the `cache` option is ignored. */
+    stepCacheKey?: () => Promise<Buffer | undefined>;
     /** The server's cache service for the `cache.invalidate` step; the type is unavailable without it. */
     cacheService?: () => ICliCache | undefined;
     /** The plugin option `cacheNamespaces`. */
@@ -435,7 +437,7 @@ export function registerBuiltInSteps(registry: FlowStepRegistry, options: BuiltI
             if (!step) return;
             registry.register(ready ? { ...step, execute: execute() } : { ...step, available: () => false, unavailableReason: () => reason }, 'flows');
         };
-        const stepCache = { cache: () => deps.stepCache?.() };
+        const stepCache = { cache: () => deps.stepCache?.(), key: async () => deps.stepCacheKey?.() };
         attach('action.command', !!deps.executor, 'the server has no command executor (commands.executor)', () => withStepCache(createCommandStep({ executor: deps.executor! }), stepCache, 'command'));
         attach('action.http', !!deps.http, 'the HTTP step is not configured', () => withStepCache(createHttpStep(deps.http!), stepCache, 'http'));
         // The cache service may come up after the types are registered: the type follows it

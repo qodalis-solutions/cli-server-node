@@ -21,6 +21,7 @@ import { FLOWS_PERMISSION_ENTRIES, FLOWS_PREFIX, createFlowsController } from '.
 import { CliFlowsCommandProcessor } from './commands';
 import { FlowsMcpToolProvider } from './mcp';
 import { STEP_CACHE_NAMESPACE } from './steps/step-cache';
+import { STEP_KEY_NAMESPACE, StepCacheKey } from './steps/step-cache-key';
 import { PluginSteps, pluginStepsFromServices, stepNameProblem } from './plugin-steps';
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
@@ -381,6 +382,14 @@ export class CliFlowsBuilder {
         // The command executor is a service the server has before any plugin mounts; notifications and the catalog are read live
         const executor = this.executorFn;
         let cacheService: ICliCache | undefined;
+        // The key the step results' entry keys are keyed with (contract 39): read once per process from the private namespace, dropped by a cache:invalidated that covers it
+        const stepKey = new StepCacheKey(() => cacheService?.namespace(STEP_KEY_NAMESPACE, { private: true }));
+        let unsubscribeStepKey: (() => void) | undefined;
+        const watchStepKey = (): void => {
+            unsubscribeStepKey?.();
+            unsubscribeStepKey = bus?.subscribe('cache:invalidated', (event) => stepKey.invalidated(event.data), { title: 'Drops the kept key of the flows step cache', system: true });
+        };
+        watchStepKey();
         const stepDeps = {
             executor: executor(),
             http: { fetch: this.fetchFn, allowedHosts: () => settings().httpAllowedHosts },
@@ -389,6 +398,7 @@ export class CliFlowsBuilder {
             notifications: this.notificationsFn,
             // The cache service as plugins get it (set when the plugin is mounted): step results live in its namespace flows.steps
             stepCache: () => cacheService?.namespace(STEP_CACHE_NAMESPACE, { private: true }),
+            stepCacheKey: () => stepKey.get(),
             cacheService: () => cacheService,
             cacheNamespaces: () => settings().cacheNamespaces,
         };
@@ -621,6 +631,7 @@ export class CliFlowsBuilder {
             ready,
             setEventBus: (next) => {
                 bus = next;
+                watchStepKey();
                 start();
             },
             setCache: (cache) => {
@@ -660,6 +671,7 @@ export class CliFlowsBuilder {
                 for (const off of unregisterCaches.splice(0)) off();
                 unsubscribePlugins?.();
                 unsubscribeActions?.();
+                unsubscribeStepKey?.();
                 unregisterSubscribers?.();
                 if (pruneTimer) clearInterval(pruneTimer);
                 if (pruneJobRegistered) scheduler?.unregister?.(PRUNE_JOB_ID);

@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 import type { FlowStepContext, FlowStepResult, ICliCache } from '@qodalis/cli-server-abstractions';
 
 /** The cache namespace of step results (contract 35.6). */
@@ -47,12 +47,13 @@ export function stepCacheRequest(kind: StepCacheKind, config: Record<string, unk
 }
 
 /**
- * The entry key inside the namespace: `<flowId>:<version>:<nodeId>:<sha256 hex of (the rendered key, a NUL byte, the sha256 hex of the request's canonical
- * JSON)>`, all as UTF-8. `version` is the flow version the run executes (0 for a draft); so a rotated secret, another URL or an edited draft never reads
- * another request's result (contract 36).
+ * The entry key inside the namespace: `<flowId>:<version>:<nodeId>:<lower case hex of HMAC-SHA-256>` (contract 39). The HMAC's key is the 32 bytes of the step
+ * cache's key (`secret`, see {@link StepCacheKey}); its message is the UTF-8 bytes of the rendered key, a NUL byte, and the sha256 hex of the request's canonical
+ * JSON. `version` is the flow version the run executes (0 for a draft); so a rotated secret, another URL or an edited draft never reads another request's
+ * result (contract 36), and nobody who can only read the cache's key names can work out what a request was.
  */
-export function stepCacheEntryKey(flowId: string, version: number, nodeId: string, key: string, request: string): string {
-    return `${flowId}:${version}:${nodeId}:${sha256(`${key}\u0000${sha256(request)}`)}`;
+export function stepCacheEntryKey(flowId: string, version: number, nodeId: string, key: string, request: string, secret: Buffer): string {
+    return `${flowId}:${version}:${nodeId}:${createHmac('sha256', secret).update(`${key}\u0000${sha256(request)}`, 'utf8').digest('hex')}`;
 }
 
 /** The tag of every entry of a flow; publishing, disabling or deleting the flow deletes it. */
@@ -61,6 +62,8 @@ export const stepCacheTag = (flowId: string): string => `flow:${flowId}`;
 export interface StepCacheDeps {
     /** The view of the namespace {@link STEP_CACHE_NAMESPACE}; undefined without a cache service (the step then just runs). */
     cache: () => ICliCache | undefined;
+    /** The key the entry keys are keyed with ({@link StepCacheKey.get}); undefined (or a failure) means the step just runs, uncached. */
+    key: () => Promise<Buffer | undefined>;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -78,7 +81,14 @@ export function withStepCache(execute: (ctx: FlowStepContext) => Promise<FlowSte
         const key = typeof spec.key === 'string' ? spec.key : undefined;
         const ttl = typeof spec.ttlSeconds === 'number' && Number.isInteger(spec.ttlSeconds) && spec.ttlSeconds >= 1 ? Math.min(spec.ttlSeconds, STEP_CACHE_MAX_TTL_SECONDS) : undefined;
         if (key === undefined || ttl === undefined) return execute(ctx);
-        const entryKey = stepCacheEntryKey(ctx.flow.id, ctx.flow.version, ctx.nodeId, key, stepCacheRequest(kind, ctx.config));
+        let secret: Buffer | undefined;
+        try {
+            secret = await deps.key();
+        } catch (err) {
+            ctx.logger.warn(`flows: reading the key of the step cache failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (!secret) return execute(ctx);
+        const entryKey = stepCacheEntryKey(ctx.flow.id, ctx.flow.version, ctx.nodeId, key, stepCacheRequest(kind, ctx.config), secret);
         try {
             const hit = await cache.get<unknown>(entryKey);
             if (hit !== undefined) return { port: 'out', output: isObject(hit) ? { ...hit, cached: true } : { value: hit, cached: true } };
