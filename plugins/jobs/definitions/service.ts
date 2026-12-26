@@ -250,7 +250,7 @@ export class JobDefinitionsService {
         this.stopListening();
         this.subscribedTo = bus;
         try {
-            this.unsubscribe = bus.subscribe('*', (event) => this.onEvent(event), { group: 'jobs.events', maxAttempts: 5, ...eventGroupDeclaration('jobs.events') });
+            this.unsubscribe = bus.subscribe('*', (event) => this.onEvent(event), { group: 'jobs.events', source: '@qodalis/cli-server-plugin-jobs', maxAttempts: 5, ...eventGroupDeclaration('jobs.events') });
         } catch (err) {
             // A second jobs plugin on one bus: the first one acts for the group
             this.options.logger?.warn(`jobs: on_event jobs are not subscribed: ${err instanceof Error ? err.message : String(err)}`);

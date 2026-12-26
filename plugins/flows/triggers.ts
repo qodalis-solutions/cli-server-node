@@ -186,8 +186,8 @@ export class FlowTriggers {
         // A batch group: every event passes through here, the few that match start runs; one call takes what is ready
         const bus = this.options.eventBus;
         this.unsubscribe = bus.subscribeBatch
-            ? bus.subscribeBatch('*', (events) => this.startFromEvents(events), { group: 'flows.triggers', maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') })
-            : bus.subscribe('*', (event) => this.startFromEvents([event]), { group: 'flows.triggers', maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') });
+            ? bus.subscribeBatch('*', (events) => this.startFromEvents(events), { group: 'flows.triggers', source: '@qodalis/cli-server-plugin-flows', maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') })
+            : bus.subscribe('*', (event) => this.startFromEvents([event]), { group: 'flows.triggers', source: '@qodalis/cli-server-plugin-flows', maxAttempts: 5, ...eventGroupDeclaration('flows.triggers') });
         this.scheduleCheck();
     }
 

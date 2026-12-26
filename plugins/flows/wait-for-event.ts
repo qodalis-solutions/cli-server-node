@@ -89,8 +89,8 @@ export class EventWaiters {
         // A batch group: one call at a time per copy with what is ready, no timer (a host bus without batches gets the events one by one)
         const bus = this.options.eventBus;
         this.unsubscribe = bus.subscribeBatch
-            ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) })
-            : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) });
+            ? bus.subscribeBatch('*', (events) => this.collect(events), { group: WAITS_GROUP, source: '@qodalis/cli-server-plugin-flows', maxBatch: 200, maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) })
+            : bus.subscribe('*', (event) => this.collect([event]), { group: WAITS_GROUP, source: '@qodalis/cli-server-plugin-flows', maxAttempts: 5, ...eventGroupDeclaration(WAITS_GROUP) });
         this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
         this.timer.unref?.();
     }

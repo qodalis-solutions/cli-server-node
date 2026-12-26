@@ -50,16 +50,16 @@ export class EventTokenBucket {
  * The groups the server needs (contract 28.2). The three servers flag the same list: `system` groups need `confirm=<group>` for every action,
  * `purge: false` refuses a purge, `pauseEffect` is the sentence the Console shows. The plugins that subscribe them spread their entry into the options.
  */
-export const EVENT_GROUP_DECLARATIONS: Readonly<Record<string, Required<Pick<CliEventGroupDeclaration, 'system' | 'purge'>> & { pauseEffect: string }>> = {
-    'flows.triggers': { system: true, purge: true, pauseEffect: 'No flow is started by an event while this is paused' },
-    'flows.waits': { system: true, purge: true, pauseEffect: 'Waiting runs still reach their timeouts while this is paused, and the events they missed are not delivered again after the timeout' },
-    'jobs.events': { system: true, purge: true, pauseEffect: 'No job set to start on an event is started while this is paused' },
-    'jobs.run-requests': { system: true, purge: true, pauseEffect: 'No job that was asked to run now is started while this is paused' },
-    'identity.links': { system: true, purge: false, pauseEffect: 'The linked sign-in accounts of a deleted user are not removed while this is paused' },
+export const EVENT_GROUP_DECLARATIONS: Readonly<Record<string, Required<Pick<CliEventGroupDeclaration, 'system' | 'purge'>> & { title: string; pauseEffect: string }>> = {
+    'flows.triggers': { title: 'Starts the flows an event triggers', system: true, purge: true, pauseEffect: 'No flow is started by an event while this is paused' },
+    'flows.waits': { title: 'Resumes the flow runs that wait for an event', system: true, purge: true, pauseEffect: 'Waiting runs still reach their timeouts while this is paused, and the events they missed are not delivered again after the timeout' },
+    'jobs.events': { title: 'Starts the jobs set to run on an event', system: true, purge: true, pauseEffect: 'No job set to start on an event is started while this is paused' },
+    'jobs.run-requests': { title: 'Starts the jobs that were asked to run now', system: true, purge: true, pauseEffect: 'No job that was asked to run now is started while this is paused' },
+    'identity.links': { title: 'Unlinks the sign-in accounts of a deleted user', system: true, purge: false, pauseEffect: 'The linked sign-in accounts of a deleted user are not removed while this is paused' },
 };
 
-/** The options of `subscribe` a system group declares (`{ system, purge, pauseEffect }`); empty for any other group. */
-export function eventGroupDeclaration(group: string): { system?: true; purge?: boolean; pauseEffect?: string } {
+/** The options of `subscribe` a system group declares (`{ title, system, purge, pauseEffect }`); empty for any other group. */
+export function eventGroupDeclaration(group: string): { title?: string; system?: true; purge?: boolean; pauseEffect?: string } {
     const d = EVENT_GROUP_DECLARATIONS[group];
-    return d ? { system: true, purge: d.purge, pauseEffect: d.pauseEffect } : {};
+    return d ? { title: d.title, system: true, purge: d.purge, pauseEffect: d.pauseEffect } : {};
 }
