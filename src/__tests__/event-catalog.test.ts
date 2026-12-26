@@ -135,12 +135,24 @@ describe('declared events', () => {
         const root = join(__dirname, '..', '..');
         const types = new Set<string>();
         for (const file of ['README.md', 'plugins/jobs/README.md', 'plugins/users/README.md']) {
+            // Only the event tables count: those whose header is `| Type | Fields | ...`. Other tables hold `x:y` cells that are not
+            // events (permissions, the health ids such as `config:reload`).
+            let inEventTable = false;
             for (const line of readFileSync(join(root, file), 'utf8').split('\n')) {
+                if (!line.startsWith('|')) {
+                    inEventTable = false;
+                    continue;
+                }
+                if (/^\|\s*Type\s*\|\s*Fields\s*\|/.test(line)) {
+                    inEventTable = true;
+                    continue;
+                }
+                if (!inEventTable) continue;
                 const cell = /^\|\s*((?:`[a-z]+:[a-z_-]+`(?:,\s*)?)+)\s*\|/.exec(line)?.[1];
                 if (cell) for (const m of cell.matchAll(/`([a-z]+:[a-z_-]+)`/g)) types.add(m[1]);
             }
         }
-        // The permission tables (`jobs:read` ...) and other cells are not events: keep the namespaces events use
+        // Keep the namespaces events use, and drop permission-like names (`jobs:read` ...) that an event table may mention
         const namespaces = ['job', 'user', 'group', 'token', 'session', 'fs', 'command', 'audit', 'log', 'config'];
         const expected = [...types].filter((t) => namespaces.includes(t.split(':')[0]) && !/:(read|write|manage|clear|execute)$/.test(t));
         expect(expected.length).toBeGreaterThan(20);
