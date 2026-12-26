@@ -9,6 +9,7 @@ import { EventWaiters } from '../../plugins/flows/wait-for-event';
 import type { CliEventTransportStats } from '@qodalis/cli-server-abstractions';
 import { EVENTS_SUBSCRIBERS_SERVICE } from '@qodalis/cli-server-abstractions';
 import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
+import { CliEventStats, OTHER_UNDECLARED_TYPE } from '../events/cli-event-stats';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { V1, protect, runCommand } from './command-test-helpers';
 
@@ -228,5 +229,41 @@ describe('review 4 api #8: events:operate is not open to anonymous callers of an
         open_.eventBus.subscribe('w:*', () => undefined, { group: 'w.work' });
         await open_.startEvents();
         await request(open_.app).post(`${E}/groups/w.work/pause`).expect(200);
+    });
+});
+
+describe('review 4 api #9: a publisher cannot push real types out of the numbers', () => {
+    const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-event-stats-vectors.json'), 'utf8')).undeclaredTypes;
+    for (const c of vectors.cases as Array<{ name: string; declared: string[]; publish: Array<{ type?: string; times?: number; pattern?: string; count?: number }>; expected: Record<string, number | null> }>) {
+        it(`vector: ${c.name}`, () => {
+            const stats = new CliEventStats(0);
+            const isDeclared = (type: string) => c.declared.some((d) => d === type || (d.includes('{i}') && type.startsWith(d.split('{i}')[0])));
+            stats.declared = isDeclared;
+            for (const run of c.publish) {
+                if (run.pattern) for (let i = 0; i < run.count!; i++) stats.publish(run.pattern.replace('{i}', String(i)), 1);
+                else for (let n = 0; n < run.times!; n++) stats.publish(run.type!, 1);
+            }
+            for (const [type, published] of Object.entries(c.expected)) {
+                if (type === 'counters') expect(stats.typeCount).toBe(published);
+                else expect(stats.typeCounter(type)?.published ?? null).toBe(published);
+            }
+            expect(vectors.other).toBe(OTHER_UNDECLARED_TYPE);
+        });
+    }
+
+    it('on the bus: 3,000 invented types leave a real, rarely published type with its counters, and the history keeps it among the busiest', async () => {
+        const cli = server();
+        await cli.startEvents();
+        const bus = cli.eventBus;
+        const stats = bus.stats!;
+        stats.declared = (t) => t === 'app:real';
+        await bus.publish('app:real', {});
+        for (let i = 0; i < 3000; i++) await bus.publish(`junk:${i}`, {});
+        for (let k = 0; k < 60; k++) await bus.publish('junk:5', {});
+        expect(stats.typeCounter('app:real')).toMatchObject({ published: 1 });
+        expect([...stats.allTypes()].filter((c) => c.type.startsWith('junk:') || c.type === OTHER_UNDECLARED_TYPE).length).toBe(201);
+        stats.sample(await bus.sampleInput());
+        const now = Math.floor(Date.now() / 1000);
+        expect(stats.history('type', 'app:real', { from: now - 60, to: now + 60, step: 10 })).toBeDefined();
     });
 });

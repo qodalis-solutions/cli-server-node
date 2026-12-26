@@ -10,6 +10,9 @@ export const FULL_RESOLUTION_SECONDS = 3600;
 export const BUCKET_SECONDS = 300;
 export const HISTORY_SECONDS = 24 * 3600;
 export const MAX_COUNTED_TYPES = 2000;
+/** The types that are not declared (anyone with `events:publish` can invent them) share this many counters; the rest are counted together (contract 30). */
+export const MAX_UNDECLARED_TYPES = 200;
+export const OTHER_UNDECLARED_TYPE = '(other undeclared)';
 export const MAX_COUNTED_SUBSCRIBERS = 2000;
 /** Per interval, this many of the busiest types and subscriber keys get a point in their own series. */
 export const BUSIEST_PER_INTERVAL = 50;
@@ -317,6 +320,10 @@ export class CliEventStats {
     readonly since: number;
     private readonly types = new Lru<TypeCounter>(MAX_COUNTED_TYPES);
     private readonly subs = new Lru<SubscriberCounter>(MAX_COUNTED_SUBSCRIBERS);
+    /** Says whether a type is declared (in the catalog). Without it every type counts as declared. Declared types are bounded by the catalog; a publisher's invented ones are not. */
+    declared?: (type: string) => boolean;
+    private readonly undeclared = new Map<string, TypeCounter>();
+    private otherUndeclared?: TypeCounter;
     private published = 0;
     private delivered = 0;
     private failed = 0;
@@ -340,13 +347,31 @@ export class CliEventStats {
 
     // ---- counting (the hot paths: integer increments and one map lookup) -------------------------------------------
 
-    publish(type: string, now: number): void {
-        this.published++;
+    /** The counter of a type, created on first use: declared types in the LRU, undeclared ones in a small set of their own, then one shared bucket (contract 30). */
+    private counterOf(type: string): TypeCounter {
+        const fresh = (name: string): TypeCounter => ({ type: name, published: 0, delivered: 0, lastPublishedAt: 0, sp: 0, sd: 0, ring: [], used: 0 });
+        if (this.declared && !this.declared(type)) {
+            const known = this.undeclared.get(type);
+            if (known) return known;
+            if (this.undeclared.size < MAX_UNDECLARED_TYPES) {
+                const c = fresh(type);
+                this.undeclared.set(type, c);
+                return c;
+            }
+            return (this.otherUndeclared ??= fresh(OTHER_UNDECLARED_TYPE));
+        }
         let c = this.types.use(type);
         if (!c) {
-            c = { type, published: 0, delivered: 0, lastPublishedAt: 0, sp: 0, sd: 0, ring: [], used: 0 };
+            // Created by a publish, or by a delivery of an event published on another copy
+            c = fresh(type);
             this.types.set(type, c);
         }
+        return c;
+    }
+
+    publish(type: string, now: number): void {
+        this.published++;
+        const c = this.counterOf(type);
         c.published++;
         c.lastPublishedAt = now;
     }
@@ -354,13 +379,7 @@ export class CliEventStats {
     /** An event of `type` was handed to a subscriber of this copy (a handler or a group). */
     typeDelivered(type: string): void {
         this.delivered++;
-        let c = this.types.use(type);
-        if (!c) {
-            // Published on another copy
-            c = { type, published: 0, delivered: 0, lastPublishedAt: 0, sp: 0, sd: 0, ring: [], used: 0 };
-            this.types.set(type, c);
-        }
-        c.delivered++;
+        this.counterOf(type).delivered++;
     }
 
     /** The counter of a subscriber key (created from `meta` the first time; `meta` is not copied). */
@@ -396,19 +415,22 @@ export class CliEventStats {
     // ---- reading ---------------------------------------------------------------------------------------------------
 
     get typeCount(): number {
-        return this.types.size;
+        return this.types.size + this.undeclared.size + (this.otherUndeclared ? 1 : 0);
     }
     get subscriberCount(): number {
         return this.subs.size;
     }
     typeCounter(type: string): TypeCounter | undefined {
-        return this.types.peek(type);
+        if (type === OTHER_UNDECLARED_TYPE && this.otherUndeclared) return this.otherUndeclared;
+        return this.types.peek(type) ?? this.undeclared.get(type);
     }
     subscriberCounter(key: string): SubscriberCounter | undefined {
         return this.subs.peek(key);
     }
-    allTypes(): IterableIterator<TypeCounter> {
-        return this.types.values();
+    *allTypes(): IterableIterator<TypeCounter> {
+        yield* this.types.values();
+        yield* this.undeclared.values();
+        if (this.otherUndeclared) yield this.otherUndeclared;
     }
     allSubscribers(): IterableIterator<SubscriberCounter> {
         return this.subs.values();
@@ -470,15 +492,20 @@ export class CliEventStats {
         this.totalSeries.compact(t);
 
         const typeCandidates: Array<{ name: string; activity: number; backlog: number; c: TypeCounter; dp: number; dd: number }> = [];
-        for (const c of this.types.values()) {
+        const undeclaredCandidates: typeof typeCandidates = [];
+        for (const c of this.allTypes()) {
             const p = c.published - c.sp;
             const d = c.delivered - c.sd;
             c.sp = c.published;
             c.sd = c.delivered;
             pushRing(c.ring, p);
-            if (p || d) typeCandidates.push({ name: c.type, activity: p + d, backlog: 0, c, dp: p, dd: d });
+            if (!p && !d) continue;
+            // Declared types come first in the busiest list: invented ones only fill what is left (contract 30)
+            const isDeclared = this.types.peek(c.type) === c;
+            (isDeclared ? typeCandidates : undeclaredCandidates).push({ name: c.type, activity: p + d, backlog: 0, c, dp: p, dd: d });
         }
-        for (const b of busiest(typeCandidates)) this.record(this.typeSeries, b.name, [t, b.dp, b.dd, 0, 0, 0, 0]);
+        const pickedTypes = busiest(typeCandidates);
+        for (const b of [...pickedTypes, ...busiest(undeclaredCandidates).slice(0, Math.max(0, BUSIEST_PER_INTERVAL - pickedTypes.length))]) this.record(this.typeSeries, b.name, [t, b.dp, b.dd, 0, 0, 0, 0]);
 
         const subCandidates: Array<{ name: string; activity: number; backlog: number; c: SubscriberCounter; dd: number; df: number; g?: GroupGauges }> = [];
         for (const c of this.subs.values()) {

@@ -174,7 +174,10 @@ export class CliEventBus implements ICliEventBus {
 
     constructor(private readonly _options: CliEventBusOptions = {}) {
         this.instanceId = _options.instanceId ?? randomUUID();
-        if (_options.stats !== false) this.stats = new CliEventStats();
+        if (_options.stats !== false) {
+            this.stats = new CliEventStats();
+            this.stats.declared = (type) => this._options.catalog?.()?.find(type) !== undefined;
+        }
         // The default transport is usable at once; a transport plugin replaces it before the server starts the bus
         this._transport = _options.transport ?? new MemoryEventTransport();
         if (!_options.transport) {
