@@ -289,7 +289,9 @@ export class CliCache implements ICliCache {
     private async announce(change: CacheChange): Promise<void> {
         if (!this.announcing || !this.bus) return;
         for (const data of cacheInvalidationEvents(this.origin, change)) {
-            await this.bus.publish(CACHE_INVALIDATED_EVENT, data).catch((err: unknown) => this.announceFailed(err));
+            // `publish` of the bus never rejects (a transport that refuses only marks `events` failing), so the announcement goes the way that tells the caller; it is not kept or retried
+            const sent = this.bus.publishDurable ? this.bus.publishDurable(CACHE_INVALIDATED_EVENT, data) : this.bus.publish(CACHE_INVALIDATED_EVENT, data);
+            await sent.catch((err: unknown) => this.announceFailed(err));
         }
     }
 

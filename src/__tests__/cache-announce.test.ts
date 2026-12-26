@@ -14,6 +14,7 @@ import { DataExplorerRegistry } from '@qodalis/cli-server-plugin-data-explorer';
 import { CliCache } from '../cache/cli-cache';
 import { MemoryCacheStore } from '../cache/memory-cache-store';
 import { CliEventBus } from '../services/cli-event-bus';
+import { MemoryEventTransport } from '../events/memory-event-transport';
 import { CliEventCatalog, EVENTS_CATALOG_SERVICE } from '../events/cli-event-catalog';
 import { CORE_EVENT_DECLARATIONS } from '../events/core-event-declarations';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
@@ -167,14 +168,29 @@ describe('announced deletes (contract 35.3)', () => {
 });
 
 describe('a lost announcement is visible (contract 36)', () => {
-    /** A bus whose publish always fails, as when the transport is down. */
-    const brokenBus = () => ({ publish: async () => { throw new Error('the transport is down'); }, subscribe: () => () => undefined }) as never;
+    const cleanups: Array<() => Promise<void> | void> = [];
+    afterEach(async () => {
+        for (const c of cleanups.splice(0).reverse()) await c();
+    });
+
+    /** The REAL bus over a transport whose publish fails, as when the broker is down: the bus's own `publish` swallows that, so the cache must use a path that reports it. */
+    class DownTransport extends MemoryEventTransport {
+        override async publish(): Promise<void> {
+            throw new Error('the transport is down');
+        }
+    }
+    const brokenBus = async () => {
+        const bus = new CliEventBus({ instanceId: 'copy-a', transport: new DownTransport() });
+        await bus.start();
+        cleanups.push(() => bus.stop());
+        return bus.systemView('cache');
+    };
 
     async function rig() {
         let now = 1_000_000;
         const warnings: string[] = [];
         const cache = new CliCache({ store: new MemoryCacheStore(), now: () => now, warn: (m) => void warnings.push(m) });
-        await cache.start({ instanceId: 'copy-a', bus: brokenBus(), transportShared: () => true });
+        await cache.start({ instanceId: 'copy-a', bus: await brokenBus(), transportShared: () => true });
         return { cache, warnings, advance: (ms: number) => void (now += ms) };
     }
 
@@ -197,7 +213,7 @@ describe('a lost announcement is visible (contract 36)', () => {
 
     it('a copy that announces nothing (memory transport) counts nothing', async () => {
         const cache = new CliCache({ store: new MemoryCacheStore() });
-        await cache.start({ instanceId: 'a', bus: brokenBus(), transportShared: () => false });
+        await cache.start({ instanceId: 'a', bus: await brokenBus(), transportShared: () => false });
         await cache.delete('x:k');
         expect((await cache.statistics()).announceFailures).toBe(0);
         await cache.stop();

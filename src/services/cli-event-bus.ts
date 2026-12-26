@@ -825,6 +825,7 @@ export class CliEventBus implements ICliEventBus {
         return {
             publish: (type, data, audience, options) => this.publish(type, data, audience, options),
             publishChecked: (type, data, audience, options) => this.publishChecked(type, data, audience, options),
+            publishDurable: (type, data, audience, options) => this.publishDurable(type, data, audience, options),
             subscribe: (pattern, handler, options) =>
                 options?.group !== undefined ? this.subscribe(pattern, handler, { ...options, source: options.source ?? source, system: true }) : this._subscribePlain(pattern, handler, { source: options?.source ?? source, title: options?.title, system: true }),
         };

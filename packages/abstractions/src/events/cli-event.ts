@@ -149,6 +149,12 @@ export interface ICliEventBus {
      * when they delay, so the person sees the refusal (the error has `status` and `code`). Servers before contract 28 leave it out.
      */
     publishChecked?(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
+    /**
+     * Like `publish`, but rejects when the transport did not take the event (down, not started) instead of only marking `events` failing in the health list.
+     * Nothing is kept or retried: the caller decides what a lost event means (the cache counts a lost announcement and drops it). Only on the host's views
+     * for built-in services (`systemView`), never on a plugin's.
+     */
+    publishDurable?(type: string, data?: Record<string, unknown>, audience?: CliEventAudience, options?: CliEventPublishOptions): Promise<void>;
     /** Subscribes to `*`, `ns:*` or an exact type; returns the unsubscribe function. */
     subscribe(pattern: string, handler: CliEventHandler, options?: CliEventSubscribeOptions): () => void;
     /**
