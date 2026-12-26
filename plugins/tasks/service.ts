@@ -434,7 +434,7 @@ export class TasksService {
     }
 
     private mention(taskId: string, commentId: string | null, userId: string, access: Access, at: string): MentionRecord {
-        return { id: randomUUID(), taskId, commentId, userId, actorId: access.actorId, at, readAt: null };
+        return { id: randomUUID(), taskId, commentId, userId, byId: access.actorId, at, readAt: null };
     }
 
     // ------------------------------------------------------------------ views

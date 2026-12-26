@@ -95,7 +95,7 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
         const s = await seed(store);
         const t = await store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, assignees: ['u1'] }), at(1));
         const activity = [{ id: uuid(), taskId: t.id, actorId: 'u1', at: at(2), kind: 'changed' as const, field: 'title', from: 'a', to: 'b' }];
-        const mention = { id: uuid(), taskId: t.id, commentId: null, userId: 'u3', actorId: 'u1', at: at(2), readAt: null };
+        const mention = { id: uuid(), taskId: t.id, commentId: null, userId: 'u3', byId: 'u1', at: at(2), readAt: null };
         const done = await store.updateTask(t.id, { expectedVersion: 1, set: { title: 'new', dueAt: at(50) }, assignees: ['u2'], labels: [], activity, watchers: ['u2'], mentions: [mention], now: at(2) });
         expect(done).toMatchObject({ ok: true, value: { title: 'new', version: 2, assignees: ['u2'], dueAt: at(50), updatedAt: at(2) } });
         const stale = await store.updateTask(t.id, { expectedVersion: 1, set: { title: 'late' }, activity: [], watchers: [], mentions: [], now: at(3) });
@@ -396,7 +396,7 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
             };
             const [c1, c2] = [mk(1), mk(2)];
             await store.insertComment(c1.c, c1.a, [], ['u1']);
-            await store.insertComment(c2.c, c2.a, [{ id: uuid(), taskId: t.id, commentId: c2.c.id, userId: 'u2', actorId: 'u1', at: at(12), readAt: null }], ['u1']);
+            await store.insertComment(c2.c, c2.a, [{ id: uuid(), taskId: t.id, commentId: c2.c.id, userId: 'u2', byId: 'u1', at: at(12), readAt: null }], ['u1']);
             expect(ids((await store.listComments(t.id, paging())).items)).toEqual([c1.c.id, c2.c.id]);
             const edited = await store.updateComment(c1.c.id, { body: 'changed', editedAt: at(20) }, { id: uuid(), taskId: t.id, actorId: 'u1', at: at(20), kind: 'comment_edited', field: null, from: null, to: null }, [], at(20));
             expect(edited).toMatchObject({ body: 'changed', editedAt: at(20), deletedAt: null });
@@ -420,7 +420,7 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
             await store.removeWatcher(t.id, 'u1');
             await store.removeWatcher(t.id, 'u7');
             expect(await store.listWatchers(t.id)).toEqual(['u2']);
-            await store.updateTask(t.id, { set: {}, activity: [], watchers: [], mentions: [{ id: uuid(), taskId: t.id, commentId: null, userId: 'u2', actorId: 'u1', at: at(3), readAt: null }], now: at(3) });
+            await store.updateTask(t.id, { set: {}, activity: [], watchers: [], mentions: [{ id: uuid(), taskId: t.id, commentId: null, userId: 'u2', byId: 'u1', at: at(3), readAt: null }], now: at(3) });
             const q = { userId: 'u2', scope: { all: true } as const, limit: 10, now: at(10), dueBefore: at(100) };
             expect((await store.myWork('mentioned', q)).map((r) => [r.task.id, r.at])).toEqual([[t.id, at(3)]]);
             await store.markMentionsRead(t.id, 'u2', at(4));

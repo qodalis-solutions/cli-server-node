@@ -189,7 +189,7 @@ export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSo
                 await create('Watchers', [col('TaskId', t.key), col('UserId', t.key)], ['TaskId', 'UserId'], [index('Watchers', 'UserId', ['UserId'])]);
                 await create(
                     'Mentions',
-                    [col('Id', t.key), col('TaskId', t.key), col('CommentId', t.key, true), col('UserId', t.key), col('ActorId', t.key), col('At', t.time), col('ReadAt', t.time, true)],
+                    [col('Id', t.key), col('TaskId', t.key), col('CommentId', t.key, true), col('UserId', t.key), col('ById', t.key), col('At', t.time), col('ReadAt', t.time, true)],
                     ['Id'],
                     [index('Mentions', 'UserId_ReadAt', ['UserId', 'ReadAt']), index('Mentions', 'TaskId', ['TaskId'])],
                 );
@@ -625,8 +625,8 @@ export class SqlTasksStore implements TasksStore {
 
     private static async writeMentions(c: Ctx, list: MentionRecord[], now: string): Promise<void> {
         for (const m of list) {
-            await c.db.query(`INSERT INTO ${c.t('Mentions')} (${['Id', 'TaskId', 'CommentId', 'UserId', 'ActorId', 'At', 'ReadAt', 'CreatedAt', 'UpdatedAt'].map(c.q).join(', ')}) VALUES (${marks(9)})`, [
-                m.id, m.taskId, m.commentId, m.userId, m.actorId, m.at, m.readAt, now, now,
+            await c.db.query(`INSERT INTO ${c.t('Mentions')} (${['Id', 'TaskId', 'CommentId', 'UserId', 'ById', 'At', 'ReadAt', 'CreatedAt', 'UpdatedAt'].map(c.q).join(', ')}) VALUES (${marks(9)})`, [
+                m.id, m.taskId, m.commentId, m.userId, m.byId, m.at, m.readAt, now, now,
             ]);
         }
     }

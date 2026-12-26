@@ -34,6 +34,11 @@ the best one counts. A public project is `viewer` for every `tasks:use` holder.
 A project, task or comment the caller may not see answers **404 `not_found`**, the same body and the same reads as one that
 does not exist. An account with neither permission gets 403 on every route. Too low a role is 403 `forbidden`.
 
+One exception, while project keys are unique across the server: creating a project with a key that is taken answers 409
+`key_taken` whether or not the caller can see that project. So an account that may create projects can tell that a key
+exists (and nothing else about the project); with `allowProjectCreation: admins` only `tasks:admin`, who sees every project
+anyway, can ask.
+
 ## Routes
 
 All under `/api/v1/qcli/tasks`. Lists are `{ items, total }` with `page`/`size` (default 20, at most 100).
@@ -87,7 +92,7 @@ permissions) is read through the server cache too: 30 seconds in the memory of e
 
 | Key | Default | What it does |
 |---|---|---|
-| `database` | empty | A database of the databases plugin (tables `QcliTasks*`, migration source `qcli-tasks`); empty: in memory |
+| `database` | empty | A database of the databases plugin (tables `QcliTasksProjects`, `Members`, `Statuses`, `Labels`, `Tasks` (with `DeletedAt`), `Assignees`, `TaskLabels`, `Comments`, `Activity`, `Watchers` and `Mentions` (`Id`, `TaskId`, `CommentId`, `UserId`, `ById`, `At`, `ReadAt`, behind the `mentioned` kind of My work); migration source `qcli-tasks`); empty: in memory |
 | `allowProjectCreation` | `everyone` | `everyone` (every `tasks:use` holder) or `admins` (only `tasks:admin`) |
 | `deletedTaskDays` | 30 | Days a deleted task is kept before the cleanup removes it |
 | `defaultStatuses` | six: Backlog, To do, In progress, Review, Done, Cancelled | The workflow of a new project (JSON list of `{ name, category, color? }`) |

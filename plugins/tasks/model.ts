@@ -409,7 +409,7 @@ export interface MentionRecord {
     taskId: string;
     commentId: string | null;
     userId: string;
-    actorId: string;
+    byId: string;
     at: string;
     readAt: string | null;
 }
