@@ -70,6 +70,8 @@ interface Runtime {
     buffer: Array<{ msg: ConsumeMessage; event: CliEvent }>;
     batchRunning: boolean;
     drainScheduled: boolean;
+    /** The group's queues exist in the broker on the current connection (declared by `attach`): only then may their depth be read (a passive declare of a missing queue closes the channel). */
+    declared?: boolean;
     lastDeliveredAt?: string;
     /** `ratePerSecond`: a delivery starts only with a token; what the broker pushed meanwhile waits in `rated` (at most the prefetch). */
     bucket?: EventTokenBucket;
@@ -234,6 +236,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         for (const runtime of this.groups.values()) {
             runtime.channel = undefined;
             runtime.consumerTag = undefined;
+            runtime.declared = false;
             runtime.buffer = [];
             runtime.rated = [];
         }
@@ -457,6 +460,7 @@ export class RabbitEventTransport implements ICliEventTransport {
             });
         }
         await admin.assertQueue(this.deadQueue(group.name), { durable: true });
+        runtime.declared = true;
         // Registered without consuming (contract 28.2): the queues exist and are listed, another copy takes the deliveries
         if (group.consume === false) return;
         const channel = await this.connection!.createChannel();
@@ -786,7 +790,7 @@ export class RabbitEventTransport implements ICliEventTransport {
             const { group } = runtime;
             let pending = 0;
             let dead = 0;
-            if (this.admin) {
+            if (this.admin && runtime.declared) {
                 try {
                     pending = (await this.admin.checkQueue(this.groupQueue(group.name))).messageCount;
                     for (let i = 0; i < RETRY_SUFFIXES.length; i++) pending += (await this.admin.checkQueue(this.retryQueue(group.name, i))).messageCount;
