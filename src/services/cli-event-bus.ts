@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'async_hooks';
+import { isOfficialSource } from '../events/official-plugins';
 import { randomUUID } from 'crypto';
 import {
     cliEventLimitProblem,
@@ -788,7 +789,7 @@ export class CliEventBus implements ICliEventBus {
 
     /** `system` is for the core and the official plugins; any other plugin's claim is ignored. */
     private _mayBeSystem(source: string): boolean {
-        return source === 'core' || source.startsWith('@qodalis/');
+        return isOfficialSource(source);
     }
 
     /** The single fan-out of every event to the sockets, and the tails of `events tail`: they work like any subscription but are not listed as handlers (the `socket` entries are the fan-out). Only the host's own reference has it. */

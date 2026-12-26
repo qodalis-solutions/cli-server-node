@@ -1,4 +1,5 @@
 import type { CliEventSubscriberOutcome, CliEventSubscriberDraft, CliEventSubscriberEntry, CliEventSubscribersProvider, CliEventSubscribersRegistrar } from '@qodalis/cli-server-abstractions';
+import { isOfficialSource } from './official-plugins';
 
 /** A provider that takes longer than this is left out of the answer (contract 26.1). */
 export const SUBSCRIBERS_PROVIDER_TIMEOUT_MS = 2000;
@@ -58,7 +59,7 @@ export class CliEventSubscribersRegistry {
                     for (const draft of drafts) {
                         const { system, ...rest } = draft;
                         // `system` is for the core and the official plugins, as for a subscription
-                        entries.push({ ...rest, source: registration.source, ...(system && (registration.source === 'core' || registration.source.startsWith('@qodalis/')) ? { system: true } : {}) });
+                        entries.push({ ...rest, source: registration.source, ...(system && isOfficialSource(registration.source) ? { system: true } : {}) });
                     }
                 } catch (err) {
                     incomplete = true;

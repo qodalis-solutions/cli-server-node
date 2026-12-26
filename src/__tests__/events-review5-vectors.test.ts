@@ -1,0 +1,27 @@
+/** The rules of contract 32 that the Python and .NET servers copy, from the shared vectors. */
+import { describe, it, expect } from 'vitest';
+import { readFileSync, readdirSync, existsSync } from 'fs';
+import { join } from 'path';
+import { OFFICIAL_PLUGIN_IDS, isOfficialSource } from '../events/official-plugins';
+import { CliEventBus } from '../services/cli-event-bus';
+
+const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-review5-vectors.json'), 'utf8'));
+
+describe('who is official', () => {
+    it('the list is the shared list, and it is every plugin of this repository', () => {
+        expect([...OFFICIAL_PLUGIN_IDS]).toEqual(vectors.officialPlugins.ids);
+        const dirs = readdirSync(join(__dirname, '..', '..', 'plugins')).filter((d) => existsSync(join(__dirname, '..', '..', 'plugins', d, 'package.json')));
+        expect([...OFFICIAL_PLUGIN_IDS].sort()).toEqual(dirs.sort());
+    });
+    for (const c of vectors.officialPlugins.cases as Array<{ source: string; official: boolean }>) {
+        it(`${JSON.stringify(c.source)} is ${c.official ? '' : 'not '}official`, () => expect(isOfficialSource(c.source)).toBe(c.official));
+    }
+    it('a subscription claims system only when its source is official', () => {
+        const bus = new CliEventBus({});
+        bus.subscribe('x:*', () => undefined, { source: '@qodalis/cli-server-plugin-flows', title: 'official', system: true });
+        bus.subscribe('x:*', () => undefined, { source: '@qodalis/evil', title: 'lookalike', system: true });
+        const subs = bus.subscriptions();
+        expect(subs.find((s) => s.title === 'official')?.system).toBe(true);
+        expect(subs.find((s) => s.title === 'lookalike')?.system).toBeUndefined();
+    });
+});
