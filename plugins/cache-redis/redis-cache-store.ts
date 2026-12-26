@@ -14,6 +14,7 @@ export interface CliRedisCacheClient {
     eval(script: string, numberOfKeys: number, ...args: Array<string | number>): Promise<unknown>;
     scan(cursor: string, ...args: Array<string | number>): Promise<[string, string[]]>;
     pipeline(): { get(key: string): unknown; eval(script: string, numberOfKeys: number, ...args: Array<string | number>): unknown; exec(): Promise<Array<[Error | null, unknown]> | null> };
+    ping(): Promise<unknown>;
     quit?(): Promise<unknown>;
     on?(event: 'error', listener: (err: Error) => void): unknown;
 }
@@ -132,6 +133,11 @@ export class RedisCacheStore implements ICliCacheStore {
 
     private get tagPrefix(): string {
         return `${this.keyPrefix}~tag:`;
+    }
+
+    /** Contacts Redis (connecting when the client connects lazily); rejects when it does not answer (contract 38). */
+    async ping(): Promise<void> {
+        await this.client.ping();
     }
 
     async stop(): Promise<void> {

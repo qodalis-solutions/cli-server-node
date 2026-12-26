@@ -803,21 +803,22 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     builder.cacheBackend = wantedCacheBackend || undefined;
     let cacheFailing = false;
     builder.serviceHealth.register('cache', 'Cache');
+    const cacheHealth = {
+        ok: () => {
+            if (!cacheFailing) return;
+            cacheFailing = false;
+            builder.serviceHealth.reportOk('cache');
+        },
+        failing: (message: string) => {
+            cacheFailing = true;
+            builder.serviceHealth.reportFailure('cache', message);
+        },
+    };
     const cache = new CliCache({
         store: new MemoryCacheStore({ maxEntries: options.cache?.maxEntries ?? envNumber('QCLI_CACHE_MAX_ENTRIES'), maxBytes: options.cache?.maxBytes ?? envNumber('QCLI_CACHE_MAX_BYTES') }),
         defaultTtl: options.cache?.defaultTtl ?? envNumber('QCLI_CACHE_DEFAULT_TTL'),
         maxEntryBytes: options.cache?.maxEntryBytes,
-        health: {
-            ok: () => {
-                if (!cacheFailing) return;
-                cacheFailing = false;
-                builder.serviceHealth.reportOk('cache');
-            },
-            failing: (message: string) => {
-                cacheFailing = true;
-                builder.serviceHealth.reportFailure('cache', message);
-            },
-        },
+        health: cacheHealth,
     });
     // Plugins get the cache without the server's own namespaces; the host keeps the whole of it (`result.cache`)
     builder.pluginServices.set(CACHE_SERVICE, new CliCachePluginService(cache));
@@ -856,7 +857,15 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         }
         await cache.start({ instanceId, bus: eventBus.systemView('cache'), transportShared: () => eventBus.transportName !== 'memory' });
         builder.serviceHealth.register('cache', 'Cache', describeCacheStore(cache.store));
-        if (!cacheFailing) builder.serviceHealth.reportOk('cache');
+        // A store that connects lazily (Redis) is `ok` only after it answered a ping (contract 38)
+        let cachePing: string | undefined;
+        try {
+            await cache.store.ping?.();
+        } catch (err) {
+            cachePing = (err as Error)?.message || String(err);
+        }
+        if (cachePing !== undefined) cacheHealth.failing(`the cache store does not answer: ${cachePing}`);
+        else if (!cacheFailing) builder.serviceHealth.reportOk('cache');
         // Settings kept in a store (not in memory): listed with the store in use, ok once the store was read
         if (builder.config.registry.hasDefaultStore) {
             builder.serviceHealth.register('config', 'Settings store', describeCliConfigStoreName(describeCliConfigStore(builder.config.registry.defaultStore)));

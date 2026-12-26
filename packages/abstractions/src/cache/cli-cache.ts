@@ -118,6 +118,12 @@ export interface ICliCacheStore {
     lock?(key: string, ms: number): Promise<(() => Promise<void>) | undefined>;
     start?(host: CliCacheStoreHost): Promise<void>;
     stop?(): Promise<void>;
+    /**
+     * A store that connects lazily (Redis) answers whether its backend answers now: it rejects when it does not. The server calls it once at start,
+     * so `cache` is `ok` in the health list only after the store really answered, and `failing` when it did not (contract 38). Without it the store
+     * is ready when `start` returned.
+     */
+    ping?(): Promise<void>;
 }
 
 /** The plugin service holding the whole cache. */

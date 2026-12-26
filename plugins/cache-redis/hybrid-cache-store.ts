@@ -81,6 +81,11 @@ export class HybridCacheStore implements ICliCacheStore {
         }, { source: 'cache-redis', title: 'Drops the entries another copy invalidated' });
     }
 
+    /** Redis is the store that can be down: the memory in front always answers. */
+    ping(): Promise<void> {
+        return this.back.ping();
+    }
+
     async stop(): Promise<void> {
         if (this.retryTimer) clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
