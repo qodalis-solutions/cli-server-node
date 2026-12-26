@@ -204,19 +204,24 @@ describe('the bus counts deliveries', () => {
     });
 
     it('counting adds little to a publish: 200,000 publishes with a handler', async () => {
-        const run = async (stats: boolean) => {
+        const run = async (stats: boolean, publishes: number) => {
             const bus = new CliEventBus({ stats });
             bus.subscribe('perf:*', () => undefined, { source: 'core' });
             const start = process.hrtime.bigint();
-            for (let i = 0; i < 200_000; i++) await bus.publish('perf:tick');
+            for (let i = 0; i < publishes; i++) await bus.publish('perf:tick');
             return Number(process.hrtime.bigint() - start) / 1e6;
         };
-        await run(true); // warm up
-        const on = await run(true);
-        const off = await run(false);
-        // Integer increments and map lookups: a generous bound so a busy machine does not flake
-        expect(on).toBeLessThan(off * 2 + 500);
-    });
+        await run(true, 20_000); // warm up
+        // Interleaved rounds, the fastest of each side: a busy machine slows both sides of a round alike and a slow round
+        // is dropped, so what is left is the cost of counting (about 5 % measured), not of the load
+        const on: number[] = [];
+        const off: number[] = [];
+        for (let round = 0; round < 5; round++) {
+            on.push(await run(true, 40_000));
+            off.push(await run(false, 40_000));
+        }
+        expect(Math.min(...on)).toBeLessThan(Math.min(...off) * 1.5 + 20);
+    }, 60_000);
 });
 
 describe('GET /events/stats and its routes', () => {
