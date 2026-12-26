@@ -441,7 +441,7 @@ mountPlugin(jobsPlugin);
 // -----------------------------------------------------------
 const usersPlugin = new CliUsersBuilder()
     // Demo-only well-known password (a startup warning is logged).
-    .setDefaultAdminPassword('admin')
+    .setDefaultAdminPassword('root')
     .setAllowedOrigins(allowedOrigins)
     .build(eventBus);
 
@@ -467,7 +467,7 @@ void usersPlugin.ready.then(async () => {
 
 // -----------------------------------------------------------
 // Qodalis Console (the admin plugin) — authenticates through the users plugin
-// and requires the admin:access permission (root/admin has it via '*').
+// and requires the admin:access permission (root has it via '*'; the demo signs in as root / root).
 // -----------------------------------------------------------
 // QCLI_DEMO_CONSOLE_DIST: a local build of the Console (its dist folder, with index.html) for the admin plugin; unset: the embedded or sibling build.
 const adminBuilder = new CliAdminBuilder().setAuthProvider(usersPlugin.serverAuth).setRegisteredJobs(1); // number of registered jobs above

@@ -54,7 +54,7 @@ describe('the demo process', () => {
         const end = Date.now() + 90_000;
         while (!token) {
             if (Date.now() > end) throw new Error(`the demo did not start:\n${log.join('')}`);
-            token = await call('/auth/login', { method: 'POST', body: JSON.stringify({ username: 'root', password: 'admin' }) }).then((r) => r.body?.token ?? '', () => '');
+            token = await call('/auth/login', { method: 'POST', body: JSON.stringify({ username: 'root', password: 'root' }) }).then((r) => r.body?.token ?? '', () => '');
             if (!token) await sleep(300);
         }
         /** Polls until `done` answers a value, up to `ms` (the demo loads its sources and starts its worker after it starts listening). */
