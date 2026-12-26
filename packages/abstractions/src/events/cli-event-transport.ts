@@ -30,7 +30,8 @@ export const MIN_EVENT_RATE = 0.1;
 export const MAX_EVENT_RATE = 1000;
 
 /** A group name: `<plugin>.<purpose>`. */
-export const EVENT_GROUP_NAME = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+/** A name may not start with `paused.`: on RabbitMQ `<exchange>.paused.<group>` is the marker of a paused group (contract 32). */
+export const EVENT_GROUP_NAME = /^(?!paused\.)[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
 /** The fixed delays before the 2nd, 3rd, ... delivery of one event to one group; the last repeats. */
 export const EVENT_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 180_000, 1_080_000];
 export const DEFAULT_EVENT_ATTEMPTS = 5;
