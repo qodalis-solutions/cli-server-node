@@ -473,6 +473,9 @@ export class CliAdminBuilder {
         if (this._marketplace !== false && (marketplace || serverMarketplace)) {
             const fetchFn = this._marketplace.fetch ?? (globalThis as { fetch?: MarketplaceFetch }).fetch;
             if (fetchFn) {
+                // The Plugin store and the npm registry are read by the update check: listed from the start, ok after the first check that read them
+                if (marketplace || serverMarketplace) builder.serviceHealth?.register('plugin-store', 'Plugin store', serverMarketplace?.url ?? marketplace?.url);
+                builder.serviceHealth?.register('npm-registry', 'npm registry', serverMarketplace?.npmRegistry ?? DEFAULT_NPM_REGISTRY);
                 updates = new UpdateChecker(
                     {
                         console: marketplace,
@@ -485,6 +488,7 @@ export class CliAdminBuilder {
                         scheduler: () => builder.pluginServices?.get<UpdateCheckScheduler>('jobs.scheduler'),
                         cache: () => updatesCache,
                         file: join(dataDir, UPDATES_FILE),
+                        health: () => builder.serviceHealth,
                     },
                     this._updates,
                 );

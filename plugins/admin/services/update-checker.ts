@@ -67,6 +67,8 @@ export interface UpdateCheckerDeps {
     /** The file the last result is kept in (none: memory only); the cold start when nothing is kept. */
     file?: string;
     now?: () => Date;
+    /** The server's health list (contract 37): `plugin-store` and `npm-registry` are `ok` after a check that read them, `failing` after one that could not. */
+    health?: () => { reportOk(id: string): void; reportFailure(id: string, error: unknown): void } | undefined;
 }
 
 /** `consolePlugins` and its old name `dashboardPlugins` hold the same list (one array). */
@@ -304,6 +306,8 @@ export class UpdateChecker {
         const errors: string[] = [];
         // The categories that answered: only their notifications are resolved
         const answered: string[] = [];
+        let consoleStore: string | undefined;
+        let serverStore: string | undefined;
         const next: CliUpdatesResult = { ...emptyResult(), checkedAt: null };
         const prefix = CliNotificationKeys.UpdatePrefix;
 
@@ -330,8 +334,10 @@ export class UpdateChecker {
                     }
                 }
                 answered.push(`${prefix}dashboard:`, `${prefix}code:dashboard:`);
+                consoleStore = 'ok';
             } catch (err) {
                 errors.push(`Console plugins: ${(err as Error).message}`);
+                consoleStore = (err as Error).message;
             }
         }
 
@@ -362,10 +368,17 @@ export class UpdateChecker {
                     }
                 }
                 answered.push(`${prefix}server:`, `${prefix}code:server:`);
+                serverStore = 'ok';
             } catch (err) {
                 errors.push(`server plugins: ${(err as Error).message}`);
+                serverStore = (err as Error).message;
             }
         }
+
+        // The Plugin store as the health list sees it: a check that read it, or the first error of the ones that could not
+        const storeError = [consoleStore, serverStore].find((r) => r !== undefined && r !== 'ok');
+        if (storeError !== undefined) this.deps.health?.()?.reportFailure('plugin-store', storeError);
+        else if (consoleStore === 'ok' || serverStore === 'ok') this.deps.health?.()?.reportOk('plugin-store');
 
         const current = this.deps.serverVersion();
         try {
@@ -385,7 +398,9 @@ export class UpdateChecker {
                 install: { [SERVER_PLUGIN_PLATFORM]: `npm install ${SERVER_CORE_PACKAGE}${latest ? `@${latest}` : ''}` },
             };
             answered.push(`${prefix}core:`);
+            this.deps.health?.()?.reportOk('npm-registry');
         } catch (err) {
+            this.deps.health?.()?.reportFailure('npm-registry', (err as Error).message);
             errors.push(`server package: ${(err as Error).message}`);
             next.server = this.last.server ? { ...this.last.server, current } : null;
         }
