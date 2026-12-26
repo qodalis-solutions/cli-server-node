@@ -432,10 +432,14 @@ export class CliEventBus implements ICliEventBus {
      * `before`, the time the run began, and a client that repeats while `more` sends it back as `options.before` so that a handler that fails at once, burying
      * the replayed letters again with a newer time, cannot keep the run going for ever (contract 30).
      */
-    async actOnAllDeadLetters(name: string, action: 'replay' | 'discard', options: { confirm?: string; before?: string } = {}): Promise<{ count: number; more: boolean; before: string }> {
+    async actOnAllDeadLetters(name: string, action: 'replay' | 'discard', options: { confirm?: string; before?: unknown } = {}): Promise<{ count: number; more: boolean; before: string }> {
+        // A `before` that is present must be a time that can be read (contract 34): it was ignored before
+        if (options.before !== undefined && (typeof options.before !== 'string' || options.before.length > 40 || Number.isNaN(Date.parse(options.before)))) {
+            throw new CliEventGroupError(400, 'invalid_request', 'before is a time, as returned by the previous call');
+        }
         const info = await this.requireGroup(name);
         this._confirmed(info, options.confirm);
-        const before = options.before && !Number.isNaN(Date.parse(options.before)) ? new Date(options.before).toISOString() : new Date().toISOString();
+        const before = options.before ? new Date(options.before as string).toISOString() : new Date().toISOString();
         const count = action === 'replay' ? await this._transport.replay(name, undefined, DEAD_LETTER_BATCH, before) : await this._transport.discard(name, undefined, DEAD_LETTER_BATCH, before);
         let more = false;
         if (count >= DEAD_LETTER_BATCH) {

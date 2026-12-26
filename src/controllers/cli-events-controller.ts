@@ -305,7 +305,7 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
             `/groups/:group/dead-letters/${action}-all`,
             operate(async (req, group, confirm) => {
                 const asked = typeof req.query.before === 'string' ? req.query.before : (req.body as { before?: unknown } | undefined)?.before;
-                const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm, ...(typeof asked === 'string' && asked.length <= 40 ? { before: asked } : {}) });
+                const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm, before: asked });
                 return { body: { group, count: done.count, more: done.more, before: done.before }, audit: `${done.count}${done.more ? '+' : ''}` };
             }, `events.group.${action}-all`),
         );
@@ -384,13 +384,14 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
             operate(
                 async (req, group, confirm) => {
                     const { ids, before } = (req.body ?? {}) as { ids?: unknown; before?: unknown };
-                    if (ids !== undefined && !(Array.isArray(ids) && ids.every((i) => typeof i === 'string'))) throw new CliEventGroupError(400, 'invalid_request', 'ids is a list of ids');
+                    // `ids` absent: the whole group; present: a non-empty list of ids (`[]` and `null` are refused, not read as "all")
+                    if (ids !== undefined && !(Array.isArray(ids) && ids.length > 0 && ids.every((i) => typeof i === 'string'))) throw new CliEventGroupError(400, 'invalid_request', 'ids is a non-empty list of ids; leave it out for the whole group');
                     const key = action === 'replay' ? 'replayed' : 'discarded';
-                    if (ids !== undefined && (ids as string[]).length > 0) {
+                    if (ids !== undefined) {
                         const done = await deps.bus.actOnDeadLetterIds(group, action, ids as string[], { confirm });
                         return { body: { [key]: done.count }, audit: String(done.count) };
                     }
-                    const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm, ...(typeof before === 'string' && before.length <= 40 ? { before } : {}) });
+                    const done = await deps.bus.actOnAllDeadLetters(group, action, { confirm, before });
                     return { body: { [key]: done.count, more: done.more, before: done.before }, audit: `${done.count}${done.more ? '+' : ''}` };
                 },
                 `events.${action}`,

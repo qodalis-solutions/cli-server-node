@@ -1,5 +1,7 @@
 /** The older dead-letter routes and the `events dead-letters` command obey the rules of the group actions (contract 32). */
 import { describe, it, expect, afterEach } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import request from 'supertest';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { V1, protect, runCommand } from './command-test-helpers';
@@ -125,5 +127,47 @@ describe('events replay and events discard', () => {
         const mine = audits.filter((a) => a.event === 'events.discard').map((a) => [a.username, a.details]);
         expect(mine).toContainEqual(['operator', 'sys.group refused confirm_required']);
         expect(mine).toContainEqual(['operator', 'sys.group 3']);
+    });
+});
+
+// Contract 34: the bodies of the older routes, from the shared vectors
+describe('the bodies of the older dead-letter routes (shared vectors)', () => {
+    const cases = (JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-review5-vectors.json'), 'utf8')).oldDeadLetterBodies.cases) as Array<{ body: Record<string, unknown>; status: number; code?: string }>;
+    for (const action of ['replay', 'discard']) {
+        for (const c of cases) {
+            it(`${action} ${JSON.stringify(c.body)} is ${c.status}${c.code ? ` ${c.code}` : ''}`, async () => {
+                const cli = createCliServer({ allowAnonymousAdmin: true });
+                open.push(cli);
+                await withLetters(cli, 'w.work', 1);
+                const res = await request(cli.app).post(`${E}/dead-letters/${action}`).send({ group: 'w.work', ...c.body });
+                expect(res.status).toBe(c.status);
+                if (c.code) expect(res.body.code).toBe(c.code);
+                // a refused body leaves the letters where they are
+                if (c.status === 400) expect(await letters(cli, 'w.work')).toBe(1);
+                // the same `before` on the group actions
+                if (!('ids' in c.body)) {
+                    const all = await request(cli.app).post(`${E}/groups/w.work/dead-letters/${action}-all`).send(c.body);
+                    expect(all.status).toBe(c.status);
+                    if (c.code) expect(all.body.code).toBe(c.code);
+                }
+            });
+        }
+    }
+
+    it('checks the permission before the body, and audits a refused body', async () => {
+        const cli = createCliServer({});
+        open.push(cli);
+        const audits: Array<{ event: string; details?: string }> = [];
+        cli.builder.setConfigAuditStore({ log: async (entry: never) => void audits.push(entry) } as never);
+        const { tokens } = await protect(cli, { reader: ['events:read'], operator: ['events:read', 'events:operate'] });
+        await withLetters(cli, 'w.work', 1);
+        const bad = await request(cli.app).post(`${E}/dead-letters/discard`).set(bearer(tokens.reader)).send({ group: 'w.work', ids: [] });
+        expect(bad.status).toBe(403);
+        const refused = await request(cli.app).post(`${E}/dead-letters/discard`).set(bearer(tokens.operator)).send({ group: 'w.work', ids: [] });
+        expect(refused.status).toBe(400);
+        expect(audits.map((a) => [a.event, a.details]).filter((a) => a[0] === 'events.discard')).toEqual([
+            ['events.discard', 'w.work refused forbidden'],
+            ['events.discard', 'w.work refused invalid_request'],
+        ]);
     });
 });
