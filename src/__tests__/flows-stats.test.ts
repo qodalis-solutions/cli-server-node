@@ -21,8 +21,17 @@ interface VectorRun {
     completedAt: string | null;
     waitSince: string | null;
     error: { code: string; message: string } | null;
+    debug?: boolean;
+}
+interface Scenario {
+    name: string;
+    now: string;
+    flows: Array<{ id: string; name: string; enabled: boolean }>;
+    runs: VectorRun[];
+    cases: Array<{ range: string; expected: unknown }>;
 }
 interface Vectors {
+    rules: Scenario[];
     now: string;
     flows: Array<{ id: string; name: string; enabled: boolean }>;
     runs: VectorRun[];
@@ -72,6 +81,7 @@ const runRecord = (r: VectorRun): FlowRunRecord => ({
     startedAt: r.startedAt,
     completedAt: r.completedAt,
     waitSince: r.waitSince,
+    ...(r.debug ? { debug: true } : {}),
     wakeAt: null,
     trigger: { kind: 'manual' },
     input: {},
@@ -92,8 +102,8 @@ function serviceOver(store: FlowsStore, now: string) {
     return new FlowsService({ store, registry, eventBus: { publish: async () => undefined, subscribe: () => () => undefined }, clock: () => new Date(now), permissions: { has: () => true } });
 }
 
-async function seed(store: FlowsStore, runs: VectorRun[]) {
-    for (const f of vectors.flows) await store.insertFlow(flowRecord(f.id, f.name, f.enabled));
+async function seed(store: FlowsStore, runs: VectorRun[], flows = vectors.flows) {
+    for (const f of flows) await store.insertFlow(flowRecord(f.id, f.name, f.enabled));
     await store.insertRuns(runs.map(runRecord));
 }
 
@@ -124,6 +134,17 @@ describe.each(backends)('flows stats vectors on the %s store', (_name, make) => 
             const answer = await serviceOver(store, vectors.now).stats(reader, { range: c.range });
             expect(JSON.parse(JSON.stringify(answer))).toEqual(c.expected);
         });
+    }
+
+    for (const sc of vectors.rules) {
+        for (const c of sc.cases) {
+            it(`${sc.name}: ${c.range}`, async () => {
+                const store = make();
+                await seed(store, sc.runs, sc.flows);
+                const answer = await serviceOver(store, sc.now).stats(reader, { range: c.range });
+                expect(JSON.parse(JSON.stringify(answer))).toEqual(c.expected);
+            });
+        }
     }
 
     it('the range is 24h when none is given', async () => {
