@@ -47,6 +47,8 @@ export interface CliDatabasesPluginResult {
     /** Shared with the flows plugin as the service `flows.steps:databases`. */
     flowSteps: { plugin: 'databases'; steps: FlowStepType[] };
     setEventBus(eventBus: ICliEventBus): void;
+    /** Receives the server's plugin services when mounted: each database is listed in the health list (`databases:<name>`). */
+    setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** Where the event outboxes publish (the server hands it `events.relay`). */
     setEventRelay(relay: import('@qodalis/cli-server-abstractions').CliEventRelay): void;
     /**
@@ -154,6 +156,7 @@ export class CliDatabasesBuilder {
             databases,
             copyRuns: { outbox: () => databases.outboxRunning() },
             flowSteps: { plugin: 'databases', steps: createDatabasesFlowSteps(() => databases) },
+            setServices: (services) => databases.setHealthServices(services),
             setEventBus: (bus) => databases.setEventBus(bus),
             setEventRelay: (relay) => databases.setEventRelay(relay),
             applyOnStartup: async () => {

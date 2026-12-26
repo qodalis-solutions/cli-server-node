@@ -112,6 +112,11 @@ export class CliMigrationRunner {
         return this.options.connection.dialect;
     }
 
+    /** Replaces the connection by one that wraps it (the health list watches the sessions). */
+    wrapConnection(wrap: (connection: CliSqlConnection) => CliSqlConnection): void {
+        this.options.connection = wrap(this.options.connection);
+    }
+
     /** The database's connection (stats run on it too). */
     get connection(): CliSqlConnection {
         return this.options.connection;

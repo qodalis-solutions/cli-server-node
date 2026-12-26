@@ -1,4 +1,4 @@
-import type { CliEventRelay, ICliAuditStore, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { registerPluginHealth, type CliEventRelay, type CliPluginHealthHandle, type ICliAuditStore, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { CliEventOutbox, type CliEventOutboxOptions } from './outbox';
 import { CliMigrationError, CliMigrationRunner, type CliMigrationRun, type CliMigrationRunOptions } from './runner';
 import { collectDatabaseStats, databaseSizeOn, type CliDatabaseStats } from './stats';
@@ -23,8 +23,11 @@ export interface CliDatabaseSummary {
 export const MIGRATION_RUN_EVENT = 'databases:migration-run';
 
 /** The registered databases: their stats, migrations and what happens around a run (event, audit entry). */
+const DIALECT_LABELS: Record<string, string> = { postgres: 'PostgreSQL', mysql: 'MySQL', mssql: 'SQL Server', sqlite: 'SQLite' };
+
 export class CliDatabases {
     private readonly runners = new Map<string, CliMigrationRunner>();
+    private readonly healthHandles = new Map<string, CliPluginHealthHandle>();
     private eventBus?: ICliEventBus;
     private auditStore?: ICliAuditStore;
     private eventRelay?: CliEventRelay;
@@ -34,6 +37,40 @@ export class CliDatabases {
     add(runner: CliMigrationRunner): void {
         if (this.runners.has(runner.name)) throw new Error(`migration database already added: ${runner.name}`);
         this.runners.set(runner.name, runner);
+    }
+
+    /**
+     * Lists every database as `databases:<name>` in the health list (contract 37): `unknown` until a session was opened, `ok` after a session
+     * was opened, `failing` when opening one failed (the connection, not a query that went wrong inside a session).
+     */
+    setHealthServices(services: { get<T = unknown>(name: string): T | undefined }): void {
+        for (const runner of this.runners.values()) {
+            if (this.healthHandles.has(runner.name)) continue;
+            const handle = registerPluginHealth(services, `databases:${runner.name}`, `Database: ${runner.name}`, DIALECT_LABELS[runner.dialect] ?? runner.dialect);
+            this.healthHandles.set(runner.name, handle);
+            runner.wrapConnection((connection) => ({
+                ...connection,
+                session: async (fn) => {
+                    let opened = false;
+                    try {
+                        return await connection.session((db) => {
+                            opened = true;
+                            handle.ok();
+                            return fn(db);
+                        });
+                    } catch (err) {
+                        if (!opened) handle.failing(err);
+                        throw err;
+                    }
+                },
+            }));
+        }
+    }
+
+    /** Takes the entries out of the health list (the plugin stops). */
+    clearHealth(): void {
+        for (const handle of this.healthHandles.values()) handle.unregister();
+        this.healthHandles.clear();
     }
 
     database(name: string): CliMigrationRunner | undefined {
@@ -85,6 +122,7 @@ export class CliDatabases {
 
     /** Stops the relays (the server is shutting down). */
     dispose(): void {
+        this.clearHealth();
         for (const outbox of this.outboxes.values()) outbox.stop();
     }
 
