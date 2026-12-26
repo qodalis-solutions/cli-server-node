@@ -134,6 +134,18 @@ describe.each(backends)('flows stats vectors on the %s store', (_name, make) => 
     });
 });
 
+describe('runs of a flow that is gone', () => {
+    it('a value that names no flow is a flow id: the runs of a deleted flow, or an empty page', async () => {
+        const store = new MemoryFlowsStore();
+        await seed(store, vectors.runs);
+        const gone = vectors.runs.find((r) => !vectors.flows.some((f) => f.id === r.flowId))!;
+        const service = serviceOver(store, vectors.now);
+        const page = await service.runs(reader, { flow: gone.flowId });
+        expect(page.total).toBe(vectors.runs.filter((r) => r.flowId === gone.flowId).length);
+        expect((await service.runs(reader, { flow: 'no-such-flow' })).total).toBe(0);
+    });
+});
+
 describe('flows stats rules', () => {
     it('no flows:read is forbidden, a bad range is 400 invalid_field', async () => {
         const service = serviceOver(new MemoryFlowsStore(), vectors.now);

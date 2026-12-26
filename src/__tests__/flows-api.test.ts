@@ -290,3 +290,32 @@ describe('flows API', () => {
         expect(flows.worker.running).toBe(0);
     });
 });
+
+describe('review rules of 2026-12-26', () => {
+    it('stats is a reserved name for duplicate and import too, and GET /stats is the overview', async () => {
+        const { api } = await start();
+        await api('post', '', undefined, { name: 'hello', definition: hello });
+        const dup = await api('post', '/hello/duplicate', undefined, { name: 'stats' });
+        expect(dup.status).toBe(400);
+        expect(dup.body.message).toContain('reserved');
+        const imported = await api('post', '/import', undefined, { yaml: 'name: stats\nsteps:\n  - type: control.end\n' });
+        expect(imported.status).toBe(400);
+        expect((await api('get', '/stats')).body).toHaveProperty('range');
+    });
+
+    it('runs?flow=<value> with no such flow is a flow id: the runs of a deleted flow, or an empty page', async () => {
+        const { api } = await start();
+        const created = await api('post', '', undefined, { name: 'hello', definition: hello });
+        const id = created.body.id as string;
+        await api('post', '/hello/publish', undefined, {});
+        const run = await api('post', '/hello/run', undefined, {});
+        await finished(api, run.body.runId ?? run.body.id);
+        expect((await api('delete', '/hello')).status).toBeLessThan(300);
+        const gone = await api('get', `/runs?flow=${id}`);
+        expect(gone.status).toBe(200);
+        expect(gone.body).toMatchObject({ items: [], total: 0 });
+        const none = await api('get', '/runs?flow=nothing-like-it');
+        expect(none.status).toBe(200);
+        expect(none.body).toMatchObject({ items: [], total: 0 });
+    });
+});

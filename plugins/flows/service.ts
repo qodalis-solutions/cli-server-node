@@ -806,7 +806,8 @@ export class FlowsService {
         this.require(caller, FlowsPermissions.read);
         const paging = this.paging(query);
         let flowId: string | undefined;
-        if (typeof query.flow === 'string' && query.flow) flowId = (await this.load(query.flow)).id;
+        // A value that names no flow is used as a flow id: the runs of a deleted flow, or an empty page
+        if (typeof query.flow === 'string' && query.flow) flowId = (await this.store.getFlow(query.flow))?.id ?? query.flow;
         let status: FlowRunStatus | FlowRunStatus[] | undefined;
         if (typeof query.status === 'string' && query.status) {
             const statuses = query.status.split(',') as FlowRunStatus[];
