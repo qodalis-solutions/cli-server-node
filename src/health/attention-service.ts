@@ -4,6 +4,7 @@ import {
     CliAttentionResult,
     ICliAttentionProvider,
     ICliAttentionService,
+    ICliCache,
     ICliServiceHealth,
 } from '@qodalis/cli-server-abstractions';
 
@@ -11,6 +12,9 @@ import {
 export const ATTENTION_PROVIDER_TIMEOUT_MS = 5000;
 /** How long a result is reused. */
 export const ATTENTION_CACHE_MS = 30_000;
+
+/** The key of the list in the cache (the namespace `attention`, this machine's cache). */
+export const ATTENTION_CACHE_KEY = 'items';
 
 export interface AttentionServiceOptions {
     timeoutMs?: number;
@@ -29,6 +33,15 @@ export class CliAttentionService implements ICliAttentionService {
     private readonly now: () => number;
     private cache?: { at: number; result: CliAttentionResult };
     private inflight?: Promise<CliAttentionResult>;
+    private cacheOf?: () => ICliCache | undefined;
+
+    /**
+     * Keeps the list in the cache (`cache.local`, the namespace `attention`; about this machine's health, so never shared) instead of in this object:
+     * `getOrCreate` is the single flight, a registration or a forced read drops it (contract 35.5).
+     */
+    useCache(cache: () => ICliCache | undefined): void {
+        this.cacheOf = cache;
+    }
 
     constructor(options: AttentionServiceOptions = {}) {
         this.timeoutMs = options.timeoutMs ?? ATTENTION_PROVIDER_TIMEOUT_MS;
@@ -39,9 +52,15 @@ export class CliAttentionService implements ICliAttentionService {
     register(provider: ICliAttentionProvider): void {
         this.providers.push(provider);
         this.cache = undefined;
+        void this.cacheOf?.()?.delete(ATTENTION_CACHE_KEY).catch(() => undefined);
     }
 
     async collectAsync(force = false): Promise<CliAttentionResult> {
+        const kept = this.cacheOf?.();
+        if (kept) {
+            if (force) await kept.delete(ATTENTION_CACHE_KEY);
+            return kept.getOrCreate<CliAttentionResult>(ATTENTION_CACHE_KEY, () => this.collect(), { ttl: this.cacheMs / 1000 });
+        }
         if (!force && this.cache && this.now() - this.cache.at < this.cacheMs) return this.cache.result;
         if (!force && this.inflight) return this.inflight;
         const run = this.collect().then((result) => {

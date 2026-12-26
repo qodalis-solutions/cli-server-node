@@ -3,11 +3,11 @@
  * shapes of the contract. The REST routes, the terminal commands, the exec socket and the MCP tools all call it, so
  * the rules hold for each of them.
  */
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
-import { splitShellWords } from '@qodalis/cli-server-abstractions';
+import { splitShellWords, type ICliCache } from '@qodalis/cli-server-abstractions';
 import {
     COMPOSE_FILE_CAP,
     STACK_NAME,
@@ -2066,6 +2066,8 @@ export class DockerService {
         return words.length ? words : ['docker', 'compose'];
     }
 
+    /** The server's cache, the namespace `docker` (given when the plugin is mounted); without it the check is kept in this object. */
+    cache?: ICliCache;
     private composeCheck = new Map<string, { at: number; version?: string; error?: string }>();
     private composeChecking = new Map<string, Promise<void>>();
     private readonly composeProcesses = new Set<{ kill(): void }>();
@@ -2150,18 +2152,27 @@ export class DockerService {
         const hosts = Array.isArray(this.settings.composeHosts) ? this.settings.composeHosts : [LOCAL_HOST];
         if (!hosts.includes(h.name)) return { available: false, roots, error: `compose is not enabled for host ${h.name}` };
         const key = JSON.stringify([this.composeWords(), h.name]);
+        const check = async (): Promise<{ at: number; version?: string; error?: string }> => {
+            const { argv, env } = this.composeInvocation(h, ['version', '--short']);
+            const res = await this.withComposeSlot(() => runCompose({ argv, cwd: process.cwd(), env, timeoutMs: 5000, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
+            const entry: { at: number; version?: string; error?: string } = { at: Date.now() };
+            if (res.spawnError || res.timedOut || res.exitCode !== 0) entry.error = res.spawnError || res.timedOut ? COMPOSE_NOT_FOUND : (res.lines.at(-1) ?? COMPOSE_NOT_FOUND);
+            else entry.version = res.lines.at(-1) ?? '';
+            return entry;
+        };
+        // About this machine's binary: the cache of this process (`cache.local`, the namespace `docker`), one check at a time, for 60 seconds (contract 35.5)
+        const kept = this.cache?.local;
+        if (kept) {
+            const { version, error } = await kept.getOrCreate(`compose-check:${createHash('sha256').update(key).digest('base64url').slice(0, 32)}`, check, { ttl: COMPOSE_CHECK_CACHE_MS / 1000 });
+            return error ? { available: false, roots, error } : { available: true, version, roots };
+        }
         const cached = this.composeCheck.get(key);
         if (!cached || Date.now() - cached.at > COMPOSE_CHECK_CACHE_MS) {
             let pending = this.composeChecking.get(key);
             if (!pending) {
-                pending = (async () => {
-                    const { argv, env } = this.composeInvocation(h, ['version', '--short']);
-                    const res = await this.withComposeSlot(() => runCompose({ argv, cwd: process.cwd(), env, timeoutMs: 5000, registry: this.composeProcesses, redact: this.tlsPaths(h) }));
-                    const entry: { at: number; version?: string; error?: string } = { at: Date.now() };
-                    if (res.spawnError || res.timedOut || res.exitCode !== 0) entry.error = res.spawnError || res.timedOut ? COMPOSE_NOT_FOUND : (res.lines.at(-1) ?? COMPOSE_NOT_FOUND);
-                    else entry.version = res.lines.at(-1) ?? '';
-                    this.composeCheck.set(key, entry);
-                })().finally(() => this.composeChecking.delete(key));
+                pending = check()
+                    .then((entry) => void this.composeCheck.set(key, entry))
+                    .finally(() => this.composeChecking.delete(key));
                 this.composeChecking.set(key, pending);
             }
             await pending;

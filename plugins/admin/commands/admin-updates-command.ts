@@ -116,7 +116,7 @@ export class AdminUpdatesProcessor extends CliCommandProcessor {
             out.error(denied);
             return 1;
         }
-        const result = this.checker.result();
+        const result = await this.checker.current();
         if (command.args?.json) out.text(json(result));
         else writeResult(result, out);
         return 0;

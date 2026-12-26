@@ -468,6 +468,8 @@ export class CliAdminBuilder {
 
         // Updates: the marketplace's newer versions and the server package's, checked every 6 hours and on demand
         let updates: UpdateChecker | undefined;
+        // The cache the last result is kept in (the namespace `admin`, key `updates`): one copy checks, the others read (contract 35.5)
+        let updatesCache: ICliCache | undefined;
         if (this._marketplace !== false && (marketplace || serverMarketplace)) {
             const fetchFn = this._marketplace.fetch ?? (globalThis as { fetch?: MarketplaceFetch }).fetch;
             if (fetchFn) {
@@ -481,6 +483,7 @@ export class CliAdminBuilder {
                         timeoutMs: this._marketplace.timeoutMs,
                         notifications: () => builder.notifications,
                         scheduler: () => builder.pluginServices?.get<UpdateCheckScheduler>('jobs.scheduler'),
+                        cache: () => updatesCache,
                         file: join(dataDir, UPDATES_FILE),
                     },
                     this._updates,
@@ -631,6 +634,7 @@ export class CliAdminBuilder {
             dispose,
             // The Plugin store's lists and details are kept in the server's cache (the namespace `admin`, tag `marketplace`)
             setCache: (cache) => {
+                updatesCache = cache;
                 if (marketplace) marketplace.lists.cache = cache;
                 if (serverMarketplace) serverMarketplace.lists.cache = cache;
             },
@@ -715,7 +719,7 @@ function updatesMcpProvider(checker: UpdateChecker): { name: string; getTools():
                     if (context.auth && !canReadUpdates(context.auth.permissions ?? [])) {
                         return { text: 'forbidden: missing permission updates:read', isError: true };
                     }
-                    const result = args.check === true ? await checker.check() : checker.result();
+                    const result = args.check === true ? await checker.check() : await checker.current();
                     const lines = [...result.consolePlugins, ...result.serverPlugins, ...result.codePlugins, ...(result.server?.updateAvailable ? [result.server] : [])].map(
                         (i) => `${i.kind === 'dashboard' ? 'console' : i.kind} ${i.package}: ${i.current ?? '?'} -> ${i.latest ?? '?'} (${i.canUpdate ? 'update from the Console' : (i.reason ?? 'update in code')})`,
                     );

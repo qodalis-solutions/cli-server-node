@@ -25,9 +25,9 @@ export function createUpdatesController(checker: UpdateChecker): Router {
         next();
     });
 
-    router.get('/', (_req: Request, res: Response) => {
+    router.get('/', async (_req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
-        res.json(checker.result());
+        res.json(await checker.current());
     });
 
     router.post('/check', async (_req: Request, res: Response) => {

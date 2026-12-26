@@ -809,6 +809,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     });
     // Plugins get the cache without the server's own namespaces; the host keeps the whole of it (`result.cache`)
     builder.pluginServices.set(CACHE_SERVICE, new CliCachePluginService(cache));
+    // The attention list is this machine's health: kept in the process-memory cache, one computation at a time (contract 35.5)
+    builder.attention.useCache(() => cache.local.namespace('attention'));
     let cacheStoreOwner: string | undefined;
     const useCacheStore = (owner: string, store: ICliCacheStore): void => {
         if (cacheStoreOwner) throw new Error(`${owner} sets the cache store, which ${cacheStoreOwner} already set`);

@@ -6,6 +6,7 @@ import {
     type CliConsoleModulePage,
     type CliInstalledPlugin,
     type CliPluginSocket,
+    type ICliCache,
     type ICliEventBus,
     type ICliModule,
 } from '@qodalis/cli-server-abstractions';
@@ -54,6 +55,8 @@ export interface CliDockerPluginResult {
     /** Shared with the flows plugin as the service `flows.steps:docker`. */
     flowSteps: { plugin: 'docker'; steps: FlowStepType[] };
     setEventBus(eventBus: ICliEventBus): void;
+    /** The server's cache, the namespace `docker`, given when the plugin is mounted: the compose-version check is kept in its `local` side (contract 35.5). */
+    setCache(cache: ICliCache): void;
     [CLI_INSTALLED_PLUGIN]: CliInstalledPlugin;
 }
 
@@ -169,6 +172,9 @@ export class CliDockerBuilder {
             flowSteps: { plugin: 'docker', steps: createDockerFlowSteps(() => service) },
             setEventBus: (bus) => {
                 this._eventBus = bus;
+            },
+            setCache: (cache) => {
+                service.cache = cache;
             },
             [CLI_INSTALLED_PLUGIN]: dockerInstalledPlugin,
         };

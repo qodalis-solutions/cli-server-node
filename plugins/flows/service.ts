@@ -17,6 +17,7 @@ import {
     type FlowSignalResult,
     type FlowStepContext,
     type FlowStepType,
+    type ICliCache,
     type ICliEventBus,
     type PageRequest,
 } from '@qodalis/cli-server-abstractions';
@@ -220,10 +221,15 @@ export function limitsOf(definition: FlowDefinition): FlowLimitColumns {
 
 const RESERVED_NAMES = new Set(RESERVED_FLOW_NAMES);
 
+/** Seconds `GET /flows/stats` is kept in the cache (contract 35.5). */
+export const FLOW_STATS_CACHE_SECONDS = 10;
+
 export class FlowsService {
     private readonly store: FlowsStore;
     private readonly registry: FlowStepRegistry;
     private readonly bus: ICliEventBus;
+    /** The server's cache, the namespace `flows` (given when the plugin is mounted): `GET /flows/stats` is kept in it (contract 35.5). */
+    cache?: ICliCache;
 
     constructor(private readonly options: FlowsServiceOptions) {
         this.store = options.store;
@@ -841,7 +847,12 @@ export class FlowsService {
         this.require(caller, FlowsPermissions.read);
         const raw = query.range === undefined || query.range === '' ? DEFAULT_FLOW_STATS_RANGE : query.range;
         if (typeof raw !== 'string' || !Object.prototype.hasOwnProperty.call(FLOW_STATS_RANGES, raw)) throw FlowsError.invalidField('range', `range must be one of ${Object.keys(FLOW_STATS_RANGES).join(', ')}`);
-        return flowStats(this.store, raw as FlowStatsRange, this.nowDate());
+        const range = raw as FlowStatsRange;
+        const cache = this.cache;
+        if (!cache) return flowStats(this.store, range, this.nowDate());
+        // The answer does not depend on the caller (only flows:read, checked above): one computation per range for 10 seconds, whichever copy and viewer asks;
+        // its `to` and buckets are those of the computation that is kept. Nothing invalidates it: the time is the bound.
+        return cache.getOrCreate(`stats:${range}`, () => flowStats(this.store, range, this.nowDate()), { ttl: FLOW_STATS_CACHE_SECONDS, tags: ['stats'] });
     }
 
     private async loadRun(id: string): Promise<FlowRunRecord> {

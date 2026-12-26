@@ -6,6 +6,7 @@ import {
     CliNotificationKeys,
     type CliUpdateItem,
     type CliUpdatesResult,
+    type ICliCache,
     type ICliJob,
     type ICliNotifications,
 } from '@qodalis/cli-server-abstractions';
@@ -20,6 +21,8 @@ export const UPDATE_CHECK_INITIAL_DELAY_MS = 60_000;
 export const UPDATE_CHECK_JOB_ID = 'updates:check';
 /** The file the last result is kept in, below the data directory. */
 export const UPDATES_FILE = 'updates.json';
+/** The key of the last result in the namespace `admin` of the cache. */
+export const UPDATES_CACHE_KEY = 'updates';
 /** The Console tab the update notifications open. */
 export const UPDATES_LINK = '/plugins?tab=updates';
 /** Most marketplace pages read per kind (100 plugins each). */
@@ -56,7 +59,9 @@ export interface UpdateCheckerDeps {
     notifications?: () => ICliNotifications | undefined;
     /** The jobs plugin's scheduler when one is mounted (read when the checks start). */
     scheduler?: () => UpdateCheckScheduler | undefined;
-    /** The file the last result is kept in (none: memory only). */
+    /** The cache the last result is kept in, the namespace `admin` (key `updates`, twice the interval): one copy checks, the others read (contract 35.5). */
+    cache?: () => ICliCache | undefined;
+    /** The file the last result is kept in (none: memory only); the cold start when nothing is kept. */
     file?: string;
     now?: () => Date;
 }
@@ -129,10 +134,77 @@ export class UpdateChecker {
 
     /** Checks now; a check already running is joined. */
     check(): Promise<CliUpdatesResult> {
-        this.running ??= this.run().finally(() => {
+        this.running ??= this.checkShared().finally(() => {
             this.running = undefined;
         });
         return this.running.then(() => this.result());
+    }
+
+    private get intervalMs(): number {
+        return this.options.intervalMs ?? UPDATE_CHECK_INTERVAL_MS;
+    }
+
+    /**
+     * A check that keeps its result in the cache (`admin:updates`, twice the interval): the entry is dropped first so the check really runs, and `getOrCreate`
+     * lets one copy of a shared cache do it while the others wait for its result and take it.
+     */
+    private async checkShared(): Promise<CliUpdatesResult> {
+        const cache = this.deps.cache?.();
+        if (!cache) return this.run();
+        let ran = false;
+        await cache.delete(UPDATES_CACHE_KEY);
+        const kept = await cache.getOrCreate<CliUpdatesResult>(
+            UPDATES_CACHE_KEY,
+            async () => {
+                ran = true;
+                const { checking: _c, ...rest } = await this.run();
+                return rest as CliUpdatesResult;
+            },
+            { ttl: Math.max(1, Math.ceil((2 * this.intervalMs) / 1000)) },
+        );
+        if (!ran) this.adopt(kept);
+        return this.last;
+    }
+
+    /** The result another copy kept, as this copy's last one: its server version is this copy's own and what this copy installed meanwhile is taken off. */
+    private adopt(kept: CliUpdatesResult): void {
+        const consolePlugins = Array.isArray(kept.consolePlugins) ? kept.consolePlugins : [];
+        const next: CliUpdatesResult = {
+            ...emptyResult(),
+            checkedAt: kept.checkedAt ?? null,
+            ...(typeof kept.error === 'string' ? { error: kept.error } : {}),
+            server: kept.server ?? null,
+            serverPlugins: Array.isArray(kept.serverPlugins) ? kept.serverPlugins : [],
+            codePlugins: Array.isArray(kept.codePlugins) ? kept.codePlugins : [],
+        };
+        withConsolePlugins(next, consolePlugins);
+        if (next.server) {
+            const current = this.deps.serverVersion();
+            next.server = { ...next.server, current, updateAvailable: !!current && !!next.server.latest && compareConsolePluginVersions(next.server.latest, current) > 0 };
+        }
+        next.count = countOf(next);
+        this.last = next;
+        this.save();
+        const prefix = CliNotificationKeys.UpdatePrefix;
+        this.publish(next, [`${prefix}dashboard:`, `${prefix}code:dashboard:`, `${prefix}server:`, `${prefix}code:server:`, `${prefix}core:`]);
+        this.refreshInstalled();
+    }
+
+    /** The last result, newer than this copy's own when another copy checked since (`GET /updates`, the `admin updates` command, the MCP tool). */
+    async current(): Promise<CliUpdatesResult> {
+        const kept = await this.deps.cache?.()?.get<CliUpdatesResult>(UPDATES_CACHE_KEY);
+        if (kept?.checkedAt && (!this.last.checkedAt || kept.checkedAt > this.last.checkedAt)) this.adopt(kept);
+        return this.result();
+    }
+
+    /** A scheduled check: runs unless a copy of the server checked less than 0.9 intervals ago, whose result is taken instead. */
+    async checkIfDue(): Promise<CliUpdatesResult> {
+        const kept = await this.deps.cache?.()?.get<CliUpdatesResult>(UPDATES_CACHE_KEY);
+        if (kept?.checkedAt && this.now().getTime() - Date.parse(kept.checkedAt) < this.intervalMs * 0.9) {
+            if (kept.checkedAt > (this.last.checkedAt ?? '')) this.adopt(kept);
+            return this.result();
+        }
+        return this.check();
     }
 
     /**
@@ -145,7 +217,7 @@ export class UpdateChecker {
         const interval = this.options.intervalMs ?? UPDATE_CHECK_INTERVAL_MS;
         const age = this.last.checkedAt ? this.now().getTime() - Date.parse(this.last.checkedAt) : Infinity;
         const first = Math.max(this.options.initialDelayMs ?? UPDATE_CHECK_INITIAL_DELAY_MS, Number.isFinite(age) ? interval - age : 0);
-        const firstTimer = setTimeout(() => void this.check().catch(() => undefined), first);
+        const firstTimer = setTimeout(() => void this.checkIfDue().catch(() => undefined), first);
         firstTimer.unref?.();
         this.timers.push(firstTimer);
         const scheduler = this.deps.scheduler?.();
@@ -155,7 +227,7 @@ export class UpdateChecker {
                     scheduler.register(
                         {
                             executeAsync: async (context) => {
-                                const result = await this.check();
+                                const result = await this.checkIfDue();
                                 context.logger.info(`${result.count} update(s) available${result.error ? ` (${result.error})` : ''}`);
                                 if (result.error) throw new Error(result.error);
                             },
@@ -175,7 +247,7 @@ export class UpdateChecker {
                 // the scheduler refused it: a timer instead
             }
         }
-        const timer = setInterval(() => void this.check().catch(() => undefined), interval);
+        const timer = setInterval(() => void this.checkIfDue().catch(() => undefined), interval);
         timer.unref?.();
         this.timers.push(timer);
     }

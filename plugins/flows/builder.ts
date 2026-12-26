@@ -10,6 +10,7 @@ import type {
     CliPluginLogger,
     ICliModule,
     FlowStepType,
+    ICliCache,
     ICliEventBus,
     ICliNotifications,
 } from '@qodalis/cli-server-abstractions';
@@ -101,6 +102,8 @@ export interface CliFlowsPluginResult {
     /** Resolves once the store is ready and the definition sources loaded; rejects when the schema fails or a source with `failOnError` fails. */
     ready: Promise<void>;
     setEventBus(eventBus: ICliEventBus): void;
+    /** The server's cache, the namespace `flows`, given when the plugin is mounted: `GET /flows/stats` is kept in it (contract 35.5). */
+    setCache(cache: ICliCache): void;
     /** The server's handle on the subscribers registry (`GET /events/subscribers`): registers what the groups `flows.triggers` and `flows.waits` do. */
     setEventSubscribers(registrar: CliEventSubscribersRegistrar): void;
     /**
@@ -606,6 +609,9 @@ export class CliFlowsBuilder {
             setEventBus: (next) => {
                 bus = next;
                 start();
+            },
+            setCache: (cache) => {
+                service.cache = cache;
             },
             setEventSubscribers: (registrar) => {
                 unregisterSubscribers?.();
