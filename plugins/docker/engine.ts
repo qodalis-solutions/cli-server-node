@@ -110,6 +110,26 @@ function networkMessage(err: unknown): string {
     return e?.message || String(err);
 }
 
+/** Codes of errors that mean the host could not be reached at all (the connection), as against a request that went wrong on a connection that works. */
+const CONNECT_ERROR_CODES = new Set(['ECONNREFUSED', 'ENOENT', 'EACCES', 'EPERM', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN']);
+
+/** Whether an error counts as "cannot reach Docker" in the health list (contract 38): a failed connection does, a timeout or abort after the socket connected does not. */
+function connectionFailed(err: unknown, connected: boolean): boolean {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code && (CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_TLS') || code.startsWith('CERT_') || code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE')) return true;
+    return !connected && (code === 'ETIMEDOUT' || code === 'ECONNRESET');
+}
+
+/** Tells whether the socket of a request ever connected (a timeout before it did is a connect timeout). */
+function watchConnect(req: http.ClientRequest): () => boolean {
+    let connected = false;
+    req.on('socket', (socket) => {
+        if (!socket.connecting) connected = true;
+        else socket.once('connect', () => (connected = true));
+    });
+    return () => connected;
+}
+
 /** A connection to one Docker host. */
 export class EngineClient {
     private readonly endpoint: ParsedEndpoint;
@@ -218,13 +238,15 @@ export class EngineClient {
             }
             const { req, send } = prepared;
             let settled = false;
+            const connected = watchConnect(req);
             const fail = (err: unknown) => {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
                 req.destroy();
                 const unreachable = this.unreachable(err);
-                this.reach?.failing(unreachable.message);
+                // Only a failed connection says the host cannot be reached; a timeout or an abort on a connection that works does not (contract 38)
+                if (connectionFailed(err, connected())) this.reach?.failing(unreachable.message);
                 reject(unreachable);
             };
             const timer = setTimeout(() => fail(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })), timeoutMs);
@@ -284,13 +306,15 @@ export class EngineClient {
             }
             const { req, send } = prepared;
             let settled = false;
+            const connected = watchConnect(req);
             const fail = (err: unknown) => {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
                 req.destroy();
                 const unreachable = this.unreachable(err);
-                this.reach?.failing(unreachable.message);
+                // Only a failed connection says the host cannot be reached; a timeout or an abort on a connection that works does not (contract 38)
+                if (connectionFailed(err, connected())) this.reach?.failing(unreachable.message);
                 reject(unreachable);
             };
             const timer = setTimeout(() => fail(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })), timeoutMs);
@@ -334,13 +358,15 @@ export class EngineClient {
                 return;
             }
             let settled = false;
+            const connected = watchConnect(req);
             const fail = (err: unknown) => {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
                 req.destroy();
                 const unreachable = this.unreachable(err);
-                this.reach?.failing(unreachable.message);
+                // Only a failed connection says the host cannot be reached; a timeout or an abort on a connection that works does not (contract 38)
+                if (connectionFailed(err, connected())) this.reach?.failing(unreachable.message);
                 reject(unreachable);
             };
             const timer = setTimeout(() => fail(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })), timeoutMs);

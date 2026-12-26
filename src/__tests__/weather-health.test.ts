@@ -47,3 +47,18 @@ describe('weather health', () => {
         expect(cli.serviceHealth.get('weather')?.state).toBe('ok');
     });
 });
+
+describe('weather health when the plugin stops', () => {
+    it('leaves the list on dispose, and a request still in flight does not bring it back', async () => {
+        const fetchFn = vi.fn(async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => ({}) })) as unknown as WeatherFetch;
+        const cli = createCliServer();
+        open.push(cli);
+        const plugin = new CliWeatherBuilder().setConsoleDir(false).setFetch(fetchFn).setCache({ ttlMs: 1 }).build();
+        cli.mountPlugin(plugin);
+        expect(cli.serviceHealth.get('weather')).toBeDefined();
+        plugin.dispose();
+        expect(cli.serviceHealth.get('weather')).toBeUndefined();
+        await get(cli, 'paris');
+        expect(cli.serviceHealth.get('weather')).toBeUndefined();
+    });
+});

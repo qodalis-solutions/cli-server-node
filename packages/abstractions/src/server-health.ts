@@ -49,14 +49,14 @@ export const SERVICE_ERROR_MAX_LENGTH = 500;
 
 /** The registry of the outside services the host depends on (mail, Telegram, push, stores, ...): in memory, per process. */
 export interface ICliServiceHealth {
-    /** Declares a service; optional, reporting an unknown id registers it with name = id. Registering again updates name and description. */
+    /** Declares a service; optional, reporting an id that was never registered registers it with name = id. Registering again updates name and description, and an id that was unregistered accepts reports again. */
     register(id: string, name: string, description?: string): void;
     reportOk(id: string): void;
     reportFailure(id: string, error: unknown): void;
     /** The services, failing first, then by name. */
     list(): CliServiceHealthEntry[];
     get(id: string): CliServiceHealthEntry | undefined;
-    /** Forgets an entry (a plugin that stopped). Absent on servers before contract 37. */
+    /** Forgets an entry (a plugin that stopped); reports for that id that arrive later are ignored until `register`. Absent on servers before contract 37. */
     unregister?(id: string): void;
 }
 
@@ -78,10 +78,19 @@ export interface CliPluginHealthHandle {
 export function registerPluginHealth(services: { get<T = unknown>(name: string): T | undefined } | undefined, id: string, name: string, description?: string): CliPluginHealthHandle {
     const health = services?.get<ICliServiceHealth>(HEALTH_SERVICE);
     health?.register(id, name, description);
+    // A handle that was unregistered stays quiet for good, even when the same id was registered again by a newer handle (contract 38)
+    let closed = false;
     return {
-        ok: () => health?.reportOk(id),
-        failing: (error) => health?.reportFailure(id, error),
-        unregister: () => health?.unregister?.(id),
+        ok: () => {
+            if (!closed) health?.reportOk(id);
+        },
+        failing: (error) => {
+            if (!closed) health?.reportFailure(id, error);
+        },
+        unregister: () => {
+            closed = true;
+            health?.unregister?.(id);
+        },
     };
 }
 

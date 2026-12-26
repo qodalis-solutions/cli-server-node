@@ -422,7 +422,18 @@ export class DockerService {
                 tlsVerify: entry.tlsVerify !== false,
             });
         }
+        this.pruneHealth(result);
         return result;
+    }
+
+    /** A host removed from the settings leaves the health list at once: the settings are read live, so every read of them checks (contract 38). */
+    private pruneHealth(wanted: Map<string, DockerHostConfig>): void {
+        for (const [name, handle] of [...this.healthHandles]) {
+            if (wanted.has(name)) continue;
+            handle.unregister();
+            this.healthHandles.delete(name);
+            this.clients.delete(name);
+        }
     }
 
     private client(name: string, config: DockerHostConfig): EngineClient | undefined {
@@ -459,14 +470,6 @@ export class DockerService {
         const handle = registerPluginHealth(this.healthServices, `docker:${name}`, `Docker: ${name}`, client.display);
         this.healthHandles.set(name, handle);
         client.reach = { ok: () => handle.ok(), failing: (err) => handle.failing(err) };
-        // A host removed from the settings leaves the list
-        const wanted = this.hostConfigs();
-        for (const [other, h] of [...this.healthHandles]) {
-            if (!wanted.has(other)) {
-                h.unregister();
-                this.healthHandles.delete(other);
-            }
-        }
     }
 
     /** The host called `name` (default `local`); 404 when unknown. */

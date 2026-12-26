@@ -21,11 +21,14 @@ interface ServiceRecord {
 /** The registry of outside services (`ICliServiceHealth`): in memory, with 24 hours of hourly buckets. */
 export class CliServiceHealth implements ICliServiceHealth {
     private readonly services = new Map<string, ServiceRecord>();
+    /** Ids that were unregistered: late reports for them are ignored until `register` is called again (contract 38). */
+    private readonly forgotten = new Set<string>();
 
     /** `now` is the clock (tests set it). */
     constructor(private readonly now: () => number = Date.now) {}
 
     register(id: string, name: string, description?: string): void {
+        this.forgotten.delete(id);
         const known = this.services.get(id);
         if (known) {
             known.name = name;
@@ -37,6 +40,7 @@ export class CliServiceHealth implements ICliServiceHealth {
 
     reportOk(id: string): void {
         const s = this.ensure(id);
+        if (!s) return;
         const now = this.now();
         if (s.state !== 'ok') s.since = now;
         s.state = 'ok';
@@ -47,6 +51,7 @@ export class CliServiceHealth implements ICliServiceHealth {
 
     reportFailure(id: string, error: unknown): void {
         const s = this.ensure(id);
+        if (!s) return;
         const now = this.now();
         if (s.state !== 'failing') s.since = now;
         s.state = 'failing';
@@ -56,9 +61,13 @@ export class CliServiceHealth implements ICliServiceHealth {
         this.count(s, now, true);
     }
 
-    /** Forgets an entry (a problem that ended and will not be reported again under that name). */
+    /**
+     * Forgets an entry (a problem that ended, a plugin that stopped). A report for that id that arrives later (a request still in flight) is ignored
+     * until the id is registered again; an id that was never registered is created by its first report (a caller that only reports works).
+     */
     unregister(id: string): void {
         this.services.delete(id);
+        this.forgotten.add(id);
     }
 
     get(id: string): CliServiceHealthEntry | undefined {
@@ -76,7 +85,8 @@ export class CliServiceHealth implements ICliServiceHealth {
         return { id, name, description: description ?? null, state: 'unknown', lastOkAt: null, lastFailureAt: null, lastError: null, failuresInRow: 0, since: this.now(), buckets: new Map() };
     }
 
-    private ensure(id: string): ServiceRecord {
+    private ensure(id: string): ServiceRecord | undefined {
+        if (this.forgotten.has(id)) return undefined;
         let s = this.services.get(id);
         if (!s) {
             s = this.create(id, id);

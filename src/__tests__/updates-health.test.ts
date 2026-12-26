@@ -55,3 +55,20 @@ describe('updates health', () => {
         expect(health.get('plugin-store')?.state).toBe('ok');
     });
 });
+
+describe('updates health when the admin plugin stops', () => {
+    it('the Plugin store and the npm registry leave the list, and a late report does not bring them back', async () => {
+        const { start, cleanupMarketplaceHosts } = await import('./console-marketplace-test-helpers');
+        const h = await start();
+        try {
+            expect(h.cli.serviceHealth.get('npm-registry')).toBeDefined();
+            h.admin.dispose();
+            expect(h.cli.serviceHealth.get('npm-registry')).toBeUndefined();
+            expect(h.cli.serviceHealth.get('plugin-store')).toBeUndefined();
+            h.cli.serviceHealth.reportFailure('npm-registry', 'late');
+            expect(h.cli.serviceHealth.get('npm-registry')).toBeUndefined();
+        } finally {
+            cleanupMarketplaceHosts();
+        }
+    });
+});

@@ -468,6 +468,7 @@ export class CliAdminBuilder {
 
         // Updates: the marketplace's newer versions and the server package's, checked every 6 hours and on demand
         let updates: UpdateChecker | undefined;
+        let unregisterUpdateHealth: (() => void) | undefined;
         // The cache the last result is kept in (the namespace `admin`, key `updates`): one copy checks, the others read (contract 35.5)
         let updatesCache: ICliCache | undefined;
         if (this._marketplace !== false && (marketplace || serverMarketplace)) {
@@ -476,6 +477,11 @@ export class CliAdminBuilder {
                 // The Plugin store and the npm registry are read by the update check: listed from the start, ok after the first check that read them
                 if (marketplace || serverMarketplace) builder.serviceHealth?.register('plugin-store', 'Plugin store', serverMarketplace?.url ?? marketplace?.url);
                 builder.serviceHealth?.register('npm-registry', 'npm registry', serverMarketplace?.npmRegistry ?? DEFAULT_NPM_REGISTRY);
+                // Taken out of the list when the plugin stops (contract 38)
+                unregisterUpdateHealth = () => {
+                    builder.serviceHealth?.unregister?.('plugin-store');
+                    builder.serviceHealth?.unregister?.('npm-registry');
+                };
                 updates = new UpdateChecker(
                     {
                         console: marketplace,
@@ -604,6 +610,7 @@ export class CliAdminBuilder {
 
         const dispose = () => {
             updates?.stop();
+            unregisterUpdateHealth?.();
             clearInterval(authResult.cleanupInterval);
             statusSampler.stop();
             logBuffer.restoreConsole();

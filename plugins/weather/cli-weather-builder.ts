@@ -24,6 +24,8 @@ export interface CliWeatherPluginResult {
     setCache(cache: ICliCache): void;
     /** Receives the server's plugin services when mounted: Open-Meteo is listed in the health list as `weather`. */
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
+    /** Takes `weather` out of the health list when the plugin stops. */
+    dispose(): void;
     /** The package too, where the plugin loader reads a result's version and description (`installedPluginOf`). */
     [CLI_INSTALLED_PLUGIN]: CliInstalledPlugin;
 }
@@ -100,6 +102,10 @@ export class CliWeatherBuilder {
             setServices: (services) => {
                 health?.unregister();
                 health = registerPluginHealth(services, 'weather', 'Weather', 'Open-Meteo');
+            },
+            dispose: () => {
+                health?.unregister();
+                health = undefined;
             },
             [CLI_INSTALLED_PLUGIN]: weatherInstalledPlugin,
         };
