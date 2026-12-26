@@ -1,5 +1,5 @@
 import { Router, RequestHandler, static as expressStatic } from 'express';
-import { type ICliCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, ICliEventBus, ICliConfigProvider, ICliConfigStore, CliConfigPermissions, CLI_CONFIG_CHANGED_EVENT } from '@qodalis/cli-server-abstractions';
+import { redactUrl, type ICliCache, ICliModule, ICliCommandProcessor, ICliProcessorFilter, ICliEventBus, ICliConfigProvider, ICliConfigStore, CliConfigPermissions, CLI_CONFIG_CHANGED_EVENT } from '@qodalis/cli-server-abstractions';
 import { createAuthMiddleware } from './auth/auth-middleware';
 import { createAuthController } from './auth/auth-controller';
 import { AdminAuthProvider } from './auth/auth-provider';
@@ -42,6 +42,9 @@ import type { CliEventDeclaration } from '@qodalis/cli-server-abstractions';
 
 /** The audit plugin's package id (the admin plugin does not depend on it). */
 const AUDIT_PLUGIN_ID = '@qodalis/cli-server-plugin-audit';
+
+/** A configured URL as the health list shows it: scheme, host, port and path (no user info, query or fragment); nothing when none is set. */
+const describedUrl = (url: string | undefined): string | undefined => (url ? redactUrl(url) : undefined);
 
 /** Executor-like interface — the admin plugin only needs to register filters. */
 export interface IExecutorLike {
@@ -475,8 +478,8 @@ export class CliAdminBuilder {
             const fetchFn = this._marketplace.fetch ?? (globalThis as { fetch?: MarketplaceFetch }).fetch;
             if (fetchFn) {
                 // The Plugin store and the npm registry are read by the update check: listed from the start, ok after the first check that read them
-                if (marketplace || serverMarketplace) builder.serviceHealth?.register('plugin-store', 'Plugin store', serverMarketplace?.url ?? marketplace?.url);
-                builder.serviceHealth?.register('npm-registry', 'npm registry', serverMarketplace?.npmRegistry ?? DEFAULT_NPM_REGISTRY);
+                if (marketplace || serverMarketplace) builder.serviceHealth?.register('plugin-store', 'Plugin store', describedUrl(serverMarketplace?.url ?? marketplace?.url));
+                builder.serviceHealth?.register('npm-registry', 'npm registry', redactUrl(serverMarketplace?.npmRegistry ?? DEFAULT_NPM_REGISTRY));
                 // Taken out of the list when the plugin stops (contract 38)
                 unregisterUpdateHealth = () => {
                     builder.serviceHealth?.unregister?.('plugin-store');

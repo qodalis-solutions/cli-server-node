@@ -1,4 +1,4 @@
-import { CliServiceHealthEntry, CliServiceState, ICliServiceHealth, SERVICE_ERROR_MAX_LENGTH } from '@qodalis/cli-server-abstractions';
+import { redactUrlsInText, CliServiceHealthEntry, CliServiceState, ICliServiceHealth, SERVICE_ERROR_MAX_LENGTH } from '@qodalis/cli-server-abstractions';
 
 const HOUR_MS = 3_600_000;
 const WINDOW_HOURS = 24;
@@ -32,7 +32,7 @@ export class CliServiceHealth implements ICliServiceHealth {
         const known = this.services.get(id);
         if (known) {
             known.name = name;
-            known.description = description ?? known.description;
+            known.description = description === undefined ? known.description : redactUrlsInText(description);
             return;
         }
         this.services.set(id, this.create(id, name, description));
@@ -56,7 +56,7 @@ export class CliServiceHealth implements ICliServiceHealth {
         if (s.state !== 'failing') s.since = now;
         s.state = 'failing';
         s.lastFailureAt = now;
-        s.lastError = errorText(error).slice(0, SERVICE_ERROR_MAX_LENGTH);
+        s.lastError = redactUrlsInText(errorText(error)).slice(0, SERVICE_ERROR_MAX_LENGTH);
         s.failuresInRow++;
         this.count(s, now, true);
     }
@@ -82,7 +82,7 @@ export class CliServiceHealth implements ICliServiceHealth {
     }
 
     private create(id: string, name: string, description?: string): ServiceRecord {
-        return { id, name, description: description ?? null, state: 'unknown', lastOkAt: null, lastFailureAt: null, lastError: null, failuresInRow: 0, since: this.now(), buckets: new Map() };
+        return { id, name, description: description === undefined ? null : redactUrlsInText(description), state: 'unknown', lastOkAt: null, lastFailureAt: null, lastError: null, failuresInRow: 0, since: this.now(), buckets: new Map() };
     }
 
     private ensure(id: string): ServiceRecord | undefined {

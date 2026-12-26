@@ -54,6 +54,7 @@ The coming version. Plain summary first, then the changes that need action from 
 
 ### What is new
 
+- **Health list without credentials**: a description or error in the health list (`GET /status/services`) shows only the scheme, host, port and path of any URL in it, never user info, a query token or a fragment (`redactUrl`, `redactUrlsInText` in the abstractions package); the Plugin store and npm registry entries show their configured URL that way.
 - **The health list is never empty**: `GET /status/services` lists `events`, `cache` and (when settings are stored) `config` from the start, `ok` once started, with the transport and store in use as their description; plugins list what they reach outside the process the same way: `databases:<name>`, `messaging:<provider>`, `docker:<host>`, `weather`, `identity:<provider>`, `plugin-store`, `npm-registry`. Plugin authors use `registerPluginHealth(services, id, name, description)`. The attention list still shows failing entries only, so a healthy server shows nothing new there. See [the health list](README.md#the-health-list).
 - **Flows**: automations with a builder, YAML, files and code; tasks for people; tracing and debugging of a run; one bad definition file never stops the plugin.
 - **Jobs defined at runtime**: command, HTTP, flow and custom-action jobs with versions, parameters, schedules and `on_event`.

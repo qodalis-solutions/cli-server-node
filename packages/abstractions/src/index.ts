@@ -355,6 +355,7 @@ export {
 } from './server-health';
 export * from './sql-lexer';
 export { redisWords } from './redis-words';
+export { REDACTED_URL, redactUrl, redactUrlsInText } from './redact-url';
 export { cliEtag, cliWeakEtag, cliNotModified, cliSendCached, CliCacheControl, CliValidators, CliHttpRequestLike, CliHttpResponseLike, CliSendCachedOptions } from './http/cache';
 export { cliResponseCache, cliResponseCacheKey, cliResponseNotStoredReason, cliResponseUncacheable, CliResponseCacheOptions, CliResponseCacheRequest, CliResponseCacheResponse } from './http/response-cache';
 export { guardedFetch, isPublicAddress, GuardedBlockedError, GuardedFetchFn, GuardedOptions, GuardedResponse } from './http/guarded-fetch';
