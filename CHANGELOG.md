@@ -7,6 +7,10 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 The coming version. Plain summary first, then the changes that need action from whoever runs a server, then the details by change.
 
+### Tasks plugin
+
+- **New plugin `@qodalis/cli-server-plugin-tasks`** (`plugins/tasks`): projects with a board, workflow statuses, labels, members and roles; tasks with a readable ref (`RB-42`), assignees, subtasks, comments with mentions, activity and watchers; `GET /my-work` with providers other plugins register; permissions `tasks:use` and `tasks:admin`; events `task:*` narrowed to the accounts that can see the project; boards and lists cached 10 seconds. Memory store or SQL through the databases plugin (`qcli-tasks`). Needs the users and databases plugins. Not yet: flows steps, notifications, commands, MCP tools, Console module.
+
 ### Changes that need action
 
 - **Dead-letter bodies**: on `POST /events/dead-letters/replay|discard` an empty `ids` (`[]`) or `ids: null` is 400 `invalid_request` instead of acting on the whole group (leave `ids` out for that), and a `before` that is not a readable time is 400 `invalid_request` on these routes and on `replay-all` / `discard-all` (it was ignored). A refused body is audited.
