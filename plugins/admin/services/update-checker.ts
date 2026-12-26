@@ -564,3 +564,6 @@ export class UpdateChecker {
 function countOf(r: CliUpdatesResult): number {
     return r.consolePlugins.length + r.serverPlugins.length + r.codePlugins.length + (r.server?.updateAvailable ? 1 : 0);
 }
+
+/** What the command, the controller and the tools call on the checker; a test stub implements all of it, so a method added here fails the stub at compile time. */
+export type UpdateCheckerApi = Pick<UpdateChecker, 'check' | 'checkIfDue' | 'current' | 'result'>;

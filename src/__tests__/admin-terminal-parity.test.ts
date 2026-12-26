@@ -11,7 +11,7 @@ import { CliAdminBuilder, CliAdminPluginResult } from '../../plugins/admin/index
 import { AdminPluginsShowProcessor } from '../../plugins/admin/commands/admin-plugin-show-command';
 import { AdminUpdatesProcessor } from '../../plugins/admin/commands/admin-updates-command';
 import { ModuleRegistry } from '../../plugins/admin/services/module-registry';
-import type { UpdateChecker } from '../../plugins/admin/services/update-checker';
+import type { UpdateCheckerApi } from '../../plugins/admin/services/update-checker';
 import { DefaultLibraryAuthor } from '../abstractions/cli-command-author';
 import type { ICliCommandProcessor, ICliModule } from '@qodalis/cli-server-abstractions';
 import { runCommand, runInteractive } from './command-test-helpers';
@@ -288,9 +288,10 @@ describe('admin console config', () => {
     });
 });
 
-/** A checker answering `result` (and `check` the same, or throwing). */
-function fakeChecker(result: CliUpdatesResult, fail = false): UpdateChecker {
-    return { result: () => result, check: async () => (fail ? Promise.reject(new Error('plugin store unreachable')) : result) } as unknown as UpdateChecker;
+/** A checker answering `result` (and `check` the same, or throwing); typed as the checker's API, so a new method must be added here. */
+function fakeChecker(result: CliUpdatesResult, fail = false): UpdateCheckerApi {
+    const check = async (): Promise<CliUpdatesResult> => (fail ? Promise.reject(new Error('plugin store unreachable')) : result);
+    return { result: () => result, current: async () => result, check, checkIfDue: check };
 }
 
 const item = (kind: 'dashboard' | 'server' | 'core', name: string, source: 'marketplace' | 'code' | 'npm', canUpdate: boolean, extra: Record<string, unknown> = {}) => ({

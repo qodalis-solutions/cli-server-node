@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { CLI_PLUGINS_INSTALL_PERMISSION, CLI_UPDATES_READ_PERMISSION, hasCliPermission } from '@qodalis/cli-server-abstractions';
-import type { UpdateChecker } from '../services/update-checker';
+import type { UpdateCheckerApi } from '../services/update-checker';
 
 /** True when the caller may see and check the updates: `updates:read` or `plugins:install` (anyone without sign-in). */
 export function canReadUpdates(permissions: readonly string[] | undefined | null): boolean {
@@ -14,7 +14,7 @@ export function canReadUpdates(permissions: readonly string[] | undefined | null
  *   `codePlugins`, `count`, `error?`);
  * - `POST /check` → checks now and answers the new result.
  */
-export function createUpdatesController(checker: UpdateChecker): Router {
+export function createUpdatesController(checker: UpdateCheckerApi): Router {
     const router = Router();
     router.use((req: Request, res: Response, next) => {
         const auth = (req as Request & { qcliServerAuth?: { permissions?: string[] } }).qcliServerAuth;

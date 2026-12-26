@@ -1,6 +1,6 @@
 import { CLI_UPDATES_READ_PERMISSION, CliCommandProcessor, CliProcessCommand, col, getCliCaller, type CliUpdateItem, type CliUpdatesResult, type ICliCommandProcessor, type ICliOutput } from '@qodalis/cli-server-abstractions';
 import { canReadUpdates } from '../controllers/updates-controller';
-import type { UpdateChecker } from '../services/update-checker';
+import type { UpdateCheckerApi } from '../services/update-checker';
 import { SERVER_PLUGIN_PLATFORM } from '../services/server-plugin-marketplace';
 import { json, jsonParam } from './admin-output';
 
@@ -60,7 +60,7 @@ class AdminUpdatesCheckProcessor extends CliCommandProcessor {
     description = 'Checks the plugin store (and npm for the server package) for updates now, then lists them';
     parameters = [jsonParam];
 
-    constructor(private readonly checker: UpdateChecker) {
+    constructor(private readonly checker: UpdateCheckerApi) {
         super();
     }
 
@@ -104,7 +104,7 @@ export class AdminUpdatesProcessor extends CliCommandProcessor {
         { command: 'admin updates check', description: 'Check now' },
     ];
 
-    constructor(private readonly checker: UpdateChecker) {
+    constructor(private readonly checker: UpdateCheckerApi) {
         super();
         this.processors = [new AdminUpdatesCheckProcessor(checker)];
     }
