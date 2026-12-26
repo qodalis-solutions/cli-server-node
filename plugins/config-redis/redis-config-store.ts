@@ -12,6 +12,8 @@ import {
 
 /** The key prefix when none is given: `qcli:config:<provider>:<section>`. */
 export const DEFAULT_REDIS_CONFIG_KEY_PREFIX = 'qcli:config:';
+/** How long a command waits for Redis before it fails, in ms. */
+export const DEFAULT_REDIS_COMMAND_TIMEOUT_MS = 2000;
 
 /**
  * The atomic write: sets the section's values and the next version only when the stored version
@@ -64,6 +66,8 @@ export interface CliRedisConfigStoreOptions {
     ttlSeconds?: number;
     /** How often a write without an expected version is retried when another write came first (default 10). */
     maxRetries?: number;
+    /** How long a command of the client the store creates from `url` may wait for Redis, in ms (default 2000); a Redis that hangs fails the call instead of holding it. */
+    commandTimeoutMs?: number;
 }
 
 /**
@@ -87,14 +91,19 @@ export class CliRedisConfigStore implements ICliConfigStore {
     private readonly ttlSeconds: number;
     private readonly maxRetries: number;
     private readonly ownsClient: boolean;
+    readonly commandTimeoutMs: number;
 
     constructor(options: CliRedisConfigStoreOptions) {
+        const timeout = options.commandTimeoutMs;
+        if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1)) throw new Error('commandTimeoutMs must be a whole number of milliseconds');
+        this.commandTimeoutMs = timeout ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS;
         if (options.client) {
             this.client = options.client;
             this.ownsClient = false;
         } else if (options.url) {
-            // Connects on the first command; errors surface on the commands, not as unhandled events
-            const client = new Redis(options.url, { lazyConnect: true });
+            // Connects on the first command; errors surface on the commands, not as unhandled events. A command that gets no answer
+            // (a Redis that hangs) fails after the timeout, as the cache store's do
+            const client = new Redis(options.url, { lazyConnect: true, connectTimeout: this.commandTimeoutMs, commandTimeout: this.commandTimeoutMs });
             client.on('error', () => undefined);
             this.client = client as unknown as CliRedisConfigClient;
             this.ownsClient = true;

@@ -51,6 +51,7 @@ One store may serve several providers: their data never mixes (one key per provi
 | `keyPrefix` | `qcli:config:` | Prepended to every key |
 | `ttlSeconds` | none | Expire a section this many seconds after its last change; without it sections are kept until deleted |
 | `maxRetries` | `10` | How often a write without an expected version is retried when another write came first |
+| `commandTimeoutMs` | `2000` | How long a command may wait for Redis (the client the store creates from `url`): a Redis that hangs fails the call with `Command timed out` instead of holding it |
 
 ## How It Works
 

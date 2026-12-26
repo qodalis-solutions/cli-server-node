@@ -283,3 +283,32 @@ describe('CliRedisConfigStore.versions', () => {
         expect(scripts[0].keys).toEqual([store.keyOf('p', 's'), store.keyOf('p', 'none')]);
     });
 });
+
+describe('CliRedisConfigStore against a Redis that hangs', () => {
+    it('a command that gets no answer fails after the command timeout instead of waiting for ever (a read, a write, the versions)', async () => {
+        const { createServer } = await import('net');
+        const sockets: Array<import('net').Socket> = [];
+        // accepts the connection and never answers: a Redis that is paused, or a network that drops packets
+        const hanging = createServer((s) => void sockets.push(s));
+        await new Promise<void>((resolve) => hanging.listen(0, '127.0.0.1', resolve));
+        const { port } = hanging.address() as import('net').AddressInfo;
+        const store = new CliRedisConfigStore({ url: `redis://127.0.0.1:${port}`, commandTimeoutMs: 300 });
+        try {
+            for (const call of [() => store.read('p', 's'), () => store.write('p', 's', { a: 1 }), () => store.versions([{ provider: 'p', section: 's' }])]) {
+                const started = Date.now();
+                await expect(call()).rejects.toThrow(/timed out/i);
+                expect(Date.now() - started).toBeLessThan(3000);
+            }
+        } finally {
+            await store.close().catch(() => undefined);
+            sockets.forEach((s) => s.destroy());
+            await new Promise((resolve) => hanging.close(resolve));
+        }
+    });
+
+    it('the command timeout is 2 seconds unless set, and a bad one is refused', () => {
+        expect(() => new CliRedisConfigStore({ client: new FakeRedis(), commandTimeoutMs: -1 })).toThrow(/commandTimeoutMs/);
+        expect(new CliRedisConfigStore({ client: new FakeRedis() }).commandTimeoutMs).toBe(2000);
+        expect(new CliRedisConfigStore({ client: new FakeRedis(), commandTimeoutMs: 750 }).commandTimeoutMs).toBe(750);
+    });
+});
