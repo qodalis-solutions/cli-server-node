@@ -311,7 +311,7 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
             const t1 = await store.createTask(newTask({ projectId: s.project.id, statusId: extra.id, rank: 'c' }), at(3));
             const t2 = await store.createTask(newTask({ projectId: s.project.id, statusId: extra.id, rank: 'a' }), at(3));
             const t3 = await store.createTask(newTask({ projectId: s.project.id, statusId: done.id, rank: 'm', completedAt: at(3) }), at(3));
-            expect(await store.deleteStatus(s.project.id, extra.id, done.id, 'set', at(10))).toBe(2);
+            expect(await store.deleteStatus(s.project.id, extra.id, done.id, 'set', at(10))).toHaveLength(2);
             expect((await store.listStatuses(s.project.id)).map((x) => [x.name, x.position])).toEqual([['Backlog', 0], ['To do', 1], ['In progress', 2], ['Done', 3]]);
             const col = (await store.boardPage(s.project.id, done.id, paging())).items;
             expect(ids(col)).toEqual([t3.id, t2.id, t1.id]);

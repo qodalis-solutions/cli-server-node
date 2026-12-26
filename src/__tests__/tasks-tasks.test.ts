@@ -141,7 +141,8 @@ describe.each(['memory', 'sql'] as const)('tasks (%s)', (store) => {
             expect(await w.tasks.store.listWatchers(t.id)).toContain(w.ids.cy);
             // the events carry the names of the changed fields only
             const updated = w.events.filter((e) => e.type === 'task:updated').at(-1)!;
-            expect((updated.data.fields as string[]).sort()).toEqual(['assignees', 'description', 'dueAt', 'labels', 'priority', 'status', 'title']);
+            expect((updated.data.fields as string[]).sort()).toEqual(['assignees', 'description', 'dueAt', 'labels', 'priority', 'title']);
+            expect(w.events.filter((e) => e.type === 'task:moved').at(-1)!.data.fields).toEqual(['status']);
             expect(JSON.stringify(updated.data)).not.toMatch(/Old|New|urgent|2026-12-31/);
         });
 

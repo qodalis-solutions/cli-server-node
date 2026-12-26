@@ -17,6 +17,7 @@ import { spreadRanks, rankAfter } from './ranks';
 import {
     KeyTakenError,
     StatusGoneError,
+    type MovedTask,
     compareTaskRows,
     type AccessScope,
     type BoardColumn,
@@ -185,6 +186,8 @@ export class MemoryTasksStore implements TasksStore {
             if (t.statusId !== status.id || t.deletedAt !== null) continue;
             if (completed === 'set') t.completedAt = t.completedAt ?? now;
             else t.completedAt = null;
+            t.version += 1;
+            t.updatedAt = now;
         }
     }
 
@@ -195,7 +198,7 @@ export class MemoryTasksStore implements TasksStore {
         });
     }
 
-    async deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<number> {
+    async deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<MovedTask[]> {
         for (const sid of [id, moveTo]) if (this.statuses.get(sid)?.projectId !== projectId) throw new StatusGoneError(sid);
         // Every task of the status, deleted ones too (they keep a status), in their order, after the last task of the target
         const moving = [...this.tasks.values()].filter((t) => t.statusId === id && t.projectId === projectId).sort(byRank);
@@ -204,6 +207,8 @@ export class MemoryTasksStore implements TasksStore {
             last = rankAfter(last);
             t.statusId = moveTo;
             t.rank = last;
+            t.version += 1;
+            t.updatedAt = now;
             if (completed === 'set') t.completedAt = t.completedAt ?? now;
             else if (completed === 'clear') t.completedAt = null;
         }
@@ -211,7 +216,7 @@ export class MemoryTasksStore implements TasksStore {
         // Positions stay a gapless order
         [...this.statuses.values()].filter((s) => s.projectId === projectId).sort((a, b) => a.position - b.position).forEach((s, i) => (s.position = i));
         if ([...moving].some((t) => t.rank.length > 64)) this.renumber(moveTo);
-        return moving.length;
+        return moving.filter((t) => t.deletedAt === null).map((t) => ({ id: t.id, number: t.number, version: t.version }));
     }
 
     // ------------------------------------------------------------------ labels

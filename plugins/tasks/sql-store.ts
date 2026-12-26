@@ -28,6 +28,7 @@ import { rankAfter, spreadRanks } from './ranks';
 import {
     KeyTakenError,
     StatusGoneError,
+    type MovedTask,
     type AccessScope,
     type BoardColumn,
     type CompletedEffect,
@@ -506,8 +507,8 @@ export class SqlTasksStore implements TasksStore {
     async updateStatus(s: StatusRecord, completed: CompletedEffect, now: string): Promise<void> {
         await this.tx(async ({ db, t, q }) => {
             await db.query(`UPDATE ${t('Statuses')} SET ${q('Name')} = ?, ${q('Category')} = ?, ${q('Color')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ?`, [s.name, s.category, s.color, now, s.id]);
-            if (completed === 'set') await db.query(`UPDATE ${t('Tasks')} SET ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ?) WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [now, s.id]);
-            else if (completed === 'clear') await db.query(`UPDATE ${t('Tasks')} SET ${q('CompletedAt')} = NULL WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [s.id]);
+            if (completed === 'set') await db.query(`UPDATE ${t('Tasks')} SET ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ?), ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ? WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [now, now, s.id]);
+            else if (completed === 'clear') await db.query(`UPDATE ${t('Tasks')} SET ${q('CompletedAt')} = NULL, ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ? WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [now, s.id]);
         });
     }
 
@@ -517,7 +518,7 @@ export class SqlTasksStore implements TasksStore {
         });
     }
 
-    async deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<number> {
+    async deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<MovedTask[]> {
         return this.tx(async (c) => {
             const { db, t, q } = c;
             // Both statuses are locked first, in one order: a write into either waits for this delete (or it for the write), and a target that is gone refuses it
@@ -533,14 +534,18 @@ export class SqlTasksStore implements TasksStore {
                 last = rankAfter(last);
                 if (last.length > 64) long = true;
                 const completedSql = completed === 'set' ? `, ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ?)` : completed === 'clear' ? `, ${q('CompletedAt')} = NULL` : '';
-                await db.query(`UPDATE ${t('Tasks')} SET ${q('StatusId')} = ?, ${q('Rank')} = ?, ${q('UpdatedAt')} = ?${completedSql} WHERE ${q('Id')} = ?`, [moveTo, last, now, ...(completed === 'set' ? [now] : []), String(r.Id)]);
+                await db.query(`UPDATE ${t('Tasks')} SET ${q('StatusId')} = ?, ${q('Rank')} = ?, ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ?${completedSql} WHERE ${q('Id')} = ?`, [moveTo, last, now, ...(completed === 'set' ? [now] : []), String(r.Id)]);
             }
             await db.query(`DELETE FROM ${t('Statuses')} WHERE ${q('Id')} = ? AND ${q('ProjectId')} = ?`, [id, projectId]);
             // Positions stay a gapless order
             const rest = await db.query<Row>(`SELECT ${q('Id')}, ${q('Position')} FROM ${t('Statuses')} WHERE ${q('ProjectId')} = ? ORDER BY ${q('Position')}, ${q('Id')}`, [projectId]);
             for (let i = 0; i < rest.length; i++) if (num(rest[i].Position) !== i) await db.query(`UPDATE ${t('Statuses')} SET ${q('Position')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ?`, [i, now, String(rest[i].Id)]);
             if (long) await SqlTasksStore.renumber(c, moveTo, now, false);
-            return moving.length;
+            const out: MovedTask[] = [];
+            for (const part of chunks(moving.map((r) => String(r.Id)))) {
+                for (const r of await db.query<Row>(`SELECT ${q('Id')}, ${q('Number')}, ${q('Version')} FROM ${t('Tasks')} WHERE ${q('Id')} IN (${marks(part.length)}) AND ${q('DeletedAt')} IS NULL`, part)) out.push({ id: String(r.Id), number: num(r.Number), version: num(r.Version) });
+            }
+            return out;
         });
     }
 

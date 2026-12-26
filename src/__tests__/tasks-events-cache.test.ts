@@ -82,8 +82,11 @@ describe.each(['memory', 'sql'] as const)('tasks events (%s)', (store) => {
         const updated = w.events.find((e) => e.type === 'task:updated')!;
         expect(created.data).toMatchObject({ projectKey: 'RB', projectId: p.id, ref: 'RB-1', taskId: expect.any(String), actor: { id: w.ids.bob, name: 'bob' }, version: 1 });
         expect(updated.data).toMatchObject({ ref: 'RB-1', version: 2, actor: { name: 'bob' } });
-        expect((updated.data.fields as string[]).sort()).toEqual(['description', 'priority', 'status', 'title']);
-        const text = JSON.stringify([created.data, updated.data]);
+        expect((updated.data.fields as string[]).sort()).toEqual(['description', 'priority', 'title']);
+        // the status change of the same write is a move
+        const moved = w.events.find((e) => e.type === 'task:moved')!;
+        expect(moved.data).toMatchObject({ ref: 'RB-1', fields: ['status'], fromCategory: 'todo', toCategory: 'active' });
+        const text = JSON.stringify([created.data, updated.data, moved.data]);
         for (const secret of ['Plan the', 'launch', 'notes', 'urgent', 'Review']) expect(text).not.toContain(secret);
         // the data schema in the catalog agrees
         const catalog = await request(w.cli.app).get('/api/v1/qcli/events/catalog?size=100&q=task').set({ Authorization: `Bearer ${w.tokens.root}` });

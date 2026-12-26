@@ -196,6 +196,16 @@ const LIST_CACHE_SECONDS = 10;
 const DAY_MS = 86_400_000;
 const CLIP = 1000;
 
+/** What an event carries besides the project: the task, the names of its changed fields, and for a move where it went. */
+interface EventData {
+    task?: { id: string; number: number; version: number };
+    fields?: string[];
+    move?: { from: StatusRecord | undefined; to: StatusRecord };
+}
+
+/** The where-from and where-to of a move, as event data (a status that is already gone reads as none). */
+const moveData = (from: StatusRecord | undefined, to: StatusRecord) => ({ fromStatusId: from?.id ?? null, toStatusId: to.id, fromCategory: from?.category ?? null, toCategory: to.category });
+
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const clip = (text: string): string => (text.length > CLIP ? `${text.slice(0, CLIP)}…` : text);
 const unique = <T>(list: T[]): T[] => [...new Set(list)];
@@ -507,22 +517,30 @@ export class TasksService {
         }
     }
 
-    private async emit(type: string, access: Access, ctx: ProjectContext, data: { task?: TaskRecord; fields?: string[] } = {}): Promise<void> {
+    private async emit(type: string, access: Access, ctx: ProjectContext, data: EventData = {}): Promise<void> {
+        await this.emitMany(type, access, ctx, [data]);
+    }
+
+    /** Publishes one event per item with one audience (the accounts that can see the project) and one drop of the cached answers. */
+    private async emitMany(type: string, access: Access, ctx: ProjectContext, items: EventData[]): Promise<void> {
         await this.invalidate(ctx.project.id);
-        if (!this.bus) return;
+        if (!this.bus || !items.length) return;
         try {
             const audience = await this.audienceOf(ctx);
-            await this.bus.publish(
-                type,
-                {
-                    projectId: ctx.project.id,
-                    projectKey: ctx.project.key,
-                    ...(data.task ? { ref: formatRef(ctx.project.key, data.task.number), taskId: data.task.id, version: data.task.version } : { version: ctx.project.version }),
-                    actor: { id: access.actorId, name: access.actorName },
-                    ...(data.fields ? { fields: data.fields } : {}),
-                },
-                audience,
-            );
+            for (const data of items) {
+                await this.bus.publish(
+                    type,
+                    {
+                        projectId: ctx.project.id,
+                        projectKey: ctx.project.key,
+                        ...(data.task ? { ref: formatRef(ctx.project.key, data.task.number), taskId: data.task.id, version: data.task.version } : { version: ctx.project.version }),
+                        actor: { id: access.actorId, name: access.actorName },
+                        ...(data.fields ? { fields: data.fields } : {}),
+                        ...(data.move ? moveData(data.move.from, data.move.to) : {}),
+                    },
+                    audience,
+                );
+            }
         } catch (err) {
             this.options.logger?.warn(`tasks: publishing ${type}: ${String(err)}`);
         }
@@ -778,7 +796,9 @@ export class TasksService {
         if (problem) throw TasksError.invalidField('moveTo', problem === 'move_to_required' ? 'moveTo is required: the status the tasks go to' : problem === 'move_to_same' ? 'moveTo must be another status' : 'moveTo is not a status of this project');
         const to = all.find((s) => s.id === target)!;
         const completed: CompletedEffect = status.category === 'done' && to.category !== 'done' ? 'clear' : status.category !== 'done' && to.category === 'done' ? 'set' : 'keep';
-        await this.guardStatus(() => this.store.deleteStatus(ctx.project.id, id, to.id, completed, this.stamp()));
+        const movedTasks = await this.guardStatus(() => this.store.deleteStatus(ctx.project.id, id, to.id, completed, this.stamp()));
+        // Every task the delete moved is a move like any other, then the project changed
+        await this.emitMany('task:moved', access, ctx, movedTasks.map((task) => ({ task, fields: ['status'], move: { from: status, to } })));
         await this.emit('task:project-changed', access, ctx, { fields: ['statuses'] });
     }
 
@@ -974,6 +994,7 @@ export class TasksService {
         };
         if (fields.title !== undefined && fields.title !== task.title) (set.title = fields.title), change('title', task.title, fields.title);
         let newMentions: string[] = [];
+        let statusMove: EventData['move'];
         if (fields.description !== undefined && fields.description !== task.description) {
             set.description = fields.description;
             change('description', clip(task.description), clip(fields.description));
@@ -1005,6 +1026,7 @@ export class TasksService {
             set.rank = rankAfter((await this.store.lastRank(to.id))?.rank ?? null);
             set.completedAt = completedAtAfter(from?.category ?? 'todo', to.category, task.completedAt, now);
             change('status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name });
+            statusMove = { from, to };
         }
         if (!changed.length) return task;
         const result = await this.guardStatus(() => this.store.updateTask(task.id, {
@@ -1022,7 +1044,10 @@ export class TasksService {
             if (result.reason === 'not_found') throw TasksError.notFound();
             throw TasksError.conflict({ task: await this.taskView(result.current) });
         }
-        await this.emit('task:updated', access, ctx, { task: result.value, fields: changed });
+        // A change of status is a move, whichever way it was made; the other fields of the same write are an update
+        if (statusMove) await this.emit('task:moved', access, ctx, { task: result.value, fields: ['status'], move: statusMove });
+        const others = changed.filter((f) => f !== 'status');
+        if (others.length) await this.emit('task:updated', access, ctx, { task: result.value, fields: others });
         return result.value;
     }
 
@@ -1085,7 +1110,7 @@ export class TasksService {
         }
         const result = await this.guardStatus(() => this.store.updateTask(task.id, { set, activity, watchers: [], mentions: [], renumberColumn: plan.renumber, now }));
         if (!result.ok) throw TasksError.notFound();
-        await this.emit('task:moved', access, ctx, { task: result.value, fields });
+        await this.emit('task:moved', access, ctx, { task: result.value, fields, move: { from: statuses.find((s) => s.id === task.statusId), to } });
         return result.value;
     }
 

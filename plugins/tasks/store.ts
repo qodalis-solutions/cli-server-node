@@ -141,6 +141,13 @@ export class StatusGoneError extends Error {
     }
 }
 
+/** A task a status delete moved, as its event needs it (the version is the new one). */
+export interface MovedTask {
+    id: string;
+    number: number;
+    version: number;
+}
+
 /** The effect a status change has on the `completedAt` of the tasks it holds. */
 export type CompletedEffect = 'set' | 'clear' | 'keep';
 
@@ -170,11 +177,11 @@ export interface TasksStore {
     listStatuses(projectId: string): Promise<StatusRecord[]>;
     getStatuses(ids: string[]): Promise<StatusRecord[]>;
     insertStatus(status: StatusRecord, now: string): Promise<void>;
-    /** Saves the name, category and color; `completed` says what the change does to the `completedAt` of its tasks. */
+    /** Saves the name, category and color; `completed` says what the change does to the `completedAt` of its tasks (set or clear: their versions go up by one). */
     updateStatus(status: StatusRecord, completed: CompletedEffect, now: string): Promise<void>;
     reorderStatuses(projectId: string, ids: string[], now: string): Promise<void>;
-    /** Moves the tasks to `moveTo` (after its last task, in their order, with `completedAt` as `completed` says) and deletes the status. Returns the tasks moved. */
-    deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<number>;
+    /** Moves the tasks to `moveTo` (after its last task, in their order, with `completedAt` as `completed` says) and deletes the status. Every task moved gets a new version. Returns the tasks moved that are not deleted. */
+    deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<MovedTask[]>;
 
     // ---- labels
     listLabels(projectId: string): Promise<LabelRecord[]>;
