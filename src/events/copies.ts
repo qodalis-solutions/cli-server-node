@@ -45,7 +45,8 @@ export interface Heartbeat {
     runs: HeartbeatRuns;
     /** The failing health entries. */
     health: Array<{ id: string; name: string; error?: string }>;
-    status: { cpu: number | null; memory: number | null };
+    /** `cpu` is percent of ONE core (can exceed 100; divide by `cores` for the machine's share), `memory` the resident MB, like `GET /status`. */
+    status: { cpu: number | null; cores?: number; memory: number | null };
     events: {
         published: number;
         delivered: number;
@@ -114,7 +115,7 @@ export function validateHeartbeat(raw: unknown, bytes: number): HeartbeatCheck {
                 .slice(0, HEARTBEAT_LIMITS.health)
                 .map((h) => ({ id: cleanPeerText(h.id, 100), name: cleanPeerText(h.name, 100), ...(cleanPeerText(h.error, 300) ? { error: cleanPeerText(h.error, 300) } : {}) }))
                 .filter((h) => h.id),
-            status: { cpu: orNull(status.cpu), memory: orNull(status.memory) },
+            status: { cpu: orNull(status.cpu), ...(orNull(status.cores) !== null ? { cores: Math.floor(orNull(status.cores)!) } : {}), memory: orNull(status.memory) },
             events: { published: count(events.published), delivered: count(events.delivered), failed: count(events.failed), groups, types },
         },
     };
@@ -240,7 +241,7 @@ export interface CopiesSource {
     plugins(): string[];
     runs(): { jobs: boolean | null; flows: boolean | null; outbox: boolean | null };
     failing(): Array<{ id: string; name: string; error?: string }>;
-    status(): { cpu: number | null; memory: number | null };
+    status(): Heartbeat['status'];
     /** The events service is failing now. */
     eventsFailing(): boolean;
     /** Reports a problem as a health entry (failing) or its end (`failing` false). */

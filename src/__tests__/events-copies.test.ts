@@ -63,7 +63,7 @@ const source = (over: Partial<CopiesSource> = {}): CopiesSource => ({
     plugins: () => ['jobs@1.0.0'],
     runs: () => ({ jobs: true, flows: null, outbox: null }),
     failing: () => [],
-    status: () => ({ cpu: 2, memory: 100 }),
+    status: () => ({ cpu: 2, cores: 4, memory: 100 }),
     eventsFailing: () => false,
     host: 'host-x',
     ...over,
@@ -106,7 +106,7 @@ describe('the copies service', () => {
         await vi.advanceTimersByTimeAsync(HEARTBEAT_MS * 3);
         expect(received).toBe(4);
         const seen = b.service.copies().find((c) => c.instanceId === 'a')!;
-        expect(seen).toMatchObject({ self: false, role: 'all', version: '1.0.0', host: 'host-x', plugins: ['jobs@1.0.0'], runs: { jobs: true, flows: false, outbox: null, groups: [] }, health: [{ id: 'db', name: 'Database', error: 'down' }], status: { cpu: 2, memory: 100 } });
+        expect(seen).toMatchObject({ self: false, role: 'all', version: '1.0.0', host: 'host-x', plugins: ['jobs@1.0.0'], runs: { jobs: true, flows: false, outbox: null, groups: [] }, health: [{ id: 'db', name: 'Database', error: 'down' }], status: { cpu: 2, cores: 4, memory: 100 } });
         expect(seen.heartbeatAge).toBeLessThan(15);
         expect(b.service.copies()[0]).toMatchObject({ instanceId: 'b', self: true, heartbeatAge: 0 });
     });

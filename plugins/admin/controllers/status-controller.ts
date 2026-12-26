@@ -1,3 +1,4 @@
+import { availableParallelism } from 'os';
 import { Router, Request, Response } from 'express';
 import { processMemoryMb, StatusSampler } from '../services/status-sampler';
 import { readSystemMemory, SystemMemory } from '../services/system-memory';
@@ -28,7 +29,10 @@ export interface StatusSnapshot extends SystemMemory {
     startedAt: string;
     /** Resident memory of the process in MB. */
     memoryUsageMb: number;
+    /** CPU time of the process per wall time, in percent of ONE core: it can exceed 100 (divide by `cpuCores` for the machine's share). Same unit as `status.cpu` of a copy's heartbeat. */
     cpuUsagePercent: number | null;
+    /** Cores the process may use. */
+    cpuCores: number;
     platform: 'node';
     platformVersion: string;
     activeWsConnections: number;
@@ -55,6 +59,7 @@ export function statusSnapshot(deps: StatusDeps, sampler?: StatusSampler): Statu
         memoryUsageMb: processMemoryMb(),
         ...readSystemMemory(),
         cpuUsagePercent: sampler?.latest?.cpuPercent ?? null,
+        cpuCores: availableParallelism(),
         platform: 'node',
         platformVersion: process.version,
         activeWsConnections: deps.getActiveWsConnections(),

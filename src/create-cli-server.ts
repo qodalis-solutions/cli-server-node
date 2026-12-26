@@ -29,6 +29,7 @@ import { CopiesService } from './events/copies';
 import { RemoteLogs, LOGS_REMOTE_SERVICE, type RemoteLogEntry } from './events/remote-logs';
 import { createCliCopiesController } from './controllers/cli-copies-controller';
 import { version as SERVER_PACKAGE_VERSION } from '../package.json';
+import { CpuMeter } from './utils/cpu-meter';
 import {
     CliServerAuthContext,
     CliServerRuntimeOptions,
@@ -728,7 +729,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const mountedRuns: NonNullable<MountablePlugin['copyRuns']>[] = [];
     const mountedReady: Array<{ done: boolean; failed: boolean }> = [];
     let eventsStarted = false;
-    let lastCpu = { cpu: process.cpuUsage(), wall: process.hrtime.bigint() };
+    const cpuMeter = new CpuMeter();
     const copies = new CopiesService(eventBus, {
         version: builder.appInfo.version ?? SERVER_PACKAGE_VERSION,
         plugins: () => builder.installedPlugins.map((p) => `${p.id}@${p.version ?? '?'}`),
@@ -742,12 +743,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         },
         failing: () => builder.serviceHealth.list().filter((s) => s.state === 'failing' && !s.id.startsWith('copies:')).map((s) => ({ id: s.id, name: s.name, ...(s.lastError ? { error: s.lastError } : {}) })),
         status: () => {
-            const cpu = process.cpuUsage();
-            const wall = process.hrtime.bigint();
-            const elapsedUs = Number(wall - lastCpu.wall) / 1000;
-            const usedUs = cpu.user + cpu.system - lastCpu.cpu.user - lastCpu.cpu.system;
-            lastCpu = { cpu, wall };
-            return { cpu: elapsedUs > 0 ? Math.round((usedUs / elapsedUs) * 10000) / 100 : null, memory: Math.round((process.memoryUsage().rss / 1024 / 1024) * 100) / 100 };
+            // The unit of `GET /status`: percent of one core, resident memory in MB
+            return { cpu: cpuMeter.sample(), cores: CpuMeter.cores(), memory: Math.round((process.memoryUsage().rss / 1024 / 1024) * 100) / 100 };
         },
         eventsFailing: () => eventsFailing,
         report: (key, title, failing, detail) => {
