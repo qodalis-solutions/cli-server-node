@@ -21,6 +21,8 @@ export interface MemoryEventTransportOptions {
     handlerTimeoutMs?: number;
     /** How long `stop` waits for running handlers (default 10 s). */
     stopWaitMs?: number;
+    /** The most deliveries of one group that wait in memory (default 100,000); tests lower it. */
+    maxPending?: number;
 }
 
 interface Entry {
@@ -99,6 +101,15 @@ export class MemoryEventTransport implements ICliEventTransport {
     async publish(events: CliEvent[]): Promise<void> {
         // A publish that was not taken fails (contract 22)
         if (this.stopped) throw new Error('the events memory transport is stopped');
+        // A paused or rate-limited group that is full takes nothing more: the publish fails and the group is reported, instead of dead-lettering events nobody attempted (contract 30)
+        const bound = this.options.maxPending ?? MAX_PENDING_EVENTS;
+        for (const state of this.groups.values()) {
+            if (!state.group || !(state.paused || state.bucket)) continue;
+            const waiting = state.waiting.length + state.queue.length;
+            if (waiting < bound || !events.some((e) => cliEventPatternMatches(e.type, state.pattern))) continue;
+            this.host?.log.warn(`the event group ${state.name} is ${state.paused ? 'paused' : 'rate limited'} and ${waiting.toLocaleString('en')} events wait for it: publishes are refused until it is resumed or drained`);
+            throw new Error(`the event group ${state.name} is full (${state.paused ? 'paused' : 'rate limited'}): ${waiting} events wait for it`);
+        }
         const touched = new Set<GroupState>();
         for (const event of events) {
             for (const state of this.groups.values()) {
@@ -418,7 +429,7 @@ export class MemoryEventTransport implements ICliEventTransport {
 
     /** A handler slower than the publishers must not grow memory for ever: past the bound the oldest delivery is dead-lettered. */
     private limitPending(state: GroupState, queue: Entry[]): void {
-        while (queue.length > MAX_PENDING_EVENTS) {
+        while (queue.length > (this.options.maxPending ?? MAX_PENDING_EVENTS)) {
             const entry = queue.shift()!;
             entry.error = "the group's queue is full: the handler is slower than the events";
             this.bury(state, entry);

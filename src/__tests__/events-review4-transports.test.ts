@@ -9,6 +9,7 @@ import { join } from 'path';
 import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
 import { postgresConnection, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { CliEventBus } from '../services/cli-event-bus';
+import { MemoryEventTransport } from '../events/memory-event-transport';
 import { CliEventBus as Bus } from '../services/cli-event-bus';
 import { RabbitEventTransport, type GroupStateStore } from '../../plugins/events-rabbitmq/rabbit-event-transport';
 import { groupStateStore } from '../../plugins/events-rabbitmq/plugin';
@@ -228,5 +229,24 @@ describe('review 4 transports #7: replay all and discard all end', () => {
         expect(first).toMatchObject({ count: 500, more: true });
         expect(await bus.actOnAllDeadLetters('test.bad', 'discard', { before: first.before })).toMatchObject({ count: 100, more: false });
         await bus.stop();
+    });
+});
+
+describe('review 4 transports #11: a full memory queue of a paused group refuses publishes instead of dead-lettering', () => {
+    it('with the bound reached the publish fails and nothing becomes a dead letter; the waiting events are delivered after the resume', async () => {
+        const transport = new MemoryEventTransport({ maxPending: 5 });
+        const logs: string[] = [];
+        await transport.start({ instanceId: 'a', deliverBroadcast: async () => undefined, log: { warn: (m) => void logs.push(m), error: (m) => void logs.push(m) }, health: { ok: () => undefined, failing: () => undefined } });
+        const handled: string[] = [];
+        await transport.addGroup({ name: 'test.work', pattern: 't:*', maxAttempts: 3, source: 'test', handler: (e) => void handled.push(e.id) });
+        await transport.setGroupState('test.work', 'paused');
+        for (let i = 0; i < 5; i++) await transport.publish([event('t:x', i)]);
+        await expect(transport.publish([event('t:x', 99)])).rejects.toThrow(/test\.work is full/);
+        expect(logs.join(' ')).toContain('test.work');
+        expect((await transport.stats()).groups[0]).toMatchObject({ pending: 5, dead: 0 });
+        await transport.setGroupState('test.work', 'running');
+        await until(() => handled.length === 5);
+        expect((await transport.stats()).groups[0]).toMatchObject({ dead: 0 });
+        await transport.stop();
     });
 });
