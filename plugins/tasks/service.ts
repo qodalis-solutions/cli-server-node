@@ -22,7 +22,6 @@ import {
     addedMentionNames,
     parseProjectRef,
     parseTaskRef,
-    planMove,
     roleAtLeast,
     roleIn,
     textLength,
@@ -41,7 +40,6 @@ import {
     type StatusRecord,
     type TaskRecord,
 } from './model';
-import { rankAfter } from './ranks';
 import { MyWorkRegistry, type MyWorkItem } from './my-work';
 import {
     KeyTakenError,
@@ -939,7 +937,6 @@ export class TasksService {
         const status = statuses.find((s) => s.id === fields.statusId) ?? defaultStatusOf(statuses);
         if (!status) throw TasksError.invalidField('statusId', 'the project has no status');
         const now = this.stamp();
-        const last = await this.store.lastRank(status.id);
         const id = randomUUID();
         const assignees = fields.assignees ?? [];
         const mentions = [...(await this.mentionsIn(fields.description ?? '', 'description', ctx))].map((u) => this.mention(id, null, u, access, now));
@@ -958,7 +955,6 @@ export class TasksService {
                     parentId: fields.parentId ?? null,
                     dueAt: fields.dueAt ?? null,
                     startAt: fields.startAt ?? null,
-                    rank: rankAfter(last?.rank ?? null),
                     completedAt: completedAtAfter(null, status.category, null, now),
                     source,
                     sourceRef,
@@ -1011,6 +1007,7 @@ export class TasksService {
         if (fields.title !== undefined && fields.title !== task.title) (set.title = fields.title), change('title', task.title, fields.title);
         let newMentions: string[] = [];
         let statusMove: EventData['move'];
+        let place: TaskChange['place'];
         if (fields.description !== undefined && fields.description !== task.description) {
             set.description = fields.description;
             change('description', clip(task.description), clip(fields.description));
@@ -1038,7 +1035,7 @@ export class TasksService {
             const to = statuses.find((s) => s.id === fields.statusId);
             if (!to) throw TasksError.statusGone();
             set.statusId = to.id;
-            set.rank = rankAfter((await this.store.lastRank(to.id))?.rank ?? null);
+            place = { statusId: to.id };
             set.completedAt = completedAtAfter(from?.category ?? 'todo', to.category, task.completedAt, now);
             change('status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name });
             statusMove = { from, to };
@@ -1052,7 +1049,7 @@ export class TasksService {
             activity,
             watchers: assignees ?? [],
             mentions: newMentions.map((u) => this.mention(task.id, null, u, access, now)),
-            renumberColumn: set.rank !== undefined && set.rank.length > 64,
+            place,
             now,
         }));
         if (!result.ok) {
@@ -1103,17 +1100,11 @@ export class TasksService {
         return this.taskView(moved);
     }
 
-    /** Puts the task in a status at a place: reads the neighbours now, plans the rank (renumbering the column first when ranks tie), writes without a version check. */
+    /** Puts the task in a status at a place: the store reads the neighbours and plans the rank inside the write (renumbering the column on a tie), without a version check. */
     private async place(access: Access, ctx: TaskContext, statuses: StatusRecord[], to: StatusRecord, before: string | undefined, after: string | undefined): Promise<TaskRecord> {
         const task = ctx.task;
-        let plan = planMove(await this.store.columnWindow(to.id, task.id, before, after));
-        if ('tie' in plan) {
-            await this.store.renumberColumn(to.id, this.stamp());
-            plan = planMove(await this.store.columnWindow(to.id, task.id, before, after));
-        }
-        if ('tie' in plan) throw new Error('the ranks of a column could not be ordered');
         const now = this.stamp();
-        const set: TaskChange['set'] = { rank: plan.rank };
+        const set: TaskChange['set'] = {};
         const activity: ActivityRecord[] = [];
         const fields = ['rank'];
         if (to.id !== task.statusId) {
@@ -1123,7 +1114,7 @@ export class TasksService {
             activity.push(this.activity(task.id, access, now, 'changed', 'status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name }));
             fields.splice(0, 1, 'status');
         }
-        const result = await this.guardStatus(() => this.store.updateTask(task.id, { set, activity, watchers: [], mentions: [], renumberColumn: plan.renumber, now }));
+        const result = await this.guardStatus(() => this.store.updateTask(task.id, { set, place: { statusId: to.id, before, after }, activity, watchers: [], mentions: [], now }));
         if (!result.ok) throw TasksError.notFound();
         await this.emit('task:moved', access, ctx, { task: result.value, fields, move: { from: statuses.find((s) => s.id === task.statusId), to } });
         return result.value;

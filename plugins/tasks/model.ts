@@ -3,7 +3,7 @@
  * the place a moved task takes). Nothing here touches a store, a clock or the network, so the shared vectors
  * (`2026-12-26-tasks-vectors.json`) judge the Node, Python and .NET ports by the same cases.
  */
-import { isRank, MAX_RANK_LENGTH, rankBetween } from './ranks';
+import { isRank, MAX_RANK_LENGTH, rankAfter, rankBetween } from './ranks';
 
 // ---------------------------------------------------------------------------------------------------------------- names
 
@@ -237,6 +237,42 @@ export function planMove(window: MoveWindow): MovePlan {
     if (before) return between(before.prev, before.anchor);
     if (after) return between(after.anchor, after.next);
     return between(window.last, null);
+}
+
+/** The rank a move gets and whether the column is renumbered after the write. */
+export interface Placement {
+    rank: string;
+    renumber: boolean;
+}
+
+/** A tie that is still there after a renumbering: the card goes to the end of the column (the column is then renumbered, whatever the rank). */
+function placedAtEnd(window: MoveWindow): Placement {
+    const plan = planMove({ last: window.last });
+    return 'tie' in plan ? { rank: rankAfter(null), renumber: true } : plan;
+}
+
+/**
+ * The rank of a card written into a column, planned inside the write transaction (spec section 16): from the window as it is read
+ * there; on a tie the column is renumbered and the window read again; a tie after that puts the card at the end. Never throws.
+ * `read` and `renumber` run in the transaction of the write (the memory store runs them in one step).
+ */
+export function planPlacement(read: () => MoveWindow, renumber: () => void): Placement {
+    const first = planMove(read());
+    if (!('tie' in first)) return first;
+    renumber();
+    const window = read();
+    const second = planMove(window);
+    return 'tie' in second ? placedAtEnd(window) : second;
+}
+
+/** {@link planPlacement} for a store that reads in a database transaction. */
+export async function planPlacementAsync(read: () => Promise<MoveWindow>, renumber: () => Promise<void>): Promise<Placement> {
+    const first = planMove(await read());
+    if (!('tie' in first)) return first;
+    await renumber();
+    const window = await read();
+    const second = planMove(window);
+    return 'tie' in second ? placedAtEnd(window) : second;
 }
 
 /** True for a stored rank the rules can use. */

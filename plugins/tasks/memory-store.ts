@@ -13,6 +13,7 @@ import {
     type StatusRecord,
     type TaskRecord,
 } from './model';
+import { planPlacement } from './model';
 import { spreadRanks, rankAfter } from './ranks';
 import {
     KeyTakenError,
@@ -255,8 +256,10 @@ export class MemoryTasksStore implements TasksStore {
         const { activity, watchers, mentions, ...rest } = input;
         const number = project.nextNumber;
         project.nextNumber = number + 1;
-        const task: TaskRecord = { ...clone(rest), assignees: [...rest.assignees].sort(), labels: [...rest.labels].sort(), number, version: 1, deletedAt: null, updatedAt: rest.createdAt };
+        const rank = rest.rank ?? rankAfter(this.column(rest.statusId).pop()?.rank ?? null);
+        const task: TaskRecord = { ...clone(rest), rank, assignees: [...rest.assignees].sort(), labels: [...rest.labels].sort(), number, version: 1, deletedAt: null, updatedAt: rest.createdAt };
         this.tasks.set(task.id, task);
+        if (input.rank === undefined && rank.length > 64) this.renumber(task.statusId);
         this.activity.push(...clone(activity));
         for (const userId of watchers) if (!this.watchers.some((w) => w.taskId === task.id && w.userId === userId)) this.watchers.push({ taskId: task.id, userId });
         this.mentions.push(...clone(mentions));
@@ -332,13 +335,24 @@ export class MemoryTasksStore implements TasksStore {
         if (!task || task.deletedAt !== null) return { ok: false, reason: 'not_found' };
         if (change.set.statusId !== undefined && this.statuses.get(change.set.statusId)?.projectId !== task.projectId) throw new StatusGoneError(change.set.statusId);
         if (change.expectedVersion !== undefined && task.version !== change.expectedVersion) return { ok: false, reason: 'conflict', current: clone(task) };
-        Object.assign(task, change.set, { version: task.version + 1, updatedAt: change.now });
+        let renumberAfter = !!change.renumberColumn;
+        const set = { ...change.set };
+        if (change.place) {
+            const place = change.place;
+            const plan = planPlacement(
+                () => this.windowOf(place.statusId, id, place.before, place.after),
+                () => this.renumber(place.statusId),
+            );
+            set.rank = plan.rank;
+            renumberAfter = renumberAfter || plan.renumber;
+        }
+        Object.assign(task, set, { version: task.version + 1, updatedAt: change.now });
         if (change.assignees) task.assignees = [...change.assignees].sort();
         if (change.labels) task.labels = [...change.labels].sort();
         this.activity.push(...clone(change.activity));
         for (const userId of change.watchers) if (!this.watchers.some((w) => w.taskId === id && w.userId === userId)) this.watchers.push({ taskId: id, userId });
         this.mentions.push(...clone(change.mentions));
-        if (change.renumberColumn) this.renumber(task.statusId);
+        if (renumberAfter) this.renumber(task.statusId);
         return { ok: true, value: clone(task) };
     }
 
@@ -364,7 +378,8 @@ export class MemoryTasksStore implements TasksStore {
 
     // ------------------------------------------------------------------ the place of a task in a column
 
-    async columnWindow(statusId: string, excludeId: string | undefined, before: string | undefined, after: string | undefined): Promise<MoveWindow> {
+    /** The window of a move, read synchronously (a write plans its rank in the same step it writes). */
+    private windowOf(statusId: string, excludeId: string | undefined, before: string | undefined, after: string | undefined): MoveWindow {
         const column = this.column(statusId, excludeId);
         const anchor = (t: TaskRecord): Anchor => ({ id: t.id, rank: t.rank });
         const window: MoveWindow = { last: column.length ? anchor(column[column.length - 1]) : null };
@@ -373,6 +388,10 @@ export class MemoryTasksStore implements TasksStore {
         const a = after ? column.findIndex((t) => t.id === after) : -1;
         if (a >= 0) window.after = { anchor: anchor(column[a]), next: a < column.length - 1 ? anchor(column[a + 1]) : null };
         return window;
+    }
+
+    async columnWindow(statusId: string, excludeId: string | undefined, before: string | undefined, after: string | undefined): Promise<MoveWindow> {
+        return this.windowOf(statusId, excludeId, before, after);
     }
 
     async renumberColumn(statusId: string, _now: string): Promise<void> {

@@ -49,7 +49,7 @@ All under `/api/v1/qcli/tasks`. Lists are `{ items, total }` with `page`/`size` 
 | `GET /projects/{key}/board`, `GET .../board/{statusId}` | viewer | First 50 tasks per status by rank with totals; the pages of one status |
 | `GET /tasks` | viewer | Filters `project`, `status`, `category`, `assignee` (`me`), `reporter`, `label`, `priority`, `due`, `parent`, `q`, `sort`, `page`, `size` |
 | `POST /tasks`, `GET/PUT /tasks/{ref}`, `DELETE /tasks/{ref}?expectedVersion=` | member / viewer / member / admin | A task by `KEY-n` or id; writes carry `expectedVersion` (409 `conflict` with the current task) |
-| `POST /tasks/{ref}/move` | member | `statusId` with `before` / `after` neighbours; no version needed; a status deleted meanwhile is 409 `conflict` |
+| `POST /tasks/{ref}/move` | member | `statusId` with `before` / `after` neighbours (the rank is planned inside the write; a tie renumbers the column once); no version needed; a status deleted meanwhile is 409 `conflict` |
 | `POST /tasks/bulk` | member, per task | Up to 200 refs; each is checked on its own and answered in `results` |
 | `GET/POST /tasks/{ref}/comments`, `PUT/DELETE .../comments/{id}` | viewer / member | Comments; `@name` mentions are checked when they are added (a mention already in the text stays valid when that person later loses access) |
 | `GET /tasks/{ref}/activity` | viewer | One row per field change (who, when, field, from, to) |

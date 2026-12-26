@@ -97,10 +97,18 @@ export interface TaskChange {
     mentions: MentionRecord[];
     /** The column of the task's status is renumbered in the same transaction (a rank grew past 64 characters). */
     renumberColumn?: boolean;
+    /**
+     * Where the task goes in the column of `statusId`: between the neighbours `before` / `after` (task ids; a neighbour that is not in that
+     * column does not count), at the end with none. The store locks the column's status, reads the neighbours and plans the rank inside
+     * the write (renumbering on a tie, once), so the rank is never planned from a read that is older than the write. It sets `rank`.
+     */
+    place?: { statusId: string; before?: string; after?: string };
     now: string;
 }
 
-export interface NewTask extends Omit<TaskRecord, 'number' | 'version' | 'deletedAt' | 'updatedAt'> {
+export interface NewTask extends Omit<TaskRecord, 'number' | 'version' | 'deletedAt' | 'updatedAt' | 'rank'> {
+    /** Without one the task goes to the end of its column, planned inside the write transaction. */
+    rank?: string;
     activity: ActivityRecord[];
     watchers: string[];
     mentions: MentionRecord[];

@@ -24,6 +24,7 @@ import type {
     StatusRecord,
     TaskRecord,
 } from './model';
+import { planPlacementAsync } from './model';
 import { rankAfter, spreadRanks } from './ranks';
 import {
     KeyTakenError,
@@ -619,9 +620,11 @@ export class SqlTasksStore implements TasksStore {
             const next = await db.query<Row>(`SELECT ${q('NextNumber')} FROM ${t('Projects')} WHERE ${q('Id')} = ?`, [input.projectId]);
             if (!next.length) throw new Error('unknown project');
             const number = num(next[0].NextNumber) - 1;
+            // Without a rank the task goes to the end of its column, read now under the lock of the status
+            const rank = input.rank ?? rankAfter((await SqlTasksStore.windowOf(c, input.statusId, undefined, undefined, undefined)).last?.rank ?? null);
             const cols = ['Id', 'ProjectId', 'Number', 'Title', 'Description', 'StatusId', 'Priority', 'ReporterId', 'ParentId', 'DueAt', 'StartAt', 'Rank', 'CompletedAt', 'Version', 'Source', 'SourceRef', 'DeletedAt', 'CreatedAt', 'UpdatedAt'];
             await db.query(`INSERT INTO ${t('Tasks')} (${cols.map(q).join(', ')}) VALUES (${marks(cols.length)})`, [
-                input.id, input.projectId, number, input.title, input.description, input.statusId, input.priority, input.reporterId, input.parentId, input.dueAt, input.startAt, input.rank, input.completedAt, 1, input.source, input.sourceRef,
+                input.id, input.projectId, number, input.title, input.description, input.statusId, input.priority, input.reporterId, input.parentId, input.dueAt, input.startAt, rank, input.completedAt, 1, input.source, input.sourceRef,
                 null, input.createdAt, input.createdAt,
             ]);
             await SqlTasksStore.writeLinks(c, 'Assignees', 'UserId', input.id, input.assignees, now);
@@ -629,8 +632,9 @@ export class SqlTasksStore implements TasksStore {
             await SqlTasksStore.writeActivity(c, input.activity, now);
             await SqlTasksStore.writeWatchers(c, input.id, input.watchers, now);
             await SqlTasksStore.writeMentions(c, input.mentions, now);
+            if (input.rank === undefined && rank.length > 64) await SqlTasksStore.renumber(c, input.statusId, now, false);
             const { activity: _a, watchers: _w, mentions: _m, ...rest } = input;
-            return { ...rest, number, version: 1, deletedAt: null, updatedAt: input.createdAt, assignees: [...input.assignees].sort(), labels: [...input.labels].sort() };
+            return { ...rest, rank: input.rank === undefined && rank.length > 64 ? ((await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [input.id]))!).rank : rank, number, version: 1, deletedAt: null, updatedAt: input.createdAt, assignees: [...input.assignees].sort(), labels: [...input.labels].sort() };
         });
     }
 
@@ -723,9 +727,10 @@ export class SqlTasksStore implements TasksStore {
             const { db, t, q } = c;
             const { hint, suffix } = SqlTasksStore.lock(db.dialect);
             // A task written into a status: that status is locked first (as in a status delete) and must still be one of the task's project
-            if (change.set.statusId !== undefined) {
+            const target = change.place?.statusId ?? change.set.statusId;
+            if (target !== undefined) {
                 const owner = await db.query<Row>(`SELECT ${q('ProjectId')} FROM ${t('Tasks')} WHERE ${q('Id')} = ?`, [id]);
-                if (owner.length && !(await SqlTasksStore.lockStatus(c, change.set.statusId, String(owner[0].ProjectId)))) throw new StatusGoneError(change.set.statusId);
+                if (owner.length && !(await SqlTasksStore.lockStatus(c, target, String(owner[0].ProjectId)))) throw new StatusGoneError(target);
             }
             const locked = await db.query<Row>(`SELECT ${q('Version')}, ${q('DeletedAt')} FROM ${t('Tasks')}${hint} WHERE ${q('Id')} = ?${suffix}`, [id]);
             if (!locked.length || locked[0].DeletedAt !== null) return { ok: false, reason: 'not_found' } as const;
@@ -733,10 +738,22 @@ export class SqlTasksStore implements TasksStore {
                 const current = (await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [id]))!;
                 return { ok: false, reason: 'conflict', current } as const;
             }
+            const set = { ...change.set };
+            let renumberAfter = !!change.renumberColumn;
+            if (change.place) {
+                // The column is locked (its status row): the neighbours are read now, in this transaction, and a renumbering is done in it too
+                const place = change.place;
+                const plan = await planPlacementAsync(
+                    () => SqlTasksStore.windowOf(c, place.statusId, id, place.before, place.after),
+                    () => SqlTasksStore.renumber(c, place.statusId, change.now, false),
+                );
+                set.rank = plan.rank;
+                renumberAfter = renumberAfter || plan.renumber;
+            }
             const sets: string[] = [`${q('Version')} = ${q('Version')} + 1`, `${q('UpdatedAt')} = ?`];
             const values: unknown[] = [change.now];
             const columns: Record<string, string> = { title: 'Title', description: 'Description', statusId: 'StatusId', priority: 'Priority', parentId: 'ParentId', dueAt: 'DueAt', startAt: 'StartAt', rank: 'Rank', completedAt: 'CompletedAt' };
-            for (const [key, value] of Object.entries(change.set)) {
+            for (const [key, value] of Object.entries(set)) {
                 if (value === undefined || !columns[key]) continue;
                 sets.push(`${q(columns[key])} = ?`);
                 values.push(value);
@@ -748,8 +765,8 @@ export class SqlTasksStore implements TasksStore {
             await SqlTasksStore.writeWatchers(c, id, change.watchers, change.now);
             await SqlTasksStore.writeMentions(c, change.mentions, change.now);
             const task = (await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [id]))!;
-            if (change.renumberColumn) await SqlTasksStore.renumber(c, task.statusId, change.now, false);
-            return { ok: true, value: change.renumberColumn ? (await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [id]))! : task } as const;
+            if (renumberAfter) await SqlTasksStore.renumber(c, task.statusId, change.now, false);
+            return { ok: true, value: renumberAfter ? (await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [id]))! : task } as const;
         });
     }
 
@@ -789,26 +806,30 @@ export class SqlTasksStore implements TasksStore {
 
     // ------------------------------------------------------------------ the place of a task in a column
 
+    /** What a move needs to know of the target status, read on the connection of the caller (inside a write transaction or alone). */
+    private static async windowOf(c: Ctx, statusId: string, excludeId: string | undefined, before: string | undefined, after: string | undefined): Promise<MoveWindow> {
+        const { db, t, q } = c;
+        const base = `FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL AND ${q('Id')} <> ?`;
+        const exclude = excludeId ?? '';
+        const one = SqlTasksStore.limit(db.dialect, 1);
+        const anchor = (r: Row | undefined): Anchor | null => (r ? { id: String(r.Id), rank: String(r.Rank) } : null);
+        const read = async (extra: string, params: unknown[], order: 'ASC' | 'DESC'): Promise<Anchor | null> =>
+            anchor((await db.query<Row>(`SELECT ${q('Id')}, ${q('Rank')} ${base}${extra} ORDER BY ${q('Rank')} ${order}, ${q('Id')} ${order}${one.sql}`, [statusId, exclude, ...params, ...one.params]))[0]);
+        const window: MoveWindow = { last: await read('', [], 'DESC') };
+        const find = async (id: string) => anchor((await db.query<Row>(`SELECT ${q('Id')}, ${q('Rank')} ${base} AND ${q('Id')} = ?`, [statusId, exclude, id]))[0]);
+        if (before) {
+            const a = await find(before);
+            if (a) window.before = { anchor: a, prev: await read(` AND (${q('Rank')} < ? OR (${q('Rank')} = ? AND ${q('Id')} < ?))`, [a.rank, a.rank, a.id], 'DESC') };
+        }
+        if (after) {
+            const a = await find(after);
+            if (a) window.after = { anchor: a, next: await read(` AND (${q('Rank')} > ? OR (${q('Rank')} = ? AND ${q('Id')} > ?))`, [a.rank, a.rank, a.id], 'ASC') };
+        }
+        return window;
+    }
+
     async columnWindow(statusId: string, excludeId: string | undefined, before: string | undefined, after: string | undefined): Promise<MoveWindow> {
-        return this.session(async ({ db, t, q }) => {
-            const base = `FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL AND ${q('Id')} <> ?`;
-            const exclude = excludeId ?? '';
-            const one = SqlTasksStore.limit(db.dialect, 1);
-            const anchor = (r: Row | undefined): Anchor | null => (r ? { id: String(r.Id), rank: String(r.Rank) } : null);
-            const read = async (extra: string, params: unknown[], order: 'ASC' | 'DESC'): Promise<Anchor | null> =>
-                anchor((await db.query<Row>(`SELECT ${q('Id')}, ${q('Rank')} ${base}${extra} ORDER BY ${q('Rank')} ${order}, ${q('Id')} ${order}${one.sql}`, [statusId, exclude, ...params, ...one.params]))[0]);
-            const window: MoveWindow = { last: await read('', [], 'DESC') };
-            const find = async (id: string) => anchor((await db.query<Row>(`SELECT ${q('Id')}, ${q('Rank')} ${base} AND ${q('Id')} = ?`, [statusId, exclude, id]))[0]);
-            if (before) {
-                const a = await find(before);
-                if (a) window.before = { anchor: a, prev: await read(` AND (${q('Rank')} < ? OR (${q('Rank')} = ? AND ${q('Id')} < ?))`, [a.rank, a.rank, a.id], 'DESC') };
-            }
-            if (after) {
-                const a = await find(after);
-                if (a) window.after = { anchor: a, next: await read(` AND (${q('Rank')} > ? OR (${q('Rank')} = ? AND ${q('Id')} > ?))`, [a.rank, a.rank, a.id], 'ASC') };
-            }
-            return window;
-        });
+        return this.session((c) => SqlTasksStore.windowOf(c, statusId, excludeId, before, after));
     }
 
     private static async renumber(c: Ctx, statusId: string, now: string, own = true): Promise<void> {
