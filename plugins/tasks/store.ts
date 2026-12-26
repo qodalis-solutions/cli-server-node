@@ -1,0 +1,245 @@
+import type { PageRequest } from '@qodalis/cli-server-abstractions';
+import type {
+    ActivityRecord,
+    Anchor,
+    CommentRecord,
+    LabelRecord,
+    MemberRecord,
+    MentionRecord,
+    MoveWindow,
+    Priority,
+    ProjectRecord,
+    StatusCategory,
+    StatusRecord,
+    TaskRecord,
+} from './model';
+
+/** Whose projects a query may read: every one (`tasks:admin`, the system), or those a user can see (not private, or a member by id or group). */
+export type AccessScope = { all: true } | { userId: string; groups: string[] };
+
+export interface Page<T> {
+    items: T[];
+    total: number;
+}
+
+/** The result of a write guarded by a version. */
+export type Updated<T> = { ok: true; value: T } | { ok: false; reason: 'not_found' } | { ok: false; reason: 'conflict'; current: T };
+
+export type ProjectArchivedFilter = 'true' | 'false' | 'all';
+
+export interface ProjectListQuery {
+    scope: AccessScope;
+    archived: ProjectArchivedFilter;
+    q?: string;
+    paging: PageRequest;
+}
+
+export interface ProjectRow extends ProjectRecord {
+    /** Tasks that are not deleted, and those in a status that is not `done`. */
+    taskCount: number;
+    openCount: number;
+}
+
+export const TASK_SORT_FIELDS = ['created', 'updated', 'due', 'priority', 'title', 'number'] as const;
+export type TaskSortField = (typeof TASK_SORT_FIELDS)[number];
+
+export interface TaskQuery {
+    scope: AccessScope;
+    projectId?: string;
+    /** A status id, or its name (case-insensitive, any project). */
+    statusId?: string;
+    statusName?: string;
+    category?: StatusCategory;
+    assigneeId?: string;
+    reporterId?: string;
+    /** A label id, or its name (case-insensitive, any project). */
+    labelId?: string;
+    labelName?: string;
+    priority?: Priority;
+    due?: 'overdue' | 'today' | 'week' | 'none';
+    /** The parent task's id, or `none`: top-level tasks. */
+    parentId?: string | 'none';
+    q?: string;
+    /** `q` written as a ref (`RB-42`): matches that task too. */
+    qRef?: { key: string; number: number };
+    sort: { field: TaskSortField; desc: boolean };
+    paging: PageRequest;
+    /** The boundaries of the due filters, as ISO times (the clock of the service). */
+    now: string;
+    startOfToday: string;
+    endOfToday: string;
+    endOfWeek: string;
+}
+
+/** A task as a list or the board reads it: no description, with what a card shows that is not stored on the task row. */
+export interface TaskRow extends Omit<TaskRecord, 'description'> {
+    subtaskCount: number;
+    /** The number of the parent task (it is in the same project, so the ref is the project's key and this). */
+    parentNumber: number | null;
+}
+
+export interface BoardColumn {
+    statusId: string;
+    total: number;
+    items: TaskRow[];
+}
+
+/** What one write of a task changes, all in one transaction. */
+export interface TaskChange {
+    /** The version the write expects; absent for a move (last move wins). */
+    expectedVersion?: number;
+    set: Partial<Pick<TaskRecord, 'title' | 'description' | 'statusId' | 'priority' | 'parentId' | 'dueAt' | 'startAt' | 'rank' | 'completedAt'>>;
+    /** The full lists, when they change. */
+    assignees?: string[];
+    labels?: string[];
+    activity: ActivityRecord[];
+    watchers: string[];
+    mentions: MentionRecord[];
+    /** The column of the task's status is renumbered in the same transaction (a rank grew past 64 characters). */
+    renumberColumn?: boolean;
+    now: string;
+}
+
+export interface NewTask extends Omit<TaskRecord, 'number' | 'version' | 'deletedAt' | 'updatedAt'> {
+    activity: ActivityRecord[];
+    watchers: string[];
+    mentions: MentionRecord[];
+}
+
+export type MyWorkKind = 'assigned' | 'due' | 'mentioned' | 'watching';
+export const MY_WORK_KINDS: readonly MyWorkKind[] = ['assigned', 'due', 'mentioned', 'watching'];
+
+export interface MyWorkRow {
+    kind: MyWorkKind;
+    task: TaskRow;
+    /** For `mentioned`: when. */
+    at: string | null;
+}
+
+export interface MyWorkQuery {
+    userId: string;
+    scope: AccessScope;
+    /** At most this many rows of each kind asked for. */
+    limit: number;
+    now: string;
+    /** `due`: tasks due before this time. */
+    dueBefore: string;
+}
+
+export class KeyTakenError extends Error {
+    constructor(readonly key: string) {
+        super(`the project key ${key} is taken`);
+        this.name = 'KeyTakenError';
+    }
+}
+
+/** The effect a status change has on the `completedAt` of the tasks it holds. */
+export type CompletedEffect = 'set' | 'clear' | 'keep';
+
+/**
+ * Where projects, tasks and their people live. Both stores (memory, SQL) keep to one contract; the service decides, the store writes
+ * (every write that touches several rows is one transaction in the SQL store). Times are ISO 8601 UTC text.
+ */
+export interface TasksStore {
+    readonly kind: 'memory' | 'sql';
+    ready(): Promise<void>;
+    close(): Promise<void>;
+
+    // ---- projects
+    /** Inserts a project with its first statuses and members; throws {@link KeyTakenError} for a key in use. */
+    createProject(project: ProjectRecord, statuses: StatusRecord[], members: MemberRecord[]): Promise<void>;
+    getProject(by: { id: string } | { key: string }): Promise<ProjectRecord | undefined>;
+    getProjects(ids: string[]): Promise<ProjectRecord[]>;
+    listProjects(query: ProjectListQuery): Promise<Page<ProjectRow>>;
+    updateProject(id: string, expectedVersion: number | undefined, patch: Partial<Pick<ProjectRecord, 'name' | 'description' | 'private' | 'archivedAt'>>, now: string): Promise<Updated<ProjectRecord>>;
+    /** Deletes the project and everything in it. */
+    deleteProject(id: string): Promise<void>;
+    getMembers(projectId: string): Promise<MemberRecord[]>;
+    getMembersOf(projectIds: string[]): Promise<MemberRecord[]>;
+    replaceMembers(projectId: string, members: MemberRecord[], now: string): Promise<void>;
+
+    // ---- workflow
+    listStatuses(projectId: string): Promise<StatusRecord[]>;
+    getStatuses(ids: string[]): Promise<StatusRecord[]>;
+    insertStatus(status: StatusRecord, now: string): Promise<void>;
+    /** Saves the name, category and color; `completed` says what the change does to the `completedAt` of its tasks. */
+    updateStatus(status: StatusRecord, completed: CompletedEffect, now: string): Promise<void>;
+    reorderStatuses(projectId: string, ids: string[], now: string): Promise<void>;
+    /** Moves the tasks to `moveTo` (after its last task, in their order, with `completedAt` as `completed` says) and deletes the status. Returns the tasks moved. */
+    deleteStatus(projectId: string, id: string, moveTo: string, completed: CompletedEffect, now: string): Promise<number>;
+
+    // ---- labels
+    listLabels(projectId: string): Promise<LabelRecord[]>;
+    getLabels(ids: string[]): Promise<LabelRecord[]>;
+    insertLabel(label: LabelRecord, now: string): Promise<void>;
+    updateLabel(label: LabelRecord, now: string): Promise<void>;
+    deleteLabel(projectId: string, id: string): Promise<void>;
+
+    // ---- tasks
+    /** Inserts a task with the next number of its project, taken in the same transaction (a failed insert takes none), with its activity, watchers and mentions. */
+    createTask(task: NewTask, now: string): Promise<TaskRecord>;
+    getTask(by: { id: string } | { projectId: string; number: number }): Promise<TaskRecord | undefined>;
+    listTasks(query: TaskQuery): Promise<Page<TaskRow>>;
+    /** The first `perStatus` tasks of every status of the project, by rank, with each status's total. */
+    board(projectId: string, perStatus: number): Promise<BoardColumn[]>;
+    boardPage(projectId: string, statusId: string, paging: PageRequest): Promise<Page<TaskRow>>;
+    updateTask(id: string, change: TaskChange): Promise<Updated<TaskRecord>>;
+    countSubtasks(taskId: string): Promise<number>;
+    /** Soft-deletes the task and its subtasks (`deletedAt`), with the activity row; guarded by the version when given. */
+    softDeleteTask(id: string, expectedVersion: number | undefined, activity: ActivityRecord, now: string): Promise<Updated<TaskRecord>>;
+    /** Removes for good the tasks deleted before `before`, with their comments, activity, watchers, mentions and links. Returns the tasks removed. */
+    purgeDeleted(before: string): Promise<number>;
+
+    // ---- the place of a task in a column
+    /** What a move needs to know of the target status (without the moving task). */
+    columnWindow(statusId: string, excludeId: string | undefined, before: string | undefined, after: string | undefined): Promise<MoveWindow>;
+    /** Gives the tasks of the status new, evenly spread ranks in their order (one transaction). */
+    renumberColumn(statusId: string, now: string): Promise<void>;
+    lastRank(statusId: string): Promise<Anchor | null>;
+
+    // ---- comments, activity, watchers, mentions
+    insertComment(comment: CommentRecord, activity: ActivityRecord, mentions: MentionRecord[], watchers: string[]): Promise<void>;
+    getComment(id: string): Promise<CommentRecord | undefined>;
+    updateComment(id: string, patch: { body?: string; editedAt?: string | null; deletedAt?: string | null }, activity: ActivityRecord, mentions: MentionRecord[], now: string): Promise<CommentRecord | undefined>;
+    listComments(taskId: string, paging: PageRequest): Promise<Page<CommentRecord>>;
+    listActivity(taskId: string, paging: PageRequest): Promise<Page<ActivityRecord>>;
+    addWatchers(taskId: string, userIds: string[], now: string): Promise<void>;
+    removeWatcher(taskId: string, userId: string): Promise<void>;
+    listWatchers(taskId: string): Promise<string[]>;
+    markMentionsRead(taskId: string, userId: string, now: string): Promise<void>;
+
+    // ---- my work
+    myWork(kind: MyWorkKind, query: MyWorkQuery): Promise<MyWorkRow[]>;
+    myWorkCounts(query: MyWorkQuery): Promise<Record<MyWorkKind, number>>;
+}
+
+/** The order of the tasks list: the field, then the id. */
+export function compareTaskRows(a: TaskRow & { title: string }, b: TaskRow & { title: string }, sort: { field: TaskSortField; desc: boolean }, key: (row: TaskRow) => string, weight: (p: Priority) => number): number {
+    const dir = sort.desc ? -1 : 1;
+    const cmp = (x: string | number, y: string | number) => (x < y ? -1 : x > y ? 1 : 0);
+    let r = 0;
+    switch (sort.field) {
+        case 'created':
+            r = cmp(a.createdAt, b.createdAt);
+            break;
+        case 'updated':
+            r = cmp(a.updatedAt, b.updatedAt);
+            break;
+        case 'due': {
+            // No due time sorts last in both directions
+            if (a.dueAt === null || b.dueAt === null) return a.dueAt === b.dueAt ? cmp(a.id, b.id) : a.dueAt === null ? 1 : -1;
+            r = cmp(a.dueAt, b.dueAt);
+            break;
+        }
+        case 'priority':
+            r = cmp(weight(a.priority), weight(b.priority));
+            break;
+        case 'title':
+            r = cmp(a.title.toLowerCase(), b.title.toLowerCase());
+            break;
+        case 'number':
+            r = cmp(key(a), key(b)) || cmp(a.number, b.number);
+            break;
+    }
+    return r * dir || cmp(a.id, b.id);
+}
