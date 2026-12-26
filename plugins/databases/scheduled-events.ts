@@ -79,7 +79,7 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         private readonly connection: CliSqlConnection,
         options: ScheduledTableOptions,
         private readonly ready: Promise<void> = Promise.resolve(),
-        private readonly clock: () => Date = () => new Date(),
+        private readonly clock?: () => Date,
     ) {
         this.table = qcliTableName('ScheduledEvents', options);
         this.schema = options.schema;
@@ -88,6 +88,23 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
     private async session<T>(fn: (db: CliSqlSession, t: string, q: (n: string) => string) => Promise<T>): Promise<T> {
         await this.ready;
         return this.connection.session((db) => fn(db, quoteTable(db.dialect, this.table, this.schema), (n) => quoteIdent(db.dialect, n)));
+    }
+
+    /**
+     * The time every comparison uses (contract 30): the database's own current time, so copies whose clocks differ agree on what is due and on when a claim lapses.
+     * A `clock` given to the store (tests) replaces it.
+     */
+    private async now(db: CliSqlSession): Promise<Date> {
+        if (this.clock) return this.clock();
+        const sql: Record<CliSqlDialect, string> = {
+            postgres: `SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`,
+            mysql: `SELECT DATE_FORMAT(UTC_TIMESTAMP(3), '%Y-%m-%dT%H:%i:%s.%fZ') AS t`,
+            mssql: `SELECT FORMAT(SYSUTCDATETIME(), 'yyyy-MM-ddTHH:mm:ss.fffZ') AS t`,
+            sqlite: `SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS t`,
+        };
+        const t = String((await db.query<Row>(sql[db.dialect]))[0]?.t ?? '');
+        const parsed = Date.parse(t.replace(/(\.\d{3})\d*Z$/, '$1Z'));
+        return Number.isNaN(parsed) ? new Date() : new Date(parsed);
     }
 
     private static page(dialect: CliSqlDialect, take: number, skip: number): { sql: string; params: number[] } {
@@ -130,7 +147,7 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
             const text = (v: string) => (db.dialect === 'postgres' ? `CAST(${v} AS text)` : v);
             const place = columns.map((c) => (c === 'Hops' ? (db.dialect === 'postgres' ? 'CAST(? AS integer)' : '?') : text('?')));
             const owner = e.requestedBy ? ` AND (SELECT COUNT(*) FROM ${t} WHERE ${q('RequestedBy')} = ?) < ?` : '';
-            const params: unknown[] = [e.id, e.type, e.source, JSON.stringify(e.data ?? {}), JSON.stringify(e.audience ?? {}), e.correlationId ?? null, e.causationId ?? null, e.hops, e.notBefore, e.requestedAt, e.requestedBy ?? null, this.clock().toISOString(), limits.maxRows, ...(e.requestedBy ? [e.requestedBy, limits.maxOwnerRows] : [])];
+            const params: unknown[] = [e.id, e.type, e.source, JSON.stringify(e.data ?? {}), JSON.stringify(e.audience ?? {}), e.correlationId ?? null, e.causationId ?? null, e.hops, e.notBefore, e.requestedAt, e.requestedBy ?? null, (await this.now(db)).toISOString(), limits.maxRows, ...(e.requestedBy ? [e.requestedBy, limits.maxOwnerRows] : [])];
             const from = db.dialect === 'mysql' ? ' FROM DUAL' : '';
             try {
                 await db.query(`INSERT INTO ${t} (${columns.map(q).join(', ')}) SELECT ${place.join(', ')}${from} WHERE (SELECT COUNT(*) FROM ${t}) < ?${owner}`, params);
@@ -173,8 +190,9 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         return this.session(async (db, t, q) => {
             // Taken with a claim of its own, so a row that a copy is releasing is not cancelled (404: it goes out)
             const token = randomUUID();
-            const now = this.clock().toISOString();
-            await db.query(`UPDATE ${t} SET ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ? WHERE ${q('Id')} = ? AND (${q('ClaimToken')} IS NULL OR ${q('LeaseUntil')} < ?)`, [token, new Date(this.clock().getTime() + 60_000).toISOString(), id, now]);
+            const nowDate = await this.now(db);
+            const now = nowDate.toISOString();
+            await db.query(`UPDATE ${t} SET ${q('ClaimToken')} = ?, ${q('LeaseUntil')} = ? WHERE ${q('Id')} = ? AND (${q('ClaimToken')} IS NULL OR ${q('LeaseUntil')} < ?)`, [token, new Date(nowDate.getTime() + 60_000).toISOString(), id, now]);
             const mine = await db.query<Row>(`SELECT ${q('Id')} FROM ${t} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [id, token]);
             if (mine.length === 0) return false;
             await db.query(`DELETE FROM ${t} WHERE ${q('Id')} = ? AND ${q('ClaimToken')} = ?`, [id, token]);
@@ -182,8 +200,10 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         });
     }
 
-    async claimDue(now: Date, limit: number, claimMs: number): Promise<CliScheduledClaim[]> {
+    /** `_now` is the calling copy's clock and is not used: the database's time decides what is due (contract 30). */
+    async claimDue(_now: Date, limit: number, claimMs: number): Promise<CliScheduledClaim[]> {
         return this.session(async (db, t, q) => {
+            const now = await this.now(db);
             const nowIso = now.toISOString();
             const token = randomUUID();
             const lease = new Date(now.getTime() + claimMs).toISOString();

@@ -282,7 +282,7 @@ export class DatabaseEventTransport implements ICliEventTransport {
             if ('status' in run && run.status === 'failed') throw new Error(`events schema: ${run.error}`);
         });
         this._ready.catch(() => undefined);
-        this.scheduledEvents = new DatabaseScheduledEventStore(options.connection, options, this._ready, () => this.now());
+        this.scheduledEvents = new DatabaseScheduledEventStore(options.connection, options, this._ready, this.options.clock ? () => this.now() : undefined);
     }
 
     ready(): Promise<void> {

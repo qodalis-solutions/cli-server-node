@@ -10,7 +10,9 @@ import {
     EVENT_GROUP_NAME,
     MIN_EVENT_RATE,
     MAX_EVENT_RATE,
+    SCHEDULED_CLAIM_MARGIN_MS,
     SCHEDULED_CLAIM_MS,
+    SCHEDULED_PAGE,
     MAX_MEMORY_SCHEDULED_BYTES,
     MAX_SCHEDULED_DATA_BYTES,
     MAX_SCHEDULED_PER_CALLER,
@@ -59,6 +61,8 @@ export interface CliEventBusOptions {
     stats?: boolean;
     /** How often this copy releases the scheduled events that are due (default 5,000 ms, contract 28.1). */
     scheduledSweepMs?: number;
+    /** How long a claim on scheduled rows lasts (default 60,000 ms, contract 30); tests shorten it. */
+    scheduledClaimMs?: number;
 }
 
 /** Events published before the bus attached to its transport are held, up to this many. */
@@ -286,15 +290,7 @@ export class CliEventBus implements ICliEventBus {
     private async _deliverFromOtherCopy(event: CliEvent): Promise<void> {
         // The copy that delivers decides who may receive, from its own catalog; only the publisher's narrowing travelled (contract 21.1), so a type
         // changed or deleted here takes effect here whatever the publishing copy still believed
-        const declared = this._options.catalog?.()?.find(event.type);
-        const spec = declared?.audience;
-        const narrow = event.audience?.narrow;
-        const userOfSpec = typeof spec === 'object' && spec.user ? event.audience?.userId : undefined;
-        event.audience = resolveEventAudience(spec, {
-            ...((userOfSpec ?? narrow?.userId) !== undefined ? { userId: userOfSpec ?? narrow?.userId } : {}),
-            ...(narrow?.userIds ? { userIds: narrow.userIds } : {}),
-            ...(narrow?.permission ? { permission: narrow.permission } : {}),
-        });
+        event.audience = this._audienceNow(event, false);
         this._remember(event);
         await this._runBroadcast(event);
     }
@@ -579,16 +575,35 @@ export class CliEventBus implements ICliEventBus {
         return (await this._scheduledStore()?.countsByType()) ?? {};
     }
 
-    /** Releases the scheduled events that are due: this copy claims them (a conditional update) and publishes each as an ordinary event. One sweep at a time. */
+    /**
+     * Releases the scheduled events that are due (contract 30): this copy claims a page of rows (a conditional update), releases each as an ordinary event
+     * and claims the next page until one comes back short, so 10,000 events due at 09:00 are out in seconds. A row whose claim is close to expiring is given back
+     * to the next sweep, and a failing release ends the sweep. One sweep at a time.
+     */
     async sweepScheduled(): Promise<number> {
         if (this._sweeping || this._stopped || !this._transportStarted) return 0;
         const store = this._scheduledStore();
         if (!store) return 0;
         this._sweeping = true;
         let released = 0;
+        const claimMs = this._options.scheduledClaimMs ?? SCHEDULED_CLAIM_MS;
+        const margin = Math.min(SCHEDULED_CLAIM_MARGIN_MS, claimMs / 6);
         try {
-            for (const claim of await store.claimDue(new Date(), 100, SCHEDULED_CLAIM_MS)) {
-                if (await this._release(store, claim)) released++;
+            for (;;) {
+                const claims = await store.claimDue(new Date(), SCHEDULED_PAGE, claimMs);
+                const claimedAt = Date.now();
+                let stop = false;
+                for (let i = 0; i < claims.length; i++) {
+                    if (stop || Date.now() - claimedAt > claimMs - margin) {
+                        // Too late to publish this row safely: another copy may take it once the claim lapses, so give it back now
+                        stop = true;
+                        await store.unclaim(claims[i]).catch(() => undefined);
+                        continue;
+                    }
+                    if (await this._release(store, claims[i])) released++;
+                    else stop = true;
+                }
+                if (stop || claims.length < SCHEDULED_PAGE) break;
             }
         } catch (err) {
             this._logOnce('scheduled-sweep', `releasing scheduled events failed: ${(err as Error)?.message ?? err}`, true);
@@ -598,10 +613,28 @@ export class CliEventBus implements ICliEventBus {
         return released;
     }
 
-    /** One due row becomes an ordinary event: the same id, `timestamp` now, `requestedAt` the time it was asked for. A publish that fails leaves the row for the next sweep. */
+    /** The audience of an event from this copy's catalog as it is now, with only the publisher's narrowing kept (contract 21.1 and 30). Undeclared types keep their audience. */
+    private _audienceNow(event: CliEvent, keepUndeclared: boolean): CliEventAudience {
+        const declared = this._options.catalog?.()?.find(event.type);
+        if (!declared && keepUndeclared) return event.audience;
+        const spec = declared?.audience;
+        const narrow = event.audience?.narrow;
+        const userOfSpec = typeof spec === 'object' && spec.user ? event.audience?.userId : undefined;
+        return resolveEventAudience(spec, {
+            ...((userOfSpec ?? narrow?.userId) !== undefined ? { userId: userOfSpec ?? narrow?.userId } : {}),
+            ...(narrow?.userIds ? { userIds: narrow.userIds } : {}),
+            ...(narrow?.permission ? { permission: narrow.permission } : {}),
+        });
+    }
+
+    /**
+     * One due row becomes an ordinary event: the same id, `timestamp` now, `requestedAt` the time it was asked for, the audience of the type's declaration as it is now.
+     * The row is deleted as soon as the transport took the event, before any local handler runs (contract 30). A publish that fails leaves the row for the next sweep.
+     */
     private async _release(store: ICliScheduledEventStore, claim: CliScheduledClaim): Promise<boolean> {
         const released = releaseScheduledEvent(claim.event, new Date().toISOString());
         const event: CliEvent = { ...released, audience: released.audience as CliEventAudience };
+        event.audience = this._audienceNow(event, true);
         try {
             await this._transport.publish([event]);
             this._options.health?.ok();
@@ -611,11 +644,11 @@ export class CliEventBus implements ICliEventBus {
             await store.unclaim(claim).catch(() => undefined);
             return false;
         }
+        await store.complete(claim).catch(() => undefined);
         // Counted as published when it is released, not when it was asked for
         this.stats?.publish(event.type, Date.now());
         this._remember(event);
         await this._runBroadcast(event);
-        await store.complete(claim).catch(() => undefined);
         return true;
     }
 

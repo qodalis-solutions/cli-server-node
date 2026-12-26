@@ -316,11 +316,13 @@ function suite(name: string, backend: Backend): void {
                 const a = await copyOf(r, 0, 'copy-a', 3_600_000);
                 await a.bus.publish('t:first_one', {}, undefined, { notBefore: inMs(60_000) });
                 await a.bus.publish('t:second%x', {}, undefined, { notBefore: inMs(120_000) });
-                await a.bus.publish('other:thing', {}, undefined, { notBefore: inMs(1_000) });
+                await a.bus.publish('other:thing', {}, undefined, { notBefore: inMs(300) });
                 expect((await a.bus.listScheduled('t:*', 1, 10)).items.map((e) => e.type)).toEqual(['t:first_one', 't:second%x']);
                 expect((await a.bus.listScheduled('t:first_one', 1, 10)).total).toBe(1);
                 expect((await a.bus.listScheduled('*', 1, 2)).items).toHaveLength(2);
-                const claimed = await a.bus.scheduledStore!.claimDue(new Date(Date.now() + 2_000), 10, 60_000);
+                // The database decides what is due (contract 30), so the row is waited for instead of asking with a later clock
+                await new Promise((resolve) => setTimeout(resolve, 400));
+                const claimed = await a.bus.scheduledStore!.claimDue(new Date(), 10, 60_000);
                 expect(claimed.map((c) => c.event.type)).toEqual(['other:thing']);
                 expect(await a.bus.cancelScheduled(claimed[0].event.id)).toBe(false);
                 const first = (await a.bus.listScheduled('t:first_one', 1, 10)).items[0];
