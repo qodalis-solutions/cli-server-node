@@ -33,6 +33,15 @@ end
 return {1, nextVersion}
 `;
 
+/** The versions of the keys in `KEYS`, in order (`0` for a key without one): one round trip, no values. */
+export const REDIS_CONFIG_VERSIONS_SCRIPT = `
+local out = {}
+for i, key in ipairs(KEYS) do
+    out[i] = tonumber(redis.call('HGET', key, 'version') or '0') or 0
+end
+return out
+`;
+
 /** The Redis commands the store uses: an ioredis client fits (`new Redis(...)`). */
 export interface CliRedisConfigClient {
     hgetall(key: string): Promise<Record<string, string>>;
@@ -119,6 +128,12 @@ export class CliRedisConfigStore implements ICliConfigStore {
 
     async read(provider: string, section: string): Promise<CliConfigStoredSection> {
         return parseHash(await this.client.hgetall(this.keyOf(provider, section)));
+    }
+
+    async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {
+        if (sections.length === 0) return [];
+        const reply = await this.client.eval(REDIS_CONFIG_VERSIONS_SCRIPT, sections.length, ...sections.map((s) => this.keyOf(s.provider, s.section)));
+        return Array.isArray(reply) ? reply.map((v) => Number(v) || 0) : sections.map(() => 0);
     }
 
     async write(

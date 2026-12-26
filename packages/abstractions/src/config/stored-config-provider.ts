@@ -64,6 +64,8 @@ export interface CliReloadableConfigProvider {
     readonly reloadSource?: string;
     /** Reads the section again and applies what changed; whether anything did. Throws when it cannot, leaving the section as it was. */
     reloadSection(sectionId: string): Promise<boolean>;
+    /** The store the sections are kept in and the version of each this copy holds, for the periodic comparison with the store (contract 36). */
+    heldVersions?(): { store: ICliConfigStore; sections: Array<{ id: string; version: number }> } | undefined;
 }
 
 export function isReloadableConfigProvider(provider: unknown): provider is CliReloadableConfigProvider {
@@ -242,6 +244,11 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         if (!setting) return section?.allowCustomKeys && isStored ? 'setting' : undefined;
         if (setting.mutable !== false && isStored) return 'setting';
         return setting.source === 'code' || setting.source === 'environment' ? 'code' : 'default';
+    }
+
+    /** The store of the sections and the version of each this copy holds (a section not loaded yet holds 0). */
+    heldVersions(): { store: ICliConfigStore; sections: Array<{ id: string; version: number }> } {
+        return { store: this.ensureStore(), sections: this.sections.map((s) => ({ id: s.id, version: this.cache.get(s.id)?.version ?? 0 })) };
     }
 
     /**

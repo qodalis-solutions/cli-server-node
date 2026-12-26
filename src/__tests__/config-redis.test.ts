@@ -16,6 +16,7 @@ import {
     CliRedisConfigStore,
     DEFAULT_REDIS_CONFIG_KEY_PREFIX,
     REDIS_CONFIG_WRITE_SCRIPT,
+    REDIS_CONFIG_VERSIONS_SCRIPT,
     configRedisInstalledPlugin,
     type CliRedisConfigClient,
 } from '@qodalis/cli-server-plugin-config-redis';
@@ -256,5 +257,29 @@ describe.skipIf(!REDIS_URL)('CliRedisConfigStore (real Redis, QCLI_TEST_REDIS)',
         expect(final.version).toBe(10);
         expect(Object.keys(final.values)).toHaveLength(10);
         await expect(b.write('p', 's', { k0: 'x' }, 3)).rejects.toBeInstanceOf(CliConfigConflictError);
+    });
+});
+
+describe('CliRedisConfigStore.versions', () => {
+    it('asks the versions of the sections in one script call, 0 for a section with nothing stored', async () => {
+        const redis = new FakeRedis();
+        const scripts: Array<{ script: string; keys: string[] }> = [];
+        const client: CliRedisConfigClient = {
+            hgetall: (key) => redis.hgetall(key),
+            eval: async (script, n, ...args) => {
+                if (script === REDIS_CONFIG_VERSIONS_SCRIPT) {
+                    const keys = args.slice(0, n).map(String);
+                    scripts.push({ script, keys });
+                    return keys.map((k) => Number(redis.hashes.get(k)?.get('version') ?? '0'));
+                }
+                return redis.eval(script, n, ...args);
+            },
+        };
+        const store = new CliRedisConfigStore({ client });
+        await store.write('p', 's', { a: 1 });
+        await store.write('p', 's', { a: 2 });
+        expect(await store.versions([{ provider: 'p', section: 's' }, { provider: 'p', section: 'none' }])).toEqual([2, 0]);
+        expect(scripts).toHaveLength(1);
+        expect(scripts[0].keys).toEqual([store.keyOf('p', 's'), store.keyOf('p', 'none')]);
     });
 });

@@ -42,6 +42,12 @@ export interface ICliConfigStore {
     /** A section's values; `{ values: {}, version: 0 }` when nothing is stored. */
     read(provider: string, section: string): Promise<CliConfigStoredSection>;
     /**
+     * The versions of the sections asked for, in the same order (0 for a section with nothing stored), in one query without the values: a copy
+     * compares them with the versions it holds to find the sections that changed without it hearing of it (contract 36). Optional: without it a
+     * copy reads every section again instead.
+     */
+    versions?(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]>;
+    /**
      * Applies `changes` to a section atomically (`null` removes a key) and returns the section
      * as stored. With `expectedVersion`, throws {@link CliConfigConflictError} when the stored
      * version differs.
@@ -138,6 +144,10 @@ export class InMemoryConfigStore implements ICliConfigStore {
 
     async read(provider: string, section: string): Promise<CliConfigStoredSection> {
         return readSection(this.data, provider, section);
+    }
+
+    async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {
+        return sections.map((s) => this.data[s.provider]?.[s.section]?.version ?? 0);
     }
 
     async write(
@@ -275,6 +285,11 @@ export class JsonFileConfigStore implements ICliConfigStore {
 
     async read(provider: string, section: string): Promise<CliConfigStoredSection> {
         return readSection(this.load(), provider, section);
+    }
+
+    async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {
+        const data = this.load();
+        return sections.map((s) => data[s.provider]?.[s.section]?.version ?? 0);
     }
 
     async write(

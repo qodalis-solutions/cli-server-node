@@ -430,6 +430,11 @@ export interface CliServerConfigOptions {
     environment?: CliHostEnvironmentOptions;
     /** Register the `config` command (default true). */
     command?: boolean;
+    /**
+     * How a copy keeps up with the settings other copies save (contract 36): a failed reload is tried again after `retryBaseMs` (default 5 s),
+     * doubling up to `retryMaxMs` (5 min); every `checkIntervalMs` (5 min) the versions it holds are compared with the store's. For tests.
+     */
+    catchUp?: { retryBaseMs?: number; retryMaxMs?: number; checkIntervalMs?: number };
 }
 
 /**
@@ -745,7 +750,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             },
         },
         warn: (message) => console.warn(`[config] ${message}`),
+        ...options.config?.catchUp,
     });
+    configReloader.start();
     builder.configReloader = configReloader;
     eventBus.systemView('core').subscribe('config:changed', configReloader.handler('core'), { title: CONFIG_RELOAD_TITLE });
     // Every copy is visible (contract 29.1): heartbeats, the copies list, the problems and `/status/live` and `/ready`
@@ -896,6 +903,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         allowAnonymousAdmin: () => allowAnonymousAdmin,
         closeSockets: async (code, reason) => {
             eventsStarted = false;
+            configReloader.stop();
             copies.stop();
             remoteLogs.stop();
             await eventBus.stop();

@@ -220,6 +220,11 @@ export class ConsolePluginsConfigProvider implements ICliConfigProvider, ICliCon
         return !old || JSON.stringify(old.values) !== JSON.stringify(fresh.values);
     }
 
+    /** The store of the sections and the version of each this copy holds, for the periodic comparison with the store (contract 36). */
+    heldVersions(): { store: ICliConfigStore; sections: Array<{ id: string; version: number }> } {
+        return { store: this.ensureStore(), sections: [...this.sections.keys()].map((id) => ({ id, version: this.cache.get(id)?.version ?? 0 })) };
+    }
+
     /** Called by the server when the provider is registered, with the store it resolved. */
     attachStore(store: ICliConfigStore): Promise<void> {
         this._attached = store;

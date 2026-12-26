@@ -41,7 +41,7 @@ describe('settings reach every copy (contract 35.2)', () => {
         }
     });
 
-    async function rig() {
+    async function rig(catchUp?: { retryBaseMs?: number; checkIntervalMs?: number }) {
         const hub = new Hub();
         const data = new InMemoryConfigStore();
         const make = async () => {
@@ -52,7 +52,7 @@ describe('settings reach every copy (contract 35.2)', () => {
                 title: 'Billing',
                 sections: [{ id: 'invoices', settings: [{ key: 'dueDays', type: 'number', default: 30, apply: (v) => void applied.push(v as number) }] }],
             });
-            const cli = createCliServer({ allowAnonymousAdmin: true, config: { store } });
+            const cli = createCliServer({ allowAnonymousAdmin: true, config: { store, ...(catchUp ? { catchUp } : {}) } });
             cli.builder.addConfigProvider(provider);
             cli.eventBus.useTransport(new HubTransport(hub));
             open.push(cli);
@@ -60,7 +60,7 @@ describe('settings reach every copy (contract 35.2)', () => {
             await cli.config.ready();
             return { cli, store, provider, applied };
         };
-        return { a: await make(), b: await make() };
+        return { a: await make(), b: await make(), data };
     }
 
     const context = { hasPermission: () => true };
@@ -99,6 +99,20 @@ describe('settings reach every copy (contract 35.2)', () => {
         await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 60 } }, context);
         await until(() => b.provider.value('invoices', 'dueDays') === 60);
         expect(b.cli.serviceHealth.list().find((s) => s.id === 'config:reload')?.state).toBe('ok');
+    });
+
+    it('a failed reload is tried again with no new event, and a lost config:changed is repaired by the comparison of versions', async () => {
+        const { a, b, data } = await rig({ retryBaseMs: 20, checkIntervalMs: 40 });
+        b.store.broken = true;
+        await a.cli.config.update('billing', 'invoices', { changes: { dueDays: 41 } }, context);
+        await until(() => b.cli.serviceHealth.list().some((s) => s.id === 'config:reload' && s.state === 'failing'));
+        b.store.broken = false; // no other event: the retry reads it
+        await until(() => b.provider.value('invoices', 'dueDays') === 41);
+        await until(() => b.cli.serviceHealth.list().find((s) => s.id === 'config:reload')?.state === 'ok');
+        // A write that no event announced (a lost announcement): the comparison finds it
+        await data.write('billing', 'invoices', { dueDays: 77 });
+        await until(() => b.provider.value('invoices', 'dueDays') === 77);
+        expect(b.applied).toEqual([41, 77]);
     });
 
     it('a section whose apply throws keeps its old value and fails the same entry', async () => {

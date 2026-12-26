@@ -143,6 +143,19 @@ export class CliDatabaseConfigStore implements ICliConfigStore {
         });
     }
 
+    /** The versions of the sections asked for, from one query over the table (no values read). */
+    async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {
+        await this.ready;
+        const rows = await this.connection.session(async (db) => {
+            const { q, table } = this.sql(db.dialect);
+            return db.query<{ Provider: unknown; Section: unknown; Version: unknown }>(
+                `SELECT ${q('Provider')} AS ${q('Provider')}, ${q('Section')} AS ${q('Section')}, ${q('Version')} AS ${q('Version')} FROM ${table}`,
+            );
+        });
+        const byKey = new Map(rows.map((r) => [`${String(r.Provider)}\u0000${String(r.Section)}`, Number(r.Version) || 0]));
+        return sections.map((s) => byKey.get(`${s.provider}\u0000${s.section}`) ?? 0);
+    }
+
     async write(
         provider: string,
         section: string,
