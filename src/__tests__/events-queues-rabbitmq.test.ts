@@ -60,7 +60,7 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
     it('pause: the consumer is cancelled, the events wait in the queue, resume delivers them; another copy follows through the store and the announcement', async () => {
         const exchange = exchangeOf();
         let stored: string[] = [];
-        const groupStates = { durable: true, read: async () => [...stored], write: async (names: string[]) => void (stored = names) };
+        const groupStates = { durable: true, read: async () => [...stored], set: async (name: string, paused: boolean) => void (stored = paused ? [...new Set([...stored, name])] : stored.filter((n) => n !== name)) };
         const a = await copy('a', exchange, { groupStates, stateRefreshMs: 60_000 });
         const b = await copy('b', exchange, { groupStates, stateRefreshMs: 60_000 });
         const handled: string[] = [];
@@ -187,7 +187,7 @@ describe.skipIf(!URL)('groups as queues on RabbitMQ', () => {
             expect(a.seen[0].id).toBe(b.seen[0].id);
             // a row asked for ten minutes ago and released now: the broadcast carries the release time and the request (qclirequestedat)
             const old = new Date(Date.now() - 10 * 60_000).toISOString();
-            await shared.add({ id: 'c0ffee00-0000-4000-8000-000000000001', type: 't:old', data: {}, audience: {}, source: 'core', hops: 0, notBefore: old, requestedAt: old });
+            await shared.add({ id: 'c0ffee00-0000-4000-8000-000000000001', type: 't:old', data: {}, audience: {}, source: 'core', hops: 0, notBefore: old, requestedAt: old }, { maxRows: 100, maxOwnerRows: 100 });
             await until(() => a.seen.some((e) => e.type === 't:old') && b.seen.some((e) => e.type === 't:old'));
             const received = a.seen.find((e) => e.type === 't:old')!;
             expect(received.requestedAt).toBe(old);

@@ -28,17 +28,18 @@ export function eventsExchange(setting: string, deploymentId?: string): string {
 }
 
 /**
- * The paused groups kept in the plugins' config store (contract 28.2): read at start and every 60 s, written on a pause or resume. `durable` is
- * false when that store is in memory, so the answer of a pause tells the person it does not survive a restart.
+ * The paused groups kept in the plugins' config store (contract 28.2 and 30): one entry per group (`paused.<group>`), read at start and every 60 s, written on
+ * a pause or resume. `durable` is false when that store is in memory, so the answer of a pause tells the person it does not survive a restart.
  */
 export function groupStateStore(store: ICliConfigStore, id: string): GroupStateStore {
+    const prefix = 'paused.';
     return {
         durable: store.source !== 'runtime',
-        read: async () => {
-            const stored = (await store.read(id, 'groups')).values.paused;
-            return typeof stored === 'string' && stored ? stored.split(',') : [];
-        },
-        write: async (paused) => void (await store.write(id, 'groups', { paused: paused.length ? paused.join(',') : null })),
+        read: async () =>
+            Object.entries((await store.read(id, 'groups')).values)
+                .filter(([key, value]) => key.startsWith(prefix) && value === true)
+                .map(([key]) => key.slice(prefix.length)),
+        set: async (group, paused) => void (await store.write(id, 'groups', { [`${prefix}${group}`]: paused ? true : null })),
     };
 }
 

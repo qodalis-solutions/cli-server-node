@@ -33,11 +33,16 @@ export interface AmqpDriver {
     connect(url: string): Promise<ChannelModel>;
 }
 
-/** The paused groups, as the config store keeps them. `durable` is false when that store is in memory (the answer of a pause then says so). */
+/**
+ * The paused groups, as the config store keeps them: one entry per group, so two copies pausing different groups at the same moment cannot overwrite each
+ * other (contract 30). `durable` is false when that store is in memory (the answer of a pause then says so).
+ */
 export interface GroupStateStore {
     readonly durable: boolean;
+    /** The names of the paused groups. */
     read(): Promise<string[]>;
-    write(paused: string[]): Promise<void>;
+    /** Pauses or resumes one group; the others are not touched. */
+    set(group: string, paused: boolean): Promise<void>;
 }
 
 /** The internal broadcast announcing a pause or resume (contract 28.2): the other copies read the states again at once. */
@@ -357,8 +362,6 @@ export class RabbitEventTransport implements ICliEventTransport {
                 }
                 const event = decodeEvent(msg.content);
                 if (!event) return;
-                // A pause or resume by another copy: read the states now instead of at the next refresh
-                if (event.type === GROUP_CHANGED_EVENT) void this.refreshStates();
                 // The signature covers the body, including its `time`, and nothing else is fresh: a signed message older than 5 minutes is a replay
                 const problem = broadcastAgeProblem(Date.now() - Date.parse(event.timestamp), this.options.maxBroadcastAgeMs ?? 5 * 60_000);
                 if (problem) {
@@ -372,6 +375,8 @@ export class RabbitEventTransport implements ICliEventTransport {
                     this.host!.log.warn(`a broadcast event was dropped: ${MAX_PENDING_BROADCASTS} wait for the subscribers (${this.droppedBroadcasts} dropped so far)`);
                     return;
                 }
+                // A pause or resume by another copy (signed and fresh): applied from its own data, whether or not a store exists, then reconciled with the store
+                if (event.type === GROUP_CHANGED_EVENT) void this.applyAnnouncement(event);
                 this.broadcasts.push(event);
                 this.pumpBroadcasts();
             },
@@ -483,10 +488,22 @@ export class RabbitEventTransport implements ICliEventTransport {
         runtime.consumerTag = consumer.consumerTag;
     }
 
-    /** Reads the paused groups from the store and applies what changed to the groups this copy consumes. */
+    /** Applies `{ group, state }` of an `events:group-changed` announcement to this copy, then reads the store (a durable one is the truth). */
+    private async applyAnnouncement(event: CliEvent): Promise<void> {
+        const { group, state } = (event.data ?? {}) as { group?: unknown; state?: unknown };
+        if (typeof group === 'string' && (state === 'paused' || state === 'running')) {
+            if (state === 'paused') this.paused.add(group);
+            else this.paused.delete(group);
+            const runtime = this.groups.get(group);
+            if (runtime) await this.applyState(runtime).catch((err) => this.host?.log.warn(`applying the state of ${group} failed`, err));
+        }
+        await this.refreshStates();
+    }
+
+    /** Reads the paused groups from a durable store and applies what changed to the groups this copy consumes. A store in memory holds only this process's own changes, which `paused` has. */
     private async refreshStates(): Promise<void> {
         const store = this.options.groupStates;
-        if (!store) return;
+        if (!store?.durable) return;
         try {
             const names = new Set(await store.read());
             for (const name of [...this.paused]) if (!names.has(name)) this.paused.delete(name);
@@ -521,7 +538,7 @@ export class RabbitEventTransport implements ICliEventTransport {
         const store = this.options.groupStates;
         if (state === 'paused') this.paused.add(name);
         else this.paused.delete(name);
-        if (store) await store.write([...this.paused]);
+        if (store) await store.set(name, state === 'paused');
         const runtime = this.groups.get(name);
         if (runtime) await this.applyState(runtime);
         // Best effort: a copy that misses it follows within a refresh

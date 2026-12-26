@@ -9,6 +9,8 @@ import { join } from 'path';
 import { createCliEvent, type CliEvent, type CliEventGroup, type CliEventTransportHost } from '@qodalis/cli-server-abstractions';
 import { postgresConnection, sqliteConnection, type CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { CliEventBus } from '../services/cli-event-bus';
+import { RabbitEventTransport, type GroupStateStore } from '../../plugins/events-rabbitmq/rabbit-event-transport';
+import { groupStateStore } from '../../plugins/events-rabbitmq/plugin';
 import { DatabaseEventTransport, EVENTS_TABLES, type DatabaseEventTransportOptions } from '../../plugins/events-database/database-event-transport';
 
 const PG = process.env.QCLI_TEST_POSTGRES ?? process.env.FLOWS_TEST_PG;
@@ -62,6 +64,7 @@ async function until(condition: () => boolean | Promise<boolean>, ms = 8000): Pr
     }
 }
 
+const event = (type: string, n = 0) => createCliEvent(type, { n }, {}, { source: 'test' });
 const FAST: Partial<DatabaseEventTransportOptions> = { pollMs: 25, batchWindowMs: 5, groupCacheMs: 0, retryDelay: () => 30, stopWaitMs: 100, refreshMs: 60_000 };
 
 function suite(name: string, backend: Backend): void {
@@ -134,3 +137,66 @@ function suite(name: string, backend: Backend): void {
 
 suite('SQLite', sqliteBackend);
 if (PG) suite('PostgreSQL', postgresBackend);
+
+describe('review 4 transports #2: pausing is one entry per group', () => {
+    it('two copies pausing different groups at the same moment keep both in the shared store', async () => {
+        const stored = new Map<string, boolean>();
+        const store: GroupStateStore = { durable: true, read: async () => [...stored.keys()], set: async (g, p) => void (p ? stored.set(g, true) : stored.delete(g)) };
+        const opts = { url: 'amqp://nowhere', secret: 'x'.repeat(40), groupStates: store };
+        const a = new RabbitEventTransport(opts);
+        const b = new RabbitEventTransport(opts);
+        await Promise.all([a.setGroupState('test.one', 'paused'), b.setGroupState('test.two', 'paused')]);
+        expect([...stored.keys()].sort()).toEqual(['test.one', 'test.two']);
+        await a.setGroupState('test.one', 'running');
+        expect([...stored.keys()]).toEqual(['test.two']);
+    });
+
+    it('groupStateStore keeps one config entry per group and reads them back', async () => {
+        const values: Record<string, unknown> = {};
+        const config = {
+            source: 'file',
+            read: async () => ({ values: { ...values }, version: 1 }),
+            write: async (_p: string, _s: string, changes: Record<string, unknown>) => {
+                for (const [k, v] of Object.entries(changes)) if (v === null) delete values[k]; else values[k] = v;
+                return { values: { ...values }, version: 2 };
+            },
+        };
+        const store = groupStateStore(config as never, 'events-rabbitmq');
+        await store.set('flows.triggers', true);
+        await store.set('jobs.events', true);
+        expect((await store.read()).sort()).toEqual(['flows.triggers', 'jobs.events']);
+        await store.set('flows.triggers', false);
+        expect(await store.read()).toEqual(['jobs.events']);
+    });
+});
+
+describe.skipIf(!process.env.QCLI_TEST_RABBITMQ)('review 4 transports #3: a pause is applied from the announcement on RabbitMQ', () => {
+    const all: RabbitEventTransport[] = [];
+    afterEach(async () => {
+        for (const t of all.splice(0)) await t.stop().catch(() => undefined);
+    });
+    it('with a config store in memory on each copy, the other copy stops too (it follows the announcement, no store needed)', async () => {
+        const exchange = `qcli.test.rv4.${Math.random().toString(36).slice(2, 8)}`;
+        const memStore = (): GroupStateStore => {
+            const p = new Set<string>();
+            return { durable: false, read: async () => [...p], set: async (g, on) => void (on ? p.add(g) : p.delete(g)) };
+        };
+        const copy = async (id: string, groupStates?: GroupStateStore) => {
+            const t = new RabbitEventTransport({ url: process.env.QCLI_TEST_RABBITMQ!, secret: 'a-secret-that-is-at-least-32-characters-long', exchange, stopWaitMs: 200, ...(groupStates ? { groupStates } : {}) });
+            await t.start({ instanceId: id, deliverBroadcast: async () => undefined, log: { warn: () => undefined, error: () => undefined }, health: { ok: () => undefined, failing: () => undefined } });
+            all.push(t);
+            return t;
+        };
+        const a = await copy('a', memStore());
+        const b = await copy('b');
+        const got: string[] = [];
+        const g = (who: string) => ({ name: 'test.work', pattern: 't:*', maxAttempts: 3, source: 'test', handler: (_e: CliEvent) => void got.push(who) });
+        await a.addGroup(g('a'));
+        await b.addGroup(g('b'));
+        expect(await a.setGroupState('test.work', 'paused')).toEqual({ durable: false });
+        await sleep(500);
+        await a.publish(Array.from({ length: 6 }, (_, i) => event('t:x', i)));
+        await sleep(800);
+        expect(got).toEqual([]);
+    });
+});
