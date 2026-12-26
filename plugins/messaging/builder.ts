@@ -48,6 +48,8 @@ export interface CliMessagingPluginResult {
     /** Resolves once the store is ready and the providers are started; rejects when the schema fails. */
     ready: Promise<void>;
     setEventBus(eventBus: ICliEventBus): void;
+    /** Receives the server's plugin services when mounted: the providers are listed in the health list (`messaging:<provider id>`). */
+    setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** Stops claiming, waits for the sends in flight (up to 30 s; they are not cancelled) and stops the cleanup timer. */
     dispose(): Promise<void>;
 }
@@ -283,6 +285,7 @@ export class CliMessagingBuilder {
             service,
             store,
             ready,
+            setServices: (services) => service.setHealthServices(services),
             setEventBus: (bus) => {
                 service.eventBus = bus;
                 // A provider changed on another copy: read the providers again now (contract 35.7)
@@ -292,6 +295,7 @@ export class CliMessagingBuilder {
             dispose: async () => {
                 unsubscribeProviders?.();
                 if (timer) clearInterval(timer);
+                service.clearHealth();
                 await service.drain();
             },
         };

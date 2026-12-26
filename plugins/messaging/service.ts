@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
-import type { AuditEntry, ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { registerPluginHealth, type AuditEntry, type CliPluginHealthHandle, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { BUILTIN_PROVIDER_TYPES } from './builtin-providers';
 import {
     pageParams,
@@ -165,6 +165,9 @@ export class MessagingService implements ICliMessaging {
     readonly store: MessagingStore;
     eventBus?: ICliEventBus;
     private readonly providerTypes = new Map<string, ProviderType>();
+    /** The health list (contract 37): one entry per provider that reaches something outside the process, `messaging:<provider id>`. */
+    private healthServices?: { get<T = unknown>(name: string): T | undefined };
+    private readonly healthHandles = new Map<string, CliPluginHealthHandle>();
     private readonly providers = new Map<string, { provider: ICliMessageProvider; priority: number; readOnly: boolean; record?: ProviderRecord }>();
     private readonly defaults = new Map<string, TemplateDefault & { language: string; version: number }>();
     private timer?: NodeJS.Timeout;
@@ -292,9 +295,41 @@ export class MessagingService implements ICliMessaging {
         return [...this.providerTypes.values()];
     }
 
+    /** Gets the server's plugin services: the providers are listed in the health list from now on (and again after every change). */
+    setHealthServices(services: { get<T = unknown>(name: string): T | undefined }): void {
+        this.healthServices = services;
+        this.syncHealth();
+    }
+
+    /** Lists every provider that reaches something outside the process (not `console` and `capture`) as `messaging:<id>`: `unknown` until its first send. */
+    private syncHealth(): void {
+        if (!this.healthServices) return;
+        const wanted = new Map<string, string>();
+        for (const [id, { provider }] of this.providers) {
+            if (provider.type === 'console' || provider.type === 'capture') continue;
+            wanted.set(id, provider.type);
+        }
+        for (const [id, handle] of [...this.healthHandles]) {
+            if (!wanted.has(id)) {
+                handle.unregister();
+                this.healthHandles.delete(id);
+            }
+        }
+        for (const [id, type] of wanted) {
+            if (!this.healthHandles.has(id)) this.healthHandles.set(id, registerPluginHealth(this.healthServices, `messaging:${id}`, `Messaging: ${id}`, `${type} provider`));
+        }
+    }
+
+    /** Takes the entries out of the health list (the plugin stops). */
+    clearHealth(): void {
+        for (const handle of this.healthHandles.values()) handle.unregister();
+        this.healthHandles.clear();
+    }
+
     /** Registers a provider instance made in code (read-only in the Console); `priority` orders the failover (lower first). */
     addProvider(provider: ICliMessageProvider, priority = 100): void {
         this.providers.set(provider.id, { provider, priority, readOnly: true });
+        this.syncHealth();
     }
 
     /** Registers a built-in provider (`console` or `capture`, all channels) as a code provider. */
@@ -323,6 +358,7 @@ export class MessagingService implements ICliMessaging {
                 this.options.logger?.warn(`messaging: provider ${record.id} did not start: ${text}`);
             }
         }
+        this.syncHealth();
     }
 
     private instantiate(record: ProviderRecord): void {
@@ -917,6 +953,7 @@ export class MessagingService implements ICliMessaging {
                 this.options.logger?.warn(`messaging: provider ${record.id} did not start: ${text}`);
             }
         }
+        this.syncHealth();
     }
 
 
@@ -1028,6 +1065,7 @@ export class MessagingService implements ICliMessaging {
             message.providerMessageId = result.providerMessageId.slice(0, 200);
             message.error = null;
             message.nextAttemptAt = null;
+            this.healthHandles.get(provider.id)?.ok();
             const written = await this.move(message, result.status, `${provider.id} accepted it (attempt ${message.providerAttempts})`);
             // Some recipients were accepted and others temporarily refused: sent, with an event naming the addresses not accepted
             if (written && result.notAccepted?.length) {
@@ -1064,6 +1102,8 @@ export class MessagingService implements ICliMessaging {
         const providerId = chain[index].provider.id;
         const pe = err instanceof ProviderError ? err : new ProviderError(err instanceof Error ? err.message : String(err), false, 'unexpected');
         message.error = pe.message.slice(0, 500);
+        // A temporary error (the provider unreachable, a deadline, a rate limit) fails the entry; a permanent one is about the message, not the provider
+        if (!pe.permanent) this.healthHandles.get(providerId)?.failing(pe.message);
         if (pe.permanent) {
             for (const address of pe.invalidAddresses ?? []) await this.suppress(message.channel, address, 'invalid', pe.message);
             await this.move(message, 'failed', `${providerId}: ${pe.message}`);
@@ -1410,6 +1450,7 @@ export class MessagingService implements ICliMessaging {
             this.providerEpoch++;
         }
         this.providerErrors.delete(id);
+        this.syncHealth();
         this.providersChanged(id);
         await this.audit(creating ? 'messaging.provider.create' : 'messaging.provider.update', caller, `messaging:provider/${id}`, `Provider ${creating ? 'created' : 'updated'}: ${id} (${type.type})`, { id, type: type.type, channels, enabled: record.enabled });
         return this.providerJson(id);
@@ -1441,6 +1482,7 @@ export class MessagingService implements ICliMessaging {
             this.providerWrites--;
             this.providerEpoch++;
         }
+        this.syncHealth();
         this.providersChanged(id);
         await this.audit('messaging.provider.delete', caller, `messaging:provider/${id}`, `Provider deleted: ${id}`, { id });
     }
