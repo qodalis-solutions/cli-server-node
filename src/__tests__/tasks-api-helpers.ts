@@ -54,6 +54,8 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
     const tasks = builder.build();
     cli.mountPlugin(tasks);
     await tasks.ready;
+    // A running server has started its events: the cache then listens for the events that drop its entries
+    await cli.startEvents();
     const events: CliEvent[] = [];
     cli.eventBus.subscribe('task:*', (e) => void events.push(e));
     let tokens: Record<string, string> = {};
@@ -70,6 +72,9 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
     };
     const dispose = async () => {
         await tasks.dispose();
+        cli.copies.stop();
+        await cli.eventBus.stop();
+        await cli.cache.stop();
         cli.eventSocketManager.dispose();
         cli.logSocketManager.dispose();
         db?.close();
