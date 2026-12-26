@@ -30,6 +30,8 @@ export interface CliCacheInit {
     now?(): number;
     /** A store that fails is reported here; the cache behaves as empty meanwhile. */
     health?: { ok(): void; failing(message: string): void };
+    /** Where a warning goes (default `console.warn`). */
+    warn?: (message: string) => void;
     /** How long `getOrCreate` takes a backend lock for, in ms (default 10,000). */
     lockMs?: number;
     /** The process-memory cache `local` (default 5,000 entries, 16 MB); a cache made as a `local` has none. */
@@ -84,6 +86,10 @@ export class CliCache implements ICliCache {
     /** This copy's id and whether it announces its deletes: a store that is not shared, on an event transport the copies share (contract 35.3). */
     private origin = '';
     private announcing = false;
+    /** Announcements (`cache:invalidated`) that could not be published, and when the last warning was logged. */
+    private announceFailures = 0;
+    private lastAnnounceWarning = Number.NEGATIVE_INFINITY;
+    private readonly warn: (message: string) => void;
     private offAnnounce?: () => void;
     private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; title?: string; off?: () => void }> = [];
     private failing = false;
@@ -109,6 +115,7 @@ export class CliCache implements ICliCache {
         this.maxEntryBytes = init.maxEntryBytes ?? DEFAULT_CACHE_MAX_ENTRY_BYTES;
         this.now = init.now ?? Date.now;
         this.health = init.health;
+        this.warn = init.warn ?? ((message) => console.warn(message));
         this.lockMs = init.lockMs ?? 10_000;
         this.store.evictionListener = (key) => this.count(key).evictions++;
     }
@@ -281,7 +288,18 @@ export class CliCache implements ICliCache {
      */
     private async announce(change: CacheChange): Promise<void> {
         if (!this.announcing || !this.bus) return;
-        for (const data of cacheInvalidationEvents(this.origin, change)) await this.bus.publish(CACHE_INVALIDATED_EVENT, data).catch(() => undefined);
+        for (const data of cacheInvalidationEvents(this.origin, change)) {
+            await this.bus.publish(CACHE_INVALIDATED_EVENT, data).catch((err: unknown) => this.announceFailed(err));
+        }
+    }
+
+    /** A lost announcement leaves other copies serving the entry until it expires: counted (`announceFailures`) and warned about once a minute (contract 36). */
+    private announceFailed(err: unknown): void {
+        this.announceFailures++;
+        const now = this.now();
+        if (now - this.lastAnnounceWarning < 60_000) return;
+        this.lastAnnounceWarning = now;
+        this.warn(`[cache] could not announce a delete to the other copies (${this.announceFailures} so far), they keep the entry until it expires: ${(err as Error)?.message ?? err}`);
     }
 
     /** What another copy announced: removes it here (never announced again). */
@@ -640,6 +658,7 @@ export class CliCache implements ICliCache {
             ...(this.store.limits ? { maxEntries: this.store.limits.maxEntries, maxBytes: this.store.limits.maxBytes } : {}),
             defaultTtl: this.defaultTtl,
             namespaces,
+            announceFailures: this.announceFailures,
             ...(this.local ? { stores: await this.storesStats() } : {}),
         };
     }

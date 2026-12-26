@@ -193,4 +193,6 @@ export interface CliCacheStats {
     maxBytes?: number;
     defaultTtl: number;
     namespaces: CliCacheNamespaceStats[];
+    /** Announcements of deletes (`cache:invalidated`) that could not be published since this copy started: the other copies kept those entries until they expired (contract 36). */
+    announceFailures?: number;
 }

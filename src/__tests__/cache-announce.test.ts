@@ -154,6 +154,44 @@ describe('announced deletes (contract 35.3)', () => {
     });
 });
 
+describe('a lost announcement is visible (contract 36)', () => {
+    /** A bus whose publish always fails, as when the transport is down. */
+    const brokenBus = () => ({ publish: async () => { throw new Error('the transport is down'); }, subscribe: () => () => undefined }) as never;
+
+    async function rig() {
+        let now = 1_000_000;
+        const warnings: string[] = [];
+        const cache = new CliCache({ store: new MemoryCacheStore(), now: () => now, warn: (m) => void warnings.push(m) });
+        await cache.start({ instanceId: 'copy-a', bus: brokenBus(), transportShared: () => true });
+        return { cache, warnings, advance: (ms: number) => void (now += ms) };
+    }
+
+    it('counts every announcement that could not be published in announceFailures of the stats, and warns once a minute', async () => {
+        const { cache, warnings, advance } = await rig();
+        await cache.set('x:k', 1);
+        expect((await cache.statistics()).announceFailures).toBe(0);
+        await cache.delete('x:k');
+        await cache.delete('x:k');
+        await cache.deleteByTag('x:t');
+        expect((await cache.statistics()).announceFailures).toBe(3);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain('the transport is down');
+        advance(61_000);
+        await cache.delete('x:k');
+        expect(warnings).toHaveLength(2);
+        expect((await cache.statistics()).announceFailures).toBe(4);
+        await cache.stop();
+    });
+
+    it('a copy that announces nothing (memory transport) counts nothing', async () => {
+        const cache = new CliCache({ store: new MemoryCacheStore() });
+        await cache.start({ instanceId: 'a', bus: brokenBus(), transportShared: () => false });
+        await cache.delete('x:k');
+        expect((await cache.statistics()).announceFailures).toBe(0);
+        await cache.stop();
+    });
+});
+
 describe('the Redis hybrid store is not announced twice', () => {
     /** What the hybrid needs of Redis, in memory and shared by the two copies. */
     class FakeRedis extends MemoryCacheStore {

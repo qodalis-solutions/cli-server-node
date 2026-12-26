@@ -1100,7 +1100,7 @@ events; the cache time bounds anything an event cannot reach (a store written to
 
 | Route (`/api/v1/qcli/cache`) | Permission | Answer |
 |---|---|---|
-| `GET /stats` | `cache:read` | backend, shared, lists, entries, bytes, limits, `defaultTtl`, counters per namespace |
+| `GET /stats` | `cache:read` | backend, shared, lists, entries, bytes, limits, `defaultTtl`, counters per namespace, `announceFailures` (deletes this copy could not announce to the others; each is also warned about, once a minute) |
 | `GET /keys?namespace&q&page&size` | `cache:read` | `{ items: [{ key, bytes, expiresAt, tags }], total }` sorted by key |
 | `GET /entry?key` | `cache:manage` | the entry with its value (cut at 4,096 characters, `truncated`); a private entry answers `{ key, private: true, size, expiresAt, tags }` and no value |
 | `POST /clear` `{ key }` or `{ tag }` or `{ namespace }` or `{ all: true }` | `cache:manage` | `{ deleted }`; audited as `cache.clear` |
