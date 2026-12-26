@@ -1,6 +1,7 @@
 import Redis from 'ioredis';
 import {
     CliConfigConflictError,
+    CliConfigStoreUnavailableError,
     applyCliConfigChanges,
     cloneCliConfigValue,
     type CliConfigSource,
@@ -9,7 +10,7 @@ import {
     type CliConfigValue,
     type ICliConfigStore,
 } from '@qodalis/cli-server-abstractions';
-import { RedisFailFast } from './fail-fast';
+import { RedisFailFast, RedisUnavailableError, redisNotReached } from './fail-fast';
 
 /** The key prefix when none is given: `qcli:config:<provider>:<section>`. */
 export const DEFAULT_REDIS_CONFIG_KEY_PREFIX = 'qcli:config:';
@@ -134,18 +135,32 @@ export class CliRedisConfigStore implements ICliConfigStore {
         };
     }
 
+    /**
+     * One command through the fail-fast gate. A Redis that cannot be reached (no answer in time, refused, or the window of the last failure still open)
+     * is a {@link CliConfigStoreUnavailableError}: the API answers 503 `store_unavailable`, not a server error (contract 40).
+     */
+    private async call<T>(command: () => Promise<T>): Promise<T> {
+        try {
+            return await this.gate.run(command);
+        } catch (err) {
+            if (!redisNotReached(err)) throw err;
+            const reason = err instanceof RedisUnavailableError ? err.reason : ((err as Error)?.message ?? String(err));
+            throw new CliConfigStoreUnavailableError(`the settings store (Redis) cannot be reached: ${reason}`);
+        }
+    }
+
     /** The section's key: `<prefix><provider>:<section>`. */
     keyOf(provider: string, section: string): string {
         return `${this.keyPrefix}${provider}:${section}`;
     }
 
     async read(provider: string, section: string): Promise<CliConfigStoredSection> {
-        return parseHash(await this.gate.run(() => this.client.hgetall(this.keyOf(provider, section))));
+        return parseHash(await this.call(() => this.client.hgetall(this.keyOf(provider, section))));
     }
 
     async versions(sections: ReadonlyArray<{ provider: string; section: string }>): Promise<number[]> {
         if (sections.length === 0) return [];
-        const reply = await this.gate.run(() => this.client.eval(REDIS_CONFIG_VERSIONS_SCRIPT, sections.length, ...sections.map((s) => this.keyOf(s.provider, s.section))));
+        const reply = await this.call(() => this.client.eval(REDIS_CONFIG_VERSIONS_SCRIPT, sections.length, ...sections.map((s) => this.keyOf(s.provider, s.section))));
         return Array.isArray(reply) ? reply.map((v) => Number(v) || 0) : sections.map(() => 0);
     }
 
@@ -162,7 +177,7 @@ export class CliRedisConfigStore implements ICliConfigStore {
                 throw new CliConfigConflictError(String(current.version));
             }
             const values = applyCliConfigChanges(current.values, changes);
-            const reply = await this.gate.run(() =>
+            const reply = await this.call(() =>
                 this.client.eval(REDIS_CONFIG_WRITE_SCRIPT, 1, key, current.version, JSON.stringify(values), new Date().toISOString(), this.ttlSeconds),
             );
             const [ok, version] = Array.isArray(reply) ? reply.map(Number) : [NaN, NaN];

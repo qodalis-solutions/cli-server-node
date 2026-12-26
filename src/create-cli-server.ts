@@ -871,7 +871,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.serviceHealth.register('config', 'Settings store', describeCliConfigStoreName(describeCliConfigStore(builder.config.registry.defaultStore)));
             void builder.config.ready().then(
                 () => builder.serviceHealth.reportOk('config'),
-                (err) => builder.serviceHealth.reportFailure('config', err),
+                (err) => builder.configStoreFailing((err as Error)?.message ?? String(err)),
             );
         }
         copies.start();
@@ -939,6 +939,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         closeSockets: async (code, reason) => {
             eventsStarted = false;
             configReloader.stop();
+            builder.stopConfigRecovery();
             copies.stop();
             remoteLogs.stop();
             await eventBus.stop();

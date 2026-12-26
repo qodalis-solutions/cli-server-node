@@ -4,9 +4,9 @@
  * once and returns without storing. A ping always goes to Redis. No Redis needed: a client that answers after a delay with the error of ioredis.
  */
 import { describe, expect, it } from 'vitest';
-import type { CliCacheStored } from '@qodalis/cli-server-abstractions';
+import { CliConfigStoreUnavailableError, type CliCacheStored } from '@qodalis/cli-server-abstractions';
 import { RedisCacheStore, RedisUnavailableError } from '@qodalis/cli-server-plugin-cache-redis';
-import { CliRedisConfigStore, RedisUnavailableError as ConfigUnavailableError } from '@qodalis/cli-server-plugin-config-redis';
+import { CliRedisConfigStore } from '@qodalis/cli-server-plugin-config-redis';
 import { CliCache } from '../cache/cli-cache';
 
 /** Every command is counted; while `down` it fails after `delayMs` with `error`, as ioredis does when Redis hangs or refuses. */
@@ -106,11 +106,11 @@ describe('the Redis settings store fails fast (contract 40)', () => {
     it('after a timeout read, write and versions are refused at once for a second; a ping always asks Redis', async () => {
         const client = new DownClient();
         const store = new CliRedisConfigStore({ client: client as never });
-        await expect(store.read('p', 's')).rejects.toThrow('Command timed out');
+        await expect(store.read('p', 's')).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
         const started = Date.now();
-        await expect(store.read('p', 's')).rejects.toBeInstanceOf(ConfigUnavailableError);
-        await expect(store.write('p', 's', { a: 1 })).rejects.toBeInstanceOf(ConfigUnavailableError);
-        await expect(store.versions([{ provider: 'p', section: 's' }])).rejects.toBeInstanceOf(ConfigUnavailableError);
+        await expect(store.read('p', 's')).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
+        await expect(store.write('p', 's', { a: 1 })).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
+        await expect(store.versions([{ provider: 'p', section: 's' }])).rejects.toBeInstanceOf(CliConfigStoreUnavailableError);
         expect(Date.now() - started).toBeLessThan(30);
         expect(client.calls).toEqual(['hgetall']);
         await expect(store.ping()).rejects.toThrow('Command timed out');

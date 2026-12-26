@@ -23,6 +23,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import { CliConfigRegistry } from '../config/cli-config-registry';
 import { CliConfigService } from '../config/cli-config-service';
+import { RecoveryPing } from '../health-recovery';
 import { CliServerRestart } from '../restart/cli-server-restart';
 import { CliNotificationService } from '../notifications/cli-notification-service';
 import { CliServiceHealth } from '../health/service-health';
@@ -181,7 +182,27 @@ export class CliBuilder {
         eventBus: () => this._configEventBus?.(),
         instanceId: () => this.instanceId || undefined,
         restart: () => this.restart,
+        onStoreUnavailable: (message) => this.configStoreFailing(message),
     });
+
+    /** Contract 40: while a settings store cannot be reached the `config` entry fails, and the stores that can be pinged are pinged every 5 seconds until all answer. */
+    private readonly configRecovery = new RecoveryPing(
+        async () => {
+            for (const store of this.configRegistry.stores) await store.ping?.();
+        },
+        () => this.serviceHealth.reportOk('config'),
+    );
+
+    /** A settings store did not answer: the `config` entry fails (when it is listed) and recovers by itself once the stores answer a ping. */
+    configStoreFailing(message: string): void {
+        this.serviceHealth.reportFailure('config', message);
+        if (this.configRegistry.stores.some((s) => typeof s.ping === 'function')) this.configRecovery.start();
+    }
+
+    /** Ends the recovery pings. */
+    stopConfigRecovery(): void {
+        this.configRecovery.stop();
+    }
 
     /**
      * Where the server's own changes are audited (`config.update`, the admin plugin's `console.plugin.*`):

@@ -6,6 +6,7 @@ import {
     CLI_CONFIG_SECRET_MASK,
     CliConfigConflictError,
     CliConfigError,
+    isCliConfigError,
     CliConfigPermissions,
     CliConfigValidationError,
     cloneCliConfigValue,
@@ -47,6 +48,8 @@ export interface CliConfigServiceOptions {
     instanceId?: () => string | undefined;
     /** The restart service: a change to a `requiresRestart` entry is marked pending (`config:<provider>.<section>.<key>`). */
     restart?: () => ICliServerRestart | undefined;
+    /** Called with the message when a request failed because a store could not be reached (503 `store_unavailable`): the host marks the `config` health entry failing and pings the stores until they answer (contract 40). */
+    onStoreUnavailable?: (message: string) => void;
 }
 
 /** One change of an audit entry: secrets as `***` (or null when unset). */
@@ -197,6 +200,7 @@ export class CliConfigService implements ICliConfigService {
                 views.push(await this.view(provider, context));
             } catch (err) {
                 // One failing provider does not hide the others
+                this.unavailable(err);
                 logger.error("Config provider '%s' failed: %s", provider.id, (err as Error)?.message ?? err);
             }
         }
@@ -206,7 +210,17 @@ export class CliConfigService implements ICliConfigService {
     async get(providerId: string, context: CliConfigContext): Promise<CliConfigProviderView> {
         this.requirePermission(context, CliConfigPermissions.Read);
         await this.ready();
-        return this.view(this.provider(providerId, context), context);
+        try {
+            return await this.view(this.provider(providerId, context), context);
+        } catch (err) {
+            throw this.unavailable(err);
+        }
+    }
+
+    /** A store that cannot be reached is told to the host (health), and the error goes on to the caller (a 503). */
+    private unavailable(err: unknown): unknown {
+        if (isCliConfigError(err) && err.code === 'store_unavailable') this.options.onStoreUnavailable?.(err.message);
+        return err;
     }
 
     async update(
@@ -270,7 +284,7 @@ export class CliConfigService implements ICliConfigService {
             if (err instanceof CliConfigValidationError || (err as Error)?.name === 'CliConfigValidationError') {
                 throw new CliConfigError(400, 'validation failed', (err as CliConfigValidationError).errors);
             }
-            throw err;
+            throw this.unavailable(err);
         }
 
         const updated = (await provider.getSections(context)).find((s) => s.id === sectionId);

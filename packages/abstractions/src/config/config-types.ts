@@ -338,21 +338,32 @@ export interface CliConfigUpdateResponse extends CliConfigUpdateResult {
  */
 export class CliConfigError extends Error {
     constructor(
-        readonly status: 400 | 403 | 404 | 409,
+        readonly status: 400 | 403 | 404 | 409 | 503,
         message: string,
         readonly errors?: CliConfigErrors,
         readonly version?: string,
+        /** A stable machine-readable code (`store_unavailable`), next to the message. */
+        readonly code?: string,
     ) {
         super(message);
         this.name = 'CliConfigError';
     }
 
-    toJSON(): { error: string; errors?: CliConfigErrors; version?: string } {
+    toJSON(): { error: string; code?: string; errors?: CliConfigErrors; version?: string } {
         return {
             error: this.message,
+            ...(this.code ? { code: this.code } : {}),
             ...(this.errors ? { errors: this.errors } : {}),
             ...(this.version !== undefined ? { version: this.version } : {}),
         };
+    }
+}
+
+/** The store behind a provider cannot be reached (a Redis or a database that is down or does not answer in time): the API answers 503 `{ error, code: 'store_unavailable' }`, not a server error (contract 40). */
+export class CliConfigStoreUnavailableError extends CliConfigError {
+    constructor(message: string) {
+        super(503, message, undefined, undefined, 'store_unavailable');
+        this.name = 'CliConfigError';
     }
 }
 
@@ -374,7 +385,7 @@ export interface ICliConfigService {
     describeDefaultStore(): CliConfigStoreDescription;
     /** One provider. Throws {@link CliConfigError} 403 / 404. */
     get(providerId: string, context: CliConfigContext): Promise<CliConfigProviderView>;
-    /** Changes a section. Throws {@link CliConfigError} 400 / 403 / 404 / 409. */
+    /** Changes a section. Throws {@link CliConfigError} 400 / 403 / 404 / 409, or 503 `store_unavailable` when the store cannot be reached. */
     update(providerId: string, sectionId: string, request: CliConfigUpdateRequest, context: CliConfigContext): Promise<CliConfigUpdateResponse>;
 }
 

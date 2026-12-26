@@ -188,6 +188,7 @@ export {
     CliConfigUpdateRequest,
     CliConfigUpdateResponse,
     CliConfigError,
+    CliConfigStoreUnavailableError,
     CliConfigConflictError,
     CliConfigValidationError,
     CliConfigPermissions,

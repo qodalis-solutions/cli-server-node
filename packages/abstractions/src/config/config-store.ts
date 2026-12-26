@@ -39,6 +39,8 @@ export interface ICliConfigStore {
      * for it, besides every provider's stored values. Optional.
      */
     readonly ready?: Promise<void> | (() => Promise<void>);
+    /** Contacts the store; rejects when it does not answer. Optional: a failing store that has it is pinged every 5 seconds until it answers (contract 40). */
+    ping?(): Promise<void>;
     /** A section's values; `{ values: {}, version: 0 }` when nothing is stored. */
     read(provider: string, section: string): Promise<CliConfigStoredSection>;
     /**

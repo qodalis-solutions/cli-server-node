@@ -3,8 +3,8 @@ export const REDIS_FAIL_FAST_MS = 1000;
 
 /** What a store throws while its fail-fast window is open: no command reached Redis. */
 export class RedisUnavailableError extends Error {
-    constructor(cause: string) {
-        super(`the Redis store is unavailable (no answer; it is not asked again for ${REDIS_FAIL_FAST_MS / 1000} second): ${cause}`);
+    constructor(readonly reason: string) {
+        super(`the Redis store is unavailable (no answer; it is not asked again for ${REDIS_FAIL_FAST_MS / 1000} second): ${reason}`);
         this.name = 'RedisUnavailableError';
     }
 }

@@ -33,6 +33,7 @@ export {
     CliConfigUpdateRequest,
     CliConfigUpdateResponse,
     CliConfigError,
+    CliConfigStoreUnavailableError,
     isCliConfigError,
     ICliConfigService,
     cliPermissionMatches,
