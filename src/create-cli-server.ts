@@ -829,7 +829,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         if ((wantedCacheBackend === 'redis' || wantedCacheBackend === 'hybrid') && cache.store.name !== wantedCacheBackend) {
             throw new Error(`cache.backend is ${wantedCacheBackend} but no plugin provides that store: mount the cache-redis plugin`);
         }
-        await cache.start({ instanceId, bus: eventBus.systemView('cache') });
+        await cache.start({ instanceId, bus: eventBus.systemView('cache'), transportShared: () => eventBus.transportName !== 'memory' });
         copies.start();
         remoteLogs.start();
         eventsStarted = true;

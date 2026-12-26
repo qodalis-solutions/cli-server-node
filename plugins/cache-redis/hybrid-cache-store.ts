@@ -1,4 +1,4 @@
-import { CACHE_INVALIDATED_EVENT, type CliCacheKeyInfo, type CliCacheStored, type CliCacheStoreHost, type CliCacheStoreStats, type ICliCacheStore, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { CACHE_INVALIDATED_EVENT, cacheInvalidationEvents, cacheInvalidationTargets, type CacheChange, type CliCacheKeyInfo, type CliCacheStored, type CliCacheStoreHost, type CliCacheStoreStats, type ICliCacheStore, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import type { RedisCacheStore } from './redis-cache-store';
 
 /** Entries the memory in front holds at most. */
@@ -59,20 +59,21 @@ export class HybridCacheStore implements ICliCacheStore {
         await this.front.start?.(host);
         this.off = host.bus.subscribe(CACHE_INVALIDATED_EVENT, async (event) => {
             if (event.data.origin === this.instanceId) return;
-            const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+            // The same reading of the event as the cache service's (`cacheInvalidationTargets`): keys, tags, and prefixes (`all` is the namespace's prefix)
+            const { keys, tags, prefixes } = cacheInvalidationTargets(event.data);
             this.drops++;
             const pending = event.data.pending === true;
             const until = this.now() + PENDING_REMOTE_MS;
             const note = (map: Map<string, number>, target: string) => (pending ? map.set(target, until) : map.delete(target));
-            for (const key of list(event.data.keys)) {
+            for (const key of keys) {
                 note(this.remotePending.keys, key);
                 await this.front.delete(key);
             }
-            for (const tag of list(event.data.tags)) {
+            for (const tag of tags) {
                 note(this.remotePending.tags, tag);
                 await this.front.deleteByTag(tag);
             }
-            for (const prefix of list(event.data.prefixes)) {
+            for (const prefix of prefixes) {
                 note(this.remotePending.prefixes, prefix);
                 await this.front.deleteByPrefix(prefix);
             }
@@ -89,8 +90,8 @@ export class HybridCacheStore implements ICliCacheStore {
         await this.back.stop();
     }
 
-    private async announce(change: { keys?: string[]; tags?: string[]; prefixes?: string[]; pending?: boolean }): Promise<void> {
-        await this.bus?.publish(CACHE_INVALIDATED_EVENT, { origin: this.instanceId, ...change });
+    private async announce(change: CacheChange): Promise<void> {
+        for (const data of cacheInvalidationEvents(this.instanceId, change)) await this.bus?.publish(CACHE_INVALIDATED_EVENT, data);
     }
 
     private isPending(key: string, tags: string[] = []): boolean {

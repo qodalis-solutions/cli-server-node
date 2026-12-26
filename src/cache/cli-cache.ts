@@ -1,6 +1,10 @@
 import { MemoryCacheStore } from './memory-cache-store';
 import {
+    CACHE_INVALIDATED_EVENT,
     CACHE_MAX_TAGS,
+    cacheInvalidationEvents,
+    cacheInvalidationTargets,
+    type CacheChange,
     DEFAULT_CACHE_MAX_ENTRY_BYTES,
     DEFAULT_CACHE_TTL_SECONDS,
     cacheKeyProblem,
@@ -76,6 +80,10 @@ export class CliCache implements ICliCache {
     /** Until when a failed stale-while-revalidate refresh of a key is not tried again. */
     private readonly refreshBackoff = new Map<string, number>();
     private bus?: ICliEventBus;
+    /** This copy's id and whether it announces its deletes: a store that is not shared, on an event transport the copies share (contract 35.3). */
+    private origin = '';
+    private announcing = false;
+    private offAnnounce?: () => void;
     private readonly subscriptions: Array<{ pattern: string; handler: (event: CliEvent) => void; title?: string; off?: () => void }> = [];
     private failing = false;
     /** Raised by every delete, tag delete, prefix delete and clear: a value read before a change is not stored after it (contract 20.1). */
@@ -254,11 +262,33 @@ export class CliCache implements ICliCache {
 
     async delete(key: string): Promise<boolean> {
         CliCache.check(key);
-        return this.invalidating(cacheNamespaceOf(key), () => this.guard(() => this.store.delete(key), false));
+        const existed = await this.invalidating(cacheNamespaceOf(key), () => this.guard(() => this.store.delete(key), false));
+        await this.announce({ keys: [key] });
+        return existed;
     }
 
-    deleteByTag(tag: string): Promise<number> {
-        return this.deleteTag(tag, false);
+    /**
+     * Tells the other copies what this one deleted (contract 35.3), when the store is not shared and the event transport is. A store that announces its own deletes
+     * (the Redis hybrid) is shared, so this does nothing for it. A refused or failed publish never fails the delete.
+     */
+    private async announce(change: CacheChange): Promise<void> {
+        if (!this.announcing || !this.bus) return;
+        for (const data of cacheInvalidationEvents(this.origin, change)) await this.bus.publish(CACHE_INVALIDATED_EVENT, data).catch(() => undefined);
+    }
+
+    /** What another copy announced: removes it here (never announced again). */
+    private async applyAnnounced(data: Record<string, unknown>): Promise<void> {
+        if (data.origin === this.origin) return;
+        const { keys, tags, prefixes } = cacheInvalidationTargets(data);
+        for (const key of keys) await this.invalidating(cacheNamespaceOf(key), () => this.guard(() => this.store.delete(key), false));
+        for (const tag of tags) await this.deleteTag(tag, true).catch(() => undefined);
+        for (const prefix of prefixes) await this.deletePrefix(prefix, true).catch(() => undefined);
+    }
+
+    async deleteByTag(tag: string): Promise<number> {
+        const n = await this.deleteTag(tag, false);
+        await this.announce({ tags: [tag] });
+        return n;
     }
 
     /** `quiet`: the delete follows an event every copy received (`invalidateOn`): a store that announces its deletes does not. */
@@ -269,8 +299,10 @@ export class CliCache implements ICliCache {
         return this.invalidating(cacheNamespaceOf(tag), () => this.guard(() => this.store.deleteByTag(tag, quiet), 0));
     }
 
-    deleteByPrefix(prefix: string): Promise<number> {
-        return this.deletePrefix(prefix, false);
+    async deleteByPrefix(prefix: string): Promise<number> {
+        const n = await this.deletePrefix(prefix, false);
+        await this.announce({ prefixes: [prefix] });
+        return n;
     }
 
     private async deletePrefix(prefix: string, quiet: boolean): Promise<number> {
@@ -577,13 +609,21 @@ export class CliCache implements ICliCache {
         return this.deleteByPrefix('');
     }
 
-    async start(host: { instanceId: string; bus: ICliEventBus }): Promise<void> {
+    async start(host: { instanceId: string; bus: ICliEventBus; transportShared?: () => boolean }): Promise<void> {
         this.attachBus(host.bus);
+        this.origin = host.instanceId;
+        this.announcing = !this.store.shared && host.transportShared?.() === true;
+        if (this.announcing) {
+            this.offAnnounce = host.bus.subscribe(CACHE_INVALIDATED_EVENT, (event) => this.applyAnnounced(event.data), { title: 'Drops the entries another copy deleted' });
+        }
         await this.store.start?.(host);
         await this.local?.store.start?.(host);
     }
 
     async stop(): Promise<void> {
+        this.offAnnounce?.();
+        this.offAnnounce = undefined;
+        this.announcing = false;
         await this.local?.stop();
         for (const sub of this.subscriptions) {
             sub.off?.();

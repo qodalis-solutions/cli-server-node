@@ -5,7 +5,7 @@
  * `QCLI_CACHE_BACKEND=redis|hybrid` (or `cache: { backend }`) makes the server fail the start without the plugin and sets the mode.
  */
 import { Router } from 'express';
-import { CACHE_INVALIDATED_EVENT, MemoryCacheStore, eventFields, type CliConfigSettingDefinition, type CliEventDeclaration, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { MemoryCacheStore, type CliConfigSettingDefinition, type CliEventDeclaration, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import { HYBRID_FRONT_ENTRIES, HybridCacheStore } from './hybrid-cache-store';
 import { DEFAULT_REDIS_CACHE_KEY_PREFIX, RedisCacheStore, type CliRedisCacheClient } from './redis-cache-store';
 
@@ -19,20 +19,8 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'mode', label: 'Mode', description: "`hybrid`: Redis with a small memory in front (other copies empty it through the event cache:invalidated); `redis`: Redis only. QCLI_CACHE_BACKEND overrides it", type: 'enum', default: 'hybrid', requiresRestart: true, validation: { options: ['hybrid', 'redis'] } },
 ];
 
-/** The event the hybrid mode broadcasts (declared here: the server's catalog gets it when the plugin is mounted). */
-export const CACHE_EVENTS: CliEventDeclaration[] = [
-    {
-        type: CACHE_INVALIDATED_EVENT,
-        description: 'Entries of the cache were deleted or replaced: the other copies drop them from their memory',
-        group: 'Cache',
-        // The other copies' memory is all it is for: no socket, no flow, and not in the history ring (every write of a busy server is one)
-        audience: 'internal',
-        triggers: false,
-        history: false,
-        sample: { origin: 'instance-1', keys: ['users:principal:abc'] },
-        schema: eventFields({ origin: 'string', keys: 'array', tags: 'array', prefixes: 'array' }),
-    },
-];
+/** The event the hybrid mode broadcasts, `cache:invalidated`, is declared by the core since contract 35.3 (a store that is not shared announces its deletes with it too). */
+export const CACHE_EVENTS: CliEventDeclaration[] = [];
 
 /** The key prefix: the setting when given, else `qcli:cache:<id>:` (the deployment id is `default` without the option, contract 25). */
 export function cacheKeyPrefix(setting: string, deploymentId?: string): string {
