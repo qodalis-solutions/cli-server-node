@@ -15,15 +15,18 @@ import {
     isProjectKey,
     parseDateText,
     parseMentions,
+    addedMentionNames,
     parseTaskRef,
     planMove,
+    planPlacement,
+    statusMoveData,
     roleIn,
     textLength,
     withinLimit,
     workflowProblems,
     type LimitName,
 } from '../../plugins/tasks/model';
-import { RankError, compareByRankThenId, isRank, needsRenumbering, rankAfter, rankBefore, rankBetween, spreadRanks } from '../../plugins/tasks/ranks';
+import { RankError, compareByRankThenId, compareRanks, isRank, needsRenumbering, rankAfter, rankBefore, rankBetween, spreadRanks } from '../../plugins/tasks/ranks';
 import { compareItems } from '../../plugins/tasks/service';
 import type { MyWorkItem } from '../../plugins/tasks/my-work';
 
@@ -75,6 +78,11 @@ describe('vectors: ranks', () => {
         for (const c of vectors.ranks.renumber as Array<{ length: number; expect: boolean }>) expect(needsRenumbering('x'.repeat(c.length))).toBe(c.expect);
     });
 
+    it.each(vectors.ranks.compare)('compares $a and $b by code unit', ({ a, b, expect: want }: { a: string; b: string; expect: number }) => {
+        expect(compareRanks(a, b)).toBe(want);
+        expect(compareRanks(b, a)).toBe(want === 0 ? 0 : -want);
+    });
+
     it('ties break by id', () => {
         for (const c of vectors.ranks.order as Array<{ items: Array<{ id: string; rank: string }>; expect: string[] }>) expect([...c.items].sort(compareByRankThenId).map((i) => i.id)).toEqual(c.expect);
     });
@@ -100,6 +108,24 @@ describe('vectors: who sees what', () => {
 describe('vectors: the place of a moved card', () => {
     it.each(vectors.moves)('$name', ({ window, expect: want }: { window: never; expect: unknown }) => {
         expect(planMove(window)).toEqual(want);
+    });
+});
+
+describe('vectors: mentions added, placement in the write, the data of a move', () => {
+    it.each(vectors.mentionsAdded)('mentions added: $name', ({ before, after, expect: want }: { before: string; after: string; expect: string[] }) => {
+        expect(addedMentionNames(before, after)).toEqual(want);
+    });
+    it.each(vectors.placement)('placement: $name', ({ windows, expect: want }: { windows: never[]; expect: { rank: string; renumber: boolean; renumbered: number } }) => {
+        let renumbered = 0;
+        // The first read is the window as it is; after a renumbering the next read is the following window of the vector
+        const plan = planPlacement(
+            () => windows[Math.min(renumbered, windows.length - 1)],
+            () => void renumbered++,
+        );
+        expect({ ...plan, renumbered }).toEqual(want);
+    });
+    it.each(vectors.statusMove)('the data of a move: $name', ({ from, to, expect: want }: { from: { id: string; category: never } | null; to: { id: string; category: never }; expect: unknown }) => {
+        expect(statusMoveData(from ?? undefined, to)).toEqual(want);
     });
 });
 

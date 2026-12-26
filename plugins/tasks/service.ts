@@ -20,6 +20,7 @@ import {
     formatRef,
     parseDateText,
     addedMentionNames,
+    statusMoveData,
     parseProjectRef,
     parseTaskRef,
     roleAtLeast,
@@ -203,9 +204,6 @@ interface EventData {
     fields?: string[];
     move?: { from: StatusRecord | undefined; to: StatusRecord };
 }
-
-/** The where-from and where-to of a move, as event data (a status that is already gone reads as none). */
-const moveData = (from: StatusRecord | undefined, to: StatusRecord) => ({ fromStatusId: from?.id ?? null, toStatusId: to.id, fromCategory: from?.category ?? null, toCategory: to.category });
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const clip = (text: string): string => (text.length > CLIP ? `${text.slice(0, CLIP)}…` : text);
@@ -546,7 +544,7 @@ export class TasksService {
                         ...(data.task ? { ref: formatRef(ctx.project.key, data.task.number), taskId: data.task.id, version: data.task.version } : { version: ctx.project.version }),
                         actor: { id: access.actorId, name: access.actorName },
                         ...(data.fields ? { fields: data.fields } : {}),
-                        ...(data.move ? moveData(data.move.from, data.move.to) : {}),
+                        ...(data.move ? statusMoveData(data.move.from, data.move.to) : {}),
                     },
                     audience,
                 );

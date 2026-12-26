@@ -157,6 +157,36 @@
         "a": "VV",
         "b": "W",
         "expect": "Vl"
+      },
+      {
+        "a": "Z",
+        "b": "a",
+        "expect": "ZV"
+      },
+      {
+        "a": "A",
+        "b": "a",
+        "expect": "N"
+      },
+      {
+        "a": "9",
+        "b": "A",
+        "expect": "9V"
+      },
+      {
+        "a": "Zz",
+        "b": "a",
+        "expect": "ZzV"
+      },
+      {
+        "a": "Z",
+        "b": "aA",
+        "expect": "a"
+      },
+      {
+        "a": "9",
+        "b": "a",
+        "expect": "N"
       }
     ],
     "invalid": [
@@ -199,6 +229,26 @@
       {
         "a": "W",
         "b": "V"
+      },
+      {
+        "a": "a",
+        "b": "Z"
+      },
+      {
+        "a": "a",
+        "b": "A"
+      },
+      {
+        "a": "A",
+        "b": "9"
+      },
+      {
+        "a": "z",
+        "b": "Zz"
+      },
+      {
+        "a": "aA",
+        "b": "Z"
       }
     ],
     "sequences": [
@@ -777,6 +827,80 @@
           "e",
           "d"
         ]
+      },
+      {
+        "name": "every comparison is ordinal: digits, upper case, lower case; ids too",
+        "items": [
+          {
+            "id": "a",
+            "rank": "aA"
+          },
+          {
+            "id": "B",
+            "rank": "Z"
+          },
+          {
+            "id": "b",
+            "rank": "a"
+          },
+          {
+            "id": "A",
+            "rank": "a"
+          },
+          {
+            "id": "c",
+            "rank": "9"
+          },
+          {
+            "id": "d",
+            "rank": "z"
+          }
+        ],
+        "expect": [
+          "c",
+          "B",
+          "A",
+          "b",
+          "a",
+          "d"
+        ]
+      }
+    ],
+    "compare": [
+      {
+        "a": "Z",
+        "b": "a",
+        "expect": -1
+      },
+      {
+        "a": "a",
+        "b": "Z",
+        "expect": 1
+      },
+      {
+        "a": "9",
+        "b": "A",
+        "expect": -1
+      },
+      {
+        "a": "A",
+        "b": "Z",
+        "expect": -1
+      },
+      {
+        "a": "a",
+        "b": "aA",
+        "expect": -1
+      },
+      {
+        "a": "a",
+        "b": "a",
+        "expect": 0
+      },
+      {
+        "a": "aA",
+        "b": "z",
+        "expect": -1
       }
     ]
   },
@@ -1555,6 +1679,74 @@
       },
       "expect": {
         "rank": "VzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+        "renumber": false
+      }
+    },
+    {
+      "name": "between an upper-case and a lower-case rank: ordinal, Z is below a",
+      "window": {
+        "last": {
+          "id": "z",
+          "rank": "a"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "a"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "Z"
+          }
+        }
+      },
+      "expect": {
+        "rank": "ZV",
+        "renumber": false
+      }
+    },
+    {
+      "name": "neighbours in the wrong ordinal order tie: a is above Z",
+      "window": {
+        "last": {
+          "id": "z",
+          "rank": "a"
+        },
+        "before": {
+          "anchor": {
+            "id": "b",
+            "rank": "Z"
+          },
+          "prev": {
+            "id": "a",
+            "rank": "a"
+          }
+        }
+      },
+      "expect": {
+        "tie": true
+      }
+    },
+    {
+      "name": "after an upper-case rank with a lower-case one next",
+      "window": {
+        "last": {
+          "id": "z",
+          "rank": "a"
+        },
+        "after": {
+          "anchor": {
+            "id": "a",
+            "rank": "Z"
+          },
+          "next": {
+            "id": "b",
+            "rank": "a"
+          }
+        }
+      },
+      "expect": {
+        "rank": "ZV",
         "renumber": false
       }
     }
@@ -4053,5 +4245,219 @@
         }
       }
     ]
-  }
+  },
+  "mentionsAdded": [
+    {
+      "name": "nothing added",
+      "before": "ask @bob",
+      "after": "ask @bob again",
+      "expect": []
+    },
+    {
+      "name": "a name added",
+      "before": "ask @bob",
+      "after": "ask @bob and @ann",
+      "expect": [
+        "ann"
+      ]
+    },
+    {
+      "name": "the case of a name that was there does not make it new",
+      "before": "ask @Bob",
+      "after": "ask @bob",
+      "expect": []
+    },
+    {
+      "name": "a mention in code was never one, so writing it outside is an addition",
+      "before": "`@bob` only",
+      "after": "@bob please",
+      "expect": [
+        "bob"
+      ]
+    },
+    {
+      "name": "removed mentions add nothing",
+      "before": "@ann @bob",
+      "after": "@bob",
+      "expect": []
+    },
+    {
+      "name": "a new text from nothing",
+      "before": "",
+      "after": "@ann @bob @ann",
+      "expect": [
+        "ann",
+        "bob"
+      ]
+    }
+  ],
+  "placement": [
+    {
+      "name": "no tie: planned from the first window",
+      "windows": [
+        {
+          "last": {
+            "id": "c",
+            "rank": "M"
+          }
+        }
+      ],
+      "expect": {
+        "rank": "N",
+        "renumber": false,
+        "renumbered": 0
+      }
+    },
+    {
+      "name": "a tie, renumbered, then planned from the window read again",
+      "windows": [
+        {
+          "last": {
+            "id": "z",
+            "rank": "c"
+          },
+          "before": {
+            "anchor": {
+              "id": "b",
+              "rank": "b"
+            },
+            "prev": {
+              "id": "a",
+              "rank": "b"
+            }
+          }
+        },
+        {
+          "last": {
+            "id": "z",
+            "rank": "c"
+          },
+          "before": {
+            "anchor": {
+              "id": "b",
+              "rank": "b"
+            },
+            "prev": {
+              "id": "a",
+              "rank": "a"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "rank": "aV",
+        "renumber": false,
+        "renumbered": 1
+      }
+    },
+    {
+      "name": "a tie that is still there after the renumbering: the card goes to the end of the column, never an error",
+      "windows": [
+        {
+          "last": {
+            "id": "z",
+            "rank": "c"
+          },
+          "before": {
+            "anchor": {
+              "id": "b",
+              "rank": "b"
+            },
+            "prev": {
+              "id": "a",
+              "rank": "b"
+            }
+          }
+        },
+        {
+          "last": {
+            "id": "z",
+            "rank": "c"
+          },
+          "before": {
+            "anchor": {
+              "id": "b",
+              "rank": "b"
+            },
+            "prev": {
+              "id": "a",
+              "rank": "b"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "rank": "d",
+        "renumber": false,
+        "renumbered": 1
+      }
+    }
+  ],
+  "statusMove": [
+    {
+      "name": "todo to active",
+      "from": {
+        "id": "s1",
+        "category": "todo"
+      },
+      "to": {
+        "id": "s2",
+        "category": "active"
+      },
+      "expect": {
+        "fromStatusId": "s1",
+        "toStatusId": "s2",
+        "fromCategory": "todo",
+        "toCategory": "active"
+      }
+    },
+    {
+      "name": "active to done",
+      "from": {
+        "id": "s2",
+        "category": "active"
+      },
+      "to": {
+        "id": "s3",
+        "category": "done"
+      },
+      "expect": {
+        "fromStatusId": "s2",
+        "toStatusId": "s3",
+        "fromCategory": "active",
+        "toCategory": "done"
+      }
+    },
+    {
+      "name": "within one category",
+      "from": {
+        "id": "s3",
+        "category": "done"
+      },
+      "to": {
+        "id": "s4",
+        "category": "done"
+      },
+      "expect": {
+        "fromStatusId": "s3",
+        "toStatusId": "s4",
+        "fromCategory": "done",
+        "toCategory": "done"
+      }
+    },
+    {
+      "name": "the status it left is gone",
+      "from": null,
+      "to": {
+        "id": "s1",
+        "category": "todo"
+      },
+      "expect": {
+        "fromStatusId": null,
+        "toStatusId": "s1",
+        "fromCategory": null,
+        "toCategory": "todo"
+      }
+    }
+  ]
 }

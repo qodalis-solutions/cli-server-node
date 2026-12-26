@@ -239,6 +239,11 @@ export function planMove(window: MoveWindow): MovePlan {
     return between(window.last, null);
 }
 
+/** The where-from and where-to of a status change, as the data of `task:moved` (a status that is already gone reads as none). */
+export function statusMoveData(from: { id: string; category: StatusCategory } | undefined, to: { id: string; category: StatusCategory }) {
+    return { fromStatusId: from?.id ?? null, toStatusId: to.id, fromCategory: from?.category ?? null, toCategory: to.category };
+}
+
 /** The rank a move gets and whether the column is renumbered after the write. */
 export interface Placement {
     rank: string;
