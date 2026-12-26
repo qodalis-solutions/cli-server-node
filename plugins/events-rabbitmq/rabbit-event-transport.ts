@@ -77,6 +77,8 @@ interface Runtime {
     bucket?: EventTokenBucket;
     rated: Array<{ msg: ConsumeMessage; event: CliEvent }>;
     rateTimer?: ReturnType<typeof setTimeout>;
+    /** A consumer is being started (the broker has not answered yet). */
+    starting?: boolean;
 }
 
 const cut = (text: unknown): string => String((text as Error)?.message ?? text).slice(0, MAX_ERROR_CHARS);
@@ -132,6 +134,21 @@ export class RabbitEventTransport implements ICliEventTransport {
     /** A channel of its own for the passive declares of the markers (a missing queue closes the channel that asked: it is opened again). */
     private stateChannel?: Channel;
     private stateChain: Promise<unknown> = Promise.resolve();
+    /** Per group, the tail of what runs on it: reading its state and applying it, attaching it and `setGroupState` run one at a time (contract 34). */
+    private readonly groupLocks = new Map<string, Promise<unknown>>();
+    /** Per group, raised by every `setGroupState`: a state read that began under an older number is thrown away when it ends. */
+    private readonly stateVersions = new Map<string, number>();
+
+    private withGroupLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+        const tail = this.groupLocks.get(name) ?? Promise.resolve();
+        const next = tail.then(fn, fn);
+        const settled = next.catch(() => undefined);
+        this.groupLocks.set(name, settled);
+        void settled.then(() => {
+            if (this.groupLocks.get(name) === settled) this.groupLocks.delete(name);
+        });
+        return next;
+    }
 
     constructor(private readonly options: RabbitEventTransportOptions) {
         if (!options.url) throw new Error('events-rabbitmq: the broker url is required');
@@ -447,7 +464,11 @@ export class RabbitEventTransport implements ICliEventTransport {
     }
 
     /** Declares the queues of a group and starts consuming its queue. */
-    private async attach(runtime: Runtime): Promise<void> {
+    private attach(runtime: Runtime): Promise<void> {
+        return this.withGroupLock(runtime.group.name, () => this.attachLocked(runtime));
+    }
+
+    private async attachLocked(runtime: Runtime): Promise<void> {
         const { group } = runtime;
         const { admin } = this.requireConnected();
         const queue = this.groupQueue(group.name);
@@ -483,9 +504,16 @@ export class RabbitEventTransport implements ICliEventTransport {
     }
 
     private async startConsumer(runtime: Runtime, channel: Channel): Promise<void> {
-        const queue = this.groupQueue(runtime.group.name);
-        const consumer = await channel.consume(queue, (msg) => (msg ? this.onGroupMessage(runtime, channel, msg) : this.onConsumerCancelled(runtime)), { noAck: false });
-        runtime.consumerTag = consumer.consumerTag;
+        // One consumer per group: nothing to do when it has one or is starting one
+        if (runtime.consumerTag || runtime.starting) return;
+        runtime.starting = true;
+        try {
+            const queue = this.groupQueue(runtime.group.name);
+            const consumer = await channel.consume(queue, (msg) => (msg ? this.onGroupMessage(runtime, channel, msg) : this.onConsumerCancelled(runtime)), { noAck: false });
+            runtime.consumerTag = consumer.consumerTag;
+        } finally {
+            runtime.starting = false;
+        }
     }
 
     /** An `events:group-changed` announcement (signed and fresh): the broker is the truth, so the group's marker is read again (the announcement's own data is not trusted). */
@@ -529,8 +557,12 @@ export class RabbitEventTransport implements ICliEventTransport {
 
     /** Reads one group's state from the broker and remembers it; a failure leaves the group unknown (no consumer) and is logged. Resolves whether the state is known. */
     private async readState(group: string): Promise<boolean> {
+        const version = this.stateVersions.get(group) ?? 0;
         try {
-            if (await this.markerExists(group)) this.paused.add(group);
+            const exists = await this.markerExists(group);
+            // This copy paused or resumed the group while the marker was being read: what it knows is newer than this answer
+            if ((this.stateVersions.get(group) ?? 0) !== version) return this.known.has(group);
+            if (exists) this.paused.add(group);
             else this.paused.delete(group);
             this.known.add(group);
             return true;
@@ -546,8 +578,10 @@ export class RabbitEventTransport implements ICliEventTransport {
         if (!this.connection || this.stopped) return;
         for (const runtime of [...this.groups.values()]) {
             if (only !== undefined && runtime.group.name !== only) continue;
-            await this.readState(runtime.group.name);
-            await this.applyState(runtime).catch((err) => this.host?.log.warn(`applying the state of ${runtime.group.name} failed`, err));
+            await this.withGroupLock(runtime.group.name, async () => {
+                await this.readState(runtime.group.name);
+                await this.applyState(runtime).catch((err) => this.host?.log.warn(`applying the state of ${runtime.group.name} failed`, err));
+            });
         }
     }
 
@@ -575,21 +609,26 @@ export class RabbitEventTransport implements ICliEventTransport {
      * different groups cannot overwrite each other. The other copies follow the announcement, or their next refresh.
      */
     async setGroupState(name: string, state: 'running' | 'paused'): Promise<{ durable: boolean }> {
-        const connection = this.connection;
-        if (!connection) throw new Error('the events broker is not connected');
-        const channel = await connection.createChannel();
-        channel.on('error', () => undefined);
-        try {
-            if (state === 'paused') await channel.assertQueue(this.pausedMarker(name), { durable: true });
-            else await channel.deleteQueue(this.pausedMarker(name));
-        } finally {
-            await channel.close().catch(() => undefined);
-        }
-        if (state === 'paused') this.paused.add(name);
-        else this.paused.delete(name);
-        this.known.add(name);
-        const runtime = this.groups.get(name);
-        if (runtime) await this.applyState(runtime);
+        if (!this.connection) throw new Error('the events broker is not connected');
+        // Raised at once: a state read that is running or waiting for the group's turn is older than this call and its answer is thrown away
+        this.stateVersions.set(name, (this.stateVersions.get(name) ?? 0) + 1);
+        await this.withGroupLock(name, async () => {
+            const connection = this.connection;
+            if (!connection) throw new Error('the events broker is not connected');
+            const channel = await connection.createChannel();
+            channel.on('error', () => undefined);
+            try {
+                if (state === 'paused') await channel.assertQueue(this.pausedMarker(name), { durable: true });
+                else await channel.deleteQueue(this.pausedMarker(name));
+            } finally {
+                await channel.close().catch(() => undefined);
+            }
+            if (state === 'paused') this.paused.add(name);
+            else this.paused.delete(name);
+            this.known.add(name);
+            const runtime = this.groups.get(name);
+            if (runtime) await this.applyState(runtime);
+        });
         // Best effort: a copy that misses it follows within a refresh
         const announcement = createCliEvent(GROUP_CHANGED_EVENT, { group: name, state }, { internal: true }, { source: 'core', serverTime: true });
         await this.publish([announcement]).catch((err) => this.host?.log.warn('announcing the group change failed', err));
