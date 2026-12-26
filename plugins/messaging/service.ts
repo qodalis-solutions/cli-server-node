@@ -1410,6 +1410,7 @@ export class MessagingService implements ICliMessaging {
             this.providerEpoch++;
         }
         this.providerErrors.delete(id);
+        this.providersChanged(id);
         await this.audit(creating ? 'messaging.provider.create' : 'messaging.provider.update', caller, `messaging:provider/${id}`, `Provider ${creating ? 'created' : 'updated'}: ${id} (${type.type})`, { id, type: type.type, channels, enabled: record.enabled });
         return this.providerJson(id);
     }
@@ -1421,6 +1422,11 @@ export class MessagingService implements ICliMessaging {
 
     updateProvider(caller: MessagingCaller, id: string, body: unknown) {
         return this.saveProviderRecord(caller, id, body, false);
+    }
+
+    /** Tells every copy to read the providers again at once (contract 35.7); the one-minute reload is the safety net when this fails. */
+    private providersChanged(id: string): void {
+        this.eventBus?.publish('messaging:providers-changed', { id }).catch(() => undefined);
     }
 
     async deleteProvider(caller: MessagingCaller, id: string): Promise<void> {
@@ -1435,6 +1441,7 @@ export class MessagingService implements ICliMessaging {
             this.providerWrites--;
             this.providerEpoch++;
         }
+        this.providersChanged(id);
         await this.audit('messaging.provider.delete', caller, `messaging:provider/${id}`, `Provider deleted: ${id}`, { id });
     }
 

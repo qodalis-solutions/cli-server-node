@@ -175,6 +175,8 @@ export class FlowActionsService {
 
     private async emit(type: string, data: Record<string, unknown>): Promise<void> {
         await this.bus.publish(type, data);
+        // Every copy reads the actions again at once (contract 35.7); a failed publish leaves it to the 30 second check
+        if (type.startsWith('flow:action-')) await this.bus.publish('flows:actions-changed', { name: data.name }).catch(() => undefined);
     }
 
     private paging(query: Record<string, unknown>): PageRequest {

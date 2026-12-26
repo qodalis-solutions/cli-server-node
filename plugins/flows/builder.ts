@@ -513,6 +513,7 @@ export class CliFlowsBuilder {
         let pruneJobRegistered = false;
         let started = false;
         let unsubscribePlugins: (() => void) | undefined;
+        let unsubscribeActions: (() => void) | undefined;
         // The server disposes a mounted plugin and the entry registers its own hook: the second call gets the first's result
         let disposing: Promise<void> | undefined;
         const start = (): void => {
@@ -537,6 +538,8 @@ export class CliFlowsBuilder {
                         pruneTimer = setInterval(() => void prune(settings().runRetentionDays * DAY_MS).catch((err) => this.loggerRef?.warn(`flows: pruning runs: ${String(err)}`)), DAY_MS);
                         pruneTimer.unref?.();
                     }
+                    // A custom action changed on another copy: read the actions again now, the periodic check stays as the safety net (contract 35.7)
+                    unsubscribeActions = lazyBus.subscribe('flows:actions-changed', () => void actions.refresh().catch((err) => this.loggerRef?.warn(`flows: refreshing actions: ${String(err)}`)), { title: 'Reloads the custom actions', system: true });
                     unsubscribePlugins = lazyBus.subscribe('server:plugins-changed', () => {
                         pluginSteps.collect();
                         void sources.collectPluginSources().catch((err) => this.loggerRef?.warn(`flows: collecting definition sources: ${String(err)}`));
@@ -638,6 +641,7 @@ export class CliFlowsBuilder {
             prune,
             dispose: () => (disposing ??= (async () => {
                 unsubscribePlugins?.();
+                unsubscribeActions?.();
                 unregisterSubscribers?.();
                 if (pruneTimer) clearInterval(pruneTimer);
                 if (pruneJobRegistered) scheduler?.unregister?.(PRUNE_JOB_ID);

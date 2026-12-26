@@ -220,6 +220,7 @@ export class CliMessagingBuilder {
         for (const template of this.templates) service.registerTemplate(template);
 
         let timer: NodeJS.Timeout | undefined;
+        let unsubscribeProviders: (() => void) | undefined;
         const logger = this.options.logger;
         if (this.scheduler) {
             try {
@@ -284,8 +285,12 @@ export class CliMessagingBuilder {
             ready,
             setEventBus: (bus) => {
                 service.eventBus = bus;
+                // A provider changed on another copy: read the providers again now (contract 35.7)
+                unsubscribeProviders?.();
+                unsubscribeProviders = bus.subscribe('messaging:providers-changed', () => void service.reloadProviders().catch(() => undefined), { title: 'Reloads the stored providers', system: true });
             },
             dispose: async () => {
+                unsubscribeProviders?.();
                 if (timer) clearInterval(timer);
                 await service.drain();
             },
