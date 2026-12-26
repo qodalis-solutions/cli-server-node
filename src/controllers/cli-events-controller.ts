@@ -116,17 +116,19 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
         const admin = deps.can(req, ADMIN);
         const principal = deps.principal(req);
         const pattern = typeof req.query.type === 'string' && req.query.type ? req.query.type : undefined;
-        const { items, total } = await deps.bus.listScheduled(pattern, p.page, p.size);
+        // Rows whose audience the caller is not in are left out like in the history, and `total` counts what is left (contract 30)
+        const { items, total } = await deps.bus.listScheduled(pattern, p.page, p.size, admin ? undefined : (e) => inAudience(e));
         res.json({
             total,
             items: items.map((e) => {
-                const inside = admin || (!(e.audience as { internal?: boolean }).internal && audienceAllows(e.audience, principal, deps.signInRequired()));
+                const inside = admin || inAudience(e);
                 return {
                     id: e.id,
                     type: e.type,
                     source: e.source,
                     notBefore: e.notBefore,
                     requestedAt: e.requestedAt,
+                    ...(admin && e.requestedBy ? { requestedBy: e.requestedBy } : {}),
                     ...(e.correlationId ? { correlationId: e.correlationId } : {}),
                     ...(e.causationId ? { causationId: e.causationId } : {}),
                     hops: e.hops,
@@ -134,11 +136,20 @@ export function createCliEventsController(deps: CliEventsControllerDeps): Router
                 };
             }),
         });
+
+        function inAudience(e: { audience: Record<string, unknown> }): boolean {
+            return !(e.audience as { internal?: boolean }).internal && audienceAllows(e.audience, principal, deps.signInRequired());
+        }
     });
     router.delete('/scheduled/:id', async (req, res) => {
         if (!need(req, res, OPERATE)) return;
         const id = req.params.id;
-        if (!(await deps.bus.cancelScheduled(id))) return void res.status(404).json({ error: `no scheduled event ${id} (it may have gone out already)`, code: 'unknown_scheduled' });
+        const gone = () => res.status(404).json({ error: `no scheduled event ${id} (it may have gone out already)`, code: 'unknown_scheduled' });
+        // Cancelling needs that the caller could see the row (contract 30)
+        const row = await deps.bus.findScheduled(id);
+        if (!row) return void gone();
+        if (!deps.can(req, ADMIN) && ((row.audience as { internal?: boolean }).internal || !audienceAllows(row.audience, deps.principal(req), deps.signInRequired()))) return void gone();
+        if (!(await deps.bus.cancelScheduled(id))) return void gone();
         deps.audit?.(req, 'events.scheduled.cancel', id);
         res.status(204).end();
     });

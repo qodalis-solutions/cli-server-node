@@ -166,6 +166,13 @@ export class DatabaseScheduledEventStore implements ICliScheduledEventStore {
         return this.session(async (db, t, q) => num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t}`))[0]?.N));
     }
 
+    async get(id: string): Promise<CliScheduledEvent | undefined> {
+        return this.session(async (db, t, q) => {
+            const rows = await db.query<Row>(`SELECT * FROM ${t} WHERE ${q('Id')} = ?`, [id]);
+            return rows[0] ? DatabaseScheduledEventStore.eventOf(rows[0]) : undefined;
+        });
+    }
+
     async countsByType(): Promise<Record<string, number>> {
         return this.session(async (db, t, q) => {
             const out: Record<string, number> = {};

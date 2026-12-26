@@ -34,6 +34,10 @@ export class MemoryScheduledEventStore implements ICliScheduledEventStore {
         return this.rows.size;
     }
 
+    async get(id: string): Promise<CliScheduledEvent | undefined> {
+        return this.rows.get(id)?.event;
+    }
+
     async countsByType(): Promise<Record<string, number>> {
         const out: Record<string, number> = {};
         for (const { event } of this.rows.values()) out[event.type] = (out[event.type] ?? 0) + 1;

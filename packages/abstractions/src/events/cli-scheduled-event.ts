@@ -47,6 +47,8 @@ export interface ICliScheduledEventStore {
      */
     add(event: CliScheduledEvent, limits: CliScheduledLimits): Promise<CliScheduledAddResult>;
     count(): Promise<number>;
+    /** One waiting row (claimed or not), or undefined. */
+    get(id: string): Promise<CliScheduledEvent | undefined>;
     /** Per exact type, for the numbers of contract 27. */
     countsByType(): Promise<Record<string, number>>;
     /** Newest due time last; `pattern` is a bus pattern (`*`, `ns:*`, a type). */

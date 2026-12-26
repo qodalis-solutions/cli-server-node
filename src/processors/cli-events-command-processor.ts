@@ -18,6 +18,7 @@ import {
     type ICliCommandProcessor,
     type ICliOutput,
     type ICliStreamCommandProcessor,
+    type CliScheduledEvent,
 } from '@qodalis/cli-server-abstractions';
 import type { CliEventCatalog } from '../events/cli-event-catalog';
 import type { CliEventSubscribersRegistry } from '../events/cli-event-subscribers';
@@ -726,12 +727,18 @@ class EventsScheduledProcessor extends CliCommandProcessor {
         const page = intArg(command, 'page', 1, 1, 1_000_000);
         const size = intArg(command, 'size', 20, 1, 100);
         const admin = holds(ADMIN);
-        const { items, total } = await bus.listScheduled(text(command, 'type'), page, size);
-        // The data is shown only to a caller inside the event's audience (events:admin sees every one), like the history
-        const shown = items.map((e) => {
-            const inside = visibleTo({ ...e, timestamp: e.requestedAt, audience: e.audience as CliEvent['audience'] });
-            return { id: e.id, type: e.type, source: e.source, notBefore: e.notBefore, requestedAt: e.requestedAt, ...(inside ? { data: admin ? e.data : limitWireData(this.catalog.find(e.type)?.schema, e.data) } : {}) };
-        });
+        // Rows whose audience the caller is not in are left out like in the history, and the total counts what is left (contract 30); events:admin sees every one
+        const seen = (e: CliScheduledEvent) => visibleTo({ ...e, timestamp: e.requestedAt, audience: e.audience as CliEvent['audience'] } as CliEvent);
+        const { items, total } = await bus.listScheduled(text(command, 'type'), page, size, admin ? undefined : seen);
+        const shown = items.map((e) => ({
+            id: e.id,
+            type: e.type,
+            source: e.source,
+            notBefore: e.notBefore,
+            requestedAt: e.requestedAt,
+            ...(admin && e.requestedBy ? { requestedBy: e.requestedBy } : {}),
+            data: admin ? e.data : limitWireData(this.catalog.find(e.type)?.schema, e.data),
+        }));
         if (command.args?.json) {
             out.text(JSON.stringify({ items: shown, total }, null, 2));
             return 0;
@@ -768,7 +775,9 @@ class EventsCancelProcessor extends CliCommandProcessor {
         if (!bus) return fail(out, 'the event bus is not available');
         const [id] = getPositionals(command);
         if (!id) return fail(out, 'usage: events cancel <id>');
-        if (!(await bus.cancelScheduled(id))) return fail(out, `no scheduled event ${id} (it may have gone out already)`);
+        const row = await bus.findScheduled(id);
+        // Cancelling needs that the caller could see the row (contract 30)
+        if (!row || !(holds(ADMIN) || visibleTo({ ...row, timestamp: row.requestedAt, audience: row.audience as CliEvent['audience'] } as CliEvent)) || !(await bus.cancelScheduled(id))) return fail(out, `no scheduled event ${id} (it may have gone out already)`);
         this.audit?.('events.scheduled.cancel', id);
         out.success(`Cancelled ${id}.`);
         return 0;
