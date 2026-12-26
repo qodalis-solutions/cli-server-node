@@ -101,7 +101,7 @@ export class CliCache implements ICliCache {
     /** The caches plugins keep in their own process and registered (contract 35.4), by name; one table for the cache and its `local`. */
     private registrations = new Map<string, { registration: CliLocalCacheRegistration; owner?: string }>();
     /** The key prefixes (`name:`) of the namespaces declared private (contract 36); one set for the cache, its `local` and the views of its stores. */
-    private privatePrefixes = new Set<string>(['flows.steps:']);
+    private privatePrefixes = new Set<string>(['flows.steps:', 'flows.steps-key:']);
 
     constructor(init: CliCacheInit) {
         if (init.local !== false) {
