@@ -44,6 +44,14 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         history: false,
     },
     {
+        type: 'log:remote',
+        description: 'A warning or error line of another copy of the server, forwarded so the logs page shows it with the copy\'s name (at most 20 per second per copy)',
+        group: 'Server',
+        audience: 'internal',
+        triggers: false,
+        history: false,
+    },
+    {
         type: 'config:changed',
         description: 'A setting changed (API, config command or MCP)',
         group: 'Config',

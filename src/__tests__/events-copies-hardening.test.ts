@@ -160,3 +160,15 @@ describe('summed type rows', () => {
         expect(rows.find((r) => r.type === '(other undeclared)')?.published).toBe(20);
     });
 });
+
+describe('internal events are declared by the core', () => {
+    it('log:remote and server:heartbeat are refused by the publish route on a server without the admin plugin', async () => {
+        const request = (await import('supertest')).default;
+        const { createCliServer } = await import('../create-cli-server');
+        const cli = createCliServer({ allowAnonymousAdmin: true });
+        for (const type of ['log:remote', 'server:heartbeat']) {
+            const r = await request(cli.app).post('/api/v1/qcli/events/publish').send({ type, data: { instanceId: 'x', level: 'ERROR', message: 'forged' } }).expect(403);
+            expect(r.body.code).toBe('reserved_event_type');
+        }
+    });
+});
