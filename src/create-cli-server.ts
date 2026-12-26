@@ -114,7 +114,7 @@ import {
     syncRestartNotification,
 } from './notifications';
 import { describeEventTransport, describeCacheStore } from './health/start-descriptions';
-import { describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
+import { HEALTH_SERVICE, describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
@@ -821,6 +821,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     });
     // Plugins get the cache without the server's own namespaces; the host keeps the whole of it (`result.cache`)
     builder.pluginServices.set(CACHE_SERVICE, new CliCachePluginService(cache));
+    // Plugins list what they depend on outside the process in the health list (contract 37): `registerPluginHealth(services, id, name, description)`
+    builder.pluginServices.set(HEALTH_SERVICE, builder.serviceHealth);
     // The attention list is this machine's health: kept in the process-memory cache, one computation at a time (contract 35.5)
     builder.attention.useCache(() => cache.local.namespace('attention'));
     let cacheStoreOwner: string | undefined;

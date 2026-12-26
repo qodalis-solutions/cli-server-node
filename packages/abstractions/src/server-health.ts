@@ -56,6 +56,33 @@ export interface ICliServiceHealth {
     /** The services, failing first, then by name. */
     list(): CliServiceHealthEntry[];
     get(id: string): CliServiceHealthEntry | undefined;
+    /** Forgets an entry (a plugin that stopped). Absent on servers before contract 37. */
+    unregister?(id: string): void;
+}
+
+/** The plugin service that holds the registry (`ICliServiceHealth`): `services.get(HEALTH_SERVICE)`. */
+export const HEALTH_SERVICE = 'health';
+
+/** One entry of the health list as a plugin holds it: `ok` after a successful use, `failing` after a failed one, `unregister` when the plugin stops. */
+export interface CliPluginHealthHandle {
+    ok(): void;
+    failing(error: unknown): void;
+    unregister(): void;
+}
+
+/**
+ * Lists something the plugin depends on outside the process in the server's health list (contract 37): registered now with a name and a
+ * description, `unknown` until the first `ok()` or `failing()`. Without a registry (a server before contract 37, or a test that mounts the
+ * plugin alone) the handle does nothing. Ids are stable and short: `<plugin>` or `<plugin>:<what>`.
+ */
+export function registerPluginHealth(services: { get<T = unknown>(name: string): T | undefined } | undefined, id: string, name: string, description?: string): CliPluginHealthHandle {
+    const health = services?.get<ICliServiceHealth>(HEALTH_SERVICE);
+    health?.register(id, name, description);
+    return {
+        ok: () => health?.reportOk(id),
+        failing: (error) => health?.reportFailure(id, error),
+        unregister: () => health?.unregister?.(id),
+    };
 }
 
 /** How serious an item is. */
