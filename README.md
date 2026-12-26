@@ -343,6 +343,7 @@ Same-origin requests (such as the Qodalis Console at `/qcli/admin`) always pass 
 | POST | `/api/v1/qcli/execute/stream/answer` | `{ streamId, id, value }` or `{ streamId, id, cancelled: true }`: answers a prompt (204; 404 for an unknown or finished stream or prompt, or another user's) |
 | GET | `/api/v1/qcli/status/live` | 200 `{ status: "ok" }` while the process serves; no sign-in, nothing revealed (liveness probe) |
 | GET | `/api/v1/qcli/status/ready` | 200 `{ status: "ok" }` once the events transport, the cache and every mounted plugin's `ready` are started; 503 with no body otherwise (readiness probe; no sign-in) |
+| GET | `/api/v1/qcli/status/services` | The health list (`admin:access`): what the server depends on outside the process, see [The health list](#the-health-list) |
 | GET | `/api/v1/qcli/status/copies` | The copies of this server and what each runs (`admin:access`), see [Copies](#copies-heartbeats-and-problems) |
 | GET | `/api/qcli/fs/ls`, `cat`, `stat`, `download` | File storage (when a provider is configured) |
 | POST | `/api/qcli/fs/upload`, `mkdir` | Upload (multipart) / create directory |
@@ -781,6 +782,32 @@ was handed to the scheduler and throws when the scheduler fails; a job may start
 chain (two jobs that start each other stop at 16 hops) and with the flows plugin may carry a `filter`. Storage is a JSON file or the `database` setting (tables
 `QcliJobDefinitions`, `QcliJobDefinitionVersions`). The API is `/api/v1/qcli/jobs/definitions`, the terminal `jobs definitions ...`, the MCP tools `jobs_definitions_*`;
 details in the plugin's README.
+
+## The health list
+
+`GET /api/v1/qcli/status/services` (the Console's System page, Health tab) is never empty on a running server: what the server depends on is registered **when it starts**, with an id, a name and a description that says what it is, and has the state it has. An entry is `unknown` only for something not used or checked yet; `failing` entries (and only those) are what the attention list and the Overview's "Needs attention" show, so a healthy server shows nothing there.
+
+| id | name | description | `ok` when | `failing` when |
+|---|---|---|---|---|
+| `events` | Events | the transport in use: `memory`, `database (PostgreSQL)`, `RabbitMQ` | the transport started | it cannot start or a publish or read fails; `ok` again after it recovered |
+| `cache` | Cache | the store in use: `memory`, `Redis`, `hybrid (memory and Redis)` | the store started | a store call fails |
+| `config` | Settings store | the store in use (`JSON file (qcli-config.json)`, `Redis (...)`); listed only when settings are stored, not while they stay in memory | the store was read | it could not be read |
+| `config:reload` | Settings reload | only while a section is behind | | a section could not be reloaded |
+| `copies:<key>` | | the problems of [Copies](#copies-heartbeats-and-problems) | | the problem holds |
+
+`events` and `cache` are `ok` as soon as they started (the start is their first check). Plugins list what they reach outside the process the same way, with `registerPluginHealth(services, id, name, description)` (`@qodalis/cli-server-abstractions`; the registry is the plugin service `health`): registered at start, `ok` after the first successful use or an existing cheap check, `failing` after a failed one, removed when the plugin stops. No plugin adds a periodic network check of its own for this. Ids are `<plugin>` or `<plugin>:<what>`:
+
+| plugin | id | name | description | `ok` after | `failing` after |
+|---|---|---|---|---|---|
+| databases | `databases:<name>` | Database: `<name>` | `PostgreSQL`, `MySQL`, `SQL Server`, `SQLite` | a session was opened on it (any user of the connection: the jobs, flows, reports, content and messaging stores, the events transport) | opening a session failed (the connection; a query that fails inside a session does not count) |
+| messaging | `messaging:<provider id>` | Messaging: `<provider id>` | `<type> provider` (not for `console` and `capture`) | the provider accepted a send | a send failed with a temporary error (a permanent one is about the message) |
+| docker | `docker:<host>` | Docker: `<host>` | the endpoint | the engine answered (any status) | the engine could not be reached |
+| weather | `weather` | Weather | Open-Meteo | a call was answered | a call failed or answered 5xx |
+| identity | `identity:<provider id>` | Sign-in: `<title>` | `<title> sign-in` | a profile was read | the provider failed (not a person's refusal) |
+| admin | `plugin-store` | Plugin store | its URL | an update check read it | an update check could not |
+| admin | `npm-registry` | npm registry | its URL | an update check read it | an update check could not |
+
+The jobs, flows, reports, content and users stores and the events-database transport reach their database through a `databases:<name>` entry; the Redis cache and settings stores and the RabbitMQ transport are `cache`, `config` and `events`.
 
 ## Server events
 

@@ -223,3 +223,6 @@ await cli.serverPlugins.ready(); // before listening
 
 The builder API above (`mountPlugin`) keeps working; it does not expose the settings.
 
+## Health
+
+Every database is listed in the server's health list at start as `databases:<name>` (name `Database: <name>`, description the dialect): `unknown` until a session was opened on it, `ok` after one was (by anything that uses the connection, the other plugins' stores included), `failing` when opening one failed (a query that fails inside a session does not count). The connection is watched from the moment the database is added.

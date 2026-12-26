@@ -195,3 +195,7 @@ device tokens, template keys and provider message ids compare case-sensitively i
 ## Flow step
 
 With the flows plugin the messaging plugin adds the step `messaging.send` (config `channel`, `to`, `subject`, `body`, `template`, `data`; output `{ messageId }`; the flow must grant `messaging:send`). It sends with the step's idempotency key, so a retried step sends once. See the flows plugin's README, "Add your own step".
+
+## Health
+
+Every provider that reaches outside the process (every type but `console` and `capture`) is listed in the server's health list at start as `messaging:<provider id>` (name `Messaging: <id>`, description `<type> provider`): `unknown` until its first send, `ok` after a send the provider accepted, `failing` after a temporary error (a permanent one is about the message, not the provider). The entry leaves the list when the provider is deleted or the plugin stops.

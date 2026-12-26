@@ -395,3 +395,7 @@ embedded by `npm run copy-console` and served at `/qcli/modules/docker`; `setCon
 `fixtures/engine/*.json`; `fixtures/README.md` says which engine request maps to which file. The expected `/execute`
 answers (`fixtures/expected/commands.v2.jsonl`, `commands.v1.jsonl`) and REST answers (`fixtures/expected/rest/*.json`)
 are written by `npm run generate:docker-expected`; the Python and .NET ports copy the fixtures and must produce the same.
+
+## Health
+
+Every Docker host is listed in the server's health list at start as `docker:<host>` (name `Docker: <host>`, description the endpoint): `unknown` until the engine was asked once, `ok` when it answered (any status), `failing` when it could not be reached. A host removed from the settings leaves the list.

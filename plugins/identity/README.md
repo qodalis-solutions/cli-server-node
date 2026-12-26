@@ -130,3 +130,7 @@ builder.addPlugin(usersPluginEntry, { defaultAdminPassword });
 builder.addPlugin(identityPluginEntry, { signUp: true, secret });
 builder.addPlugin(gitHubIdentityPluginEntry, { clientId, clientSecret });
 ```
+
+## Health
+
+Every sign-in provider is listed in the server's health list at start as `identity:<provider id>` (name `Sign-in: <title>`, description `<title> sign-in`): `unknown` until its first profile read, `ok` after one, `failing` when the provider could not be read; a person's refusal (access denied, not allowed) says the provider answered and does not fail it.
