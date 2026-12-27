@@ -1,10 +1,11 @@
 /** Every status change is a move: task:moved with where from and to, and a version bump, whichever way the status changed. */
 import { afterEach, describe, expect, it } from 'vitest';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf, type TasksWorld } from './tasks-api-helpers';
+import { STORE_KINDS } from './tasks-test-helpers';
 
 afterEach(disposeWorlds);
 
-describe.each(['memory', 'sql'] as const)('status changes are moves (%s)', (store) => {
+describe.each(STORE_KINDS)('status changes are moves (%s)', (store) => {
     const world = () => startWorld({ store, users: { ann: ['tasks:use'], bob: ['tasks:use'] } });
     const moved = (w: TasksWorld) => w.events.filter((e) => e.type === 'task:moved');
 

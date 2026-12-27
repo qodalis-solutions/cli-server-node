@@ -5,7 +5,7 @@ import type { CliEvent } from '@qodalis/cli-server-abstractions';
 import { createCliServer, type CliServerOptions, type CliServerResult } from '../create-cli-server';
 import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
 import { protect } from './command-test-helpers';
-import { countingConnection } from './tasks-test-helpers';
+import { countingConnection, realDatabase, type StoreKind } from './tasks-test-helpers';
 
 export const TASKS = '/api/v1/qcli/tasks';
 
@@ -24,7 +24,7 @@ export interface TasksWorld {
 }
 
 export interface WorldOptions {
-    store?: 'memory' | 'sql';
+    store?: StoreKind;
     /** Users by name with their permissions (a group of their own holds them); the account `root` always exists. */
     users?: Record<string, string[]>;
     configure?: (builder: CliTasksBuilder) => void;
@@ -46,11 +46,17 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
     const builder = new CliTasksBuilder().background(false);
     let db: Database.Database | undefined;
     let statements: string[] = [];
+    let clearAfterReady: (() => Promise<void>) | undefined;
     if (options.store === 'sql') {
         db = new Database(':memory:');
         const counted = countingConnection(db);
         statements = counted.statements;
         builder.useConnection(counted.connection);
+    } else if (options.store && options.store !== 'memory') {
+        const real = await realDatabase(options.store);
+        await real.clear().catch(() => undefined);
+        builder.useConnection(real.connection, { tablePrefix: real.prefix });
+        clearAfterReady = () => real.clear();
     } else {
         builder.useMemory();
     }
@@ -58,6 +64,7 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
     const tasks = builder.build();
     cli.mountPlugin(tasks);
     await tasks.ready;
+    await clearAfterReady?.();
     // A running server has started its events: the cache then listens for the events that drop its entries
     await cli.startEvents();
     const events: CliEvent[] = [];

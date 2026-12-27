@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
 import { SqlTasksStore } from '../../plugins/tasks/sql-store';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf } from './tasks-api-helpers';
-import { at, makeStore, newTask, paging, seed, uuid, type TestStore } from './tasks-test-helpers';
+import { STORE_KINDS, at, makeStore, newTask, paging, seed, uuid, type TestStore } from './tasks-test-helpers';
 import { StatusGoneError } from '../../plugins/tasks/store';
 
 afterEach(disposeWorlds);
@@ -14,7 +14,7 @@ afterEach(() => {
     for (const s of open.splice(0)) s.close();
 });
 
-describe.each(['memory', 'sql'] as const)('review fixes (%s)', (kind) => {
+describe.each(STORE_KINDS)('review fixes (%s)', (kind) => {
     it('the My work count of an account with tasks:admin is its own: another administrator asking first does not give its numbers', async () => {
         const w = await startWorld({ store: kind, users: { ann: ['tasks:use'], boss1: ['tasks:admin'], boss2: ['tasks:admin'] } });
         await makeProject(w, 'ann');

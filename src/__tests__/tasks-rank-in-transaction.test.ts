@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { planPlacement, planPlacementAsync, type MoveWindow } from '../../plugins/tasks/model';
 import type { TasksStore } from '../../plugins/tasks/store';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf } from './tasks-api-helpers';
-import { makeStore, newTask, seed, at, paging } from './tasks-test-helpers';
+import { STORE_KINDS, makeStore, newTask, seed, at, paging } from './tasks-test-helpers';
 
 afterEach(disposeWorlds);
 
@@ -32,7 +32,7 @@ describe('planPlacement', () => {
     });
 });
 
-describe.each(['memory', 'sql'] as const)('rank planned in the write (%s)', (kind) => {
+describe.each(STORE_KINDS)('rank planned in the write (%s)', (kind) => {
     it('the store plans the place of a move itself, even when the neighbours tie', async () => {
         const { store, close } = await makeStore(kind);
         const s = await seed(store);

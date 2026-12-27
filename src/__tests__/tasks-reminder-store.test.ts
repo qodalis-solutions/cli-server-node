@@ -5,14 +5,14 @@
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SqlTasksStore } from '../../plugins/tasks/sql-store';
-import { at, countingConnection, makeStore, newTask, seed, uuid, type TestStore } from './tasks-test-helpers';
+import { STORE_KINDS, at, countingConnection, makeStore, newTask, seed, uuid, type TestStore } from './tasks-test-helpers';
 
 const open: TestStore[] = [];
 afterEach(() => {
     for (const s of open.splice(0)) s.close();
 });
 
-describe.each(['memory', 'sql'] as const)('the reminder runs (%s)', (kind) => {
+describe.each(STORE_KINDS)('the reminder runs (%s)', (kind) => {
     it('the first claim of a day wins, the second (another copy, or a second call) does not', async () => {
         const ts = await makeStore(kind);
         open.push(ts);
@@ -57,7 +57,7 @@ describe('the reminder runs table (SQL)', () => {
     });
 });
 
-describe.each(['memory', 'sql'] as const)('marking mentions read (%s)', (kind) => {
+describe.each(STORE_KINDS)('marking mentions read (%s)', (kind) => {
     async function world() {
         const ts = await makeStore(kind);
         open.push(ts);

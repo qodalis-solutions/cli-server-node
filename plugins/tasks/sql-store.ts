@@ -219,6 +219,22 @@ export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSo
     ]);
 }
 
+/** How often a transaction that a database ended as the victim of a deadlock is run. */
+const DEADLOCK_ATTEMPTS = 6;
+
+/**
+ * True for the error of a transaction that the database rolled back to resolve a deadlock or a serialization failure: PostgreSQL `40P01` / `40001`,
+ * MySQL `ER_LOCK_DEADLOCK` (1213), SQL Server 1205 ("was deadlocked ... chosen as the deadlock victim"). A MySQL lock wait timeout (1205 there) is not one.
+ */
+export function isDeadlock(err: unknown): boolean {
+    const e = err as { code?: unknown; errno?: unknown; number?: unknown; originalError?: { number?: unknown; info?: { number?: unknown } }; message?: unknown } | null;
+    if (!e || typeof e !== 'object') return false;
+    if (e.code === '40P01' || e.code === '40001' || e.code === 'ER_LOCK_DEADLOCK' || e.errno === 1213) return true;
+    const number = e.number ?? e.originalError?.number ?? e.originalError?.info?.number;
+    if (number === 1205 && typeof e.errno !== 'number') return true;
+    return /deadlock(ed)? (victim|on lock|found)|was deadlocked|deadlock found|deadlock detected/i.test(String(e.message ?? ''));
+}
+
 const TX: Record<CliSqlDialect, { begin: string; commit: string; rollback: string }> = {
     postgres: { begin: 'BEGIN', commit: 'COMMIT', rollback: 'ROLLBACK' },
     mysql: { begin: 'START TRANSACTION', commit: 'COMMIT', rollback: 'ROLLBACK' },
@@ -286,10 +302,22 @@ export class SqlTasksStore implements TasksStore {
         this.migrationSource = tasksMigrations(options);
         const history = options.history ?? options;
         const runner = new CliMigrationRunner('tasks', { connection: options.connection, tablePrefix: history.tablePrefix, schema: history.schema, tables: history.tables }).addSource(this.migrationSource);
-        this._ready = runner.up({ trigger: 'startup', wait: true }).then((run) => {
-            if ('status' in run && run.status === 'failed') throw new Error(`tasks schema: ${run.error}`);
-        });
+        this._ready = SqlTasksStore.migrate(runner);
         this._ready.catch(() => undefined);
+    }
+
+    /**
+     * Runs the migrations. SQL Server picks one of two sessions that lock each other's catalog rows as the victim of a deadlock when
+     * several databases of one server create tables at once (several servers starting together); the migration steps are idempotent,
+     * so the run is repeated, as the error says.
+     */
+    private static async migrate(runner: CliMigrationRunner): Promise<void> {
+        for (let attempt = 1; ; attempt++) {
+            const run = await runner.up({ trigger: 'startup', wait: true });
+            if (!('status' in run) || run.status !== 'failed') return;
+            if (attempt >= 5 || !/deadlock/i.test(String(run.error))) throw new Error(`tasks schema: ${run.error}`);
+            await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+        }
     }
 
     ready(): Promise<void> {
@@ -303,19 +331,32 @@ export class SqlTasksStore implements TasksStore {
         return this.connection.session((db) => fn({ db, t: (base) => quoteTable(db.dialect, this.names[base], this.schema), q: (name) => quoteIdent(db.dialect, name) }));
     }
 
+    /**
+     * A transaction. When the database picks it as the victim of a deadlock (or of a serialization failure) it was rolled back whole, so it is run again on a
+     * new connection, as the error says to: two writers that lock the same rows in different orders (a status delete and a move out of that status) then
+     * both succeed, one after the other. A write that fails any other way, or keeps losing, answers its error.
+     */
     private async tx<T>(fn: (c: Ctx) => Promise<T>): Promise<T> {
-        return this.session(async (c) => {
-            const tx = TX[c.db.dialect];
-            await c.db.exec(tx.begin);
+        for (let attempt = 1; ; attempt++) {
             try {
-                const result = await fn(c);
-                await c.db.exec(tx.commit);
-                return result;
+                return await this.session(async (c) => {
+                    const tx = TX[c.db.dialect];
+                    await c.db.exec(tx.begin);
+                    try {
+                        const result = await fn(c);
+                        await c.db.exec(tx.commit);
+                        return result;
+                    } catch (err) {
+                        await c.db.exec(tx.rollback).catch(() => undefined);
+                        throw err;
+                    }
+                });
             } catch (err) {
-                await c.db.exec(tx.rollback).catch(() => undefined);
-                throw err;
+                if (attempt >= DEADLOCK_ATTEMPTS || !isDeadlock(err)) throw err;
+                // A pause of a few milliseconds, different for each writer, so that the two do not meet again at the same place
+                await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
             }
-        });
+        }
     }
 
     private static paging(dialect: CliSqlDialect, paging: PageRequest): { sql: string; params: number[] } {
@@ -595,13 +636,14 @@ export class SqlTasksStore implements TasksStore {
             // Positions stay a gapless order
             const rest = await db.query<Row>(`SELECT ${q('Id')}, ${q('Position')} FROM ${t('Statuses')} WHERE ${q('ProjectId')} = ? ORDER BY ${q('Position')}, ${q('Id')}`, [projectId]);
             for (let i = 0; i < rest.length; i++) if (num(rest[i].Position) !== i) await db.query(`UPDATE ${t('Statuses')} SET ${q('Position')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ?`, [i, now, String(rest[i].Id)]);
-            if (long) await SqlTasksStore.renumber(c, moveTo, now, false);
-            const out: MovedTask[] = [];
+            if (long) await SqlTasksStore.renumber(c, moveTo, now);
+            const found = new Map<string, MovedTask>();
             for (const part of chunks(moving.map((r) => String(r.Id)))) {
                 // Only the tasks that really went to the target: one that left the status meanwhile was not touched
-                for (const r of await db.query<Row>(`SELECT ${q('Id')}, ${q('Number')}, ${q('Version')} FROM ${t('Tasks')} WHERE ${q('Id')} IN (${marks(part.length)}) AND ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [...part, moveTo])) out.push({ id: String(r.Id), number: num(r.Number), version: num(r.Version) });
+                for (const r of await db.query<Row>(`SELECT ${q('Id')}, ${q('Number')}, ${q('Version')} FROM ${t('Tasks')} WHERE ${q('Id')} IN (${marks(part.length)}) AND ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [...part, moveTo])) found.set(String(r.Id), { id: String(r.Id), number: num(r.Number), version: num(r.Version) });
             }
-            return out;
+            // In the order the tasks were moved (their rank in the deleted status): the database returns an IN list in the order of its own index
+            return moving.flatMap((r) => found.get(String(r.Id)) ?? []);
         });
     }
 
@@ -705,7 +747,7 @@ export class SqlTasksStore implements TasksStore {
             await SqlTasksStore.writeActivity(c, input.activity, now);
             await SqlTasksStore.writeWatchers(c, input.id, input.watchers, now);
             await SqlTasksStore.writeMentions(c, input.mentions, now);
-            if (input.rank === undefined && rank.length > 64) await SqlTasksStore.renumber(c, input.statusId, now, false);
+            if (input.rank === undefined && rank.length > 64) await SqlTasksStore.renumber(c, input.statusId, now);
             const { activity: _a, watchers: _w, mentions: _m, ...rest } = input;
             return { ...rest, rank: input.rank === undefined && rank.length > 64 ? ((await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [input.id]))!).rank : rank, number, version: 1, deletedAt: null, updatedAt: input.createdAt, assignees: [...input.assignees].sort(), labels: [...input.labels].sort() };
         });
@@ -830,7 +872,7 @@ export class SqlTasksStore implements TasksStore {
                 const place = change.place;
                 const plan = await planPlacementAsync(
                     () => SqlTasksStore.windowOf(c, place.statusId, id, place.before, place.after),
-                    () => SqlTasksStore.renumber(c, place.statusId, change.now, false),
+                    () => SqlTasksStore.renumber(c, place.statusId, change.now),
                 );
                 set.rank = plan.rank;
                 renumberAfter = renumberAfter || plan.renumber;
@@ -850,7 +892,7 @@ export class SqlTasksStore implements TasksStore {
             await SqlTasksStore.writeWatchers(c, id, change.watchers, change.now);
             await SqlTasksStore.writeMentions(c, change.mentions, change.now);
             const task = (await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [id]))!;
-            if (renumberAfter) await SqlTasksStore.renumber(c, task.statusId, change.now, false);
+            if (renumberAfter) await SqlTasksStore.renumber(c, task.statusId, change.now);
             return { ok: true, value: renumberAfter ? (await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [id]))! : task } as const;
         });
     }
@@ -917,30 +959,21 @@ export class SqlTasksStore implements TasksStore {
         return this.session((c) => SqlTasksStore.windowOf(c, statusId, excludeId, before, after));
     }
 
-    private static async renumber(c: Ctx, statusId: string, now: string, own = true): Promise<void> {
-        const run = async () => {
-            const { db, t, q } = c;
-            const rows = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL ORDER BY ${q('Rank')}, ${q('Id')}`, [statusId]);
-            const ranks = spreadRanks(rows.length);
-            for (let i = 0; i < rows.length; i++) await db.query(`UPDATE ${t('Tasks')} SET ${q('Rank')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ?`, [ranks[i], now, String(rows[i].Id)]);
-        };
-        if (!own) return run();
-        const tx = TX[c.db.dialect];
-        await c.db.exec(tx.begin);
-        try {
-            // The status row first, before the plain read of the column
-            const { hint, suffix } = SqlTasksStore.lock(c.db.dialect);
-            await c.db.query(`SELECT ${c.q('Id')} FROM ${c.t('Statuses')}${hint} WHERE ${c.q('Id')} = ?${suffix}`, [statusId]);
-            await run();
-            await c.db.exec(tx.commit);
-        } catch (err) {
-            await c.db.exec(tx.rollback).catch(() => undefined);
-            throw err;
-        }
+    /** Gives the cards of a column evenly spread ranks, in their order. In the transaction of the caller, which holds the lock of the status. */
+    private static async renumber(c: Ctx, statusId: string, now: string): Promise<void> {
+        const { db, t, q } = c;
+        const rows = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL ORDER BY ${q('Rank')}, ${q('Id')}`, [statusId]);
+        const ranks = spreadRanks(rows.length);
+        for (let i = 0; i < rows.length; i++) await db.query(`UPDATE ${t('Tasks')} SET ${q('Rank')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ?`, [ranks[i], now, String(rows[i].Id)]);
     }
 
     async renumberColumn(statusId: string, now: string): Promise<void> {
-        await this.session((c) => SqlTasksStore.renumber(c, statusId, now));
+        await this.tx(async (c) => {
+            // The status row first, before the plain read of the column
+            const { hint, suffix } = SqlTasksStore.lock(c.db.dialect);
+            await c.db.query(`SELECT ${c.q('Id')} FROM ${c.t('Statuses')}${hint} WHERE ${c.q('Id')} = ?${suffix}`, [statusId]);
+            await SqlTasksStore.renumber(c, statusId, now);
+        });
     }
 
     async lastRank(statusId: string): Promise<Anchor | null> {

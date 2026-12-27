@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { KeyTakenError, type TaskQuery, type TasksStore } from '../../plugins/tasks/store';
 import { isRank } from '../../plugins/tasks/ranks';
-import { ids, makeStore, newTask, paging, at, project, seed, statuses, uuid, type TestStore } from './tasks-test-helpers';
+import { STORE_KINDS, ids, makeStore, newTask, paging, at, project, seed, statuses, uuid, type TestStore } from './tasks-test-helpers';
 
 const open: TestStore[] = [];
 afterEach(() => {
@@ -23,7 +23,7 @@ const query = (over: Partial<TaskQuery> = {}): TaskQuery => ({
     ...over,
 });
 
-describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
+describe.each(STORE_KINDS)('tasks store (%s)', (kind) => {
     async function setup() {
         const ts = await makeStore(kind);
         open.push(ts);

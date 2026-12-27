@@ -11,6 +11,7 @@ import { TasksError } from '../../plugins/tasks/errors';
 import { parseDateText } from '../../plugins/tasks/model';
 import { runCommand } from './command-test-helpers';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf } from './tasks-api-helpers';
+import { STORE_KINDS } from './tasks-test-helpers';
 
 afterEach(disposeWorlds);
 
@@ -55,7 +56,7 @@ describe('startAt: the dueTexts vectors', () => {
     });
 });
 
-describe.each(['memory', 'sql'] as const)('startAt through the routes, tools and commands (%s)', (store) => {
+describe.each(STORE_KINDS)('startAt through the routes, tools and commands (%s)', (store) => {
     // Sunday 2026-12-27 in UTC
     async function start() {
         const w = await startWorld({ store, users: { ann: ['commands:execute', 'tasks:use'] }, server: { mcp: true }, configure: (b) => b.setClock(() => new Date('2026-12-27T10:00:00.000Z')).setTimeZone('UTC') });
@@ -127,7 +128,7 @@ describe.each(['memory', 'sql'] as const)('startAt through the routes, tools and
     });
 });
 
-describe.each(['memory', 'sql'] as const)('the status filter matches names loosely (%s)', (store) => {
+describe.each(STORE_KINDS)('the status filter matches names loosely (%s)', (store) => {
     async function start() {
         const w = await startWorld({ store, users: { ann: ['commands:execute', 'tasks:use'], bob: ['commands:execute', 'tasks:use'] }, server: { mcp: true } });
         const rb = await makeProject(w, 'ann');
@@ -190,7 +191,7 @@ describe.each(['memory', 'sql'] as const)('the status filter matches names loose
     });
 });
 
-describe.each(['memory', 'sql'] as const)('the project answer says member (%s)', (store) => {
+describe.each(STORE_KINDS)('the project answer says member (%s)', (store) => {
     async function start() {
         const w = await startWorld({ store, users: { ann: ['tasks:use'], cy: ['tasks:use'], boss: ['commands:execute', 'tasks:admin'], grp: ['tasks:use'] }, server: { mcp: true } });
         await makeProject(w, 'ann', { key: 'PRIV', name: 'Private', private: true });
@@ -239,7 +240,7 @@ describe.each(['memory', 'sql'] as const)('the project answer says member (%s)',
     });
 });
 
-describe.each(['memory', 'sql'] as const)('a project key is compared exactly (%s)', (store) => {
+describe.each(STORE_KINDS)('a project key is compared exactly (%s)', (store) => {
     it('the store finds a key only in the case it was stored; the service refuses a lower-case key before reaching it', async () => {
         const w = await startWorld({ store, users: { ann: ['tasks:use'] } });
         await makeProject(w, 'ann', { key: 'DEMO', name: 'Demo' });

@@ -1,7 +1,7 @@
 /** A status deleted while a task is written into it: the write is refused (409 conflict) on both stores, and no task points at a missing status. */
 import { afterEach, describe, expect, it } from 'vitest';
 import { disposeWorlds, makeProject, makeTask, startWorld, statusOf } from './tasks-api-helpers';
-import { makeStore } from './tasks-test-helpers';
+import { STORE_KINDS, makeStore } from './tasks-test-helpers';
 import type { TasksStore } from '../../plugins/tasks/store';
 
 afterEach(disposeWorlds);
@@ -31,7 +31,7 @@ function gated(inner: TasksStore) {
     return { store, arm: () => void (armed = true), hit, release: () => release() };
 }
 
-describe.each(['memory', 'sql'] as const)('a status deleted during a write (%s)', (kind) => {
+describe.each(STORE_KINDS)('a status deleted during a write (%s)', (kind) => {
     async function setup() {
         const made = await makeStore(kind);
         const g = gated(made.store);
