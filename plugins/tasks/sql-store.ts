@@ -601,6 +601,10 @@ export class SqlTasksStore implements TasksStore {
         });
     }
 
+    async memberSubjects(kind: MemberRecord['kind']): Promise<string[]> {
+        return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT DISTINCT ${q('SubjectId')} FROM ${t('Members')} WHERE ${q('Kind')} = ? ORDER BY ${q('SubjectId')}`, [kind])).map((r) => String(r.SubjectId)));
+    }
+
     async membershipsOf(kind: MemberRecord['kind'], subjectId: string): Promise<MemberRecord[]> {
         return this.session(async ({ db, t, q }) =>
             (await db.query<Row>(`SELECT ${q('ProjectId')}, ${q('Kind')}, ${q('SubjectId')}, ${q('Role')} FROM ${t('Members')} WHERE ${q('Kind')} = ? AND ${q('SubjectId')} = ?`, [kind, subjectId])).map((r) => ({ projectId: String(r.ProjectId), kind: String(r.Kind) as MemberRecord['kind'], subjectId: String(r.SubjectId), role: String(r.Role) as MemberRecord['role'] })),

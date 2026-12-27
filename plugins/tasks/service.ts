@@ -242,6 +242,8 @@ const DIRECTORY_CACHE_SECONDS = 30;
 const DIRECTORY_REFRESH_MS = 5000;
 /** The tag of the cached user directory; the plugin entry drops it on the users plugin's user and group events. */
 export const DIRECTORY_TAG = 'directory';
+/** How long the prune waits for the flows plugin to be ready. */
+const FLOWS_READY_MS = 30_000;
 const DAY_MS = 86_400_000;
 /** The reminder runs are kept this many days. */
 const REMINDER_RUNS_DAYS = 30;
@@ -305,16 +307,69 @@ export class TasksService {
         this.dropProviderWatches();
     }
 
-    /** A flow was deleted: it is no longer a member of any project; the projects it was in are told (their members changed). */
-    async onFlowDeleted(flowId: string): Promise<void> {
-        if (!flowId) return;
+    /** A flow was deleted: it is no longer a member of any project; the projects it was in are told (their members changed). Answers how many projects had it. */
+    async onFlowDeleted(flowId: string): Promise<number> {
+        if (!flowId) return 0;
         const projectIds = await this.store.removeMembersOf('flow', flowId);
-        if (!projectIds.length) return;
+        if (!projectIds.length) return 0;
         const access = await this.access(SYSTEM_CALLER);
         for (const project of await this.store.getProjects(projectIds)) {
             const members = await this.store.getMembers(project.id);
+            this.restricted.clear();
             await this.emit('task:project-changed', access, { project, members, role: 'admin', member: false }, { fields: ['members'] });
+            // The flow's parked waits on this project's tasks end with `forbidden` (nothing is parked when its runs went with it)
+            await this.endFlowWaits(flowId, project.key);
         }
+        return projectIds.length;
+    }
+
+    /**
+     * Removes the memberships of flows that no longer exist (deleted while this plugin was not listening: the server was down, the plugin was mounted later, another
+     * copy deleted them). It asks the flows plugin which of the member flow ids exist, in pages of 200, and removes the ones it did not return, the same way a live
+     * deletion does (`onFlowDeleted`). Only when flows is there, ready within 30 seconds and every call answered: otherwise nothing is removed and it is logged.
+     */
+    async pruneStaleFlowMembers(): Promise<{ removed: number; skipped?: 'absent' | 'not_ready' | 'failed' }> {
+        const log = this.options.logger;
+        const port = this.options.flows?.();
+        if (!port || typeof port.ready !== 'function') {
+            log?.info?.('tasks: stale flow memberships are not pruned: the flows plugin is not available');
+            return { removed: 0, skipped: 'absent' };
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const timedOut = new Promise<'timeout'>((resolve) => (timer = setTimeout(() => resolve('timeout'), FLOWS_READY_MS)));
+            const outcome = await Promise.race([port.ready().then(() => 'ready' as const), timedOut]);
+            if (outcome === 'timeout') {
+                log?.warn('tasks: stale flow memberships are not pruned: the flows plugin was not ready within 30 seconds; the next cleanup tries again');
+                return { removed: 0, skipped: 'not_ready' };
+            }
+        } catch (err) {
+            log?.warn(`tasks: stale flow memberships are not pruned: the flows plugin is not usable (${err instanceof Error ? err.message : String(err)})`);
+            return { removed: 0, skipped: 'failed' };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+        let missing: string[];
+        try {
+            const ids = await this.store.memberSubjects('flow');
+            const known = new Set<string>();
+            for (let i = 0; i < ids.length; i += 200) {
+                const page = ids.slice(i, i + 200);
+                for (const id of Object.keys(await port.flowNames(page))) known.add(id);
+            }
+            missing = ids.filter((id) => !known.has(id));
+        } catch (err) {
+            // A failed call is no answer: not even the pages that came back are acted on
+            log?.warn(`tasks: stale flow memberships are not pruned: the flows lookup failed (${err instanceof Error ? err.message : String(err)}); the next cleanup tries again`);
+            return { removed: 0, skipped: 'failed' };
+        }
+        let removed = 0;
+        for (const id of missing) {
+            const projects = await this.onFlowDeleted(id);
+            removed += projects;
+            if (projects) log?.info?.(`tasks: removed the membership of the missing flow ${id} from ${projects} project(s)`);
+        }
+        return { removed };
     }
 
     private now(): Date {
@@ -2031,7 +2086,10 @@ export class TasksService {
     /** Removes for good the tasks deleted more than `deletedTaskDays` ago. Returns how many. */
     async cleanup(): Promise<number> {
         const before = new Date(this.now().getTime() - this.settings.deletedTaskDays * DAY_MS).toISOString();
-        return this.store.purgeDeleted(before);
+        const purged = await this.store.purgeDeleted(before);
+        // The memberships of flows that are gone (a failure here never fails the cleanup)
+        await this.pruneStaleFlowMembers().catch((err) => this.options.logger?.warn(`tasks: pruning flow memberships: ${String(err)}`));
+        return purged;
     }
 
     /** Whether an error is the sort a caller made (a 400 of paging). */

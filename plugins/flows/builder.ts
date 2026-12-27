@@ -471,6 +471,7 @@ export class CliFlowsBuilder {
             settings: { get cacheNamespaces() { return settings().cacheNamespaces; }, get maxRunSeconds() { return settings().maxRunSeconds; }, get maxRunDays() { return settings().maxRunDays; }, get runRetentionDays() { return settings().runRetentionDays; } },
             onRunQueued: () => worker.wake(),
             originTitle: (source) => holderSources.current?.titleOf(source),
+            ready: () => storeReady,
             guards,
             lastTriggerError: (flowId) => triggers.lastError(flowId),
         });

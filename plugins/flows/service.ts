@@ -115,6 +115,8 @@ export interface FlowsServiceOptions {
     onRunQueued?(): void;
     /** The title of a definition source (`originTitle` of a flow). */
     originTitle?(source: string): string | undefined;
+    /** Resolves once the flows store is opened and migrated; rejects when it failed (`FlowsNamesPort.ready`). */
+    ready?(): Promise<void>;
     /** What other plugins guard about flows: who reads run data, who puts a version live (spec 19.1). */
     guards?: FlowGuardSet;
     /** The last error the trigger of a flow raised in this process (`FlowView.lastTriggerError`). */
@@ -250,6 +252,11 @@ export class FlowsService {
         this.store = options.store;
         this.registry = options.registry;
         this.bus = cliEventBusWithSource(options.eventBus, 'flows');
+    }
+
+    /** Resolves when the flows store is opened and migrated; rejects when it failed to open. */
+    async ready(): Promise<void> {
+        await (this.options.ready?.() ?? Promise.resolve());
     }
 
     /** The names of the flows with these ids (what other plugins show: who did what, the members of a project); a flow that does not exist is left out. */

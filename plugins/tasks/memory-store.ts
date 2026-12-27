@@ -165,6 +165,10 @@ export class MemoryTasksStore implements TasksStore {
         this.members = [...this.members.filter((m) => m.projectId !== projectId), ...clone(members)];
     }
 
+    async memberSubjects(kind: MemberRecord['kind']): Promise<string[]> {
+        return [...new Set(this.members.filter((m) => m.kind === kind).map((m) => m.subjectId))].sort();
+    }
+
     async membershipsOf(kind: MemberRecord['kind'], subjectId: string): Promise<MemberRecord[]> {
         return clone(this.members.filter((m) => m.kind === kind && m.subjectId === subjectId));
     }

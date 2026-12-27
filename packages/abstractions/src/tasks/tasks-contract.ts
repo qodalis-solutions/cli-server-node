@@ -51,6 +51,11 @@ export interface FlowsNamesPort {
     /** The names of the flows with these ids (a flow that does not exist is left out). */
     flowNames(ids: string[]): Promise<Record<string, string>>;
     /**
+     * Resolves when the flows store is opened and migrated (a lookup before that cannot tell a missing flow from a store that is not there); rejects when it
+     * failed to open. A caller that removes things because a flow is not in `flowNames` must await this first, and must not remove anything when it rejects.
+     */
+    ready?(): Promise<void>;
+    /**
      * Ends the parked event waits of steps of `stepType` in runs of the flow (the flow lost its place in a project): each such run's step fails with `error`.
      * `filter` judges a wait by what it says of itself (`FlowWaitingFor.data`: `{ type, match }`); without it all of the flow's waits end. Answers how many ended.
      */

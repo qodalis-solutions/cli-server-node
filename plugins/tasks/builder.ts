@@ -59,6 +59,8 @@ export interface CliTasksPluginResult {
     whenNotified(): Promise<void>;
     /** Removes the tasks deleted more than the retention ago; returns how many. */
     cleanup(): Promise<number>;
+    /** Another plugin was mounted or removed (the server calls it): prunes the memberships of flows that are gone once the flows plugin is ready. */
+    pluginsChanged(): void;
     dispose(): Promise<void>;
 }
 
@@ -207,6 +209,18 @@ export class CliTasksBuilder {
         const unregisterCache: Array<() => void> = [];
         const ready = store.ready();
         ready.catch((err) => this.loggerRef?.warn(`tasks: schema failed: ${String(err)}`));
+        // Once after start-up, as soon as the flows plugin is there and ready; a skipped try (flows absent, not ready, failed) is tried again at the next plugin change and the daily cleanup
+        let pruned = false;
+        let pruning = false;
+        const prune = (): void => {
+            if (pruned || pruning || !flows()) return;
+            pruning = true;
+            void ready
+                .then(() => service.pruneStaleFlowMembers())
+                .then((result) => void (pruned = result.skipped === undefined))
+                .catch((err) => this.loggerRef?.warn(`tasks: pruning flow memberships: ${String(err)}`))
+                .finally(() => void (pruning = false));
+        };
         const warn = (what: string) => (err: unknown) => this.loggerRef?.warn(`tasks: ${what}: ${err instanceof Error ? err.message : String(err)}`);
         if (this.backgroundWork) {
             void ready.then(() => {
@@ -286,7 +300,10 @@ export class CliTasksBuilder {
             setServices: (services) => {
                 if (!this.directoryExplicit) directory = () => usersDirectory(services);
                 flows = () => services.get<FlowsNamesPort>('flows');
+                prune();
             },
+            // Another plugin was mounted: when it is flows, the stale memberships are pruned as soon as it is ready
+            pluginsChanged: () => prune(),
             setNotifications: (notifications) => {
                 if (!this.notificationsExplicit) mountedNotifications = notifications;
             },

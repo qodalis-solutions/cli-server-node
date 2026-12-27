@@ -197,6 +197,8 @@ export interface TasksStore {
     removeMembersOf(kind: MemberRecord['kind'], subjectId: string): Promise<string[]>;
     /** Every membership of a subject (the projects a flow is a member of, and its role there). */
     membershipsOf(kind: MemberRecord['kind'], subjectId: string): Promise<MemberRecord[]>;
+    /** The distinct subject ids of the members of this kind, in every project. */
+    memberSubjects(kind: MemberRecord['kind']): Promise<string[]>;
 
     // ---- workflow
     listStatuses(projectId: string): Promise<StatusRecord[]>;
