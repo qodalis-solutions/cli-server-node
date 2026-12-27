@@ -79,7 +79,9 @@ describe('flows performance (contract section 9a)', () => {
         // The start of the run, its claim and the checkpoint at the end: the 50 pure steps cost no round trip of their own
         expect(begins(pureStatements)).toBe(3);
         // + the reads of the event waits for the events the run published (batch group flows.waits: no timer, a call reads once for what is ready)
-        expect(pureStatements.length).toBeLessThanOrEqual(32);
+        // A quiet machine needs 32. The count includes this test's own polls of the run (two reads each) and one read of the
+        // event waits per batch, and a loaded machine adds one of either: the bound leaves room for that, far below one per step
+        expect(pureStatements.length).toBeLessThanOrEqual(36);
         expect(pureStatements.filter((s) => /INSERT INTO "QcliFlowRunSteps"/.test(s))).toHaveLength(1);
         // A step with side effects: a checkpoint before it (its running row) and one when it finishes, the last two merge with the end
         expect(begins(slowStatements)).toBeGreaterThanOrEqual(10);
