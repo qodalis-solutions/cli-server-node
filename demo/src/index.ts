@@ -35,7 +35,8 @@ import { resendProviderType } from '@qodalis/cli-server-plugin-messaging-resend'
 import { fcmProviderType } from '@qodalis/cli-server-plugin-messaging-fcm';
 import { telegramProviderType } from '@qodalis/cli-server-plugin-messaging-telegram';
 import { AwsModule } from '@qodalis/cli-server-plugin-aws';
-import { CliUsersBuilder } from '@qodalis/cli-server-plugin-users';
+import { CliUsersBuilder, InMemoryUserStore } from '@qodalis/cli-server-plugin-users';
+import { createHash } from 'crypto';
 import { CliIdentityBuilder } from '@qodalis/cli-server-plugin-identity';
 import { gitHubIdentityProvider } from '@qodalis/cli-server-plugin-identity-github';
 import { CliDatabaseConfigStore, CliDatabasesBuilder, postgresConnection, sqliteConnection } from '@qodalis/cli-server-plugin-databases';
@@ -440,7 +441,14 @@ mountPlugin(jobsPlugin);
 // the audit plugin and serves its API at /api/v1/qcli/audit.
 // Mounting it protects every server route and socket (protectServer).
 // -----------------------------------------------------------
+// The users are kept in memory, the tasks in the demo database: an account gets the same id on every start (a UUID made from its name), so the members,
+// reporters and assignees the tasks keep still point at someone after a restart.
+const demoUserId = (name: string): string => {
+    const h = createHash('sha256').update(`qcli-demo-user:${name.toLowerCase()}`).digest('hex');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+};
 const usersPlugin = new CliUsersBuilder()
+    .setUserStore(new InMemoryUserStore({ newId: (data) => demoUserId(data.name) }))
     // Demo-only well-known password (a startup warning is logged).
     .setDefaultAdminPassword('root')
     .setAllowedOrigins(allowedOrigins)
@@ -746,10 +754,12 @@ void Promise.all([tasksPlugin.ready, flowsPlugin.ready])
         await usersPlugin.ready;
         const root = await usersPlugin.userStore.getUser('root');
         const members = await tasksPlugin.store.getMembers(project.id);
-        const wanted = [...members];
+        // Members that are accounts of an earlier start (the ids were random then) are dropped: they would read as raw ids
+        const accounts = new Set((await usersPlugin.userStore.getUsers()).map((u) => u.id));
+        const wanted = members.filter((m) => m.kind !== 'user' || accounts.has(m.subjectId));
         if (root && !wanted.some((m) => m.kind === 'user' && m.subjectId === root.id && m.role === 'admin')) wanted.push({ projectId: project.id, kind: 'user', subjectId: root.id, role: 'admin' });
         if (!wanted.some((m) => m.kind === 'flow' && m.subjectId === flow!.id)) wanted.push({ projectId: project.id, kind: 'flow', subjectId: flow.id, role: 'member' });
-        if (wanted.length !== members.length) await tasksPlugin.store.replaceMembers(project.id, wanted, new Date().toISOString());
+        if (wanted.length !== members.length || wanted.some((m, i) => m !== members[i])) await tasksPlugin.store.replaceMembers(project.id, wanted, new Date().toISOString());
     })
     .catch((err) => console.error('[demo] seeding the demo flow failed:', err));
 restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);

@@ -45,7 +45,7 @@ export { pruneAudit } from './stores/interfaces';
 export { usersInstalledPlugin } from './package-info';
 export type { CliInstalledPlugin } from './package-info';
 export { InMemoryApiTokenStore } from './stores/in-memory-api-token-store';
-export { InMemoryUserStore } from './stores/in-memory-user-store';
+export { InMemoryUserStore, type InMemoryUserStoreOptions } from './stores/in-memory-user-store';
 export { InMemorySessionStore } from './stores/in-memory-session-store';
 export { InMemoryCredentialStore } from './stores/in-memory-credential-store';
 // The audit log moved to @qodalis/cli-server-plugin-audit; re-exported for existing imports.

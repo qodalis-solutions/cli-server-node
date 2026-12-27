@@ -4,8 +4,18 @@ import { ICliUserStore } from './interfaces';
 
 const clone = (u: User): User => ({ ...u, groups: [...u.groups] });
 
+export interface InMemoryUserStoreOptions {
+    /**
+     * The id of a new account (a random UUID by default). A host that keeps other records by account id in a store that outlives the process (the demo's tasks)
+     * gives its accounts the same ids on every start, so what points at them does not end up pointing at nobody.
+     */
+    newId?: (data: CreateUserDto) => string;
+}
+
 export class InMemoryUserStore implements ICliUserStore {
     private users: Map<string, User> = new Map();
+
+    constructor(private readonly options: InMemoryUserStoreOptions = {}) {}
 
     async getUsers(): Promise<User[]> {
         return Array.from(this.users.values()).map(clone);
@@ -42,7 +52,7 @@ export class InMemoryUserStore implements ICliUserStore {
 
         const now = Date.now();
         const user: User = {
-            id: randomUUID(),
+            id: this.options.newId?.(data) ?? randomUUID(),
             name: data.name,
             email: data.email,
             groups: [...(data.groups ?? [])],
