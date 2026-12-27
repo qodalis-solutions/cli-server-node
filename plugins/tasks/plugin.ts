@@ -33,8 +33,8 @@ const NOTIFY_LABELS: Record<NotifyKind, [string, string]> = {
     mentioned: ['Notify: mentioned', 'Tell a person when a task or comment mentions them'],
     comment: ['Notify: comments', 'Tell the assignees and watchers of a task about a new comment'],
     status: ['Notify: status changed', 'Tell the watchers of a task when its status changes'],
-    due: ['Notify: due tomorrow', 'Tell the assignees of a task the day before it is due (needs the jobs plugin)'],
-    overdue: ['Notify: overdue', 'Tell the assignees of a task that became overdue (needs the jobs plugin)'],
+    due: ['Notify: due tomorrow', 'Put the tasks due tomorrow in the daily digest of their assignees (needs the jobs plugin)'],
+    overdue: ['Notify: overdue', 'Put the tasks that became overdue (the last 7 days) in the daily digest of their assignees (needs the jobs plugin)'],
 };
 
 export const settings: CliConfigSettingDefinition[] = [

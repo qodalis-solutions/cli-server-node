@@ -177,14 +177,14 @@
                 {
                     "key": "notifyDue",
                     "label": "Notify: due tomorrow",
-                    "description": "Tell the assignees of a task the day before it is due (needs the jobs plugin)",
+                    "description": "Put the tasks due tomorrow in the daily digest of their assignees (needs the jobs plugin)",
                     "type": "boolean",
                     "default": true
                 },
                 {
                     "key": "notifyOverdue",
                     "label": "Notify: overdue",
-                    "description": "Tell the assignees of a task that became overdue (needs the jobs plugin)",
+                    "description": "Put the tasks that became overdue (the last 7 days) in the daily digest of their assignees (needs the jobs plugin)",
                     "type": "boolean",
                     "default": true
                 }
