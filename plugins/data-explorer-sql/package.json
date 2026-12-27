@@ -44,7 +44,7 @@
         "optional": {
             "data-explorer": "*"
         },
-        "title": "Data explorer: SQL (SQLite, PostgreSQL, MySQL)",
+        "title": "Data explorer: SQLite",
         "icon": "🧮",
         "config": {
             "entries": [
@@ -65,13 +65,13 @@
                     "key": "description",
                     "label": "Description",
                     "type": "string",
-                    "default": "SQL (SQLite, PostgreSQL, MySQL) database",
+                    "default": "SQLite database",
                     "requiresRestart": true
                 },
                 {
                     "key": "connectionString",
                     "label": "Connection string",
-                    "description": "For postgres and mysql, e.g. postgres://user:password@host:5432/database (kept as a secret, never returned)",
+                    "description": "Not used by SQLite (kept so an older settings file loads); PostgreSQL and MySQL have their own plugins",
                     "type": "secret",
                     "default": null,
                     "requiresRestart": true,
@@ -80,14 +80,12 @@
                 {
                     "key": "type",
                     "label": "Engine",
-                    "description": "sqlite, postgres or mysql",
+                    "description": "sqlite (PostgreSQL and MySQL have their own plugins)",
                     "type": "enum",
                     "default": "sqlite",
                     "validation": {
                         "options": [
-                            "sqlite",
-                            "postgres",
-                            "mysql"
+                            "sqlite"
                         ]
                     },
                     "requiresRestart": true
