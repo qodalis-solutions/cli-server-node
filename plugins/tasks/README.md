@@ -2,7 +2,7 @@
 
 Tasks for the Qodalis CLI server: projects with a board, a workflow of statuses, labels, members and roles, and tasks with
 a readable reference (`RB-42`), assignees, priority, dates, subtasks, comments with mentions, an activity log and
-watchers. Plugins add their own kinds to a person's **My work** list (for example flows, for approvals). HTTP API at
+watchers. Plugins can add their own kinds to a person's **My work** list (see Other plugins). HTTP API at
 `/api/v1/qcli/tasks`; the Console page (module `tasks`, group Operations, permission `tasks:use`) is built from `@qodalis/console-module-tasks` and served by the server at `/qcli/modules/tasks`: `npm run copy-console` puts its build into `console/` (from a sibling `qodalis-console` checkout, the folder `TASKS_CONSOLE_DIST` names, or the installed npm package), `setConsoleDir(dir)` points the builder at another build and `setConsoleDir(false)` leaves the page out.
 
 ## Install
@@ -15,7 +15,7 @@ const { mountPlugin } = createCliServer({ /* ... */ });
 mountPlugin(new CliTasksBuilder().useDatabase(databasesPlugin, 'main').build());
 ```
 
-Or as a plugin entry: `builder.addPlugin(tasksEntry, { database: 'main' })`. The plugin **needs the users plugin** (who
+Or as a plugin entry: `builder.addPlugin(tasksPluginEntry, { database: 'main' })`. The plugin **needs the users plugin** (who
 is who, groups, names for assignees and mentions) and the databases plugin; add the jobs plugin before it to run the
 daily cleanup (`tasks.cleanup`) and the due reminders (`tasks.reminders`) as jobs, otherwise a daily timer does the cleanup and
 there are **no due reminders** (see Notifications). The days of the plugin are the calendar days of its **time zone** (setting `timeZone`, builder `setTimeZone`; default: the zone of the server): see Due dates. Without a database setting the tasks are kept
@@ -28,7 +28,7 @@ in memory and lost on a restart (an attention notice says so).
 | `tasks:use` | Use the plugin: see public projects (as a viewer), create projects (setting `allowProjectCreation`), be added to projects |
 | `tasks:admin` | Admin in every project, delete a project, see every project; implies `tasks:use` |
 
-Inside a project a person is `viewer` (read), `member` (create and change tasks, comment, move, watch) or `admin` (project,
+Inside a project a person is `viewer` (read, and watch a task), `member` (create and change tasks, comment, move) or `admin` (project,
 members, statuses, labels, delete tasks, delete others' comments). A role comes from the person or from a group of theirs;
 the best one counts. A public project is `viewer` for every `tasks:use` holder.
 
@@ -116,7 +116,7 @@ but it is still an instant: an ISO date-time is kept with its time of day (a sta
 A status in a filter or a command is a name or an id, matched by one rule everywhere (`looseName`): case is ignored and spaces, dashes and
 underscores are the same separator, a run of them counting as one. `GET /tasks?status=`, `tasks_list`, `todo ls --status` and `todo move` all
 agree: `in-progress`, `IN_PROGRESS` and `in  progress` are "In progress"; `inprogress` is not. It works for one project and across projects (the same
-name in several projects finds all of them); an id matches exactly. The SQL store does it in the one statement, on the stored name
+name in several projects finds all of them); an id matches exactly. `POST /tasks/bulk` takes `set.statusId` as an id only: a name is answered per task as `invalid_field`. The SQL store does it in the one statement, on the stored name
 (`LOWER`, `-` and `_` replaced by a space, then five `REPLACE(x, '  ', ' ')` passes, enough for runs up to 32; the input is normalised in code).
 
 ## Projects: `role` and `member`
@@ -180,8 +180,8 @@ nor `tasks:admin` is refused with `requires tasks:use`, a project it cannot see 
 | Command | Does | Route it matches |
 |---|---|---|
 | `todo ls` | My open tasks, soonest due first. `--project KEY` (`-p`), `--all` (every task of the projects you see, not only yours and the open ones), `--status NAME`, `--label NAME` (`-l`), `--assignee @user` (`-a`; `me`), `--priority`, `--pending` (not done), `--completed`, `--overdue`, a text or a ref, `--sort`, `--page`, `--size` | `GET /tasks` |
-| `todo add "title"` | `-p KEY` (default: your only active project you can write to, role member or admin), `-a @user` (repeat or comma), `-l label`, `--due DATE`, `--priority`, `--status`, `--description`, `--parent` | `POST /tasks` |
-| `todo edit <ref> ["title"]` | `--due DATE\|none`, `--priority`, `--status`, `--description`, `-l +x -y` and `-a +@u -@u` (+ adds, - removes, none adds) | `PUT /tasks/{ref}` |
+| `todo add "title"` | `-p KEY` (default: your only active project you can write to, role member or admin), `-a @user` (repeat or comma), `-l label`, `--due DATE`, `--start DATE`, `--priority`, `--status`, `--description`, `--parent` | `POST /tasks` |
+| `todo edit <ref> ["title"]` | `--due DATE\|none`, `--start DATE\|none`, `--priority`, `--status`, `--description`, `-l +x -y` and `-a +@u -@u` (+ adds, - removes, none adds) | `PUT /tasks/{ref}` |
 | `todo done <ref>` | Moves to the project's first `done` status | `POST /tasks/{ref}/move` |
 | `todo toggle <ref>` | Done to the first `todo` status, anything else to the first `done` status | `POST /tasks/{ref}/move` |
 | `todo rm <ref> --yes` | Deletes (project role admin) | `DELETE /tasks/{ref}` |
@@ -199,8 +199,7 @@ raw command line (a repeated flag, signed values and a title starting with a das
 `args` and `positionals` is understood too. The commands write on the version they read (and read again when someone wrote in between);
 the routes keep `expectedVersion`.
 
-The web terminal's own `todo` plugin keeps the bare name `todo` (a local command wins over a server's); this server's commands are
-`<server-name>:todo ...` and `server exec ... todo ...` until the plugin's server mode (web-cli#246) calls them.
+The web terminal's own `todo` plugin keeps the bare name `todo` (a local command wins over a server's). Its server mode (`todo use server`, web-cli#246) works on the tasks plugin of a connected server. This server's commands also run as `<server-name>:todo ...` and `server exec ... todo ...`, which run the server's own command tree.
 
 ## MCP tools
 
@@ -221,5 +220,4 @@ conflict when someone changed the task meanwhile, and `tasks_move` takes `before
 
 ## Not in this version
 
-Flows steps and trigger for tasks, per-person notification preferences (the server has none yet), translated notification texts, and the
-Console module come in later versions. Attachments, time tracking, sprints and custom fields are not planned here.
+The Flows integration (My work provider for approvals, steps `tasks.*`, trigger `trigger.task`) is not built yet. Per-person notification preferences (the server has none yet) and translated notification texts come in later versions. Attachments, time tracking, sprints and custom fields are not planned here.
