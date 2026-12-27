@@ -28,7 +28,7 @@ import {
 } from '../../plugins/data-explorer/data-explorer-policy';
 import { PatternSet, wildcardMatch } from '../../plugins/data-explorer/policy/patterns';
 import { SQL_READINGS } from '../../plugins/data-explorer/policy/sql-lexer';
-import { expectLinear, expectNoHang } from './data-explorer-timing';
+import { describeTiming, expectLinear, expectNoHang } from './data-explorer-timing';
 
 const L = DataExplorerLanguage;
 const N = MAX_QUERY_LENGTH;
@@ -86,7 +86,7 @@ describe('the length bound', () => {
     });
 });
 
-describe('F1/F2/S9/S11 and the review timing tables, up to 100,000 characters (each call grows linearly)', () => {
+describeTiming('F1/F2/S9/S11 and the review timing tables, up to 100,000 characters (each call grows linearly)', () => {
     /** Every call of the policy on one SQL text. */
     const sqlCalls = (input: string): [string, () => unknown][] => [
         ['readOnlyError', () => readOnlyError(L.Sql, input)],

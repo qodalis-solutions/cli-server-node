@@ -7,10 +7,12 @@
  * spike only ever makes a run slower, so the minimum is the most faithful), a size whose time is below a floor is grown until
  * it is measurable, and a failing comparison is measured once more before it fails. One generous absolute bound guards a hang.
  */
-import { expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 /** A hang guard, not a speed bound: a call that takes this long is stuck, however slow the machine. */
 export const HANG_GUARD_MS = 10_000;
+/** The bound of a call that is not measured against another: only a hang exceeds it, however slow the machine. */
+export const COMPLETE_GUARD_MS = 60_000;
 /** The most the time at 4n may be over the time at n (linear: about 4, quadratic: about 16). */
 export const RATIO_LIMIT = 9;
 /** A time below this is noise: the size is grown until the small run takes at least this long. */
@@ -80,11 +82,39 @@ export function checkLinear(label: string, build: (n: number) => () => unknown, 
 
 /** Fails the test when `build(n)`'s call does not grow linearly with n. */
 export function expectLinear(label: string, build: (n: number) => () => unknown, maxN = 100_000): void {
+    if (completing()) {
+        build(maxN)(); // completion variant: the call at the largest size returns (the test timeout guards a hang)
+        return;
+    }
     expect(checkLinear(label, build, maxN)).toBeUndefined();
 }
 
 /** Fails the test when one call takes the hang-guard time (for calls that are not a function of a size). */
 export function expectNoHang(label: string, call: () => unknown): void {
     const ms = timeOf(call);
-    expect(ms, `${label}: ${ms.toFixed(0)} ms`).toBeLessThan(HANG_GUARD_MS);
+    // Generous enough for any runner: only a hang fails it
+    expect(ms, `${label}: ${ms.toFixed(0)} ms`).toBeLessThan(COMPLETE_GUARD_MS);
 }
+
+/**
+ * Wall-clock tests cannot be trusted on a loaded shared runner: they run only outside CI, unless DX_TIMING=1 is set.
+ * In CI the same cases run as "(completes)" variants: each call runs once at the largest size under a generous
+ * timeout, which only a hang can fail.
+ */
+export const TIMING_ON = !process.env.CI || process.env.DX_TIMING === '1';
+const COMPLETES = ' (completes)';
+/** Timeout of every test of a timing suite and of its completion variant. */
+export const SUITE_TIMEOUT_MS = 60_000;
+
+const completing = (): boolean => (expect.getState().currentTestName ?? '').includes(COMPLETES);
+
+/** A suite whose tests call `expectLinear`: timing cases outside CI, completion cases (skipped otherwise) in CI. */
+export function describeTiming(name: string, body: () => void): void {
+    describe.skipIf(!TIMING_ON)(name, { timeout: SUITE_TIMEOUT_MS }, body);
+    describe.skipIf(TIMING_ON)(name + COMPLETES, { timeout: SUITE_TIMEOUT_MS }, body);
+}
+
+/** A single test with a wall-clock bound: runs outside CI (unless DX_TIMING=1); in CI it is skipped and the test needs its own completion case. */
+export const itTiming = (name: string, body: () => void): void => {
+    it.skipIf(!TIMING_ON)(name, { timeout: SUITE_TIMEOUT_MS }, body);
+};

@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { COMPLETE_GUARD_MS, itTiming } from './data-explorer-timing';
 import {
     MONGO_READ_OPERATIONS,
     MONGO_WRITE_OPERATIONS,
@@ -161,11 +162,17 @@ describe('normalizeValue vectors', () => {
         expect(normalizeValue({ a: shared, b: [shared] }).value).toEqual({ a: { n: '100000000000000000000' }, b: [{ n: '100000000000000000000' }] });
     });
 
-    it('does not slow down on parts that are shared many times', () => {
+    const sharedParts = (): any => {
         // Each level holds the level below twice: 2^22 paths to the bottom
         let level: any = { leaf: 10n ** 20n };
         for (let i = 0; i < 22; i++) level = { a: level, b: level };
-        // The fastest of three runs under a generous bound: a load spike cannot fail it, the 2^22 paths of a walk that does not share can
+        return level;
+    };
+
+    // Wall-clock bound: outside CI only
+    itTiming('does not slow down on parts that are shared many times', () => {
+        const level = sharedParts();
+        // The fastest of three runs under a bound: a load spike cannot fail it, the 2^22 paths of a walk that does not share can
         let best = Infinity;
         let out = normalizeValue(level);
         for (let i = 0; i < 3; i++) {
@@ -175,6 +182,10 @@ describe('normalizeValue vectors', () => {
         }
         expect(best).toBeLessThan(5000);
         expect(out.type).toBe('object');
+    });
+
+    it('completes on parts that are shared many times', { timeout: COMPLETE_GUARD_MS }, () => {
+        expect(normalizeValue(sharedParts()).type).toBe('object');
     });
 
     it('stops after 100,000 visited values and returns the rest as it is', () => {

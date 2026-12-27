@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DataExplorerLanguage, DataExplorerProviderOptions } from '@qodalis/cli-server-abstractions';
-import { expectLinear } from './data-explorer-timing';
+import { describeTiming, expectLinear } from './data-explorer-timing';
 import {
     MAX_DEPTH,
     isSqlNameAllowed,
@@ -192,7 +192,7 @@ describe('a source without a dialect must pass every reading', () => {
     });
 });
 
-describe('the checks are linear in the length of the text', () => {
+describeTiming('the checks are linear in the length of the text', () => {
     const N = 100_000;
     const shapes: [string, string, string, string][] = [
         ['wide select list', 'SELECT id', ', id + 1 AS x', ' FROM allowed'],

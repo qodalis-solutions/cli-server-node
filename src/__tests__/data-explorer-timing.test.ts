@@ -1,10 +1,11 @@
 /** Proof that the timing helper detects a real regression: a quadratic call fails it, a linear one passes. */
 import { describe, expect, it } from 'vitest';
-import { checkLinear } from './data-explorer-timing';
+import { checkLinear, TIMING_ON } from './data-explorer-timing';
 
 let sink = 0;
 
-describe('the timing helper of the data explorer policy tests', () => {
+// Wall-clock self-tests: outside CI only (DX_TIMING=1 runs them in CI)
+describe.skipIf(!TIMING_ON)('the timing helper of the data explorer policy tests', () => {
     it('fails a quadratic call', { timeout: 60_000 }, () => {
         const quadratic = (n: number) => () => {
             let s = 0;

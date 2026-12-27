@@ -1540,7 +1540,7 @@ Every package in this repository (`@qodalis/cli-server-node`, `@qodalis/cli-serv
 ```bash
 npm install
 npm run build        # tsc -> dist/
-npm test             # vitest run
+npm test             # vitest run (data explorer wall-clock tests are skipped when CI is set, DX_TIMING=1 runs them; "(completes)" variants run instead)
 npm run test:watch   # vitest in watch mode
 npm run dev          # standalone server with watch (tsx)
 
