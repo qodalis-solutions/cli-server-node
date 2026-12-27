@@ -1,10 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync } from 'fs';
 import { CLI_NOTIFICATION_CHANGED_EVENT, type CliEvent } from '@qodalis/cli-server-abstractions';
 import { CliEventBus } from '../services';
-import { CliNotificationService, type CliNotificationViewer } from '../notifications';
+import { CliNotificationService, flushAllNotificationServices, type CliNotificationViewer } from '../notifications';
 
 const dirs: string[] = [];
 const temp = () => {
@@ -127,6 +128,7 @@ describe('CliNotificationService', () => {
         const b = s1.notify(input('b'));
         s1.markRead(alice, a.id);
         s1.dismiss(bob, b.id);
+        s1.flush();
         const saved = JSON.parse(readFileSync(file, 'utf8'));
         expect(saved.version).toBe(1);
         expect(saved.items).toHaveLength(2);
@@ -135,6 +137,7 @@ describe('CliNotificationService', () => {
         expect(s2.list(alice).items.find((n) => n.key === 'a')).toMatchObject({ id: a.id, read: true, link: '/plugins', data: { n: 1 } });
         expect(s2.list(bob).items).toHaveLength(0);
         expect(s2.resolve('a')).toBe(true);
+        s2.flush();
         expect(new CliNotificationService({ file }).get('a')).toBeUndefined();
     });
 
@@ -195,5 +198,131 @@ describe('CliNotificationService', () => {
         ]);
         expect(events[0].data.item).toMatchObject({ id: n.id, key: 'a', title: 'Title a' });
         expect(events[2].data.item).toBeUndefined();
+    });
+});
+
+describe('CliNotificationService: limits per recipient', () => {
+    const to = (user: string) => ({ audienceUsers: [user] });
+
+    it('keeps the newest 200 of each recipient, and a busy recipient does not push out the others or the notices for everyone', () => {
+        let now = new Date('2026-12-27T08:00:00Z');
+        const s = new CliNotificationService({ now: () => now });
+        const tick = () => (now = new Date(now.getTime() + 1000));
+        s.notify(input('notice:1'));
+        s.notify(input('notice:2'));
+        for (let i = 0; i < 250; i++) {
+            tick();
+            s.notify(input(`ann:${i}`, to('ann')));
+        }
+        tick();
+        s.notify(input('bob:1', to('bob')));
+        const ann = viewer('ann');
+        expect(s.list(ann).items.filter((n) => n.key.startsWith('ann:'))).toHaveLength(200);
+        // The oldest of ann's were dropped, the newest kept
+        expect(s.get('ann:0')).toBeUndefined();
+        expect(s.get('ann:49')).toBeUndefined();
+        expect(s.get('ann:50')).toBeDefined();
+        expect(s.get('ann:249')).toBeDefined();
+        expect(s.get('bob:1')).toBeDefined();
+        expect(s.get('notice:1')).toBeDefined();
+        expect(s.get('notice:2')).toBeDefined();
+    });
+
+    it('keeps 500 addressed to everyone (maxItems), separately from the per-recipient limit', () => {
+        let now = new Date('2026-12-27T08:00:00Z');
+        const s = new CliNotificationService({ now: () => now, maxItems: 5, maxItemsPerUser: 2 });
+        for (let i = 0; i < 8; i++) {
+            now = new Date(now.getTime() + 1000);
+            s.notify(input(`e:${i}`));
+            s.notify(input(`u:${i}`, to('ann')));
+        }
+        expect(s.list(viewer('ann')).items.map((n) => n.key).sort()).toEqual(['e:3', 'e:4', 'e:5', 'e:6', 'e:7', 'u:6', 'u:7']);
+    });
+
+    it('the defaults are 200 per recipient and 500 for everyone', () => {
+        const s = new CliNotificationService();
+        for (let i = 0; i < 520; i++) s.notify(input(`e:${i}`));
+        expect(s.list(alice).items).toHaveLength(500);
+        for (let i = 0; i < 201; i++) s.notify(input(`u:${i}`, to('ann')));
+        expect(s.list(viewer('ann')).items.filter((n) => n.key.startsWith('u:'))).toHaveLength(200);
+    });
+
+    it('a notification for two people stays while one of them still keeps it', () => {
+        let now = new Date('2026-12-27T08:00:00Z');
+        const s = new CliNotificationService({ now: () => now, maxItemsPerUser: 1 });
+        s.notify(input('both', { audienceUsers: ['ann', 'bob'] }));
+        now = new Date(now.getTime() + 1000);
+        s.notify(input('ann-only', to('ann')));
+        expect(s.get('both')).toBeDefined();
+        expect(s.list(viewer('ann')).items.map((n) => n.key)).toEqual(['ann-only', 'both']);
+    });
+});
+
+describe('CliNotificationService: saving', () => {
+    it('saves 250 ms after the first change waiting, once for several changes, off the call that changed it', () => {
+        vi.useFakeTimers();
+        try {
+            const file = join(temp(), 'notifications.json');
+            const s = new CliNotificationService({ file });
+            const keys = () => JSON.parse(readFileSync(file, 'utf8')).items.map((n: { key: string }) => n.key).sort();
+            s.notify(input('a'));
+            s.notify(input('b'));
+            expect(existsSync(file)).toBe(false);
+            vi.advanceTimersByTime(249);
+            expect(existsSync(file)).toBe(false);
+            s.notify(input('c'));
+            vi.advanceTimersByTime(1);
+            expect(keys()).toEqual(['a', 'b', 'c']);
+            expect(vi.getTimerCount()).toBe(0);
+            // The next change starts a new wait
+            s.notify(input('d'));
+            vi.advanceTimersByTime(249);
+            expect(keys()).toEqual(['a', 'b', 'c']);
+            vi.advanceTimersByTime(1);
+            expect(keys()).toEqual(['a', 'b', 'c', 'd']);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('flush writes at once and cancels the pending save; nothing pending: it writes nothing', () => {
+        const file = join(temp(), 'notifications.json');
+        const s = new CliNotificationService({ file });
+        s.flush();
+        expect(existsSync(file)).toBe(false);
+        s.notify(input('a'));
+        s.flush();
+        expect(JSON.parse(readFileSync(file, 'utf8')).items).toHaveLength(1);
+    });
+
+    it('the pending save does not keep the process alive', () => {
+        const file = join(temp(), 'notifications.json');
+        const timeouts = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+        const before = timeouts();
+        const s = new CliNotificationService({ file });
+        s.notify(input('a'));
+        expect(timeouts()).toBe(before);
+        s.flush();
+    });
+
+    it('a service that was never flushed still writes when the process exits', () => {
+        const file = join(temp(), 'notifications.json');
+        const s = new CliNotificationService({ file });
+        s.notify(input('a'));
+        expect(existsSync(file)).toBe(false);
+        flushAllNotificationServices();
+        expect(JSON.parse(readFileSync(file, 'utf8')).items).toHaveLength(1);
+    });
+
+    it('the server flushes the notifications when it shuts down', async () => {
+        const { createCliServer } = await import('../create-cli-server');
+        const file = join(temp(), 'notifications.json');
+        const cli = createCliServer({ notifications: { file } });
+        cli.notifications.notify(input('a'));
+        expect(existsSync(file)).toBe(false);
+        await cli.restart.runHooks();
+        expect(JSON.parse(readFileSync(file, 'utf8')).items.map((n: { key: string }) => n.key)).toContain('a');
+        cli.eventSocketManager.dispose();
+        cli.logSocketManager.dispose();
     });
 });

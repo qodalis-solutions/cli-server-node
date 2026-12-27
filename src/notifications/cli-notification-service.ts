@@ -18,8 +18,12 @@ const logger = createLogger('Notifications');
 
 /** The file below the data directory. */
 export const NOTIFICATIONS_FILE = 'notifications.json';
-/** The most notifications kept (the oldest dropped first). */
+/** The most notifications kept that are addressed to everyone (the server's own notices; the oldest dropped first). */
 export const DEFAULT_NOTIFICATIONS_MAX_ITEMS = 500;
+/** The most notifications kept for one recipient (`audienceUsers`), so one busy source cannot push out the notices of the others. */
+export const DEFAULT_NOTIFICATIONS_MAX_ITEMS_PER_USER = 200;
+/** How long after a change the file is written (several changes make one write, off the request that made them). */
+export const NOTIFICATIONS_SAVE_DELAY_MS = 250;
 /** How long a notification is kept after its last change. */
 export const DEFAULT_NOTIFICATIONS_MAX_AGE_DAYS = 30;
 /** The reader id of every caller on a server without sign-in (one shared read state). */
@@ -39,8 +43,10 @@ export const ANONYMOUS_NOTIFICATION_VIEWER: CliNotificationViewer = { userId: AN
 export interface CliNotificationsOptions {
     /** The file they are kept in (default `<dataDir>/notifications.json`); `false` keeps them in memory. */
     file?: string | false;
-    /** The most notifications kept (default 500). */
+    /** The most notifications kept that are addressed to everyone (default 500). */
     maxItems?: number;
+    /** The most notifications kept for one recipient (default 200). */
+    maxItemsPerUser?: number;
     /** Days a notification is kept after its last change (default 30). */
     maxAgeDays?: number;
 }
@@ -66,20 +72,37 @@ export interface CliNotificationChangedData extends Record<string, unknown> {
     item?: Omit<CliNotification, 'read'>;
 }
 
+/** The services with a change not yet written: the process writes them when it exits, whatever stopped it. */
+const unsaved = new Set<CliNotificationService>();
+let exitHooked = false;
+
+/** Writes the notifications of every service that has a change waiting for its save (what the process does on exit). */
+export function flushAllNotificationServices(): void {
+    for (const service of [...unsaved]) service.flush();
+}
+
+function hookExit(): void {
+    if (exitHooked) return;
+    exitHooked = true;
+    process.on('exit', flushAllNotificationServices);
+}
+
 const contentOf = (n: Pick<StoredNotification, 'kind' | 'severity' | 'title' | 'message' | 'link' | 'requiredPermission' | 'audienceUsers' | 'data'>) =>
     JSON.stringify([n.kind, n.severity, n.title, n.message, n.link ?? null, n.requiredPermission ?? null, n.audienceUsers ?? null, n.data ?? null]);
 
 /**
  * The server's notifications (`builder.notifications`): sources publish with {@link notify} (a key updates its
  * notification) and {@link resolve} once the condition ended; users list, read and dismiss theirs. Kept in
- * `<dataDir>/notifications.json` (at most 500, 30 days after their last change), with each user's read and dismissed
- * state; every change is published as `notification:changed` (audience: the notification's permission, or the user
+ * `<dataDir>/notifications.json` (at most 200 per recipient and 500 addressed to everyone, 30 days after their last
+ * change), with each user's read and dismissed state, written 250 ms after a change and when the server shuts down; every change is published as `notification:changed` (audience: the notification's permission, or the user
  * for read and dismiss).
  */
 export class CliNotificationService implements ICliNotifications {
     private items: StoredNotification[] = [];
     private file: string | false = false;
     private maxItems = DEFAULT_NOTIFICATIONS_MAX_ITEMS;
+    private maxItemsPerUser = DEFAULT_NOTIFICATIONS_MAX_ITEMS_PER_USER;
+    private saveTimer?: NodeJS.Timeout;
     private maxAgeMs = DEFAULT_NOTIFICATIONS_MAX_AGE_DAYS * 86_400_000;
     private eventBus?: () => ICliEventBus | undefined;
     private readonly now: () => Date;
@@ -98,6 +121,10 @@ export class CliNotificationService implements ICliNotifications {
             if (!Number.isInteger(options.maxItems) || options.maxItems < 1) throw new Error('notifications.maxItems must be an integer >= 1');
             this.maxItems = options.maxItems;
         }
+        if (options.maxItemsPerUser !== undefined) {
+            if (!Number.isInteger(options.maxItemsPerUser) || options.maxItemsPerUser < 1) throw new Error('notifications.maxItemsPerUser must be an integer >= 1');
+            this.maxItemsPerUser = options.maxItemsPerUser;
+        }
         if (options.maxAgeDays !== undefined) {
             if (!(options.maxAgeDays > 0)) throw new Error('notifications.maxAgeDays must be > 0');
             this.maxAgeMs = options.maxAgeDays * 86_400_000;
@@ -111,6 +138,14 @@ export class CliNotificationService implements ICliNotifications {
             if (this.prune()) this.save();
         }
         return this;
+    }
+
+    /** Writes what is waiting for its save now (the server calls it when it shuts down). */
+    flush(): void {
+        if (this.saveTimer) clearTimeout(this.saveTimer);
+        this.saveTimer = undefined;
+        if (!unsaved.delete(this)) return;
+        this.write();
     }
 
     /** The file they are kept in; false in memory. */
@@ -266,15 +301,33 @@ export class CliNotificationService implements ICliNotifications {
         return { ...this.base(n), read: userId !== undefined && n.readBy.includes(userId) };
     }
 
-    /** Drops the notifications past their age and over the cap (oldest first); true when it dropped some. */
+    /**
+     * Drops the notifications past their age and over the caps (oldest first): `maxItems` of those addressed to everyone and `maxItemsPerUser`
+     * of each recipient. A notification for several people stays while one of them still keeps it. True when it dropped some.
+     */
     private prune(): boolean {
         const before = this.items.length;
         const cutoff = this.now().getTime() - this.maxAgeMs;
         this.items = this.items.filter((n) => Date.parse(n.updatedAt) >= cutoff);
-        if (this.items.length > this.maxItems) {
-            this.items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-            this.items = this.items.slice(0, this.maxItems);
+        // Newest first; of two changed in the same millisecond the later one is the newer
+        const order = new Map(this.items.map((n, i) => [n, i]));
+        const newest = [...this.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || order.get(b)! - order.get(a)!);
+        let everyone = 0;
+        const perUser = new Map<string, number>();
+        const keep = new Set<StoredNotification>();
+        for (const n of newest) {
+            if (!n.audienceUsers) {
+                if (everyone < this.maxItems) (everyone++, keep.add(n));
+                continue;
+            }
+            for (const user of n.audienceUsers) {
+                const count = perUser.get(user) ?? 0;
+                if (count >= this.maxItemsPerUser) continue;
+                perUser.set(user, count + 1);
+                keep.add(n);
+            }
         }
+        if (keep.size !== this.items.length) this.items = this.items.filter((n) => keep.has(n));
         return this.items.length !== before;
     }
 
@@ -323,8 +376,18 @@ export class CliNotificationService implements ICliNotifications {
         }
     }
 
-    /** Writes the file atomically (a temporary file renamed over it). */
+    /** Asks for the file to be written 250 ms from now (a change within that time is part of the same write). The timer never keeps the process alive. */
     private save(): void {
+        if (!this.file) return;
+        unsaved.add(this);
+        hookExit();
+        if (this.saveTimer) return;
+        this.saveTimer = setTimeout(() => this.flush(), NOTIFICATIONS_SAVE_DELAY_MS);
+        this.saveTimer.unref?.();
+    }
+
+    /** Writes the file atomically (a temporary file renamed over it). */
+    private write(): void {
         if (!this.file) return;
         const file = this.file;
         const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;

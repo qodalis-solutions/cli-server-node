@@ -81,6 +81,8 @@ describe('notifications API on an open server', () => {
         const first = server({ dataDir });
         const n = first.notifications.notify(note('kept'));
         await request(first.app).post(`${NOTIF}/${n.id}/read`).expect(200);
+        // The shutdown writes what the 250 ms wait still holds
+        first.notifications.flush();
         const second = server({ dataDir });
         expect((await request(second.app).get(NOTIF).expect(200)).body).toMatchObject({ unreadCount: 0, items: [{ id: n.id, key: 'kept', read: true }] });
     });

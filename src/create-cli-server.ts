@@ -407,8 +407,9 @@ export interface CliServerOptions {
     serverPlugins?: CliServerPluginsOptions | false;
     /**
      * System notifications (`/api/v1/qcli/notifications`, the `notifications` command, the Console's bell): kept in
-     * `<dataDir>/notifications.json` (`file`; `false` keeps them in memory), at most `maxItems` (500), `maxAgeDays`
-     * (30) after their last change.
+     * `<dataDir>/notifications.json` (`file`; `false` keeps them in memory), at most `maxItemsPerUser` (200) for each recipient and
+     * `maxItems` (500) addressed to everyone, `maxAgeDays` (30) after their last change; the file is written 250 ms after a change
+     * and when the server shuts down.
      */
     notifications?: CliNotificationsOptions;
     /** Configure processors via the builder. */
@@ -632,6 +633,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     builder.notifications.configure({
         file: options.notifications?.file ?? join(dataDir, NOTIFICATIONS_FILE),
         maxItems: options.notifications?.maxItems,
+        maxItemsPerUser: options.notifications?.maxItemsPerUser,
         maxAgeDays: options.notifications?.maxAgeDays,
         eventBus: () => notificationBus,
     });
@@ -948,6 +950,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             await logSocketManager.broadcastDisconnect(code, reason);
         },
     });
+    // The notifications file is written 250 ms after a change: the shutdown writes what is still waiting
+    restart.onShutdown('notifications', () => builder.notifications.flush());
     const attachSockets = eventSocketManager.attach.bind(eventSocketManager);
     eventSocketManager.attach = (server) => {
         // The server is listening: mounting finished, so the bus attaches to its transport
