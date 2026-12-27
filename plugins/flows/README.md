@@ -21,7 +21,7 @@ mountPlugin(
 );
 ```
 
-Or as a plugin entry: `builder.addPlugin(flowsEntry, { database: 'main' })` (the same package installed from the Plugin
+Or as a plugin entry: `builder.addPlugin(flowsPluginEntry, { database: 'main' })` (the same package installed from the Plugin
 store). Add the jobs plugin before it to run schedule triggers and the daily prune job (`flows:prune-runs`).
 
 ## Settings
