@@ -1560,6 +1560,33 @@ export class TasksService {
 
     // ------------------------------------------------------------------ bulk
 
+    /**
+     * One task of a bulk request, applied to the task as it is now: a version conflict (someone wrote between the read and the write) re-reads the task and applies
+     * the change once more; a second conflict is the item's result `conflict`. Anything unexpected is `internal` (logged, nothing of it in the answer).
+     */
+    private async bulkItem(access: Access, ref: string, set: Record<string, unknown>, dueAt: string | null | undefined, notes: BulkNote[]): Promise<Record<string, unknown>> {
+        for (let attempt = 1; ; attempt++) {
+            try {
+                // Each task is checked on its own: visible, writable, in a project that takes the change
+                const ctx = await this.task(access, ref, 'member');
+                const patch: Record<string, unknown> = { ...(await this.relativeLists(set, ctx)) };
+                if (set.statusId !== undefined) patch.statusId = set.statusId;
+                if (set.priority !== undefined) patch.priority = set.priority;
+                if (dueAt !== undefined) patch.dueAt = dueAt;
+                const fields = await this.updateInput(patch, ctx, ctx.task);
+                const done = await this.applyUpdate(access, ctx, fields, ctx.task.version, notes);
+                return { ref, ok: true, task: await this.taskView(done) };
+            } catch (err) {
+                if (err instanceof TasksError) {
+                    if (err.code === 'conflict' && attempt < 2) continue;
+                    return { ref, ok: false, error: err.code, message: err.message, ...(err.field ? { field: err.field } : {}) };
+                }
+                this.options.logger?.warn(`tasks: bulk change of ${ref}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+                return { ref, ok: false, error: 'internal' };
+            }
+        }
+    }
+
     async bulk(caller: TasksCaller, input: unknown) {
         const access = await this.access(caller);
         const body = this.bodyOf(input);
@@ -1580,23 +1607,14 @@ export class TasksService {
         const results: Array<Record<string, unknown>> = [];
         // What each task would have told: one notification per person for the whole request, sent when it is done
         const notes: BulkNote[] = [];
-        for (const ref of unique(body.refs as string[])) {
-            try {
-                // Each task is checked on its own: visible, writable, in a project that takes the change
-                const ctx = await this.task(access, ref, 'member');
-                const patch: Record<string, unknown> = { ...(await this.relativeLists(set, ctx)) };
-                if (set.statusId !== undefined) patch.statusId = set.statusId;
-                if (set.priority !== undefined) patch.priority = set.priority;
-                if (dueAt !== undefined) patch.dueAt = dueAt;
-                const fields = await this.updateInput(patch, ctx, ctx.task);
-                const done = await this.applyUpdate(access, ctx, fields, ctx.task.version, notes);
-                results.push({ ref, ok: true, task: await this.taskView(done) });
-            } catch (err) {
-                if (err instanceof TasksError) results.push({ ref, ok: false, error: err.code, message: err.message, ...(err.field ? { field: err.field } : {}) });
-                else throw err;
+        try {
+            for (const ref of unique(body.refs as string[])) {
+                results.push(await this.bulkItem(access, ref, set, dueAt, notes));
             }
+        } finally {
+            // Whatever happened to the last item, the people the earlier items touched are told (once each)
+            this.tellBulk(access, notes, randomUUID());
         }
-        this.tellBulk(access, notes, randomUUID());
         return { results, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
     }
 
