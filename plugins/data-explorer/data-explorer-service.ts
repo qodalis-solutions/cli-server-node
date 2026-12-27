@@ -42,7 +42,7 @@ export class DataExplorerService implements ICliDataExplorerService {
         const entry = this.host.registry()?.get(name);
         if (!entry) throw new Error(`Unknown data source: '${name}'`);
         if (!entry.provider.getSchemaAsync) throw new Error(`Data source '${name}' has no schema support`);
-        return this.host.registry()!.schemaOf(entry);
+        return (await this.host.registry()!.schemaOf(entry))!;
     }
 
     async execute(request: CliDataExplorerRequest): Promise<DataExplorerResult> {

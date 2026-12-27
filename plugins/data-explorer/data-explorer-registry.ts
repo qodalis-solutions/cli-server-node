@@ -57,9 +57,9 @@ export class DataExplorerRegistry {
         const read = async () => filterSchema(await entry.provider.getSchemaAsync!(entry.options), entry.options);
         const cache = this.schemaCache;
         if (!cache) return read();
-        // The key has a hash of what filters the schema (allowed objects, dropped columns): hiding a table changes the key, so a kept schema of the
+        // The key has a hash of what filters the schema (allowed objects, dropped columns and the masking mode that switches them off, the language): hiding a table changes the key, so a kept schema of the
         // old options is never served (and in Redis it does not survive a restart that changed them)
-        const filter = createHash('sha256').update(JSON.stringify([entry.options.allowedObjects ?? [], entry.options.dropColumns ?? []])).digest('base64url').slice(0, 16);
+        const filter = createHash('sha256').update(JSON.stringify([entry.options.allowedObjects ?? [], entry.options.dropColumns ?? [], entry.options.masking ?? null, entry.options.language ?? null])).digest('base64url').slice(0, 16);
         const key = `schema:${encodeURIComponent(entry.options.name)}:${filter}`;
         // `refresh` is honoured at most once every 10 seconds for each source
         if (refresh && this.refreshGate.allow(`schema:${entry.options.name}`)) await cache.deleteByPrefix(`schema:${encodeURIComponent(entry.options.name)}:`);

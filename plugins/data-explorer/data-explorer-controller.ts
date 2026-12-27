@@ -187,7 +187,7 @@ export function createDataExplorerController(
                 return;
             }
             const paging = readPaging(req.query);
-            const schema = await registry.schemaOf(entry, ['1', 'true'].includes(String(req.query.refresh ?? '')));
+            const schema = (await registry.schemaOf(entry, ['1', 'true'].includes(String(req.query.refresh ?? ''))))!;
             if (!paging) {
                 res.json(schema);
                 return;

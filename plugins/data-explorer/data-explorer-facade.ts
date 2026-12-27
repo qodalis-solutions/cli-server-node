@@ -14,7 +14,7 @@ import { DataExplorerCaller, DataExplorerErrorCode, DataExplorerExecuteRequest, 
 import type { DataExplorerRegistry } from './data-explorer-registry';
 import type { DataExplorerExecutor } from './data-explorer-executor';
 import { DATA_EXPLORER_EXPORT_FORMATS, DataExplorerExportFormat, writeExport } from './data-explorer-export';
-import { filterSchema, missingPermissions } from './data-explorer-policy';
+import { missingPermissions } from './data-explorer-policy';
 import {
     BadRequest,
     MAX_BROWSE_PAGE_SIZE,
@@ -224,7 +224,8 @@ export class DataExplorerFacade {
             const missing = missingPermissions(entry.options.requiredPermissions, call.caller);
             if (missing.length) return this.fail(403, `forbidden: missing permission ${missing.join(', ')}`, 'forbidden', {}, { error: `forbidden: missing permission ${missing.join(', ')}`, errorCode: 'forbidden' });
             if (!entry.provider.getSchemaAsync) return this.fail(404, 'Schema introspection is not supported by this data source.', 'not_supported', {}, { error: 'Schema introspection is not supported by this data source.', errorCode: 'not_supported' });
-            const schema = filterSchema(await entry.provider.getSchemaAsync(entry.options), entry.options);
+            // Through the registry: the server's cache keeps the schema (the same entry the routes and the Console use)
+            const schema = await parts.registry.schemaOf(entry);
             return this.success(wire(schema));
         });
     }
