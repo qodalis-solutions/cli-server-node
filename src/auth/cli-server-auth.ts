@@ -166,6 +166,7 @@ export const CliServerPermissions = {
     FilesRead: 'files:read',
     FilesWrite: 'files:write',
     DataQuery: 'data:query',
+    DataManage: 'data:manage',
     JobsRead: 'jobs:read',
     JobsManage: 'jobs:manage',
     LogsRead: 'logs:read',
