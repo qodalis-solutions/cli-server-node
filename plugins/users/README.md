@@ -88,7 +88,7 @@ REST API and a host's own calls publish alike. The audit plugin it serves publis
 | `GET /commands` | authenticated |
 | `POST /execute`, `/execute/stream` | `commands:execute` + the processor's `requiredPermissions` |
 | fs read / write | `files:read` / `files:write` |
-| data explorer | `data:query` |
+| data explorer | `data:query` (shared saved queries also `data:manage`) |
 | jobs read / manage | `jobs:read` / `jobs:manage` |
 | audit log read / clear | `audit:read` / `audit:clear` |
 | events / logs / shell WebSocket | authenticated / `logs:read` / `shell:execute` (an open shell is closed with 4401 when its session ends or loses `shell:execute`) |

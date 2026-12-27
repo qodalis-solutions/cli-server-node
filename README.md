@@ -311,8 +311,9 @@ Same-origin requests (such as the Qodalis Console at `/qcli/admin`) always pass 
 | GET | `/api/qcli/fs/ls`, `cat`, `stat`, `download` | File storage (when a provider is configured) |
 | POST | `/api/qcli/fs/upload`, `mkdir` | Upload (multipart) / create directory |
 | DELETE | `/api/qcli/fs/rm` | Delete file or directory |
-| GET | `/api/qcli/data-explorer/sources`, `schema` | Data sources and their schema (when sources are registered) |
-| POST | `/api/qcli/data-explorer/execute` | Run a query against a source |
+| GET | `/api/qcli/data-explorer/sources`, `schema`, `objects`, `objects/describe`, `relations`, `access` | Data sources, their schema and objects, the relations between objects, the connection's rights (when sources are registered) |
+| POST | `/api/qcli/data-explorer/execute`, `explain`, `cancel`, `export`, `objects/browse`, `objects/count` | Run, plan, cancel and export a query; page through and count an object |
+| GET/POST/PUT/DELETE | `/api/qcli/data-explorer/saved-queries[/{id}]` | Saved queries (when the server keeps them) |
 | POST | `/api/qcli/mcp` | MCP endpoint (when `mcp` is enabled) |
 | GET, PATCH | `/api/v1/qcli/config[/{provider}[/{section}]]` | Config providers (admin plugin, see [Config providers](#config-providers)) |
 | WS | `/ws/v1/qcli/events` | Server-push events ([Server events](#server-events)) |
@@ -820,7 +821,7 @@ When the users plugin is mounted (`mountPlugin(usersPlugin)`, or passed as `auth
 | `POST /api/qcli/mcp` | `commands:execute` (each tool then checks its own) |
 | fs `ls` / `cat` / `stat` / `download` | `files:read` |
 | fs `upload` / `mkdir` / `rm` | `files:write` |
-| data explorer | `data:query` plus the source's `requiredPermissions` |
+| data explorer | `data:query` plus the source's `requiredPermissions`; shared saved queries also `data:manage` |
 | jobs read / manage | `jobs:read` / `jobs:manage` |
 | events / logs / shell WebSocket | authenticated / `logs:read` / `shell:execute` |
 | the Qodalis Console (admin API) | `admin:access` |
@@ -1013,7 +1014,7 @@ const { mcp } = createCliServer({
 | `server_info` | always | none |
 | one tool per command (`weather`, `weather_current`, ...) | always | `commands:execute` plus `requiredPermissions` |
 | `fs_list`, `fs_stat`, `fs_read` / `fs_write`, `fs_mkdir`, `fs_delete` | file storage configured | `files:read` / `files:write` |
-| `data_sources`, `data_schema`, `data_query` | data sources registered | `data:query` |
+| `data_sources`, `data_schema`, `data_query`, `data_objects`, `data_describe`, `data_browse`, `data_count`, `data_explain`, `data_relations`, `data_access`, `data_cancel`, `data_export`, and (when saved queries are kept) `data_saved_list`, `data_saved_get`, `data_saved_create`, `data_saved_update`, `data_saved_delete`, `data_saved_run` | data sources registered | `data:query` (a statement that changes data runs only with the `confirmationToken` of its first answer; see the [data explorer README](plugins/data-explorer/README.md#mcp-tools)) |
 | `jobs_list`, `jobs_get`, `jobs_history` / `jobs_trigger`, `jobs_pause`, `jobs_resume`, `jobs_stop`, `jobs_cancel`, `jobs_delete_runs` | jobs plugin mounted | `jobs:read` / `jobs:manage` |
 | `config_list`, `config_get` / `config_set` | always (the `config` command is served by them, not as command tools) | `config:read` / `config:write` |
 
