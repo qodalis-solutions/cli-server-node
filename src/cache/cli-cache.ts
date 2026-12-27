@@ -789,6 +789,11 @@ class CliCacheView implements ICliCache {
         return this.root.deleteByPrefix(this.prefix + prefix);
     }
 
+    /** Declares this whole view's namespace private: the Cache page, `GET /cache/entry` and the `cache` command show its keys, sizes and tags, never its values. */
+    declarePrivate(): void {
+        this.root.declarePrivate(this.prefix);
+    }
+
     namespace(name: string, options?: { private?: boolean }): ICliCache {
         if (options?.private) this.root.declarePrivate(`${this.prefix}${name}:`);
         return new CliCacheView(this.root, `${this.prefix}${name}:`);

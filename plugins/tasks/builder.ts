@@ -262,6 +262,8 @@ export class CliTasksBuilder {
             setEventBus: (bus) => service.setEventBus(bus),
             setCache: (cache) => {
                 service.cache = cache;
+                // The cached lists and boards hold titles of private projects: the Cache page shows their keys and sizes, never their values
+                (cache as { declarePrivate?: () => void }).declarePrivate?.();
                 for (const off of unregisterCache.splice(0)) off();
                 // The cached boards and lists go when a task event arrives, on every copy: the tags are the project's and the cross-project lists'
                 // The cached user directory goes when the users plugin publishes that an account or a group changed
