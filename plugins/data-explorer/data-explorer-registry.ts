@@ -2,9 +2,12 @@ import {
     IDataExplorerProvider,
     DataExplorerCaller,
     DataExplorerProviderOptions,
+    DataExplorerSchemaResult,
     DataExplorerSourceInfo,
 } from '@qodalis/cli-server-abstractions';
-import { canExport, canUseSource, isReadOnly } from './data-explorer-policy';
+import { MASKING_MODES, canExport, canUseSource, filterSchema, isReadOnly, maskingMode } from './data-explorer-policy';
+import { capabilitiesOf, DataExplorerCapabilityExtras, kindOf, termsOf } from './data-explorer-capabilities';
+import { rowLimitOf } from './data-explorer-sets';
 
 /** A registered data explorer provider paired with its configuration. */
 export interface DataExplorerRegistryEntry {
@@ -18,7 +21,16 @@ export class DataExplorerRegistry {
 
     /** Register a provider under the name specified in its options. */
     register(provider: IDataExplorerProvider, options: DataExplorerProviderOptions): void {
+        // A mode that is none of the three is a configuration error (it would silently run as `strict`)
+        if (options.masking !== undefined && !(MASKING_MODES as readonly unknown[]).includes(options.masking)) {
+            throw new Error(`Data explorer source '${options.name}': masking must be one of ${MASKING_MODES.join(', ')} (got ${JSON.stringify(options.masking)})`);
+        }
         this._providers.set(options.name, { provider, options });
+    }
+
+    /** The names of every registered source. */
+    names(): string[] {
+        return [...this._providers.keys()];
     }
 
     /** Look up a provider entry by source name. */
@@ -26,11 +38,26 @@ export class DataExplorerRegistry {
         return this._providers.get(name);
     }
 
-    /** Summary information of the sources `caller` may use (every source without a caller). */
-    getSources(caller?: DataExplorerCaller): DataExplorerSourceInfo[] {
+    /**
+     * The source's schema as its callers see it (allowed objects only, without dropped columns), read from the
+     * provider; undefined when the provider has no schema. Errors of the provider are thrown.
+     */
+    async schemaOf(entry: DataExplorerRegistryEntry): Promise<DataExplorerSchemaResult | undefined> {
+        const schema = await entry.provider.getSchemaAsync?.(entry.options);
+        return schema ? filterSchema(schema, entry.options) : undefined;
+    }
+
+    /**
+     * Summary information of the sources `caller` may use (every source without a caller).
+     * @param extras - What the server knows about saved queries (the executor does not hold the store); none by default.
+     */
+    getSources(
+        caller?: DataExplorerCaller,
+        extras: DataExplorerCapabilityExtras = { savedQueries: false, manageSavedQueries: false },
+    ): DataExplorerSourceInfo[] {
         return Array.from(this._providers.values())
             .filter(({ options }) => canUseSource(options, caller))
-            .map(({ options }) => ({
+            .map(({ provider, options }) => ({
             name: options.name,
             description: options.description,
             language: options.language,
@@ -40,6 +67,12 @@ export class DataExplorerRegistry {
             parameters: options.parameters ?? [],
             readOnly: isReadOnly(options),
             canExport: canExport(options, caller),
+            kind: kindOf(options),
+            terms: termsOf(options),
+            capabilities: capabilitiesOf({ provider, options }, caller, extras),
+            maxRows: rowLimitOf(options),
+            // The mode that applies, only for a source that has rules
+            ...(options.maskColumns?.length || options.dropColumns?.length ? { masking: maskingMode(options) } : {}),
         }));
     }
 
