@@ -39,8 +39,7 @@ export function approvalsProvider(tasks: FlowTasksService): MyWorkProvider {
         },
         async count(user) {
             if (!user.can('flows:tasks')) return { approval: 0 };
-            const counted = await tasks.count(callerOf(user));
-            return { approval: counted.open - counted.claimedByOthers };
+            return { approval: await tasks.countActable(callerOf(user)) };
         },
     };
 }

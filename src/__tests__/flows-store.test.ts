@@ -228,9 +228,9 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect(await ids(['expired'], at(20))).toEqual(['t1:expired', 't4:expired']);
             expect(await ids(['open', 'expired'], at(20))).toEqual(['t1:expired', 't2:open', 't3:open', 't4:expired']);
             expect((await store.listTasks({ mine, status: ['open'], now: at(20), paging: paging() })).total).toBe(2);
-            expect(await store.countTasks(mine, at(20))).toEqual({ open: 2, claimedByMe: 0 });
-            expect(await store.countTasks(mine, at(60))).toEqual({ open: 1, claimedByMe: 0 });
-            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 0 });
+            expect(await store.countTasks(mine, at(20))).toEqual({ open: 2, claimedByMe: 0, claimedByOthers: 0 });
+            expect(await store.countTasks(mine, at(60))).toEqual({ open: 1, claimedByMe: 0, claimedByOthers: 0 });
+            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 0, claimedByOthers: 0 });
             expect((await store.getTask('t1'))?.status).toBe('open');
             await done();
         });
@@ -314,13 +314,13 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect((await store.listTasks({ run: 'run-t2', mine, status: 'open', paging: paging() })).total).toBe(1);
             expect((await store.listTasks({ run: 'run-t4', mine, paging: paging() })).total).toBe(0);
             expect((await store.listTasks({ run: 'nope', paging: paging() })).total).toBe(0);
-            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 0 });
+            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 0, claimedByOthers: 0 });
             expect((await store.openTaskPermissions()).sort()).toEqual(['flows:admin']);
             expect(await store.claimTask('t1', ann, at(20))).toBe(true);
             expect(await store.claimTask('t1', bob, at(21))).toBe(false);
             expect(await store.claimTask('t1', ann, at(22))).toBe(true);
             expect((await store.getTask('t1'))?.claimedBy).toEqual(ann);
-            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 1 });
+            expect(await store.countTasks(mine)).toEqual({ open: 3, claimedByMe: 1, claimedByOthers: 0 });
             // a claim shows the task to its claimer even when the actors no longer match
             expect((await store.listTasks({ mine: { userId: bob.id, keys: [] }, paging: paging() })).total).toBe(0);
             expect(await store.releaseTask('t1', bob.id)).toBe(false);
@@ -331,7 +331,7 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             expect(await store.completeTask('t1', ann, { outcome: 'approve', values: { note: 'ok' }, comment: 'fine' }, at(25))).toBe(true);
             expect(await store.completeTask('t1', ann, { outcome: 'reject', values: null, comment: null }, at(26))).toBe(false);
             expect(await store.getTask('t1')).toMatchObject({ status: 'completed', outcome: 'approve', values: { note: 'ok' }, comment: 'fine', completedBy: ann, completedAt: at(25) });
-            expect(await store.countTasks(mine)).toEqual({ open: 2, claimedByMe: 0 });
+            expect(await store.countTasks(mine)).toEqual({ open: 2, claimedByMe: 0, claimedByOthers: 0 });
             expect(await store.reassignTask('t4', { users: ['bob'] })).toBe(true);
             expect((await store.listTasks({ mine: { userId: bob.id, keys: [{ kind: 'user', value: 'bob' }] }, paging: paging() })).items.map((t) => t.id)).toEqual(['t4']);
             expect((await store.listTasks({ mine: { userId: ann.id, keys: [{ kind: 'group', value: 'ops' }] }, status: 'open', paging: paging() })).total).toBe(0);

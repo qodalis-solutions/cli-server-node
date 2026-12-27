@@ -287,9 +287,17 @@ export class FlowTasksService {
         return this.store.listTasks({ status: statuses, flow: typeof query.flow === 'string' && query.flow ? query.flow : undefined, run: typeof query.run === 'string' && query.run ? query.run : undefined, now: this.now(), ...(all ? {} : { mine: await this.mineOf(caller) }), paging: this.paging(query) });
     }
 
-    async count(caller: TasksCaller): Promise<{ open: number; claimedByMe: number; claimedByOthers: number }> {
+    async count(caller: TasksCaller): Promise<{ open: number; claimedByMe: number }> {
         this.require(caller, TASKS_PERMISSION);
-        return this.store.countTasks(await this.mineOf(caller), this.now());
+        const { open, claimedByMe } = await this.store.countTasks(await this.mineOf(caller), this.now());
+        return { open, claimedByMe };
+    }
+
+    /** The open tasks the caller may act on: those nobody else claimed (what My work counts). */
+    async countActable(caller: TasksCaller): Promise<number> {
+        this.require(caller, TASKS_PERMISSION);
+        const counted = await this.store.countTasks(await this.mineOf(caller), this.now());
+        return counted.open - counted.claimedByOthers;
     }
 
     private async load(id: string): Promise<FlowTaskRecord> {
