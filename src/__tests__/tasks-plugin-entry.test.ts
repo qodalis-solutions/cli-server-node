@@ -99,7 +99,7 @@ describe('tasks plugin entry', () => {
             b.addPlugin(usersEntry, { defaultAdminPassword: PASS, ipRateLimit: 10_000 });
             b.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'tasks.db', name: 'local' });
             b.addPlugin(jobsEntry);
-            b.addPlugin(tasksEntry, { database: 'local' });
+            b.addPlugin(tasksEntry, { database: 'local', timeZone: 'Europe/Chisinau' });
         });
         expect(cli.serverPlugins.states().map((s) => [s.name, s.status])).toEqual([['users', 'loaded'], ['databases', 'loaded'], ['jobs', 'loaded'], ['tasks', 'loaded']]);
         const token = await login(cli);
@@ -113,14 +113,28 @@ describe('tasks plugin entry', () => {
         expect(attention.items.some((i) => i.source === 'tasks' && i.title.includes('memory'))).toBe(false);
         const jobs = (await request(cli.app).get(`${V1}/jobs`).set(auth)).body.map((j: any) => j.id);
         expect(jobs).toContain('tasks.cleanup');
-        // the daily reminders are a job too: 08:00 every day in the zone of the server
+        // the daily reminders are a job too: 08:00 every day in the tasks time zone (the plugin option)
         expect(jobs).toContain('tasks.reminders');
         const reminders = (await request(cli.app).get(`${V1}/jobs/tasks.reminders`).set(auth)).body;
-        expect(reminders).toMatchObject({ id: 'tasks.reminders', schedule: '0 8 * * *', group: 'tasks' });
+        expect(reminders).toMatchObject({ id: 'tasks.reminders', schedule: '0 8 * * *', timeZone: 'Europe/Chisinau', group: 'tasks' });
         // the tables are the ones of section 4
         const databases = cli.builder.pluginServices.get<CliDatabases>('databases')!;
         const tables = (await databases.database('local')!.connection.session((db) => db.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'"))).map((r) => r.name);
-        for (const t of ['QcliTasksProjects', 'QcliTasksMembers', 'QcliTasksStatuses', 'QcliTasksLabels', 'QcliTasksTasks', 'QcliTasksAssignees', 'QcliTasksTaskLabels', 'QcliTasksComments', 'QcliTasksActivity', 'QcliTasksWatchers']) expect(tables, t).toContain(t);
+        for (const t of ['QcliTasksProjects', 'QcliTasksMembers', 'QcliTasksStatuses', 'QcliTasksLabels', 'QcliTasksTasks', 'QcliTasksAssignees', 'QcliTasksTaskLabels', 'QcliTasksComments', 'QcliTasksActivity', 'QcliTasksWatchers', 'QcliTasksMentions', 'QcliTasksReminderRuns']) expect(tables, t).toContain(t);
+    });
+
+    it('the time zone option: the zone of the days and of the reminders job; a name that is not a time zone is ignored with a warning (the zone of the server is used)', async () => {
+        const cli = await start((b) => {
+            b.addPlugin(usersEntry, { defaultAdminPassword: PASS, ipRateLimit: 10_000 });
+            b.addPlugin(databasesEntry, { dialect: 'sqlite', connectionString: 'tasks.db', name: 'local' });
+            b.addPlugin(jobsEntry);
+            b.addPlugin(tasksEntry, { timeZone: 'Not/AZone' });
+        });
+        const token = await login(cli);
+        await new Promise((r) => setTimeout(r, 50));
+        const reminders = (await request(cli.app).get(`${V1}/jobs/tasks.reminders`).set({ Authorization: `Bearer ${token}` })).body;
+        expect(reminders.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+        expect(cli.serverPlugins.states().find((s) => s.name === 'tasks')!.status).toBe('loaded');
     });
 
     it('settings: allowProjectCreation, deletedTaskDays and defaultStatuses are read live', async () => {

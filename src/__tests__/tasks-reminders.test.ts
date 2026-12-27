@@ -157,7 +157,7 @@ describe.each(['memory', 'sql'] as const)('the daily reminders (%s)', (store) =>
         // bob is removed from the private project, dee's account is disabled
         await w.api('put', '/projects/PR/members', 'ann', members(['ann', 'admin'], ['cy', 'member'], ['dee', 'member'])).expect(200);
         await request(w.cli.app).put('/api/v1/qcli/users/dee').set('Authorization', `Bearer ${w.tokens.root}`).send({ disabled: true }).expect(200);
-        w.cli.cache.local.deleteByTag('directory');
+        await w.tasks.service.cache!.local.deleteByTag('directory');
         const result = await w.tasks.sendReminders();
         expect(result.notified).toBe(1);
         expect([digests(w, 'bob').length, digests(w, 'cy').length, digests(w, 'dee').length]).toEqual([0, 1, 0]);
@@ -178,7 +178,7 @@ describe.each(['memory', 'sql'] as const)('the daily reminders (%s)', (store) =>
         await makeTask(w, 'ann', 'RB', { title: 'Soon', assignees: ['bob', 'cy'], dueAt: '2026-12-29' });
         const root = w.tokens.root;
         await request(w.cli.app).put('/api/v1/qcli/groups/bobs').set('Authorization', `Bearer ${root}`).send({ permissions: ['commands:execute'] }).expect(200);
-        w.cli.cache.local.deleteByTag('directory');
+        await w.tasks.service.cache!.local.deleteByTag('directory');
         await w.tasks.sendReminders();
         expect([digests(w, 'bob').length, digests(w, 'cy').length]).toEqual([0, 1]);
     });
