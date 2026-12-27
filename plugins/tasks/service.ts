@@ -94,6 +94,8 @@ export interface TasksServiceOptions {
     audit?: (entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }) => Promise<void> | void;
     /** How long a My work provider may take before it is left out (default 2000 ms). */
     myWorkTimeoutMs?: number;
+    /** The least time between two re-reads of the user directory for a name the cached copy lacks (default 5000 ms). */
+    directoryRefreshMs?: number;
     /** The server's notifications (the Console's bell), read live; without them nobody is notified. */
     notifications?: () => ICliNotifications | undefined;
     /** The tasks time zone (IANA): the calendar day for overdue, the due filters, My work and the daily reminders (default: the server's). */
@@ -219,6 +221,8 @@ const UPDATE_FIELDS = ['title', 'description', 'statusId', 'priority', 'assignee
 const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const LIST_CACHE_SECONDS = 10;
 const DIRECTORY_CACHE_SECONDS = 30;
+/** The least time between two re-reads of the directory for a name the cached copy does not know. */
+const DIRECTORY_REFRESH_MS = 5000;
 /** The tag of the cached user directory; the plugin entry drops it on the users plugin's user and group events. */
 export const DIRECTORY_TAG = 'directory';
 const DAY_MS = 86_400_000;
@@ -437,6 +441,29 @@ export class TasksService {
         return cache ? cache.getOrCreate('directory:users', () => dir.users(), { ttl: DIRECTORY_CACHE_SECONDS, tags: [DIRECTORY_TAG] }) : dir.users();
     }
 
+    /**
+     * The directory for a lookup that wants a name or an id: when the cached copy does not have it (`lacks` is true), the directory is read
+     * once more, so an account created in the last 30 seconds without a user event (by code) is found. At most once per
+     * {@link DIRECTORY_REFRESH_MS} across requests, so a typo cannot make every request read the user store.
+     */
+    private async directoryUsersFor(dir: TasksDirectory, lacks: (users: DirectoryUser[]) => boolean): Promise<DirectoryUser[]> {
+        const users = await this.directoryUsers(dir);
+        const cache = this.cache?.local;
+        if (!cache || !lacks(users)) return users;
+        const at = this.now().getTime();
+        if (this.directoryRefreshedAt !== undefined && Math.abs(at - this.directoryRefreshedAt) < (this.options.directoryRefreshMs ?? DIRECTORY_REFRESH_MS)) return users;
+        this.directoryRefreshedAt = at;
+        try {
+            await cache.deleteByTag(DIRECTORY_TAG);
+            return await this.directoryUsers(dir);
+        } catch (err) {
+            this.options.logger?.warn(`tasks: re-reading the users: ${String(err)}`);
+            return users;
+        }
+    }
+
+    private directoryRefreshedAt: number | undefined;
+
     private async usersByAnyId(): Promise<Map<string, DirectoryUser>> {
         const dir = this.directory();
         if (!dir) return new Map();
@@ -460,9 +487,10 @@ export class TasksService {
         if (list.length > max) throw TasksError.invalidField(field, `${field} has at most ${max} people`);
         const dir = this.directory();
         if (!dir) return list;
-        const users = await this.directoryUsers(dir);
+        const find = (users: DirectoryUser[], name: string) => users.find((u) => u.id === name) ?? users.find((u) => u.name.toLowerCase() === name.toLowerCase());
+        const users = await this.directoryUsersFor(dir, (all) => list.some((name) => !find(all, name)));
         return list.map((name) => {
-            const user = users.find((u) => u.id === name) ?? users.find((u) => u.name.toLowerCase() === name.toLowerCase());
+            const user = find(users, name);
             if (!user || user.disabled || !canSeeProject(ctx.project, ctx.members, this.subjectOf(user))) throw TasksError.invalidField(field, `${name} cannot be named here: they cannot see this project`);
             return user.id;
         });
@@ -478,7 +506,8 @@ export class TasksService {
         if (!names.length) return [];
         const dir = this.directory();
         if (!dir) return [];
-        const users = (await this.directoryUsers(dir)).filter((u) => !u.disabled);
+        const known = (all: DirectoryUser[], name: string) => all.some((u) => !u.disabled && u.name.toLowerCase() === name.toLowerCase());
+        const users = (await this.directoryUsersFor(dir, (all) => names.some((name) => !known(all, name)))).filter((u) => !u.disabled);
         const out: string[] = [];
         for (const name of names) {
             const user = users.find((u) => u.name.toLowerCase() === name.toLowerCase());
@@ -805,7 +834,8 @@ export class TasksService {
         if (!Array.isArray(list)) throw TasksError.invalidField(field, `${field} must be a list`);
         if (list.length > LIMITS.membersPerProject) throw TasksError.invalidField(field, `a project has at most ${LIMITS.membersPerProject} members`);
         const dir = this.directory();
-        const users = dir ? await this.directoryUsers(dir) : [];
+        const wanted = list.flatMap((item) => (isObject(item) && item.kind === 'user' && typeof item.subjectId === 'string' ? [item.subjectId.trim()] : []));
+        const users = dir ? await this.directoryUsersFor(dir, (all) => wanted.some((id) => !all.some((u) => u.id === id || u.name.toLowerCase() === id.toLowerCase()))) : [];
         const groups = dir ? await dir.groupNames() : [];
         const out: MemberRecord[] = [];
         list.forEach((item, i) => {
@@ -1566,9 +1596,10 @@ export class TasksService {
         const paging = pagingOf(query);
         const dir = this.directory();
         const needle = typeof query.q === 'string' ? query.q.trim().toLowerCase() : '';
+        const visible = (u: DirectoryUser) => !u.disabled && canSeeProject(ctx.project, ctx.members, this.subjectOf(u)) && (!needle || u.name.toLowerCase().includes(needle));
         const all = dir
-            ? (await this.directoryUsers(dir))
-                  .filter((u) => !u.disabled && canSeeProject(ctx.project, ctx.members, this.subjectOf(u)) && (!needle || u.name.toLowerCase().includes(needle)))
+            ? (await this.directoryUsersFor(dir, (users) => !!needle && !users.some(visible)))
+                  .filter(visible)
                   .sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.id < b.id ? -1 : 1))
             : [];
         return { total: all.length, items: all.slice(paging.skip, paging.skip + paging.size).map((u) => ({ id: u.id, name: u.name })) };

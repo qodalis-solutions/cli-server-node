@@ -602,8 +602,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // Sending a message takes attachments (base64, 10 MB by default): the messaging router reads that body itself (16 MB), after authentication,
     // so an unauthenticated request is refused before anything is buffered
     const readsItsOwnBody = (req: express.Request) => req.method === 'POST' && (/^\/api\/v1\/qcli\/messaging\/send\/?$/.test(req.path) || /^\/api\/qcli\/flows\/hooks\//.test(req.path));
+    // The tasks router reads its own body (2 MB, after authentication) and answers a body that is not JSON in its own error shape (`invalid_json`, `too_large`)
+    const tasksOwnBody = (req: express.Request) => /^\/api\/v1\/qcli\/tasks(\/|$)/.test(req.path);
     app.use((req, res, next) => {
-        if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req)) {
+        if ((mcpOptions && normalizePath(req.path) === mcpPath) || readsItsOwnBody(req) || tasksOwnBody(req)) {
             next();
             return;
         }
