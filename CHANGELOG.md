@@ -3,9 +3,9 @@
 Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@qodalis/cli-server-abstractions`,
 `@qodalis/cli-server-plugin-*`). Every package shares one version with the .NET and Python servers.
 
-## Unreleased
+## 1.0.0-beta.59
 
-The coming version. Plain summary first, then the changes that need action from whoever runs a server, then the details by change.
+The server gets automations and tasks. The flows plugin runs automations (a builder, YAML, files and code, with tracing and a debugger) and the new tasks plugin keeps projects, boards and tasks for people, and they work together through task steps and a task trigger. Underneath, events become a platform of their own (declared types, a database or RabbitMQ transport, consumer groups with retries and dead letters, an outbox) and the server has one cache (tags, single flight, Redis and two levels). Jobs can be defined at runtime, the health list covers everything the server reaches, and the identity and users plugins gain external sign-in. The Console embedded in the admin plugin is `1.0.0-beta.49`, with the new Tasks and Flows pages. The Python and .NET servers have the same API and the same wire format. The changes that need action from whoever runs a server come first, then what is new, then the details by change.
 
 ### Data explorer and flows together
 
@@ -99,6 +99,7 @@ The coming version. Plain summary first, then the changes that need action from 
 - **Core event types stay the server's**: a test proves `POST /events/publish`, `events publish` and a flow's publish-event step refuse `cache:invalidated`, `config:changed`, `flows:actions-changed`, `messaging:providers-changed`, `server:heartbeat`, `log:remote` and `events:group-changed` for a user with `events:publish` (no behaviour change).
 - **Health list without credentials**: a description or error in the health list (`GET /status/services`) shows only the scheme, host, port and path of any URL in it, never user info, a query token or a fragment (`redactUrl`, `redactUrlsInText` in the abstractions package); the Plugin store and npm registry entries show their configured URL that way.
 - **The health list is never empty**: `GET /status/services` lists `events`, `cache` and (when settings are stored) `config` from the start, `ok` once started, with the transport and store in use as their description; plugins list what they reach outside the process the same way: `databases:<name>`, `messaging:<provider>`, `docker:<host>`, `weather`, `identity:<provider>`, `plugin-store`, `npm-registry`. Plugin authors use `registerPluginHealth(services, id, name, description)`. The attention list still shows failing entries only, so a healthy server shows nothing new there. See [the health list](README.md#the-health-list).
+- **Tasks**: projects with a board and a list, tasks with a workflow, people, comments and a history, My work, terminal commands, MCP tools and notifications; its Console page ships in the plugin.
 - **Flows**: automations with a builder, YAML, files and code; tasks for people; tracing and debugging of a run; one bad definition file never stops the plugin.
 - **Jobs defined at runtime**: command, HTTP, flow and custom-action jobs with versions, parameters, schedules and `on_event`.
 - **Events**: declared types with audiences and schemas, custom types, sockets v1 and v2, a transport that can be memory, a database or RabbitMQ (copies see each other, groups act once with retries and dead letters), an outbox written in the caller's transaction, publish limits, allowed hosts.

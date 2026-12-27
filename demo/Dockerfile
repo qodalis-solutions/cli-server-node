@@ -63,7 +63,7 @@ RUN cd plugins/filesystem && node scripts/copy-console.js && npx tsc \
     && cd ../docker && node scripts/copy-console.js && npx tsc \
     && cd ../content && node scripts/copy-console.js && npx tsc \
     && cd ../flows && node scripts/copy-console.js && npx tsc \
-    && cd ../tasks && npx tsc \
+    && cd ../tasks && node scripts/copy-console.js && npx tsc \
     && cd ../reports && node scripts/copy-console.js && npx tsc \
     && cd ../reports-xlsx && npx tsc \
     && cd ../reports-pdf && npx tsc \

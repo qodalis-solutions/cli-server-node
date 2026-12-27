@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-events-database",
-    "version": "1.0.0-beta.58",
+    "version": "1.0.0-beta.59",
     "description": "Events over a database for the Qodalis CLI server: broadcast between copies and delivery groups with retries and dead letters, on the databases plugin's SQLite, PostgreSQL, MySQL or SQL Server database",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -31,7 +31,7 @@
     },
     "dependencies": {
         "@qodalis/cli-server-abstractions": "file:../../packages/abstractions",
-        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.29"
+        "@qodalis/cli-server-plugin-databases": "^1.0.0-beta.59"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

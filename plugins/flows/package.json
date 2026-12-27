@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-flows",
-    "version": "1.0.0-beta.58",
+    "version": "1.0.0-beta.59",
     "description": "Flows for the Qodalis CLI server: automations of triggers, commands, HTTP calls, events and notifications, built in the Console, written as YAML or kept in files, run durably with retries and history",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
