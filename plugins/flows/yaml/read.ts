@@ -16,7 +16,7 @@ import {
 } from '../model';
 import type { FlowStepRegistry } from '../steps/registry';
 import { validateDefinition, type FlowValidationContext } from '../validate';
-import { DOCUMENT_KEYS, PORT_KEYS, STEP_RESERVED_KEYS, camelToSnake, fullTypeName, isBuiltInType, snakeToCamel, wiringKeys } from './names';
+import { DOCUMENT_KEYS, STEP_RESERVED_KEYS, portKeysOf, camelToSnake, fullTypeName, isBuiltInType, snakeToCamel, wiringKeys } from './names';
 import { resolvePlain } from './scalars';
 
 /** One problem of a text: `line` and `column` count from 1 from the start of the whole text. */
@@ -324,7 +324,7 @@ class Reader extends YamlTreeReader {
                 next = this.target(e.value, known, 'next');
                 continue;
             }
-            const property = builtIn || !this.registry.has(type) ? this.propertyOf(properties, e.key, !this.registry.has(type)) : undefined;
+            const property = this.propertyOf(properties, e.key, !this.registry.has(type));
             if (property === undefined) {
                 this.error(this.at(e.keyNode), 'unknown_key', `${e.key} is not a setting of ${written}`);
                 continue;
@@ -375,7 +375,7 @@ class Reader extends YamlTreeReader {
         const type = fullTypeName(written);
         const builtIn = isBuiltInType(type);
         const properties = this.properties(type);
-        const wiring = wiringKeys(type);
+        const wiring = wiringKeys(type, this.registry.has(type) ? this.registry.ports(type) : undefined);
         // A task is wired by its outcomes (the names its `outcomes` list, else approve and reject) and by `timeout`
         const isTask = type === 'human.task';
         const taskKeys = new Set<string>();
@@ -433,7 +433,7 @@ class Reader extends YamlTreeReader {
                 }
                 continue;
             }
-            const portKeys = PORT_KEYS[type];
+            const portKeys = portKeysOf(type, this.registry.has(type) ? this.registry.ports(type) : undefined);
             if (portKeys && key === portKeys.primary.key) {
                 hasNext = true;
                 explicitNext = this.target(e.value, known, key);
@@ -537,7 +537,7 @@ class Reader extends YamlTreeReader {
         }
         for (const [name, keyNode] of wiredByKey) if (wiredByOutcome.has(name)) this.error(this.at(keyNode), 'invalid_field', `${name} is wired by its outcome already (outcomes[].next): remove the key ${name}`);
         if (this.errors.length > start) return undefined;
-        const primary = PORT_KEYS[type]?.primary ?? { key: 'next', port: 'out' };
+        const primary = portKeysOf(type, this.registry.has(type) ? this.registry.ports(type) : undefined)?.primary ?? { key: 'next', port: 'out' };
         if (wiring.includes(primary.key)) {
             const to = hasNext ? (explicitNext ?? undefined) : following;
             if (to) stepEdges.push({ port: primary.port, to });

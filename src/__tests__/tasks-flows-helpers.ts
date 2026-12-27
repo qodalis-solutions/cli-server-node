@@ -117,8 +117,8 @@ export async function waitingRun(w: Both, runId: string) {
 
 /** A flow with a trigger and the given steps in a row (each leaves by `out` to the next; the last to `end`), published and enabled. */
 export async function publishFlow(w: Both, name: string, trigger: { type: string; config: object }, steps: Array<{ id: string; type: string; config: object }>, permissions: string[] = ['tasks:use'], extraEdges: object[] = [], extraNodes: object[] = []): Promise<string> {
-    const nodes = [{ id: 'trigger', ...trigger }, ...steps, { id: 'end', type: 'control.end', config: { output: { ok: true } } }, ...extraNodes];
-    const chain = ['trigger', ...steps.map((s) => s.id), 'end'];
+    const nodes = [{ id: 'trigger', ...trigger }, ...steps, { id: 'finish', type: 'control.end', config: { output: { ok: true } } }, ...extraNodes];
+    const chain = ['trigger', ...steps.map((s) => s.id), 'finish'];
     const edges = [...chain.slice(1).map((to, i) => ({ id: `e${i + 1}`, from: chain[i], to, port: 'out' })), ...extraEdges];
     const flow = await w.flows.service.create(SYSTEM_CALLER, { name, definition: { schema: 1, permissions, nodes, edges } });
     const errors = flow.issues.filter((i: { severity: string }) => i.severity === 'error');

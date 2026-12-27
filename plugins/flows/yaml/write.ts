@@ -1,7 +1,7 @@
 import { taskPorts } from '../tasks/model';
 import { TRIGGER_NODE_ID, canonicalActors, type FlowDefinition, type FlowEdge, type FlowNode } from '../model';
 import type { FlowStepRegistry } from '../steps/registry';
-import { PORT_KEYS, isBuiltInType, shortTypeName } from './names';
+import { isBuiltInType, portKeysOf, shortTypeName } from './names';
 import { actorsEmpty, byCodeUnits, camelToSnake, emitYamlMap, writeYamlDocuments, type YamlOrdered } from '@qodalis/cli-server-abstractions';
 
 /** A flow as the writer takes it: the stored shape (the definition in canonical form). */
@@ -68,8 +68,8 @@ function stepMap(node: FlowNode, index: number, steps: FlowNode[], edges: FlowEd
         const cases = Array.isArray(config.cases) ? config.cases.map(String) : [];
         m.set('cases', new Map(cases.map((key) => [key, target(edges, node.id, `case:${key}`) ?? 'end'])));
         m.set('default', target(edges, node.id, 'default') ?? 'end');
-    } else if (PORT_KEYS[node.type]) {
-        const keys = PORT_KEYS[node.type];
+    } else if (portKeysOf(node.type, registry?.has(node.type) ? registry.ports(node.type) : undefined)) {
+        const keys = portKeysOf(node.type, registry?.has(node.type) ? registry.ports(node.type) : undefined)!;
         for (const o of keys.others) m.set(o.key, target(edges, node.id, o.port) ?? 'end');
         const next = target(edges, node.id, keys.primary.port);
         if (next !== undefined) {

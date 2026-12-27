@@ -46,6 +46,7 @@ export function isBuiltInType(full: string): boolean {
     return Object.prototype.hasOwnProperty.call(FULL_TO_SHORT, full);
 }
 
+import { camelToSnake } from '@qodalis/cli-server-abstractions';
 export { camelToSnake, snakeToCamel } from '@qodalis/cli-server-abstractions';
 
 /** The keys of a step that are not settings. */
@@ -63,14 +64,25 @@ export const PORT_KEYS: Readonly<Record<string, { primary: { key: string; port: 
     'control.waitForEvent': { primary: { key: 'next', port: 'out' }, others: [{ key: 'on_timeout', port: 'timeout' }] },
 };
 
+/**
+ * The port keys of a step type: the built-in ones in {@link PORT_KEYS}; for a type a plugin added that has ports besides `out` (and `error`), the
+ * primary port is `next` and every other port is the key `on_<port>` (`tasks.wait`: `on_timeout`, `on_deleted`). `ports` are the ports of the type.
+ */
+export function portKeysOf(full: string, ports?: readonly string[]): { primary: { key: string; port: string }; others: ReadonlyArray<{ key: string; port: string }> } | undefined {
+    if (Object.prototype.hasOwnProperty.call(PORT_KEYS, full)) return PORT_KEYS[full];
+    if (isBuiltInType(full) || !ports?.includes('out')) return undefined;
+    const others = ports.filter((p) => p !== 'out' && p !== 'error').map((p) => ({ key: `on_${camelToSnake(p)}`, port: p }));
+    return others.length ? { primary: { key: 'next', port: 'out' }, others } : undefined;
+}
+
 /** The wiring keys of a step type (`next` unless the type has its own ports). */
-export function wiringKeys(full: string): string[] {
+export function wiringKeys(full: string, ports?: readonly string[]): string[] {
     // A task's wiring keys are its outcomes and `timeout`, read from its settings (see `taskWiringKeys`)
     if (full === 'human.task') return ['on_error'];
     if (full === 'control.end' || full === 'control.fail') return [];
     if (full === 'control.if') return ['then', 'else', 'on_error'];
-    const ports = PORT_KEYS[full];
-    if (ports) return [ports.primary.key, ...ports.others.map((o) => o.key), 'on_error'];
+    const keys = portKeysOf(full, ports);
+    if (keys) return [keys.primary.key, ...keys.others.map((o) => o.key), 'on_error'];
     if (full === 'control.switch') return ['cases', 'default', 'on_error'];
     return ['next', 'on_error'];
 }

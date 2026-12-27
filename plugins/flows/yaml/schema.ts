@@ -15,9 +15,9 @@ function settingsOf(entry: FlowStepCatalogEntry, snake: boolean, skip: readonly 
     return { properties, required };
 }
 
-function wiringSchema(type: string): Json {
+function wiringSchema(type: string, ports?: readonly string[]): Json {
     const out: Json = {};
-    for (const key of wiringKeys(type)) {
+    for (const key of wiringKeys(type, ports)) {
         if (key === 'next') out.next = target('The step after this one: a step id or end (the following step in the list when left out)');
         else if (key === 'then') out.then = target('The step when the condition is true: a step id or end');
         else if (key === 'else') out.else = target('The step when the condition is false: a step id or end');
@@ -26,6 +26,7 @@ function wiringSchema(type: string): Json {
         else if (key === 'each') out.each = target('The first step of the loop body, which leads back to this step: a step id or end');
         else if (key === 'done') out.done = target('The step after the last item: a step id or end (the following step in the list when left out)');
         else if (key === 'on_timeout') out.on_timeout = target('The step when the timeout passes: a step id or end');
+        else if (key.startsWith('on_') && key !== 'on_error' && key !== 'on_timeout') out[key] = target(`The step when the step leaves by its port ${key.slice(3)}: a step id or end`);
         else if (key === 'on_error') out.on_error = { type: 'string', description: 'A step id to go to on error, or continue, or fail' };
     }
     return out;
@@ -61,7 +62,7 @@ function stepSchema(entry: FlowStepCatalogEntry): Json {
         properties.with = { type: 'object', description: `Settings of ${type}`, properties: settings.properties, required: settings.required.length > 0 ? settings.required : undefined };
         if (settings.required.length > 0) required.push('with');
     }
-    Object.assign(properties, wiringSchema(type));
+    Object.assign(properties, wiringSchema(type, entry.ports));
     if (type === 'control.switch') properties.cases = { type: 'object', description: 'case: step id or end, in order', additionalProperties: { type: 'string' } };
     if (type === 'human.task') {
         // One key per outcome (default approve and reject) and `timeout` (the port taken when `due` passes): a step id or end

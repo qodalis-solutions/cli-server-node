@@ -231,3 +231,29 @@ describe.each(ORDERS)('the tasks steps and trigger with both plugins (%s)', (ord
         expect((await finishedRun(w, runId)).status).toBe('completed');
     });
 });
+
+describe('the steps in YAML', () => {
+    it('a flow with the trigger and tasks.wait writes and reads back in YAML: the trigger settings flat, the step settings under with, the ports as on_timeout and on_deleted', async () => {
+        const w = await startBoth({ users: USERS });
+        await publishFlow(
+            w,
+            'yamlish',
+            { type: 'trigger.task', config: { on: ['moved'], project: 'RB', toCategory: 'done' } },
+            [
+                { id: 'hold', type: 'tasks.wait', config: { ref: '{{ trigger.input.task.ref }}', status: 'Review', timeout: '1m' } },
+                { id: 'go', type: 'tasks.move', config: { ref: '{{ trigger.input.task.ref }}', status: 'Done' } },
+            ],
+            ['tasks:use'],
+            [{ id: 'e90', from: 'hold', to: 'late', port: 'timeout' }, { id: 'e91', from: 'hold', to: 'go', port: 'deleted' }],
+            [{ id: 'late', type: 'control.end', config: {} }],
+        );
+        const yaml = (await w.flows.service.toYaml(SYSTEM_CALLER, { ids: ['yamlish'] })).yaml;
+        expect(yaml).toContain('type: trigger.task');
+        expect(yaml).toMatch(/on_timeout: late\n\s+on_deleted: go/);
+        const back = await w.flows.service.yamlCheck(SYSTEM_CALLER, { yaml });
+        expect(back.errors).toEqual([]);
+        const definition = back.flows[0].definition;
+        expect(definition.nodes.find((n: any) => n.id === 'trigger')).toMatchObject({ type: 'trigger.task', config: { on: ['moved'], project: 'RB', toCategory: 'done' } });
+        expect(definition.edges.filter((e: any) => e.from === 'hold').map((e: any) => [e.port, e.to]).sort()).toEqual([['deleted', 'go'], ['out', 'go'], ['timeout', 'late']]);
+    });
+});
