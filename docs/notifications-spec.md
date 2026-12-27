@@ -38,10 +38,16 @@ Invalid input throws (an error naming the field). Rules:
   protecting it) there is a single reader, `anonymous`, who sees everything.
 - **Per-user state.** Each notification keeps `readBy` and `dismissedBy` (user ids). Dismissing also marks read.
 - **Order.** Newest `updatedAt` first, then newest `createdAt`.
-- **Retention.** At most 500 notifications (the oldest `updatedAt` dropped first) and 30 days after the last change;
-  pruned on load and whenever the list is read or changed. Options: `maxItems`, `maxAgeDays`.
-- **Persistence.** `<dataDir>/notifications.json`, written atomically (temporary file, then rename) on every change;
-  option `file` (`false`/`None`/`null`: memory only). A damaged file is logged and ignored; damaged entries dropped.
+- **Retention.** At most 200 notifications for each recipient (`audienceUsers`) and at most 500 that are addressed to
+  everyone (no `audienceUsers`), the oldest `updatedAt` dropped first, and 30 days after the last change; so one busy
+  source cannot push out the server's own notices or another person's. A notification for several people stays while
+  one of them still keeps it. Pruned on load and whenever the list is read or changed. Options: `maxItemsPerUser`
+  (200), `maxItems` (500, those for everyone), `maxAgeDays`.
+- **Persistence.** `<dataDir>/notifications.json`, written atomically (temporary file, then rename), 250 ms after the
+  first change waiting for a save (several changes make one write, off the request that made them), when the server
+  shuts down and when the process exits; the pending save never keeps the process alive. Notifications are kept per
+  copy of the server (a shared store is a later item). Option `file` (`false`/`None`/`null`: memory only). A damaged
+  file is logged and ignored; damaged entries dropped.
 
 ```json
 {
