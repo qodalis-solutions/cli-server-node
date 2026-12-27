@@ -517,7 +517,9 @@ data browse crm users --sort created --desc --size 20 --fields id,email
   a malformed `--param`, an unknown option).
 - **Unknown options are an error.** An option a sub-command does not declare (`--max-row 5`) answers `unknown option --max-row`
   (several: `unknown option --a, --b`) with exit code 2 and runs nothing; `--json` prints `{ "error": "unknown option --max-row", "errorCode": "usage" }`.
-  `--` ends the options. (The `todo` command of the tasks plugin says the same with exit code 1.)
+  `--` ends the options. Names are compared without case and dashes (`--maxRows` is `--max-rows`); an option is printed as typed (`-z`, `--zz`);
+  `data` and `data saved` refuse it too (only `--json` is known there); `--query` is declared where it is read (`query`, `explain`, `export`,
+  `saved create`, `saved update`). The Python and .NET servers answer the same. (The `todo` command of the tasks plugin says the same with exit code 1.)
 - **Not offered as MCP command tools.** The command sets `exposeToMcp = false`: the `data_*` MCP tools above are the MCP form of
   these sub-commands, so `tools/list` has each once (no `data_saved_show` next to `data_saved_get`).
 - **Parameters:** `--param name=value` is text; `--param name:type=value` names one of `text`, `integer`, `decimal`, `number`,

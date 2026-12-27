@@ -12,7 +12,7 @@ The coming version. Plain summary first, then the changes that need action from 
 - **The `data` command is not offered as MCP command tools** (`exposeToMcp = false`): the 18 `data_*` tools stay, and `tools/list` no longer has `data_saved_show` next to `data_saved_get`.
 - **The schema cache namespace `data-explorer` is private**: the Cache tab and the cache API list its keys but never show a value.
 - **The health list scrubs connection secrets**: descriptions and `lastError` pass through the data explorer's `scrubSecrets` after the URL redaction, so `Password=...;`, `pwd=`, `password:` forms, `user:pass@host` and bearer tokens in a driver's error are masked.
-- **`data` refuses an unknown option**: `unknown option --max-row` (exit code 2, nothing runs; `--` ends the options), as `todo` does with exit code 1.
+- **`data` refuses an unknown option**: `unknown option --max-row` (exit code 2, nothing runs; `--` ends the options), as `todo` does with exit code 1. Names are compared without case and dashes (`--maxRows` is `--max-rows`, and is read as it), the group commands `data` and `data saved` refuse an unknown option as well (only `--json` is known there), an option is printed as typed (`-z`, `--zz`), `--query` is declared on `query`, `explain`, `export` and `saved create` (where it is read), `--param` only where it is read, and `--yes` is answered before an unknown option. The same on the Node, Python and .NET servers.
 - The example flow `task-follow-up` (`trigger.task` and the `tasks.*` steps) is in the demo and the flow fixtures.
 
 ### Tasks plugin

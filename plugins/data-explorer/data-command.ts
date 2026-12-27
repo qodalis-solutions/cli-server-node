@@ -83,6 +83,78 @@ export function jsonText(value: unknown): string {
 /** A mistake in the command line (exit code 2). */
 class UsageError extends Error {}
 
+/** An option name as it is compared: without case and dashes (`--maxRows` is `--max-rows`). */
+const normalizedName = (name: string): string => name.replace(/-/g, '').toLowerCase();
+
+/** The words of the raw line before and after a `--` (the options end there); both empty when the line is missing or cannot be read. */
+function wordsAroundTerminator(command: CliProcessCommand): { before: string[]; after: string[] } {
+    try {
+        const words = splitShellWords(command.rawCommand ?? '');
+        const end = words.indexOf('--');
+        return end < 0 ? { before: words, after: [] } : { before: words.slice(0, end), after: words.slice(end + 1) };
+    } catch {
+        return { before: [], after: [] };
+    }
+}
+
+/** The options among the words, each by its name with the dashes as typed (`z` is `-z`, `Max-Row` is `--Max-Row`), in the order given. */
+function typedOptions(words: string[]): Map<string, string> {
+    const typed = new Map<string, string>();
+    for (const word of words) {
+        const option = /^(--?)([A-Za-z][\w-]*)(=|$)/.exec(word);
+        if (option && !typed.has(option[2])) typed.set(option[2], `${option[1]}${option[2]}`);
+    }
+    return typed;
+}
+
+/** The spellings an option goes by, each by its comparable name: the declared name and the aliases. */
+function declaredNames(parameters: readonly CliCommandParameterDescriptor[]): Map<string, string> {
+    const names = new Map<string, string>();
+    for (const p of parameters) for (const name of [p.name, ...(p.aliases ?? [])]) names.set(normalizedName(name), name);
+    return names;
+}
+
+/**
+ * The options of a command line against the declared ones: `unknown` are the options it does not declare, as typed (`-z`, `--zz`), once each in the
+ * order given; `args` are the given ones under their declared names (`maxRows` as `max-rows`), so every reader finds what was typed. The raw line is
+ * read as well as the parsed args: a client that kept `--name=value` as text still has its mistake found. Words after a `--` are not options,
+ * whatever the client made of them; `value` is the positional text the server keeps under that name, unless `--value` was typed.
+ */
+function checkOptions(command: CliProcessCommand, declared: Map<string, string>): { unknown: string[]; args: Record<string, unknown> } {
+    const { before, after } = wordsAroundTerminator(command);
+    const onLine = typedOptions(before);
+    const afterTerminator = typedOptions(after);
+    const unknown = [...onLine].filter(([name]) => !declared.has(normalizedName(name))).map(([, typed]) => typed);
+    const args: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(command.args ?? {})) {
+        const name = declared.get(normalizedName(key));
+        if (name !== undefined) {
+            if (!(name in args) || key === name) args[name] = value;
+        } else if (onLine.has(key) || afterTerminator.has(key)) continue;
+        else if (key === 'value') args[key] = value;
+        else unknown.push(key.length === 1 ? `-${key}` : `--${key}`);
+    }
+    return { unknown: [...new Set(unknown)], args };
+}
+
+/** Whether `--yes` or `-y` was given (a name compared without case). */
+const gaveYes = (command: CliProcessCommand): boolean => Object.entries(command.args ?? {}).some(([key, value]) => ['yes', 'y'].includes(normalizedName(key)) && value !== undefined && value !== null);
+
+const unknownMessage = (unknown: string[]): string => `unknown option ${unknown.join(', ')}`;
+
+/** The group commands (`data`, `data saved`) only list their sub-commands, so `--json` is the one option they know. */
+function refuseUnknownInGroup(command: CliProcessCommand, out: ICliOutput, usage: string): number | undefined {
+    const { unknown } = checkOptions(command, declaredNames([jsonParam]));
+    if (unknown.length === 0) return undefined;
+    const message = unknownMessage(unknown);
+    if (bool(command, 'json')) out.text(jsonText({ error: message, errorCode: 'usage' }));
+    else {
+        out.error(safeText(message));
+        out.info(`Usage: ${usage}`);
+    }
+    return DATA_EXIT.usage;
+}
+
 const flag = (command: CliProcessCommand, ...names: string[]): unknown => {
     for (const name of names) {
         const value = command.args?.[name];
@@ -320,6 +392,7 @@ const requestIdParam = new CliCommandParameterDescriptor('request-id', 'A name f
 const confirmParam = new CliCommandParameterDescriptor('confirm', 'The token of the answer that listed what a statement would change (single use, 5 minutes); runs exactly that request', false, 'string');
 const statementParam = new CliCommandParameterDescriptor('statement', 'For a script: the number of the statement to run (from 0), or all (default)', false, 'string');
 const maxRowsParam = new CliCommandParameterDescriptor('max-rows', 'At most this many rows (can only lower the source cap)', false, 'number');
+const queryParam = new CliCommandParameterDescriptor('query', 'The query text, instead of writing it after the source', false, 'string');
 const pageParam = new CliCommandParameterDescriptor('page', 'Page number, from 1', false, 'number');
 const sizeParam = new CliCommandParameterDescriptor('size', 'Rows or items per page', false, 'number');
 const cursorParam = new CliCommandParameterDescriptor('cursor', 'Continue after this cursor (sources that page by cursor): the next cursor of the previous answer', false, 'string');
@@ -356,21 +429,10 @@ class DataLeaf extends CliCommandProcessor {
         this.examples = spec.examples;
     }
 
-    /**
-     * An option the sub-command does not declare is a mistake (`--max-row 5`), never ignored: the query would run with the default cap. The names
-     * are compared without case and dashes, so a structured caller's `maxRows` is the declared `max-rows`. `--` ends the options (the parser
-     * puts what follows into the positionals); `value` is the positionals the server adds, `param` is read from the raw line.
-     */
-    private refuseUnknownOptions(command: CliProcessCommand): void {
-        const norm = (name: string): string => name.replace(/^-+/, '').replace(/-/g, '').toLowerCase();
-        const known = new Set(['value', 'param', ...(this.parameters ?? []).flatMap((p) => [p.name, ...(p.aliases ?? [])]).map(norm)]);
-        const unknown = Object.keys(command.args ?? {}).filter((key) => !known.has(norm(key)));
-        if (unknown.length) throw new UsageError(`unknown option ${[...new Set(unknown)].map((key) => `--${key}`).join(', ')}`);
-    }
-
-    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
+    async handleOutputAsync(typed: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
         const facade = this.facade();
-        const json = bool(command, 'json');
+        let command = typed;
+        const json = bool(typed, 'json');
         const usage = (message: string): number => {
             if (json) out.text(jsonText({ error: message, errorCode: 'usage' }));
             else {
@@ -384,10 +446,13 @@ class DataLeaf extends CliCommandProcessor {
             return DATA_EXIT.failed;
         }
         try {
-            if (flag(command, 'yes', 'y') !== undefined) {
+            if (gaveYes(typed)) {
                 throw new UsageError('--yes does not exist on the server: a statement that changes data runs only with --confirm <token> of the answer that listed it.');
             }
-            this.refuseUnknownOptions(command);
+            // An option the sub-command does not declare is a mistake (`--max-row 5`), never ignored: the query would run with the default cap
+            const { unknown, args } = checkOptions(typed, declaredNames(this.parameters ?? []));
+            if (unknown.length > 0) throw new UsageError(unknownMessage(unknown));
+            command = { ...typed, args };
             const env: Env = { facade, command, out, call: { caller: facade.currentCaller(), signal }, positionals: getPositionals(command), json };
             return await this.spec.run(env);
         } catch (err) {
@@ -596,7 +661,7 @@ function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProces
         usage: '<source> <text...> [--param name[:type]=value ...] [--max-rows <n>] [--statement <n|all>] [--request-id <id>] [--confirm <token>] [--json]',
         documentation:
             'Run a query or a script. The source\'s read-only rule, allowed objects, masked columns, row cap and rate limit apply. A statement that changes data is NOT run on the first call: the answer lists what it would change and a token, and the exit code is 2. Run the same command again with --confirm <token> (the identical source, text and parameters) to run it; the token is single use and valid for 5 minutes. There is no --yes. Write the text in quotes when it holds characters the terminal reads (quotes, ;, --).',
-        parameters: [paramParam, maxRowsParam, statementParam, requestIdParam, confirmParam],
+        parameters: [queryParam, paramParam, maxRowsParam, statementParam, requestIdParam, confirmParam],
         examples: [
             { command: 'data query main "select id, name from users where id = @id" --param id:integer=42', description: 'A query with a typed parameter' },
             { command: 'data query main "delete from sessions where expired = 1"', description: 'A write: answers the statements and a token (exit code 2)' },
@@ -612,7 +677,7 @@ function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProces
         command: 'explain',
         description: 'Show the execution plan of a query without running it',
         usage: '<source> <text...> [--param name[:type]=value ...] [--request-id <id>] [--json]',
-        parameters: [paramParam, requestIdParam],
+        parameters: [queryParam, paramParam, requestIdParam],
         examples: [{ command: 'data explain main "select * from users where email = @e" --param e=a@x.io', description: 'The plan of one query' }],
         run: async (env) => {
             const [source] = need(env, 'source');
@@ -654,6 +719,7 @@ function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProces
             new CliCommandParameterDescriptor('object', 'Export all rows of this object instead of a query', false, 'string'),
             new CliCommandParameterDescriptor('format', 'csv (default), json or ndjson', false, 'string', undefined, 'csv', ['csv', 'json', 'ndjson']),
             new CliCommandParameterDescriptor('max-rows', 'Most rows to return, 1 to 10000 (default 1000)', false, 'number'),
+            queryParam,
             paramParam,
             requestIdParam,
         ],
@@ -817,7 +883,7 @@ function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProces
             description: 'Save a query under a name (private to you unless --shared, which needs data:manage)',
             usage: '<name> <text...> [--source <name>] [--language <l>] [--description <t>] [--shared] [--param name=value ...] [--json]',
             documentation: 'Saves a query. --param values become the default parameters of the saved query (text, or name:json=... / name:boolean=...). Give --source, or --language for a query any source of that language may run.',
-            parameters: savedFlags,
+            parameters: [...savedFlags, queryParam],
             examples: [{ command: 'data saved create "Active users" "select * from users where active = 1" --source main', description: 'A private saved query' }],
             run: async (env) => {
                 const [name] = need(env, 'name');
@@ -910,7 +976,9 @@ function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProces
         module = 'data';
         processors = [savedList, savedShow, savedCreate, savedUpdate, savedDelete, savedRun];
         examples = [{ command: 'data saved list', description: 'The saved queries you may see' }];
-        async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+            const refused = refuseUnknownInGroup(command, out, 'data saved <sub-command>');
+            if (refused !== undefined) return refused;
             out.info('Saved queries: data saved list | show <id> | create <name> <text...> | update <id> | delete <id> | run <id>');
             return DATA_EXIT.ok;
         }
@@ -942,7 +1010,9 @@ export class DataCommandProcessor extends CliCommandProcessor {
         this.processors = leaves(facade);
     }
 
-    async handleOutputAsync(_command: CliProcessCommand, out: ICliOutput): Promise<number> {
+    async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
+        const refused = refuseUnknownInGroup(command, out, 'data <sub-command>');
+        if (refused !== undefined) return refused;
         out.info('Usage: data <sub-command>. Sub-commands: ' + this.processors.map((p) => p.command).join(', ') + '. Run `help data` for the details.');
         return DATA_EXIT.ok;
     }
