@@ -1,7 +1,8 @@
 /** The tasks and flows plugins mounted together, in either order, on one server with the users plugin: the world of the tests of section 19. */
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import type { CliEvent } from '@qodalis/cli-server-abstractions';
+import { COMMANDS_EXECUTOR_SERVICE, type CliEvent, type CliPluginCommandExecutor } from '@qodalis/cli-server-abstractions';
+import { DEFAULT_TASKS_SETTINGS, type TasksSettings } from '../../plugins/tasks/service';
 import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
 import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
@@ -41,11 +42,16 @@ export interface BothOptions {
     only?: 'tasks' | 'flows';
     flowsBackground?: boolean;
     configureFlows?: (b: CliFlowsBuilder) => void;
+    /** `action.command` runs through the server's command executor. */
+    commands?: boolean;
+    /** Overrides of the tasks settings (`flowTasksPerRun`, ...). */
+    tasksSettings?: Partial<TasksSettings>;
 }
 
 export async function startBoth(options: BothOptions = {}): Promise<Both> {
     const cli = createCliServer({ allowAnonymousAdmin: true, notifications: { file: false } });
     const tasksBuilder = new CliTasksBuilder().background(false);
+    if (options.tasksSettings) tasksBuilder.setSettings(() => ({ ...DEFAULT_TASKS_SETTINGS, ...options.tasksSettings }));
     let db: Database.Database | undefined;
     let statements: string[] = [];
     if (options.store === 'sql') {
@@ -57,6 +63,7 @@ export async function startBoth(options: BothOptions = {}): Promise<Both> {
     const tasks = tasksBuilder.build();
     const flowsBuilder = new CliFlowsBuilder().useMemory().setConsoleDir(false);
     if (options.flowsBackground === false) flowsBuilder.background(false);
+    if (options.commands) flowsBuilder.setExecutor(() => cli.builder.pluginServices.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE));
     options.configureFlows?.(flowsBuilder);
     const flows = flowsBuilder.build();
     const mount = options.only === 'tasks' ? [tasks] : options.only === 'flows' ? [flows] : options.order === 'flows-first' ? [flows, tasks] : [tasks, flows];

@@ -742,10 +742,14 @@ void Promise.all([tasksPlugin.ready, flowsPlugin.ready])
         }
         const project = await tasksPlugin.store.getProject({ key: 'DEMO' });
         if (!flow || !project) return;
+        // DEMO needs a person with the role admin (a project's members cannot be saved without one): `root`, plus the flow as a member
+        await usersPlugin.ready;
+        const root = await usersPlugin.userStore.getUser('root');
         const members = await tasksPlugin.store.getMembers(project.id);
-        if (!members.some((m) => m.kind === 'flow' && m.subjectId === flow!.id)) {
-            await tasksPlugin.store.replaceMembers(project.id, [...members, { projectId: project.id, kind: 'flow', subjectId: flow.id, role: 'member' }], new Date().toISOString());
-        }
+        const wanted = [...members];
+        if (root && !wanted.some((m) => m.kind === 'user' && m.subjectId === root.id && m.role === 'admin')) wanted.push({ projectId: project.id, kind: 'user', subjectId: root.id, role: 'admin' });
+        if (!wanted.some((m) => m.kind === 'flow' && m.subjectId === flow!.id)) wanted.push({ projectId: project.id, kind: 'flow', subjectId: flow.id, role: 'member' });
+        if (wanted.length !== members.length) await tasksPlugin.store.replaceMembers(project.id, wanted, new Date().toISOString());
     })
     .catch((err) => console.error('[demo] seeding the demo flow failed:', err));
 restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);

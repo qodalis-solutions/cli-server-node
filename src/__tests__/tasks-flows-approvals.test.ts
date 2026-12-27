@@ -65,15 +65,15 @@ describe.each(ORDERS)('Approvals in My work (%s)', (order) => {
         // the count is cached for ten seconds; the events that open and close a task drop it
         expect((await w.api('get', '/my-work/count', 'ann')).body).toMatchObject({ total: 1, totals: { approval: 1 } });
         const b = await openApproval(w, 'for-ann-too', { users: ['ann'] }, 'another');
-        await until(async () => (await w.api('get', '/my-work/count', 'ann')).body.totals.approval === 2, 'the count to follow the new task');
+        await until(async () => (await w.api('get', '/my-work/count', 'ann')).body.totals.approval === 2, 'the count to follow the new task', 2000);
         await w.flowApi('post', `/tasks/${a.taskId}/claim`, 'ann').expect(200);
         const claimed = (await w.api('get', '/my-work?kind=approval', 'ann')).body.items.find((i: any) => i.id === a.taskId);
         expect(claimed.state).toBe('claimed');
         await w.flowApi('post', `/tasks/${a.taskId}/complete`, 'ann', { outcome: 'approve' }).expect(200);
-        await until(async () => (await w.api('get', '/my-work/count', 'ann')).body.totals.approval === 1, 'the count to follow the decision');
+        await until(async () => (await w.api('get', '/my-work/count', 'ann')).body.totals.approval === 1, 'the count to follow the decision', 2000);
         expect((await w.api('get', '/my-work', 'ann')).body.items.map((i: any) => i.id)).toEqual([b.taskId]);
         await w.flowApi('post', `/tasks/${b.taskId}/complete`, 'ann', { outcome: 'reject' }).expect(200);
-        await until(async () => (await w.api('get', '/my-work/count', 'ann')).body.total === 0, 'the count to reach zero');
+        await until(async () => (await w.api('get', '/my-work/count', 'ann')).body.total === 0, 'the count to reach zero', 2000);
         expect((await w.api('get', '/my-work', 'ann')).body.items).toEqual([]);
         expect((await w.flows.service.run(SYSTEM_CALLER, a.runId)).status).toBe('completed');
         // Approvals of flows is as before

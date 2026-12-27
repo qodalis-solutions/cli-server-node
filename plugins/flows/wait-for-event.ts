@@ -167,6 +167,8 @@ export class EventWaiters {
         const now = this.options.clock().getTime();
         const done = new Set<string>();
         const failed = new Set<string>();
+        // The visits of plugin steps that left: all their rows go, also those of event types this batch did not carry
+        const left = new Map<string, { runId: string; stepId: string; tokenId: string }>();
         let failure: unknown;
         for (const event of events) {
             for (const row of rows) {
@@ -236,10 +238,14 @@ export class EventWaiters {
                 }
                 done.add(row.id);
                 // The other waits of the same visit are not needed any more
-                if (stored.step) for (const other of rows) if (other.runId === row.runId && other.stepId === row.stepId && other.tokenId === row.tokenId) done.add(other.id);
+                if (stored.step) {
+                    for (const other of rows) if (other.runId === row.runId && other.stepId === row.stepId && other.tokenId === row.tokenId) done.add(other.id);
+                    left.set(`${row.runId}:${row.stepId}:${row.tokenId}`, { runId: row.runId, stepId: row.stepId, tokenId: row.tokenId });
+                }
             }
         }
         if (done.size) await this.options.store.deleteEventWaits({ ids: [...done] });
+        for (const visit of left.values()) await this.options.store.deleteEventWaits(visit);
         if (failure !== undefined) throw failure;
     }
 }
