@@ -8,6 +8,7 @@ import { DemoModule } from './demo-module';
 import { weatherPluginEntry } from '@qodalis/cli-server-plugin-weather';
 import { dockerPluginEntry } from '@qodalis/cli-server-plugin-docker';
 import { SqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-sql';
+import { addDemoDataExplorerPlugin } from './demo-data-explorer';
 import { PostgresDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-postgres';
 import { MysqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mysql';
 import { MssqlDataExplorerProvider } from '@qodalis/cli-server-plugin-data-explorer-mssql';
@@ -168,6 +169,12 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
             .addFileSystem({ allowedPaths: ['/tmp', '/app', '/home'] });
 
         // -----------------------------------------------------------
+        // Data Explorer — the plugin entry: the rules of every source and the saved queries (a JSON file in the data
+        // directory), which the Console's Data explorer page needs to save a query
+        // -----------------------------------------------------------
+        addDemoDataExplorerPlugin(builder);
+
+        // -----------------------------------------------------------
         // Data Explorer — SQL Provider
         // -----------------------------------------------------------
         builder.addDataExplorerProvider(
@@ -193,6 +200,9 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         // -----------------------------------------------------------
         // Data Explorer — MongoDB Provider
         // -----------------------------------------------------------
+        // QCLI_DEMO_DATA_WRITABLE=true lets the external demo sources below (MongoDB, PostgreSQL, MySQL, SQL Server,
+        // Redis, Elasticsearch) change data, to try writes and their confirmation step. The SQLite source stays read-only.
+        const demoDataWritable = process.env.QCLI_DEMO_DATA_WRITABLE === 'true';
         const mongoConnectionString = process.env.MONGO_CONNECTION_STRING;
         if (mongoConnectionString) {
             const { MongoDataExplorerProvider } = require('@qodalis/cli-server-plugin-data-explorer-mongo');
@@ -203,6 +213,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 }),
                 {
                     name: 'demo-mongo',
+                    readOnly: !demoDataWritable,
                     description: 'Demo MongoDB database',
                     language: DataExplorerLanguage.Json,
                     defaultOutputFormat: DataExplorerOutputFormat.Json,
@@ -233,6 +244,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new PostgresDataExplorerProvider({ connectionString: pgConnectionString }),
                 {
                     name: 'demo-postgres',
+                    readOnly: !demoDataWritable,
                 dialect: 'postgres',
                     description: 'Demo PostgreSQL database',
                     language: DataExplorerLanguage.Sql,
@@ -242,6 +254,28 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                     templates: [],
                 },
             );
+
+            // The same database with masked columns, to show a restricted
+            // source. QCLI_DEMO_MASKING picks the mode (strict, results, off).
+            const demoMasking = process.env.QCLI_DEMO_MASKING;
+            if (demoMasking === 'strict' || demoMasking === 'results' || demoMasking === 'off') {
+                builder.addDataExplorerProvider(
+                    new PostgresDataExplorerProvider({ connectionString: pgConnectionString }),
+                    {
+                        name: 'demo-postgres-masked',
+                        readOnly: true,
+                        dialect: 'postgres',
+                        description: 'Demo PostgreSQL database with masked columns',
+                        language: DataExplorerLanguage.Sql,
+                        defaultOutputFormat: DataExplorerOutputFormat.Table,
+                        timeout: 30000,
+                        maxRows: 1000,
+                        maskColumns: ['email', '*phone*'],
+                        masking: demoMasking,
+                        templates: [],
+                    },
+                );
+            }
         }
 
         // -----------------------------------------------------------
@@ -253,6 +287,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new MysqlDataExplorerProvider({ connectionString: mysqlConnectionString }),
                 {
                     name: 'demo-mysql',
+                    readOnly: !demoDataWritable,
                 dialect: 'mysql',
                     description: 'Demo MySQL database',
                     language: DataExplorerLanguage.Sql,
@@ -273,6 +308,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new MssqlDataExplorerProvider({ connectionString: mssqlConnectionString }),
                 {
                     name: 'demo-mssql',
+                    readOnly: !demoDataWritable,
                 dialect: 'mssql',
                     description: 'Demo MS SQL Server database',
                     language: DataExplorerLanguage.Sql,
@@ -293,6 +329,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new RedisDataExplorerProvider({ connectionString: redisConnectionString }),
                 {
                     name: 'demo-redis',
+                    readOnly: !demoDataWritable,
                     description: 'Demo Redis instance',
                     language: DataExplorerLanguage.Redis,
                     defaultOutputFormat: DataExplorerOutputFormat.Table,
@@ -312,6 +349,7 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
                 new ElasticsearchDataExplorerProvider({ node: esNode }),
                 {
                     name: 'demo-elasticsearch',
+                    readOnly: !demoDataWritable,
                     description: 'Demo Elasticsearch cluster',
                     language: DataExplorerLanguage.Elasticsearch,
                     defaultOutputFormat: DataExplorerOutputFormat.Json,
