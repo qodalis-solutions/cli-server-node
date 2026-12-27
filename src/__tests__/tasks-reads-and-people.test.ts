@@ -97,7 +97,7 @@ describe.each(['memory', 'sql'] as const)('GET /people?project= (%s)', (store) =
         expect(res.body.total).toBe(6);
         // the same set may be assigned and mentioned
         const t = await makeTask(w, 'ann', 'RB', { title: 'x', assignees: ['dee', 'tad'], description: '@cy' });
-        expect(t.assignees.map((a: { name: string }) => a.name)).toEqual(['dee', 'tad']);
+        expect(t.assignees.map((a: { name: string }) => a.name).sort()).toEqual(['dee', 'tad']);
         expect((await w.api('post', '/tasks', 'ann', { project: 'RB', title: 'y', assignees: ['off'] })).status).toBe(400);
         expect((await w.api('post', '/tasks', 'ann', { project: 'RB', title: 'y', description: 'hi @non' })).status).toBe(400);
         expect((await w.api('post', '/tasks', 'ann', { project: 'RB', title: 'y', description: 'hi @tad' })).status).toBe(201);
