@@ -130,12 +130,21 @@ jobs:
           for page in databases:databases jobs:jobs audit:audit filesystem:filesystem data-explorer:data-explorer weather:weather docker:docker content:content messaging:messaging reports:reports flows:flows tasks:tasks; do
             dir="plugins/${page%%:*}"
             module="@qodalis/console-module-${page##*:}"
-            npm install --no-save --no-package-lock --ignore-scripts --prefix "$dir" "$module"
+            # The module's files are unpacked next to the plugin's dependencies without resolving the plugin's own
+            # dependencies: a plugin may require a sibling at the version this very run is about to publish
+            target="$dir/node_modules/$module"
+            rm -rf "$target" && mkdir -p "$target"
+            tarball=$(npm pack "$module" --silent --pack-destination "$RUNNER_TEMP" | tail -1)
+            tar -xzf "$RUNNER_TEMP/$tarball" -C "$target" --strip-components=1
             (cd "$dir" && npm run copy-console && test -f console/extension.js)
           done
-          # The users plugin embeds two pages: install both at once (a second --no-save install removes the first)
-          npm install --no-save --no-package-lock --ignore-scripts --prefix plugins/users \
-            @qodalis/console-module-tokens @qodalis/console-module-users
+          # The users plugin embeds two pages
+          for module in @qodalis/console-module-tokens @qodalis/console-module-users; do
+            target="plugins/users/node_modules/$module"
+            rm -rf "$target" && mkdir -p "$target"
+            tarball=$(npm pack "$module" --silent --pack-destination "$RUNNER_TEMP" | tail -1)
+            tar -xzf "$RUNNER_TEMP/$tarball" -C "$target" --strip-components=1
+          done
           (cd plugins/users && npm run copy-console && test -f console/extension.js && test -f console-users/extension.js)
 
           publish_pkg packages/abstractions
