@@ -142,6 +142,21 @@ describe.each(STORE_KINDS)('tasks store: ranks and link rows (%s)', (kind) => {
         expect(await count('nothing')).toBe(0);
     });
 
+    it('one task key is counted exactly: visit 1 of a step is not visit 10', async () => {
+        const { store } = await setup();
+        const s = await seed(store);
+        // a loop reached visit 10 (and 11): the keys `r:n:1`, `r:n:10`, `r:n:11` all begin with `r:n:1`
+        for (const [i, v] of [10, 11, 100].entries()) await store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, source: 'flows', sourceRef: `r:n:${v}` }), at(i + 1));
+        expect(await store.countFlowTasks({ sourceRef: 'r:n:1' })).toBe(0);
+        await store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, source: 'flows', sourceRef: 'r:n:1' }), at(9));
+        expect(await store.countFlowTasks({ sourceRef: 'r:n:1' })).toBe(1);
+        expect(await store.countFlowTasks({ sourceRef: 'r:n:10' })).toBe(1);
+        // the create of visit 1 is its own task, not an `existed` answer for visit 10
+        const again = await store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, source: 'flows', sourceRef: 'r:n:1' }), at(10));
+        expect('existed' in again && again.existed).toBe(true);
+        expect(await store.countFlowTasks({ runId: 'r' })).toBe(4);
+    });
+
     it('a project key is compared exactly: `rb` is not `RB`', async () => {
         const { store } = await setup();
         const s = await seed(store, { key: 'RB' });

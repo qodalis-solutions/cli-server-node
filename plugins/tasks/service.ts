@@ -434,7 +434,7 @@ export class TasksService {
         const decided = flowLimitDecision({ perRun, perHour, inRun, inHour });
         if (decided.ok) return;
         // A step that runs again and finds the task it made is no new task: it is answered by the store
-        if (flow.key && (await this.store.countFlowTasks({ sourceRefPrefix: flow.key })) > 0) return;
+        if (flow.key && (await this.store.countFlowTasks({ sourceRef: flow.key })) > 0) return;
         throw TasksError.limitReached(decided.limit === 'run' ? `a flow creates at most ${decided.max} tasks in one run` : `a flow creates at most ${decided.max} tasks in an hour`);
     }
 

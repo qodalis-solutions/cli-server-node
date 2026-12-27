@@ -258,9 +258,9 @@ export class MemoryTasksStore implements TasksStore {
 
     // ------------------------------------------------------------------ tasks
 
-    async countFlowTasks(by: { sourceRefPrefix: string } | { runId: string } | { reporterId: string; since: string }): Promise<number> {
+    async countFlowTasks(by: { sourceRef: string } | { runId: string } | { reporterId: string; since: string }): Promise<number> {
         const match = (t: { sourceRef: string | null; reporterId: string | null; createdAt: string }): boolean =>
-            'sourceRefPrefix' in by ? !!t.sourceRef && t.sourceRef.startsWith(by.sourceRefPrefix)
+            'sourceRef' in by ? t.sourceRef === by.sourceRef
             // A run's own tasks: the key is `<runId>:<nodeId>:<visit>`, so the run id is the whole ref or what comes before the first colon (not any prefix)
             : 'runId' in by ? t.sourceRef === by.runId || (!!t.sourceRef && t.sourceRef.startsWith(`${by.runId}:`))
             : t.reporterId === by.reporterId && t.createdAt >= by.since;
