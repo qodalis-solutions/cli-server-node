@@ -29,7 +29,7 @@ import {
     writeEstimateQuery,
 } from '../../plugins/data-explorer/data-explorer-policy';
 
-import { expectLinear } from './data-explorer-timing';
+import { describeTiming, expectLinear } from './data-explorer-timing';
 
 const L = DataExplorerLanguage;
 
@@ -37,7 +37,7 @@ function opts(extra: Partial<DataExplorerProviderOptions> = {}): DataExplorerPro
     return { name: 't', language: L.Sql, ...extra } as DataExplorerProviderOptions;
 }
 
-describe('N1: no check scans past the next token (up to 200,000 characters, each call grows linearly)', () => {
+describeTiming('N1: no check scans past the next token (up to 200,000 characters, each call grows linearly)', () => {
     const N = 200_000;
     const linear = (label: string, at: (n: number) => () => unknown): void => expectLinear(label, at, N);
     const names = (...lists: readonly (readonly string[])[]): string => lists.flat().join('/**/ ') + '/**/ ';

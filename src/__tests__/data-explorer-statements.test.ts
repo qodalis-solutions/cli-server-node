@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
-import { expectLinear } from './data-explorer-timing';
+import { describeTiming, expectLinear } from './data-explorer-timing';
 import { join } from 'path';
 import { DataExplorerLanguage, DataExplorerProviderOptions, parseMongoQuery } from '@qodalis/cli-server-abstractions';
 import {
@@ -226,7 +226,7 @@ describe('Redis read list', () => {
     });
 });
 
-describe('hostile inputs of up to 200,000 characters (every call grows linearly)', () => {
+describeTiming('hostile inputs of up to 200,000 characters (every call grows linearly)', () => {
     const N = 200_000;
     const inputsAt = (N: number): Record<string, string> => ({
         'unterminated string': "SELECT '" + 'a'.repeat(N),
@@ -292,7 +292,7 @@ describe('hostile inputs of up to 200,000 characters (every call grows linearly)
     }
 });
 
-describe('keyword runs of 200,000 characters (every walker keeps to one pass)', () => {
+describeTiming('keyword runs of 200,000 characters (every walker keeps to one pass)', () => {
     const N = 200_000;
     const KEYWORDS = ['USING', 'JOIN', 'FROM', 'ON', 'WITH', 'AS', 'UNION', 'VALUES', 'LATERAL'];
     const inputsAt = (N: number): Record<string, string> => {
