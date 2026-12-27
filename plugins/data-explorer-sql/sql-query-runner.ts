@@ -119,7 +119,9 @@ export class SqlQueryRunner {
             this.workerSeen = false;
             worker.unref();
             worker.on('message', (message: FromWorker) => this.onMessage(worker, message));
-            worker.on('error', (error) => this.onFailure(worker, error));
+            worker.on('error', (error: unknown) =>
+                this.onFailure(worker, error instanceof Error ? error : new Error(String(error))),
+            );
             worker.on('exit', () => this.onFailure(worker, new Error('The SQL worker stopped')));
             this.worker = worker;
             return true;
