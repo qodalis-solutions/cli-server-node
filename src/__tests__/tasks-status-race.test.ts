@@ -99,7 +99,7 @@ describe.each(STORE_KINDS)('a status deleted during a write (%s)', (kind) => {
         s.made.close();
     });
 
-    it('reports a bulk status change into it as a conflict of that task', async () => {
+    it('a bulk status change into it is read again and refused as the status it is now: gone (invalid_field on statusId)', async () => {
         const s = await setup();
         s.g.arm();
         const bulk = s.w.api('post', '/tasks/bulk', 'ann', { refs: [s.task.ref], set: { statusId: s.review } }).then((r) => r);
@@ -107,7 +107,8 @@ describe.each(STORE_KINDS)('a status deleted during a write (%s)', (kind) => {
         s.g.release();
         const res = await bulk;
         expect(res.status).toBe(200);
-        expect(res.body.results[0]).toMatchObject({ ok: false, error: 'conflict' });
+        // the conflict is absorbed by the second read, which no longer finds the status
+        expect(res.body.results[0]).toMatchObject({ ok: false, error: 'invalid_field', field: 'statusId' });
         await s.consistent(1);
         s.made.close();
     });
