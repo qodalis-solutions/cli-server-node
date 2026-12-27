@@ -261,6 +261,12 @@ With the flows plugin mounted (in either order; neither imports the other) the p
   `total`; acting on one is in flows' own page and routes. `GET /my-work/count` drops its cached answer on the flows events that open or close a
   task. Without the flows plugin `kind=approval` is refused like any unknown kind.
 
+### Everything a run does to tasks acts as the flow
+
+Commands (`todo ...`) and MCP tools that a step of a run executes use the flow as the caller: its memberships, `Flow: <name>`, and one more level of event depth, like the `tasks.*` steps. A call a flow makes over HTTP (`action.http`) with a token is that token's account and is not tracked as the flow.
+
+A flow creates at most `flowTasksPerRun` (100) tasks in a run and `flowTasksPerHour` (1,000) in an hour (0 = no limit); the next `tasks.create` fails with `limit_reached`. A retried step makes its task once (`sourceRef` `<runId>:<nodeId>:<visit>`).
+
 ## Not in this version
 
 Per-person notification preferences (the server has none yet) and translated notification texts come in later versions. Attachments, time tracking, sprints and custom fields are not planned here.
