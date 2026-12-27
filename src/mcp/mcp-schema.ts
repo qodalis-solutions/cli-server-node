@@ -1,6 +1,7 @@
 import { McpInputSchema, McpPropertySchema } from './mcp-types';
 
-function typeMatches(type: string | undefined, value: unknown): boolean {
+function typeMatches(type: string | string[] | undefined, value: unknown): boolean {
+    if (Array.isArray(type)) return type.some((t) => typeMatches(t, value));
     switch (type) {
         case 'string':
             return typeof value === 'string';
@@ -14,6 +15,8 @@ function typeMatches(type: string | undefined, value: unknown): boolean {
             return value !== null && typeof value === 'object' && !Array.isArray(value);
         case 'array':
             return Array.isArray(value);
+        case 'null':
+            return value === null;
         default:
             return true;
     }
@@ -31,7 +34,8 @@ const TYPE_LABEL: Record<string, string> = {
 function checkProperty(key: string, prop: McpPropertySchema, value: unknown): string | undefined {
     if (!typeMatches(prop.type, value)) {
         if (prop.type === 'array' && prop.items?.type) return `argument '${key}' must be an array of ${prop.items.type}s`;
-        return `argument '${key}' must be ${TYPE_LABEL[prop.type] ?? prop.type}`;
+        const label = (t: string): string => TYPE_LABEL[t] ?? t;
+        return `argument '${key}' must be ${Array.isArray(prop.type) ? prop.type.map(label).join(' or ') : label(prop.type)}`;
     }
     if (prop.type === 'array' && prop.items?.type && (value as unknown[]).some((v) => !typeMatches(prop.items!.type, v))) {
         return `argument '${key}' must be an array of ${prop.items.type}s`;

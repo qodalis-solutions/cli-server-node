@@ -31,6 +31,7 @@ export const CORE_PERMISSIONS: readonly CliPermissionInput[] = [
     { name: 'files:read', description: 'List, read and download files', group: 'Files' },
     { name: 'files:write', description: 'Upload, create and delete files', group: 'Files' },
     { name: 'data:query', description: "Query the data explorer's sources", group: 'Data' },
+    { name: 'data:manage', description: 'Share, change and delete shared saved queries of the data explorer', group: 'Data' },
     { name: 'jobs:read', description: 'See jobs and their runs', group: 'Jobs' },
     { name: 'jobs:manage', description: 'Start, stop, pause and change jobs', group: 'Jobs' },
     { name: 'logs:read', description: "Read the server's logs", group: 'Server' },

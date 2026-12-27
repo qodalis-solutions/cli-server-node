@@ -48,6 +48,8 @@ const corePlugin: CliInstalledPlugin = {
 
 /** The service the data explorer's entry sets (phase `core`): rules every source added after it follows. */
 export const DATA_EXPLORER_POLICY_SERVICE = 'data-explorer.policy';
+/** The service the data-explorer plugin shares its saved query store as (absent: saved queries are off). */
+export const DATA_EXPLORER_SAVED_QUERIES_SERVICE = 'data-explorer.saved-queries';
 
 /** The data explorer's rules for its sources (the `data-explorer` plugin's settings). */
 export interface DataExplorerSourcePolicy {
@@ -57,6 +59,8 @@ export interface DataExplorerSourcePolicy {
     maxRows?: number;
     /** The rate limit of sources without their own. */
     rateLimit?: { maxQueries: number; windowSeconds: number };
+    /** The shared secret of the write confirmation tokens (empty: a key per process). Read by the executor, not applied to sources. */
+    confirmationSecret?: string;
 }
 
 function applyDataExplorerPolicy(options: DataExplorerProviderOptions, policy: DataExplorerSourcePolicy | undefined): DataExplorerProviderOptions {

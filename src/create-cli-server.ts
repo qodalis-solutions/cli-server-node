@@ -3,13 +3,14 @@ import cors from 'cors';
 import { CliCommandRegistry, CliCommandExecutorService, CliEventBus, CliEventSocketManager, CliLogSocketManager } from './services';
 import { withFileStorageEvents } from './filesystem/file-storage-events';
 import { CliBuilder } from './extensions';
-import { DATA_EXPLORER_POLICY_SERVICE } from './extensions/cli-builder';
+import { DATA_EXPLORER_POLICY_SERVICE, DATA_EXPLORER_SAVED_QUERIES_SERVICE, type DataExplorerSourcePolicy } from './extensions/cli-builder';
 import { createCliController } from './controllers/cli-controller';
 import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
-import { DataExplorerExecutor, DataExplorerService, createDataExplorerController, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
+import { DATA_EXPLORER_FACADE_SERVICE, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, createDataExplorerController, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
+import type { DataExplorerSavedQueryStore } from '@qodalis/cli-server-plugin-data-explorer';
 import { createLogger } from './utils/logger';
 import {
     CliServerAuthContext,
@@ -702,22 +703,28 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // One executor for the API, the MCP tools and the plugins' `data-explorer` service (one rate limiter). It reads the
     // sign-in provider's audit per query (setAuth, mountPlugin: set later) and exists once the registry does.
     let sharedExecutor: DataExplorerExecutor | undefined;
+    // The sign-in provider's audit log, for the executor's `data_query` entries and the `data_saved_query` ones
+    const dataAudit = () => {
+        const auth = serverAuth;
+        return auth?.audit
+            ? (entry: { event: string; userId: string; userName: string; metadata: Record<string, unknown> }) =>
+                  auth.audit!({
+                      event: entry.event,
+                      userId: entry.userId,
+                      userName: entry.userName,
+                      details: String(entry.metadata.source ?? entry.metadata.name ?? ''),
+                      metadata: entry.metadata,
+                  })
+            : undefined;
+    };
     const dataExecutor = (): DataExplorerExecutor | undefined => {
         const registry = builder.dataExplorerBuilder?.registry;
         if (!registry) return undefined;
         sharedExecutor ??= new DataExplorerExecutor(registry, {
-            audit: () => {
-                const auth = serverAuth;
-                return auth?.audit
-                    ? (entry) =>
-                          auth.audit!({
-                              event: entry.event,
-                              userId: entry.userId,
-                              userName: entry.userName,
-                              details: String(entry.metadata.source ?? ''),
-                              metadata: entry.metadata,
-                          })
-                    : undefined;
+            audit: dataAudit,
+            confirmationSecret: () => {
+                const secret = (builder.pluginServices.get(DATA_EXPLORER_POLICY_SERVICE) as DataExplorerSourcePolicy | undefined)?.confirmationSecret;
+                return secret || undefined;
             },
         });
         return sharedExecutor;
@@ -729,6 +736,34 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             new DataExplorerService({ registry: () => builder.dataExplorerBuilder?.registry, executor: dataExecutor }),
         );
     }
+    /** Who makes a data explorer request (the REST routes, the MCP tools and the `data` command ask the same of it). */
+    const dataCallerOf = (ctx: CliServerAuthContext | undefined, remoteAddress?: string): DataExplorerCaller => {
+        const auth = serverAuth;
+        return {
+            userId: ctx?.userId,
+            tokenId: ctx?.tokenId,
+            userName: ctx?.userName,
+            remoteAddress,
+            hasPermission: auth?.protectServer && ctx ? (p: string) => authHasPermission(auth, ctx, p) : undefined,
+        };
+    };
+    // The operations the `data` command calls (the sources are read when it runs, like the service above). It runs as the
+    // caller of its request; on a protected server a request without one holds no permission at all.
+    if (!builder.pluginServices.has(DATA_EXPLORER_FACADE_SERVICE)) {
+        builder.pluginServices.set(
+            DATA_EXPLORER_FACADE_SERVICE,
+            new DataExplorerFacade({
+                registry: () => builder.dataExplorerBuilder?.registry,
+                executor: dataExecutor,
+                savedQueries: { store: () => builder.pluginServices.get<DataExplorerSavedQueryStore>(DATA_EXPLORER_SAVED_QUERIES_SERVICE), audit: dataAudit },
+                currentCaller: () => {
+                    const ctx = getCliCaller();
+                    const caller = dataCallerOf(ctx);
+                    return serverAuth?.protectServer && !ctx ? { ...caller, hasPermission: () => false } : caller;
+                },
+            }),
+        );
+    }
     const wireDataExplorer = () => {
         // The data-explorer plugin loaded (its rules shared): served with no source yet, its page then lists none
         const pluginLoaded = builder.pluginServices.has(DATA_EXPLORER_POLICY_SERVICE);
@@ -736,21 +771,19 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         const deBuilder = builder.dataExplorerBuilder;
         if (!deRouter && deBuilder && (deBuilder.registry.size > 0 || pluginLoaded)) {
             const deExecutor = dataExecutor()!;
-            const dataCaller = (ctx: CliServerAuthContext | undefined, remoteAddress?: string): DataExplorerCaller => {
-                const auth = serverAuth;
-                return {
-                    userId: ctx?.userId,
-                    userName: ctx?.userName,
-                    remoteAddress,
-                    hasPermission: auth?.protectServer && ctx ? (p: string) => authHasPermission(auth, ctx, p) : undefined,
-                };
-            };
+            const dataCaller = dataCallerOf;
             deRouter = createDataExplorerController(deBuilder.registry, deExecutor, {
                 caller: (req) => dataCaller(req.qcliServerAuth, clientAddress(req, trustProxy)),
+                // The data-explorer plugin's saved query store (read per request: the plugin may load after the routes)
+                savedQueries: { store: () => builder.pluginServices.get<DataExplorerSavedQueryStore>(DATA_EXPLORER_SAVED_QUERIES_SERVICE), audit: dataAudit },
             });
             mcpFeatureProviders.push(
-                new DataExplorerMcpToolProvider(deBuilder.registry, deExecutor, (context) =>
-                    dataCaller(context.auth, clientAddress(context.request, trustProxy)),
+                new DataExplorerMcpToolProvider(
+                    deBuilder.registry,
+                    deExecutor,
+                    (context) => dataCaller(context.auth, clientAddress(context.request, trustProxy)),
+                    // The same saved queries as the routes (the tools `data_saved_*` appear while the store exists)
+                    { store: () => builder.pluginServices.get<DataExplorerSavedQueryStore>(DATA_EXPLORER_SAVED_QUERIES_SERVICE), audit: dataAudit },
                 ),
             );
             mcpFeatures.add('data-explorer');

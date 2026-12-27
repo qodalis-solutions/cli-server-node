@@ -2,8 +2,11 @@ import type { Request } from 'express';
 import type { CliServerAuthContext } from '../auth/cli-server-auth';
 
 /** JSON Schema of a property in a tool's input schema (the subset validated by the server). */
+export type McpSchemaType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object' | 'null';
+
 export interface McpPropertySchema {
-    type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
+    /** One JSON Schema type, or a list of types the value may have (`['integer', 'string']`, `['string', 'null']`). */
+    type: McpSchemaType | McpSchemaType[];
     items?: { type: 'string' | 'number' | 'integer' | 'boolean' };
     description?: string;
     default?: unknown;
