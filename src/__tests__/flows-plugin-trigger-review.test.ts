@@ -311,7 +311,7 @@ describe('lastTriggerError records refusals the flow owner must fix (shape { mes
         await until(async () => (await runsOf(w, id)).length >= 1);
         expect((await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError).toBeUndefined();
         // the start of the trigger itself clears the stored error of that flow
-        w.flows.triggers.recordError(id, { message: 'old', code: 'error' });
+        await w.flows.triggers.recordError(id, { message: 'old', code: 'error' });
         expect((await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError).toBeDefined();
         await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
         await until(async () => !(await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError);

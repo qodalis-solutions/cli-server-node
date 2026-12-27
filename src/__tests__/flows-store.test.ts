@@ -462,8 +462,8 @@ function sharedSuite(label: string, make: () => Promise<Harness>) {
             await store.insertFlow(flow({ name: 'd', enabled: true, publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' } }));
             const rows = await store.listTriggerFlows();
             expect(rows.sort((x, y) => x.name.localeCompare(y.name))).toEqual([
-                { id: a.id, name: 'a', publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y', filter: 'data.n > 1' }, limits: lim },
-                { id: rows[1].id, name: 'd', publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' }, limits: { maxConcurrentRuns: 10, overlap: 'queue', maxQueued: 1000 } },
+                { id: a.id, name: 'a', publishedVersion: 2, trigger: { type: 'trigger.event', event: 'x:y', filter: 'data.n > 1' }, limits: lim, hasTriggerError: false },
+                { id: rows[1].id, name: 'd', publishedVersion: 1, trigger: { type: 'trigger.schedule', cron: '*/5 * * * *', timeZone: 'UTC' }, limits: { maxConcurrentRuns: 10, overlap: 'queue', maxQueued: 1000 }, hasTriggerError: false },
             ]);
             await done();
         });

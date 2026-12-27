@@ -60,7 +60,9 @@ describe.each(ORDERS)('the tasks steps and trigger with both plugins (%s)', (ord
         const badTrigger = await made('bad-trigger', ['tasks:use'], { type: 'trigger.task', config: { on: ['deleted'], toStatus: 'Done' } }, { ref: 'RB-1', status: 'Done' });
         expect([...new Set(badTrigger.issues.filter((i: any) => i.nodeId === 'trigger').map((i: any) => String(i.field).split('.')[0]))].sort()).toEqual(['on', 'project', 'toStatus']);
         const good = await made('good', ['tasks:use'], { type: 'trigger.task', config: { on: ['moved'], project: 'RB', toCategory: 'done' } }, { ref: '{{ trigger.input.task.ref }}', status: 'Done' });
-        expect(good.issues).toEqual([]);
+        // create answers the guard warnings too: the flow is no member of RB
+        expect(good.issues.filter((i: any) => i.severity === 'error')).toEqual([]);
+        expect(good.issues.map((i: any) => i.code)).toEqual(['not_a_member']);
         const badWait = await w.flows.service.create(SYSTEM_CALLER, { name: 'bad-wait', definition: { schema: 1, permissions: ['tasks:use'], nodes: [{ id: 'trigger', ...plain }, { id: 's', type: 'tasks.wait', config: { ref: 'RB-1', status: 'Done', category: 'done' } }, { id: 'end', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 's', port: 'out' }, { id: 'e2', from: 's', to: 'end', port: 'out' }] } });
         expect(badWait.issues.map((i: any) => `${i.nodeId}.${i.field}`)).toContain('s.category');
     });

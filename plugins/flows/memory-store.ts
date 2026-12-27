@@ -27,7 +27,7 @@ import {
     type FlowEventWaitCount,
     type FlowStatePatch,
     type FlowsStore,
-    type FlowTriggerRow,
+    type FlowTriggerError, type FlowTriggerRow,
     type FlowVersionListRow,
     type FlowVersionRecord,
 } from './store';
@@ -230,7 +230,7 @@ export class MemoryFlowsStore implements FlowsStore {
     async listTriggerFlows(): Promise<FlowTriggerRow[]> {
         return [...this.flows.values()]
             .filter((f) => f.enabled && f.publishedVersion !== null)
-            .map((f) => ({ id: f.id, name: f.name, publishedVersion: f.publishedVersion as number, trigger: copy(f.trigger), limits: { ...f.limits } }));
+            .map((f) => ({ id: f.id, name: f.name, publishedVersion: f.publishedVersion as number, trigger: copy(f.trigger), limits: { ...f.limits }, hasTriggerError: !!f.lastTriggerError }));
     }
 
     async getFlow(idOrName: string): Promise<FlowRecord | undefined> {
@@ -255,8 +255,28 @@ export class MemoryFlowsStore implements FlowsStore {
         const current = this.flows.get(flow.id);
         if (!current || current.draftRevision !== expectedRevision) return false;
         if (this.nameTaken(flow.name, flow.id)) throw new FlowNameTakenError(flow.name);
-        this.flows.set(flow.id, { ...copy(flow), draftRevision: expectedRevision + 1, createdAt: current.createdAt, createdBy: current.createdBy, lastRun: current.lastRun });
+        this.flows.set(flow.id, { ...copy(flow), draftRevision: expectedRevision + 1, createdAt: current.createdAt, createdBy: current.createdBy, lastRun: current.lastRun, lastTriggerError: current.lastTriggerError ?? null });
         return true;
+    }
+
+    async recordTriggerError(flowId: string, error: FlowTriggerError, minIntervalMs: number): Promise<boolean> {
+        const flow = this.flows.get(flowId);
+        if (!flow) return false;
+        if (flow.lastTriggerError && Date.parse(error.at) - Date.parse(flow.lastTriggerError.at) < minIntervalMs) return false;
+        flow.lastTriggerError = { ...error };
+        return true;
+    }
+
+    async clearTriggerError(flowIds: string[]): Promise<number> {
+        let cleared = 0;
+        for (const id of flowIds) {
+            const flow = this.flows.get(id);
+            if (flow?.lastTriggerError) {
+                flow.lastTriggerError = null;
+                cleared++;
+            }
+        }
+        return cleared;
     }
 
     async setFlowState(id: string, patch: FlowStatePatch, stamp: { updatedAt: string; updatedBy?: string | null }): Promise<boolean> {

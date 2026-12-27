@@ -281,6 +281,7 @@ export class FlowTriggers {
                 const plugins = await this.pluginTriggers(rows);
                 if (this.disposed) return;
                 this.index.rebuild(rows, plugins);
+                for (const row of rows) if (row.hasTriggerError) this.withError.add(row.id);
                 this.stamp = stamp;
                 this.reconcileJobs();
                 for (const [flowId, entry] of this.index.badFilters) this.options.logger?.warn(`flows: flow ${entry.name} (${flowId}): its trigger filter does not parse: ${entry.message}`);
@@ -339,10 +340,8 @@ export class FlowTriggers {
                         for (const s of batch) this.options.count?.(s.flowId, 'failed');
                         throw err;
                     }
-                    for (const s of batch) {
-                        this.options.count?.(s.flowId, 'started');
-                        this.clearError(s.flowId);
-                    }
+                    for (const s of batch) this.options.count?.(s.flowId, 'started');
+                    await this.clearErrors(flowIds);
                 }
                 try {
                     const fresh = await this.store.runCounts(flowIds);
@@ -660,24 +659,36 @@ export class FlowTriggers {
         return kept;
     }
 
-    private readonly lastErrors = new Map<string, { message: string; at: string; code?: string }>();
+    /** Flows whose stored trigger error this process knows of (from the index and from its own writes): only they are cleared when a run starts, so a flow without an error costs no statement. */
+    private readonly withError = new Set<string>();
+    /** When this process last tried to store an error for a flow (ms): a busy stream does not even ask the store more than once a minute. */
+    private readonly errorTried = new Map<string, number>();
 
-    /** The last time the plugin trigger of the flow failed or refused an event the flow's owner must fix, in this process. */
-    lastError(flowId: string): { message: string; at: string; code?: string } | undefined {
-        return this.lastErrors.get(flowId);
-    }
-
-    /** Records a trigger error: at most once per flow per minute, so a busy stream does not write on every event. */
-    recordError(flowId: string, error: { message: string; code?: string }): void {
+    /**
+     * Stores a trigger error with the flow (never more than once a minute per flow: this process checks its own clock, the store checks the stored `at`, so several
+     * copies write no more often than one). Not awaited by the event path; a failure of the store is logged.
+     */
+    recordError(flowId: string, error: { message: string; code?: string }): Promise<void> {
         const now = this.options.clock();
-        const stored = this.lastErrors.get(flowId);
-        if (stored && now.getTime() - Date.parse(stored.at) < ERROR_WRITE_MS) return;
-        this.lastErrors.set(flowId, { message: error.message, at: now.toISOString(), ...(error.code ? { code: error.code } : {}) });
+        const tried = this.errorTried.get(flowId);
+        if (tried !== undefined && now.getTime() - tried < ERROR_WRITE_MS) return Promise.resolve();
+        this.errorTried.set(flowId, now.getTime());
+        this.withError.add(flowId);
+        return this.store
+            .recordTriggerError(flowId, { message: error.message, at: now.toISOString(), ...(error.code ? { code: error.code } : {}) }, ERROR_WRITE_MS)
+            .then(() => undefined)
+            .catch((err) => this.warn('storing the last trigger error', err));
     }
 
-    /** Forgets the last trigger error of a flow (a run was started by its trigger, a new version was published). */
-    clearError(flowId: string): void {
-        this.lastErrors.delete(flowId);
+    /** Clears the stored trigger error of flows this process knows have one (a run was started by their trigger). */
+    private async clearErrors(flowIds: string[]): Promise<void> {
+        const known = flowIds.filter((id) => this.withError.has(id));
+        if (known.length === 0) return;
+        for (const id of known) {
+            this.withError.delete(id);
+            this.errorTried.delete(id);
+        }
+        await this.store.clearTriggerError(known).catch((err) => this.warn('clearing the last trigger error', err));
     }
 
     private triggerFailed(entry: EventTriggerEntry, event: CliEvent, err: unknown): void {

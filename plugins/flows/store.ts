@@ -33,6 +33,14 @@ export interface FlowLastRun {
     startedAt: string;
 }
 
+/** What a plugin trigger last failed or refused for a flow (kept with the flow, not an edit of it). */
+export interface FlowTriggerError {
+    message: string;
+    /** ISO time of the write. */
+    at: string;
+    code?: string;
+}
+
 /** A flow without its draft document: what `GET /flows` lists. */
 export interface FlowListRow {
     id: string;
@@ -58,6 +66,8 @@ export interface FlowListRow {
     /** A file sets `enabled`, which then decides (409 `code_flow` on enable/disable). */
     enabledBySource: boolean;
     lastRun: FlowLastRun | null;
+    /** The last trigger error (null or absent: none). Written by `recordTriggerError` and `clearTriggerError` only; saving a flow never touches it. */
+    lastTriggerError?: FlowTriggerError | null;
     createdAt: string;
     createdBy: string | null;
     updatedAt: string;
@@ -77,6 +87,8 @@ export interface FlowTriggerRow {
     publishedVersion: number;
     trigger: FlowTrigger;
     limits: FlowLimitColumns;
+    /** The flow has a stored trigger error (the trigger clears it when it starts a run). */
+    hasTriggerError?: boolean;
 }
 
 export interface FlowVersionListRow {
@@ -397,6 +409,13 @@ export interface FlowsStore {
      */
     updateFlow(flow: FlowRecord, expectedRevision: number): Promise<boolean>;
     /** Changes state columns without touching the draft or its revision; `updatedAt` moves the change stamp. False when there is no such flow. */
+    /**
+     * Stores the flow's last trigger error unless one is stored that is younger than `minIntervalMs` (judged by the stored `at` against `error.at`, so several
+     * copies write no more often than one); answers whether it wrote. Not an edit: `updatedAt`, `updatedBy`, the draft revision and the published version stay.
+     */
+    recordTriggerError(flowId: string, error: FlowTriggerError, minIntervalMs: number): Promise<boolean>;
+    /** Clears the stored trigger error of these flows; answers how many had one. */
+    clearTriggerError(flowIds: string[]): Promise<number>;
     setFlowState(id: string, patch: FlowStatePatch, stamp: { updatedAt: string; updatedBy?: string | null }): Promise<boolean>;
     /** Deletes the flow, its versions, runs and step rows. */
     deleteFlow(id: string): Promise<void>;

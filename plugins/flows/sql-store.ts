@@ -41,7 +41,7 @@ import {
     type FlowEventWaitCount,
     type FlowStatePatch,
     type FlowsStore,
-    type FlowTriggerRow,
+    type FlowTriggerError, type FlowTriggerRow,
     type FlowVersionListRow,
     type FlowVersionRecord,
 } from './store';
@@ -294,6 +294,17 @@ export function flowsMigrations(options: FlowsTableOptions = {}): CliMigrationSo
                 await drop(names.FlowRunSteps, 'TraceJson');
             },
         },
+        {
+            id: '11',
+            name: 'the last trigger error of a flow',
+            up: async (db) => {
+                const d = db.dialect;
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Flows, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, 'LastTriggerErrorJson')} ${TYPES[d].long} NULL`);
+            },
+            down: async (db) => {
+                await db.exec(`ALTER TABLE ${quoteTable(db.dialect, names.Flows, schema)} DROP COLUMN ${quoteIdent(db.dialect, 'LastTriggerErrorJson')}`);
+            },
+        },
     ]);
 }
 
@@ -334,7 +345,7 @@ const likeEscape = (text: string) => text.replace(/[!%_]/g, (c) => `!${c}`);
 /** The columns of a flow row that are not documents (a list reads these). */
 const FLOW_LIST_COLUMNS = [
     'Id', 'Name', 'Title', 'Description', 'Enabled', 'PublishedVersion', 'DraftChanged', 'TriggerType', 'TriggerEvent', 'TriggerCron', 'TriggerTimeZone', 'TriggerFilter', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued', 'RunnersJson', 'Origin', 'OriginSource', 'OriginDetail',
-    'ContentHash', 'Missing', 'EnabledBySource', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
+    'ContentHash', 'Missing', 'EnabledBySource', 'LastTriggerErrorJson', 'LastRunId', 'LastRunStatus', 'LastRunAt', 'CreatedAt', 'CreatedBy', 'UpdatedAt', 'UpdatedBy',
 ] as const;
 /** The columns of a run row that are not documents (a list reads these; `ErrorJson` is small and shown). */
 const RUN_LIST_COLUMNS = ['Id', 'FlowId', 'FlowName', 'FlowVersion', 'Status', 'ErrorJson', 'CorrelationId', 'Hops', 'CancelRequested', 'StartedBy', 'CreatedAt', 'StartedAt', 'CompletedAt', 'Debug', 'WaitKind', 'WaitNodeId', 'WaitSince', 'WakeAt', 'WaitRef', 'WaitDetail', 'WaitDataJson'] as const;
@@ -438,12 +449,17 @@ export class SqlFlowsStore implements FlowsStore {
             contentHash: str(r.ContentHash),
             missing: flag(r.Missing),
             enabledBySource: flag(r.EnabledBySource),
+            ...(SqlFlowsStore.triggerError(r) ? { lastTriggerError: SqlFlowsStore.triggerError(r) } : {}),
             lastRun: lastRunId ? { id: lastRunId, status: String(r.LastRunStatus), startedAt: iso(r.LastRunAt) ?? '' } : null,
             createdAt: iso(r.CreatedAt) ?? '',
             createdBy: str(r.CreatedBy),
             updatedAt: iso(r.UpdatedAt) ?? '',
             updatedBy: str(r.UpdatedBy),
         };
+    }
+
+    private static triggerError(r: Row): FlowTriggerError | null {
+        return json<FlowTriggerError | null>(r.LastTriggerErrorJson, null);
     }
 
     private static limits(r: Row): FlowLimitColumns {
@@ -756,7 +772,7 @@ export class SqlFlowsStore implements FlowsStore {
     async listTriggerFlows(): Promise<FlowTriggerRow[]> {
         return this.session(async (db, t, q) => {
             const rows = await db.query<Row>(
-                `SELECT ${SqlFlowsStore.cols(q, ['Id', 'Name', 'PublishedVersion', 'TriggerType', 'TriggerEvent', 'TriggerFilter', 'TriggerCron', 'TriggerTimeZone', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued'])} FROM ${t('Flows')} WHERE ${q('Enabled')} = 1 AND ${q('PublishedVersion')} IS NOT NULL`,
+                `SELECT ${SqlFlowsStore.cols(q, ['Id', 'Name', 'PublishedVersion', 'TriggerType', 'TriggerEvent', 'TriggerFilter', 'TriggerCron', 'TriggerTimeZone', 'MaxConcurrentRuns', 'Overlap', 'MaxQueued'])}, CASE WHEN ${q('LastTriggerErrorJson')} IS NULL THEN 0 ELSE 1 END AS ${q('HasError')} FROM ${t('Flows')} WHERE ${q('Enabled')} = 1 AND ${q('PublishedVersion')} IS NOT NULL`,
             );
             return rows.map((r) => ({
                 id: String(r.Id),
@@ -770,6 +786,7 @@ export class SqlFlowsStore implements FlowsStore {
                     ...(str(r.TriggerTimeZone) ? { timeZone: String(r.TriggerTimeZone) } : {}),
                 },
                 limits: SqlFlowsStore.limits(r),
+                hasTriggerError: num(r.HasError) === 1,
             }));
         });
     }
@@ -814,6 +831,28 @@ export class SqlFlowsStore implements FlowsStore {
             if (isUniqueViolation(err)) throw new FlowNameTakenError(flow.name);
             throw err;
         }
+    }
+
+    async recordTriggerError(flowId: string, error: FlowTriggerError, minIntervalMs: number): Promise<boolean> {
+        return this.tx(async (db, t, q) => {
+            const { hint, suffix } = SqlFlowsStore.lock(db.dialect);
+            const rows = await db.query<Row>(`SELECT ${q('LastTriggerErrorJson')} FROM ${t('Flows')}${hint} WHERE ${q('Id')} = ?${suffix}`, [flowId]);
+            if (rows.length === 0) return false;
+            const stored = json<FlowTriggerError | null>(rows[0].LastTriggerErrorJson, null);
+            if (stored && Date.parse(error.at) - Date.parse(stored.at) < minIntervalMs) return false;
+            await db.query(`UPDATE ${t('Flows')} SET ${q('LastTriggerErrorJson')} = ? WHERE ${q('Id')} = ?`, [JSON.stringify(error), flowId]);
+            return true;
+        });
+    }
+
+    async clearTriggerError(flowIds: string[]): Promise<number> {
+        if (flowIds.length === 0) return 0;
+        return this.tx(async (db, t, q) => {
+            const where = `${q('Id')} IN (${flowIds.map(() => '?').join(', ')}) AND ${q('LastTriggerErrorJson')} IS NOT NULL`;
+            const have = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Flows')} WHERE ${where}`, flowIds))[0]?.N);
+            if (have > 0) await db.query(`UPDATE ${t('Flows')} SET ${q('LastTriggerErrorJson')} = NULL WHERE ${where}`, flowIds);
+            return have;
+        });
     }
 
     async setFlowState(id: string, patch: FlowStatePatch, stamp: { updatedAt: string; updatedBy?: string | null }): Promise<boolean> {
