@@ -9,9 +9,9 @@ const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-27-
 describe('vectors: flows and tasks together', () => {
     it('the depth limit is the file\'s', () => expect(FLOW_TRIGGER_MAX_DEPTH).toBe(vectors.maxDepth));
 
-    it.each(vectors.triggerFilter)('trigger: $name', ({ config, flowId, event, expect: want }: { config: unknown; flowId: string; event: never; expect: unknown }) => {
+    it.each(vectors.triggerFilter)('trigger: $name', ({ config, flowId, event, statuses, expect: want }: { config: unknown; flowId: string; event: never; statuses: Array<{ id: string; name: string }>; expect: unknown }) => {
         expect(triggerConfigProblems(config)).toEqual([]);
-        expect(decideTaskTrigger(readTriggerConfig(config), flowId, event)).toEqual(want);
+        expect(decideTaskTrigger(readTriggerConfig(config), flowId, event, statuses)).toEqual(want);
     });
 
     it.each(vectors.triggerConfigProblems)('trigger config: $name', ({ config, expect: want }: { config: unknown; expect: string[] }) => {

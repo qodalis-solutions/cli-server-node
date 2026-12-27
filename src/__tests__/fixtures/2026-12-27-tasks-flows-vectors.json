@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Shared vectors of the pure rules of flows and tasks together (spec section 19, 2026-12-27): trigger filter matching (event kinds, project, status by the commands matcher, category), the no-self-trigger rule and the depth limit of 5, trigger and wait config problems, and wait resolution. Every port runs this file.",
+  "about": "Shared vectors of the pure rules of flows and tasks together (spec section 19, 2026-12-27): trigger filter matching (event kinds, project, the status moved to by name through the project's statuses with the commands matcher, category), the no-self-trigger rule and the depth limit of 5, trigger and wait config problems, and wait resolution. Every port runs this file.",
   "maxDepth": 5,
   "triggerFilter": [
     {
@@ -24,7 +24,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "created: project key compared ignoring case",
@@ -44,7 +70,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "other project",
@@ -65,7 +117,33 @@
       "expect": {
         "start": false,
         "reason": "project"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "event not listed in on",
@@ -87,7 +165,33 @@
       "expect": {
         "start": false,
         "reason": "event"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "an event of another kind",
@@ -110,7 +214,33 @@
       "expect": {
         "start": false,
         "reason": "event"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "several kinds: commented",
@@ -131,7 +261,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "moved with no filter",
@@ -147,13 +303,39 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "In progress",
-          "toCategory": "active"
+          "toCategory": "active",
+          "toStatusId": "s-progress"
         }
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "moved to the status named",
@@ -170,13 +352,39 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "Done",
-          "toCategory": "done"
+          "toCategory": "done",
+          "toStatusId": "s-done"
         }
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "status matched ignoring case",
@@ -193,13 +401,39 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "done",
-          "toCategory": "done"
+          "toCategory": "done",
+          "toStatusId": "s-done"
         }
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "status matched with dashes and underscores as spaces",
@@ -216,13 +450,39 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "In progress",
-          "toCategory": "active"
+          "toCategory": "active",
+          "toStatusId": "s-progress"
         }
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "status matched with underscores",
@@ -239,13 +499,39 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "In progress",
-          "toCategory": "active"
+          "toCategory": "active",
+          "toStatusId": "s-progress"
         }
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "status without the separator does not match",
@@ -262,14 +548,40 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "In progress",
-          "toCategory": "active"
+          "toCategory": "active",
+          "toStatusId": "s-progress"
         }
       },
       "expect": {
         "start": false,
         "reason": "status"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "moved to another status",
@@ -286,14 +598,40 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "Cancelled",
-          "toCategory": "done"
+          "toCategory": "done",
+          "toStatusId": "s-cancelled"
         }
       },
       "expect": {
         "start": false,
         "reason": "status"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "an event that names no status does not match a status filter",
@@ -316,7 +654,33 @@
       "expect": {
         "start": false,
         "reason": "status"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "moved to a category",
@@ -333,13 +697,39 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "Cancelled",
-          "toCategory": "done"
+          "toCategory": "done",
+          "toStatusId": "s-cancelled"
         }
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "moved to another category",
@@ -356,14 +746,40 @@
         "hops": 0,
         "data": {
           "projectKey": "DEMO",
-          "toStatusName": "Review",
-          "toCategory": "active"
+          "toCategory": "active",
+          "toStatusId": "s-review"
         }
       },
       "expect": {
         "start": false,
         "reason": "category"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "the status filter applies to moved only: created passes",
@@ -385,7 +801,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "another flow made the change: it starts",
@@ -410,7 +852,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "the flow made the change itself: no self-trigger",
@@ -436,7 +904,33 @@
       "expect": {
         "start": false,
         "reason": "self"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "self-trigger on moved",
@@ -464,7 +958,33 @@
       "expect": {
         "start": false,
         "reason": "self"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "self is judged after the filters: another project wins",
@@ -490,7 +1010,33 @@
       "expect": {
         "start": false,
         "reason": "project"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "a person with the same id text as the flow is not the flow",
@@ -513,7 +1059,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "depth 0 starts",
@@ -538,7 +1110,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "depth 1 starts",
@@ -563,7 +1161,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "depth 2 starts",
@@ -588,7 +1212,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "depth 3 starts",
@@ -613,7 +1263,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "depth 4 starts",
@@ -638,7 +1314,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "depth 5 is dropped",
@@ -664,7 +1366,33 @@
       "expect": {
         "start": false,
         "reason": "depth"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "depth 9 is dropped",
@@ -685,7 +1413,33 @@
       "expect": {
         "start": false,
         "reason": "depth"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "an event without hops is depth 0",
@@ -704,7 +1458,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "a ping-pong: flow A changes, flow B hears it at depth 1",
@@ -731,7 +1511,33 @@
       },
       "expect": {
         "start": true
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     },
     {
       "name": "a ping-pong at depth 5 stops",
@@ -759,7 +1565,33 @@
       "expect": {
         "start": false,
         "reason": "depth"
-      }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ]
     }
   ],
   "triggerConfigProblems": [

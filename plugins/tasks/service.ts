@@ -1,10 +1,12 @@
 import { randomUUID, createHash } from 'crypto';
-import { PagingError, hasCliPermission, pagingOf, type ICliCache, type ICliEventBus, type ICliNotifications, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
+import { PagingError, hasCliPermission, pagingOf, type FlowsNamesPort, type ICliCache, type ICliEventBus, type ICliNotifications, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
 import { userHolds, type DirectoryUser, type TasksDirectory } from './directory';
 import { TasksError } from './errors';
 import {
     CATEGORIES,
     DEFAULT_STATUSES,
+    FLOW_ACTOR_PREFIX,
+    flowActorId,
     LIMITS,
     MEMBER_KINDS,
     NIL_ID,
@@ -71,6 +73,12 @@ export interface TasksCaller {
     userName?: string;
     can(permission: string): boolean;
     permissions?: string[];
+    /**
+     * Set when the caller is a step of a flow (spec section 19): `can` and `permissions` are the flow's granted permissions, and the flow
+     * sees a project only as a member of kind `flow`. `runId` becomes the `sourceRef` of the tasks it creates; `hops` (how deep the run is) and
+     * `correlationId` travel with the events its writes publish.
+     */
+    flow?: { id: string; name: string; runId?: string; hops?: number; correlationId?: string };
 }
 
 export const SYSTEM_CALLER: TasksCaller = { userName: 'system', can: () => true };
@@ -100,6 +108,8 @@ export interface TasksServiceOptions {
     notifications?: () => ICliNotifications | undefined;
     /** The tasks time zone (IANA): the calendar day for overdue, the due filters, My work and the daily reminders (default: the server's). */
     timeZone?: string;
+    /** The flows plugin's shared service (names of flows), read live; without it a member of kind flow cannot be added and a flow's name reads as deleted. */
+    flows?: () => FlowsNamesPort | undefined;
 }
 
 export interface PersonView {
@@ -180,6 +190,8 @@ interface Access {
     scope: AccessScope;
     /** Who this is, for a cache key. */
     identity: string;
+    /** Set for a step of a flow. */
+    flow?: NonNullable<TasksCaller['flow']>;
 }
 
 interface ProjectContext {
@@ -266,11 +278,36 @@ export class TasksService {
             settings: () => ({ ...DEFAULT_NOTIFY_SETTINGS, ...(this.settings.notify ?? {}) }),
             logger: options.logger,
         });
-        this.myWork = new MyWorkRegistry(options.myWorkTimeoutMs ?? 2000, (m) => options.logger?.warn(m));
+        this.myWork = new MyWorkRegistry(options.myWorkTimeoutMs ?? 2000, (m) => options.logger?.warn(m), () => this.watchProviders());
     }
+
+    private unsubscribeFlows?: () => void;
 
     setEventBus(bus: ICliEventBus | undefined): void {
         this.bus = bus;
+        this.unsubscribeFlows?.();
+        this.unsubscribeFlows = undefined;
+        // A flow that is deleted leaves the projects it was a member of (every copy does it, which is harmless: the removal is the same)
+        if (bus) this.unsubscribeFlows = bus.subscribe('flow:deleted', (event) => void this.onFlowDeleted(String((event.data as { flowId?: unknown }).flowId ?? '')).catch((err) => this.options.logger?.warn(`tasks: removing a deleted flow from the projects: ${String(err)}`)), { title: 'Removes a deleted flow from the members of the projects', system: true });
+    }
+
+    /** Stops listening (the server's shutdown). */
+    dispose(): void {
+        this.unsubscribeFlows?.();
+        this.unsubscribeFlows = undefined;
+        this.dropProviderWatches();
+    }
+
+    /** A flow was deleted: it is no longer a member of any project; the projects it was in are told (their members changed). */
+    async onFlowDeleted(flowId: string): Promise<void> {
+        if (!flowId) return;
+        const projectIds = await this.store.removeMembersOf('flow', flowId);
+        if (!projectIds.length) return;
+        const access = await this.access(SYSTEM_CALLER);
+        for (const project of await this.store.getProjects(projectIds)) {
+            const members = await this.store.getMembers(project.id);
+            await this.emit('task:project-changed', access, { project, members, role: 'admin', member: false }, { fields: ['members'] });
+        }
     }
 
     private now(): Date {
@@ -296,6 +333,13 @@ export class TasksService {
         const admin = caller.can(TASKS_PERMISSIONS.admin);
         const use = admin || caller.can(TASKS_PERMISSIONS.use);
         if (!use) throw TasksError.forbidden(TASKS_PERMISSIONS.use);
+        if (caller.flow) {
+            // A flow has no account and no groups: it acts with what it was granted, in the projects that list it as a member
+            const flow = caller.flow;
+            const subject: AccessSubject = { flowId: flow.id, groups: [], use, admin };
+            const scope: AccessScope = admin ? { all: true } : { userId: flowActorId(flow.id), groups: [] };
+            return { caller, userId: undefined, actorId: flowActorId(flow.id), actorName: `Flow: ${flow.name}`, subject, scope, identity: `f:${flow.id}`, flow };
+        }
         const userId = caller.userId;
         let groups: string[] = [];
         const dir = this.directory();
@@ -477,7 +521,20 @@ export class TasksService {
 
     private async names(ids: string[]): Promise<Map<string, string>> {
         const users = await this.usersByAnyId();
-        return new Map(unique(ids).map((id) => [id, users.get(id)?.name ?? (id === 'system' ? 'system' : id)]));
+        const flows = await this.flowNames(unique(ids).filter((id) => id.startsWith(FLOW_ACTOR_PREFIX)).map((id) => id.slice(FLOW_ACTOR_PREFIX.length)));
+        return new Map(unique(ids).map((id) => [id, id.startsWith(FLOW_ACTOR_PREFIX) ? `Flow: ${flows[id.slice(FLOW_ACTOR_PREFIX.length)] ?? '(deleted)'}` : (users.get(id)?.name ?? (id === 'system' ? 'system' : id))]));
+    }
+
+    /** The names of flows by id from the flows plugin (none known without it, or when it fails: a flow then reads as deleted). */
+    private async flowNames(ids: string[]): Promise<Record<string, string>> {
+        const port = this.options.flows?.();
+        if (!port || !ids.length) return {};
+        try {
+            return await port.flowNames(ids);
+        } catch (err) {
+            this.options.logger?.warn(`tasks: the names of flows: ${String(err)}`);
+            return {};
+        }
     }
 
     /** People named as assignees: ids or names of accounts that can see the project; anyone else is `invalid_field`, whether they exist or not. */
@@ -622,6 +679,8 @@ export class TasksService {
         if (!this.bus || !items.length) return;
         try {
             const audience = await this.audienceOf(ctx);
+            // A step of a flow publishes one event deeper than its run and keeps the run's correlation id; flows started by it tell the chain by `hops`
+            const chain = access.flow ? { hops: (access.flow.hops ?? 0) + 1, ...(access.flow.correlationId ? { correlationId: access.flow.correlationId } : {}) } : undefined;
             for (const data of items) {
                 await this.bus.publish(
                     type,
@@ -629,11 +688,12 @@ export class TasksService {
                         projectId: ctx.project.id,
                         projectKey: ctx.project.key,
                         ...(data.task ? { ref: formatRef(ctx.project.key, data.task.number), taskId: data.task.id, version: data.task.version } : { version: ctx.project.version }),
-                        actor: { id: access.actorId, name: access.actorName },
+                        actor: { id: access.actorId, name: access.actorName, ...(access.flow ? { flowId: access.flow.id, ...(access.flow.runId ? { runId: access.flow.runId } : {}) } : {}) },
                         ...(data.fields ? { fields: data.fields } : {}),
                         ...(data.move ? statusMoveData(data.move.from, data.move.to) : {}),
                     },
                     audience,
+                    chain,
                 );
             }
         } catch (err) {
@@ -748,9 +808,9 @@ export class TasksService {
         const statuses = this.defaultStatuses(project.id);
         let members: MemberRecord[] = access.userId ? [{ projectId: project.id, kind: 'user', subjectId: access.userId, role: 'admin' }] : [];
         if (body.members !== undefined) {
-            const extra = await this.memberList(body.members, project.id, 'members');
+            const extra = await this.memberList(body.members, project.id, 'members', access);
             members = [...extra, ...members.filter((m) => !extra.some((e) => e.kind === m.kind && e.subjectId === m.subjectId))];
-            if (!members.some((m) => m.role === 'admin') && access.userId) throw TasksError.invalidField('members', 'a project needs at least one admin');
+            if (!members.some((m) => m.role === 'admin' && m.kind !== 'flow') && access.userId) throw TasksError.invalidField('members', 'a project needs at least one admin');
         }
         try {
             await this.store.createProject(project, statuses, members);
@@ -829,7 +889,7 @@ export class TasksService {
 
     // ------------------------------------------------------------------ members
 
-    private async memberList(input: unknown, projectId: string, field: string): Promise<MemberRecord[]> {
+    private async memberList(input: unknown, projectId: string, field: string, access: Access, current: readonly MemberRecord[] = []): Promise<MemberRecord[]> {
         const list = isObject(input) && Array.isArray(input.members) ? input.members : input;
         if (!Array.isArray(list)) throw TasksError.invalidField(field, `${field} must be a list`);
         if (list.length > LIMITS.membersPerProject) throw TasksError.invalidField(field, `a project has at most ${LIMITS.membersPerProject} members`);
@@ -837,6 +897,8 @@ export class TasksService {
         const wanted = list.flatMap((item) => (isObject(item) && item.kind === 'user' && typeof item.subjectId === 'string' ? [item.subjectId.trim()] : []));
         const users = dir ? await this.directoryUsersFor(dir, (all) => wanted.some((id) => !all.some((u) => u.id === id || u.name.toLowerCase() === id.toLowerCase()))) : [];
         const groups = dir ? await dir.groupNames() : [];
+        const flowIds = list.flatMap((item) => (isObject(item) && item.kind === 'flow' && typeof item.subjectId === 'string' ? [item.subjectId.trim()] : []));
+        const flows = flowIds.length ? await this.flowNames(flowIds) : {};
         const out: MemberRecord[] = [];
         list.forEach((item, i) => {
             const at = `${field}[${i}]`;
@@ -854,6 +916,12 @@ export class TasksService {
                 if (!found) throw TasksError.invalidField(`${at}.subjectId`, `${subjectId} is not a group`);
                 subjectId = found;
             }
+            else if (kind === 'flow') {
+                // Only a flow that exists, and only a person who may read flows adds one (a flow already in the list stays when the list is saved again)
+                if (!this.options.flows?.()) throw TasksError.invalidField(`${at}.subjectId`, 'flows are not available: the flows plugin is not mounted');
+                if (!flows[subjectId]) throw TasksError.invalidField(`${at}.subjectId`, `${subjectId} is not a flow`);
+                if (!current.some((m) => m.kind === 'flow' && m.subjectId === subjectId) && !access.caller.can('flows:read')) throw TasksError.invalidField(`${at}.subjectId`, `${subjectId} is a flow you cannot read: adding one needs flows:read`);
+            }
             if (out.some((m) => m.kind === kind && m.subjectId.toLowerCase() === subjectId.toLowerCase())) throw TasksError.invalidField(`${at}.subjectId`, `${subjectId} is listed twice`);
             out.push({ projectId, kind, subjectId, role });
         });
@@ -868,15 +936,17 @@ export class TasksService {
 
     private async memberViews(members: MemberRecord[]) {
         const names = await this.names(members.filter((m) => m.kind === 'user').map((m) => m.subjectId));
-        const items = members.map((m) => ({ kind: m.kind, subjectId: m.subjectId, name: m.kind === 'user' ? (names.get(m.subjectId) ?? m.subjectId) : m.subjectId, role: m.role }));
+        const flows = await this.flowNames(members.filter((m) => m.kind === 'flow').map((m) => m.subjectId));
+        const nameOf = (m: MemberRecord) => (m.kind === 'user' ? (names.get(m.subjectId) ?? m.subjectId) : m.kind === 'flow' ? (flows[m.subjectId] ?? m.subjectId) : m.subjectId);
+        const items = members.map((m) => ({ kind: m.kind, subjectId: m.subjectId, name: nameOf(m), role: m.role }));
         return { items, total: items.length };
     }
 
     async setMembers(caller: TasksCaller, ref: string, input: unknown) {
         const access = await this.access(caller);
         const ctx = await this.project(access, ref, 'admin');
-        const members = await this.memberList(input, ctx.project.id, 'members');
-        if (!members.some((m) => m.role === 'admin')) throw TasksError.invalidField('members', 'a project needs at least one admin');
+        const members = await this.memberList(input, ctx.project.id, 'members', access, ctx.members);
+        if (!members.some((m) => m.role === 'admin' && m.kind !== 'flow')) throw TasksError.invalidField('members', 'a project needs at least one admin (a person or a group)');
         await this.store.replaceMembers(ctx.project.id, members, this.stamp());
         this.audit(access, 'project.members', ctx.project.key);
         await this.emit('task:project-changed', access, { ...ctx, members }, { fields: ['members'] });
@@ -1073,7 +1143,7 @@ export class TasksService {
         const access = await this.access(caller);
         const body = this.bodyOf(input);
         const ctx = await this.project(access, body.project, 'member');
-        if ((body.source !== undefined || body.sourceRef !== undefined) && !access.subject.admin) throw TasksError.forbidden(TASKS_PERMISSIONS.admin);
+        if (!access.flow && (body.source !== undefined || body.sourceRef !== undefined) && !access.subject.admin) throw TasksError.forbidden(TASKS_PERMISSIONS.admin);
         if (body.title === undefined) throw TasksError.invalidField('title', 'title is required');
         const fields = await this.updateInput(body, ctx, undefined);
         const statuses = await this.store.listStatuses(ctx.project.id);
@@ -1083,8 +1153,9 @@ export class TasksService {
         const id = randomUUID();
         const assignees = fields.assignees ?? [];
         const mentions = [...(await this.mentionsIn(fields.description ?? '', 'description', ctx))].map((u) => this.mention(id, null, u, access, now));
-        const source = body.source === undefined || body.source === null ? null : this.text(body.source, 'source', 64, { min: 1 });
-        const sourceRef = body.sourceRef === undefined || body.sourceRef === null ? null : this.text(body.sourceRef, 'sourceRef', 200, { min: 1 });
+        // A step of a flow says where the task came from: the flows plugin and the run (never what its config says)
+        const source = access.flow ? 'flows' : body.source === undefined || body.source === null ? null : this.text(body.source, 'source', 64, { min: 1 });
+        const sourceRef = access.flow ? (access.flow.runId ?? null) : body.sourceRef === undefined || body.sourceRef === null ? null : this.text(body.sourceRef, 'sourceRef', 200, { min: 1 });
         const task = await this.guardStatus(() =>
             this.store.createTask(
                 {
@@ -1094,7 +1165,7 @@ export class TasksService {
                     description: fields.description ?? '',
                     statusId: status.id,
                     priority: fields.priority ?? 'none',
-                    reporterId: access.userId ?? null,
+                    reporterId: access.userId ?? (access.flow ? access.actorId : null),
                     parentId: fields.parentId ?? null,
                     dueAt: fields.dueAt ?? null,
                     startAt: fields.startAt ?? null,
@@ -1607,6 +1678,25 @@ export class TasksService {
 
     // ------------------------------------------------------------------ my work
 
+    private providerWatches: Array<() => void> = [];
+
+    private dropProviderWatches(): void {
+        for (const off of this.providerWatches.splice(0)) off();
+    }
+
+    /**
+     * The cached My work counts go when an event a provider named in `invalidateOn` is published (the flows plugin: the events that open or close an
+     * approval), on every copy. Called when a provider is registered or removed and when the cache is set.
+     */
+    watchProviders(): void {
+        this.dropProviderWatches();
+        const cache = this.cache;
+        if (!cache) return;
+        for (const type of new Set(this.myWork.invalidateOn())) {
+            this.providerWatches.push(cache.invalidateOn(type, () => ['mywork'], { title: 'Drops the cached My work counts of the tasks plugin' }));
+        }
+    }
+
     async myWorkList(caller: TasksCaller, query: Record<string, unknown> = {}) {
         const access = await this.access(caller);
         const paging = pagingOf(query);
@@ -1655,7 +1745,7 @@ export class TasksService {
         };
         const cache = this.cache;
         if (!cache) return { ...(await run()), ...day() };
-        const counts = await cache.getOrCreate(`mywork-count:${access.userId ?? 'system'}|${access.identity}`, run, { ttl: LIST_CACHE_SECONDS, tags: ['lists', ...(access.userId ? [`mywork:${access.userId}`] : [])] });
+        const counts = await cache.getOrCreate(`mywork-count:${access.userId ?? 'system'}|${access.identity}`, run, { ttl: LIST_CACHE_SECONDS, tags: ['lists', 'mywork', ...(access.userId ? [`mywork:${access.userId}`] : [])] });
         return { ...counts, ...day() };
     }
 

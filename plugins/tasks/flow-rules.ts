@@ -65,7 +65,7 @@ export interface TaskEventLike {
     hops?: number;
     data: {
         projectKey?: string;
-        toStatusName?: string | null;
+        toStatusId?: string | null;
         toCategory?: string | null;
         /** Who changed the task: a flow's step carries `flowId` (and the run). */
         actor?: { id?: string; flowId?: string; runId?: string } | null;
@@ -76,16 +76,17 @@ export type StartDecision = { start: true } | { start: false; reason: 'event' | 
 
 /**
  * Whether a task event starts a flow with this trigger config (the membership of the flow in the project is checked separately, with the store):
- * the event is one of `on`; it is in the project; for `moved`, the status or category it moved to; the change was not made by a step of the
+ * the event is one of `on`; it is in the project; for `moved`, the status (by name, among the project's `statuses`) or category it moved to; the change was not made by a step of the
  * flow itself (a flow never starts itself; another flow's change does start it); and the chain of flows is not deeper than
  * {@link FLOW_TRIGGER_MAX_DEPTH} (`hops`, the number of events between a person's change and this one).
  */
-export function decideTaskTrigger(config: TaskTriggerConfig, flowId: string, event: TaskEventLike): StartDecision {
+export function decideTaskTrigger(config: TaskTriggerConfig, flowId: string, event: TaskEventLike, statuses: ReadonlyArray<{ id: string; name: string }> = []): StartDecision {
     const on = TRIGGER_ON.find((o) => EVENT_OF[o] === event.type);
     if (!on || !config.on.includes(on)) return { start: false, reason: 'event' };
     if (String(event.data.projectKey ?? '').toUpperCase() !== config.project.toUpperCase()) return { start: false, reason: 'project' };
     if (on === 'moved') {
-        if (config.toStatus !== undefined && looseName(String(event.data.toStatusName ?? '')) !== looseName(config.toStatus)) return { start: false, reason: 'status' };
+        // The event names the status by id (never by name: an event carries no values); its name is the project's status of that id
+        if (config.toStatus !== undefined && looseName(statuses.find((s) => s.id === event.data.toStatusId)?.name ?? '') !== looseName(config.toStatus)) return { start: false, reason: 'status' };
         if (config.toCategory !== undefined && event.data.toCategory !== config.toCategory) return { start: false, reason: 'category' };
     }
     if (event.data.actor?.flowId !== undefined && event.data.actor.flowId === flowId) return { start: false, reason: 'self' };

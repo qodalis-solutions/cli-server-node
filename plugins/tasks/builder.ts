@@ -1,7 +1,7 @@
 import type { CliConsoleModulePage } from '@qodalis/cli-server-abstractions';
 import { tasksConsolePage } from './console-page';
 import type { Router } from 'express';
-import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus, ICliNotifications, FlowsNamesPort } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { TasksActions } from './actions';
 import { CliTasksCommandProcessor } from './commands';
@@ -183,7 +183,9 @@ export class CliTasksBuilder {
         const store = this.store ?? new MemoryTasksStore();
         let directory = this.directoryFn;
         let mountedNotifications: ICliNotifications | undefined;
+        let flows: () => FlowsNamesPort | undefined = () => undefined;
         const service = new TasksService({
+            flows: () => flows(),
             store,
             directory: () => directory?.(),
             settings: () => this.settingsFn(),
@@ -265,6 +267,7 @@ export class CliTasksBuilder {
                 // The cached lists and boards hold titles of private projects: the Cache page shows their keys and sizes, never their values
                 (cache as { declarePrivate?: () => void }).declarePrivate?.();
                 for (const off of unregisterCache.splice(0)) off();
+                service.watchProviders();
                 // The cached boards and lists go when a task event arrives, on every copy: the tags are the project's and the cross-project lists'
                 // The cached user directory goes when the users plugin publishes that an account or a group changed
                 for (const pattern of ['user:*', 'group:*']) unregisterCache.push(cache.local.invalidateOn(pattern, () => [DIRECTORY_TAG], { title: 'Drops the cached user directory of the tasks plugin' }));
@@ -278,6 +281,7 @@ export class CliTasksBuilder {
             },
             setServices: (services) => {
                 if (!this.directoryExplicit) directory = () => usersDirectory(services);
+                flows = () => services.get<FlowsNamesPort>('flows');
             },
             setNotifications: (notifications) => {
                 if (!this.notificationsExplicit) mountedNotifications = notifications;
@@ -289,6 +293,7 @@ export class CliTasksBuilder {
                 await service.whenNotified();
                 for (const id of jobsRegistered.splice(0)) scheduler?.unregister?.(id);
                 for (const off of unregisterCache.splice(0)) off();
+                service.dispose();
                 await store.close();
             },
         };

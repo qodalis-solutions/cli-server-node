@@ -1,38 +1,8 @@
-import type { Priority } from './model';
+import type { MyWorkItem, MyWorkProvider, MyWorkUser } from '@qodalis/cli-server-abstractions';
 import { MY_WORK_KINDS } from './store';
 
-/** One entry of My work (section 8). */
-export interface MyWorkItem {
-    kind: string;
-    id: string;
-    title: string;
-    subtitle: string;
-    url: string;
-    dueAt: string | null;
-    priority: Priority | null;
-    state: string;
-    source: string;
-    createdAt: string;
-}
-
-/** Who a provider answers for. */
-export interface MyWorkUser {
-    userId?: string;
-    userName?: string;
-    permissions?: string[];
-    can(permission: string): boolean;
-}
-
-/**
- * What another plugin registers with `tasks.myWork.register(...)` (the flows plugin: kind `approval`). `list` answers at most `limit`
- * items of the asked kinds, most urgent first; `count` the number of items per kind.
- */
-export interface MyWorkProvider {
-    source: string;
-    kinds: string[];
-    list(user: MyWorkUser, query: { kinds: string[]; limit: number }): Promise<MyWorkItem[]>;
-    count(user: MyWorkUser): Promise<Record<string, number>>;
-}
+/** One entry of My work (section 8), the provider contract and who a provider answers for: shared with the plugins that register providers. */
+export type { MyWorkItem, MyWorkProvider, MyWorkUser };
 
 const KIND_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -52,6 +22,8 @@ export class MyWorkRegistry {
     constructor(
         private readonly timeoutMs: number,
         private readonly warn: (message: string) => void = () => undefined,
+        /** Told when a provider is added or removed. */
+        private readonly changed: () => void = () => undefined,
     ) {}
 
     /** Registers a provider; returns the function that removes it. A source or a kind in use, or a kind of the tasks plugin, throws. */
@@ -65,10 +37,17 @@ export class MyWorkRegistry {
             if ((MY_WORK_KINDS as readonly string[]).includes(kind) || this.kinds().includes(kind)) throw new Error(`the My work kind ${kind} is taken`);
         }
         this.providers.push(provider);
+        this.changed();
         return () => {
             const i = this.providers.indexOf(provider);
             if (i >= 0) this.providers.splice(i, 1);
+            this.changed();
         };
+    }
+
+    /** The event types the providers named in `invalidateOn`. */
+    invalidateOn(): string[] {
+        return this.providers.flatMap((p) => p.invalidateOn ?? []);
     }
 
     kinds(): string[] {
