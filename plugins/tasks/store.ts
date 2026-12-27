@@ -109,6 +109,8 @@ export interface TaskChange {
      * the write (renumbering on a tie, once), so the rank is never planned from a read that is older than the write. It sets `rank`.
      */
     place?: { statusId: string; before?: string; after?: string };
+    /** The task's project, when the caller knows it: the store locks the status row first, before any plain read (without it the project is read first). */
+    projectId?: string;
     now: string;
 }
 
@@ -162,7 +164,7 @@ export interface MovedTask {
 }
 
 /** The effect a status change has on the `completedAt` of the tasks it holds. */
-export type CompletedEffect = 'set' | 'clear' | 'keep';
+export type CompletedEffect = 'set' | 'clear' | 'keep' | 'bump';
 
 /**
  * Where projects, tasks and their people live. Both stores (memory, SQL) keep to one contract; the service decides, the store writes
@@ -190,7 +192,7 @@ export interface TasksStore {
     listStatuses(projectId: string): Promise<StatusRecord[]>;
     getStatuses(ids: string[]): Promise<StatusRecord[]>;
     insertStatus(status: StatusRecord, now: string): Promise<void>;
-    /** Saves the name, category and color; `completed` says what the change does to the `completedAt` of its tasks (set or clear: their versions go up by one). */
+    /** Saves the name, category and color; `completed` says what the change does to the `completedAt` of its tasks (`set` or `clear`), or that the category changed without it (`bump`); in all three their versions go up by one. */
     updateStatus(status: StatusRecord, completed: CompletedEffect, now: string): Promise<void>;
     reorderStatuses(projectId: string, ids: string[], now: string): Promise<void>;
     /** Moves the tasks to `moveTo` (after its last task, in their order, with `completedAt` as `completed` says) and deletes the status. Every task moved gets a new version. Returns the tasks moved that are not deleted. */

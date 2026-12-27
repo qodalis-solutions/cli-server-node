@@ -186,7 +186,7 @@ export class MemoryTasksStore implements TasksStore {
         for (const t of this.tasks.values()) {
             if (t.statusId !== status.id || t.deletedAt !== null) continue;
             if (completed === 'set') t.completedAt = t.completedAt ?? now;
-            else t.completedAt = null;
+            else if (completed === 'clear') t.completedAt = null;
             t.version += 1;
             t.updatedAt = now;
         }
@@ -334,8 +334,13 @@ export class MemoryTasksStore implements TasksStore {
     async updateTask(id: string, change: TaskChange): Promise<Updated<TaskRecord>> {
         const task = this.tasks.get(id);
         if (!task || task.deletedAt !== null) return { ok: false, reason: 'not_found' };
-        if (change.set.statusId !== undefined && this.statuses.get(change.set.statusId)?.projectId !== task.projectId) throw new StatusGoneError(change.set.statusId);
+        // The status the task is written into (a move inside its column carries only `place`) must still be one of its project
+        for (const target of new Set([change.set.statusId, change.place?.statusId])) {
+            if (target !== undefined && this.statuses.get(target)?.projectId !== task.projectId) throw new StatusGoneError(target);
+        }
         if (change.expectedVersion !== undefined && task.version !== change.expectedVersion) return { ok: false, reason: 'conflict', current: clone(task) };
+        // ... and the task must still be in it when `set` has no status
+        if (change.place && change.set.statusId === undefined && task.statusId !== change.place.statusId) throw new StatusGoneError(change.place.statusId);
         let renumberAfter = !!change.renumberColumn;
         const set = { ...change.set };
         if (change.place) {

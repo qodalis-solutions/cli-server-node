@@ -559,6 +559,7 @@ export class SqlTasksStore implements TasksStore {
             await db.query(`UPDATE ${t('Statuses')} SET ${q('Name')} = ?, ${q('Category')} = ?, ${q('Color')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('Id')} = ?`, [s.name, s.category, s.color, now, s.id]);
             if (completed === 'set') await db.query(`UPDATE ${t('Tasks')} SET ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ?), ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ? WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [now, now, s.id]);
             else if (completed === 'clear') await db.query(`UPDATE ${t('Tasks')} SET ${q('CompletedAt')} = NULL, ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ? WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [now, s.id]);
+            else if (completed === 'bump') await db.query(`UPDATE ${t('Tasks')} SET ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ? WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [now, s.id]);
         });
     }
 
@@ -576,7 +577,9 @@ export class SqlTasksStore implements TasksStore {
                 if (!(await SqlTasksStore.lockStatus(c, sid, projectId))) throw new StatusGoneError(sid);
             }
             // Every task of the status, deleted ones too (they keep a status), in their order
-            const moving = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('ProjectId')} = ? ORDER BY ${q('Rank')}, ${q('Id')}`, [id, projectId]);
+            // (locked: a task that is being moved out meanwhile waits, and the UPDATE below is guarded by the status it leaves)
+            const { hint, suffix } = SqlTasksStore.lock(db.dialect);
+            const moving = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Tasks')}${hint} WHERE ${q('StatusId')} = ? AND ${q('ProjectId')} = ? ORDER BY ${q('Rank')}, ${q('Id')}${suffix}`, [id, projectId]);
             const lastRows = await db.query<Row>(`SELECT ${q('Rank')} FROM ${t('Tasks')} WHERE ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL ORDER BY ${q('Rank')} DESC, ${q('Id')} DESC${SqlTasksStore.limit(db.dialect, 1).sql}`, [moveTo, ...SqlTasksStore.limit(db.dialect, 1).params]);
             let last: string | null = lastRows.length ? String(lastRows[0].Rank) : null;
             let long = false;
@@ -584,7 +587,7 @@ export class SqlTasksStore implements TasksStore {
                 last = rankAfter(last);
                 if (last.length > 64) long = true;
                 const completedSql = completed === 'set' ? `, ${q('CompletedAt')} = COALESCE(${q('CompletedAt')}, ?)` : completed === 'clear' ? `, ${q('CompletedAt')} = NULL` : '';
-                await db.query(`UPDATE ${t('Tasks')} SET ${q('StatusId')} = ?, ${q('Rank')} = ?, ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ?${completedSql} WHERE ${q('Id')} = ?`, [moveTo, last, now, ...(completed === 'set' ? [now] : []), String(r.Id)]);
+                await db.query(`UPDATE ${t('Tasks')} SET ${q('StatusId')} = ?, ${q('Rank')} = ?, ${q('Version')} = ${q('Version')} + 1, ${q('UpdatedAt')} = ?${completedSql} WHERE ${q('Id')} = ? AND ${q('StatusId')} = ?`, [moveTo, last, now, ...(completed === 'set' ? [now] : []), String(r.Id), id]);
             }
             await db.query(`DELETE FROM ${t('Statuses')} WHERE ${q('Id')} = ? AND ${q('ProjectId')} = ?`, [id, projectId]);
             // Positions stay a gapless order
@@ -593,7 +596,8 @@ export class SqlTasksStore implements TasksStore {
             if (long) await SqlTasksStore.renumber(c, moveTo, now, false);
             const out: MovedTask[] = [];
             for (const part of chunks(moving.map((r) => String(r.Id)))) {
-                for (const r of await db.query<Row>(`SELECT ${q('Id')}, ${q('Number')}, ${q('Version')} FROM ${t('Tasks')} WHERE ${q('Id')} IN (${marks(part.length)}) AND ${q('DeletedAt')} IS NULL`, part)) out.push({ id: String(r.Id), number: num(r.Number), version: num(r.Version) });
+                // Only the tasks that really went to the target: one that left the status meanwhile was not touched
+                for (const r of await db.query<Row>(`SELECT ${q('Id')}, ${q('Number')}, ${q('Version')} FROM ${t('Tasks')} WHERE ${q('Id')} IN (${marks(part.length)}) AND ${q('StatusId')} = ? AND ${q('DeletedAt')} IS NULL`, [...part, moveTo])) out.push({ id: String(r.Id), number: num(r.Number), version: num(r.Version) });
             }
             return out;
         });
@@ -647,16 +651,34 @@ export class SqlTasksStore implements TasksStore {
         }
     }
 
-    private static async writeWatchers(c: Ctx, taskId: string, userIds: string[], now: string): Promise<void> {
-        for (const userId of new Set(userIds)) {
-            const exists = await c.db.query<Row>(`SELECT 1 AS ${c.q('X')} FROM ${c.t('Watchers')} WHERE ${c.q('TaskId')} = ? AND ${c.q('UserId')} = ?`, [taskId, userId]);
-            if (!exists.length) await c.db.query(`INSERT INTO ${c.t('Watchers')} (${['TaskId', 'UserId', 'CreatedAt', 'UpdatedAt'].map(c.q).join(', ')}) VALUES (?, ?, ?, ?)`, [taskId, userId, now, now]);
+    /**
+     * Inserts a row of a link table (primary key `keys`) unless it is there: one statement, so two writers adding the same row both succeed and no primary
+     * key error aborts a PostgreSQL transaction (SQLite and PostgreSQL `ON CONFLICT DO NOTHING`, MySQL `ON DUPLICATE KEY UPDATE` that changes nothing, SQL Server
+     * `WHERE NOT EXISTS` under `UPDLOCK, HOLDLOCK`).
+     */
+    private static async insertOnce(c: Ctx, table: 'Watchers' | 'Assignees' | 'TaskLabels', columns: string[], values: unknown[], keys: string[]): Promise<void> {
+        const { q, db } = c;
+        const list = columns.map(q).join(', ');
+        if (db.dialect === 'mssql') {
+            const keyValues = keys.map((k) => values[columns.indexOf(k)]);
+            await db.query(
+                `INSERT INTO ${c.t(table)} (${list}) SELECT ${marks(columns.length)} WHERE NOT EXISTS (SELECT 1 FROM ${c.t(table)} WITH (UPDLOCK, HOLDLOCK) WHERE ${keys.map((k) => `${q(k)} = ?`).join(' AND ')})`,
+                [...values, ...keyValues],
+            );
+        } else if (db.dialect === 'mysql') {
+            await db.query(`INSERT INTO ${c.t(table)} (${list}) VALUES (${marks(columns.length)}) ON DUPLICATE KEY UPDATE ${q(keys[0])} = ${q(keys[0])}`, values);
+        } else {
+            await db.query(`INSERT INTO ${c.t(table)} (${list}) VALUES (${marks(columns.length)}) ON CONFLICT DO NOTHING`, values);
         }
+    }
+
+    private static async writeWatchers(c: Ctx, taskId: string, userIds: string[], now: string): Promise<void> {
+        for (const userId of new Set(userIds)) await SqlTasksStore.insertOnce(c, 'Watchers', ['TaskId', 'UserId', 'CreatedAt', 'UpdatedAt'], [taskId, userId, now, now], ['TaskId', 'UserId']);
     }
 
     private static async writeLinks(c: Ctx, table: 'Assignees' | 'TaskLabels', column: 'UserId' | 'LabelId', taskId: string, ids: string[], now: string): Promise<void> {
         await c.db.query(`DELETE FROM ${c.t(table)} WHERE ${c.q('TaskId')} = ?`, [taskId]);
-        for (const id of ids) await c.db.query(`INSERT INTO ${c.t(table)} (${['TaskId', column, 'CreatedAt', 'UpdatedAt'].map(c.q).join(', ')}) VALUES (?, ?, ?, ?)`, [taskId, id, now, now]);
+        for (const id of new Set(ids)) await SqlTasksStore.insertOnce(c, table, ['TaskId', column, 'CreatedAt', 'UpdatedAt'], [taskId, id, now, now], ['TaskId', column]);
     }
 
     async createTask(input: NewTask, now: string): Promise<TaskRecord> {
@@ -778,18 +800,26 @@ export class SqlTasksStore implements TasksStore {
         return this.tx(async (c) => {
             const { db, t, q } = c;
             const { hint, suffix } = SqlTasksStore.lock(db.dialect);
-            // A task written into a status: that status is locked first (as in a status delete) and must still be one of the task's project
+            // A task written into a status: that status row is locked FIRST, before any plain read (a plain read fixes the snapshot of a MySQL REPEATABLE READ
+            // transaction, and the neighbours read afterwards must be the committed ones), as in a status delete; it must still be one of the task's project.
+            // The service gives the project; without it the task's project is read (a plain read, so only for callers that cannot say).
             const target = change.place?.statusId ?? change.set.statusId;
             if (target !== undefined) {
-                const owner = await db.query<Row>(`SELECT ${q('ProjectId')} FROM ${t('Tasks')} WHERE ${q('Id')} = ?`, [id]);
-                if (owner.length && !(await SqlTasksStore.lockStatus(c, target, String(owner[0].ProjectId)))) throw new StatusGoneError(target);
+                let projectId = change.projectId;
+                if (projectId === undefined) {
+                    const owner = await db.query<Row>(`SELECT ${q('ProjectId')} FROM ${t('Tasks')} WHERE ${q('Id')} = ?`, [id]);
+                    projectId = owner.length ? String(owner[0].ProjectId) : undefined;
+                }
+                if (projectId !== undefined && !(await SqlTasksStore.lockStatus(c, target, projectId))) throw new StatusGoneError(target);
             }
-            const locked = await db.query<Row>(`SELECT ${q('Version')}, ${q('DeletedAt')} FROM ${t('Tasks')}${hint} WHERE ${q('Id')} = ?${suffix}`, [id]);
+            const locked = await db.query<Row>(`SELECT ${q('Version')}, ${q('DeletedAt')}, ${q('StatusId')} FROM ${t('Tasks')}${hint} WHERE ${q('Id')} = ?${suffix}`, [id]);
             if (!locked.length || locked[0].DeletedAt !== null) return { ok: false, reason: 'not_found' } as const;
             if (change.expectedVersion !== undefined && num(locked[0].Version) !== change.expectedVersion) {
                 const current = (await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [id]))!;
                 return { ok: false, reason: 'conflict', current } as const;
             }
+            // A move inside the column (`place` without a status in `set`): the task must still be in it
+            if (change.place && change.set.statusId === undefined && String(locked[0].StatusId) !== change.place.statusId) throw new StatusGoneError(change.place.statusId);
             const set = { ...change.set };
             let renumberAfter = !!change.renumberColumn;
             if (change.place) {
@@ -895,6 +925,9 @@ export class SqlTasksStore implements TasksStore {
         const tx = TX[c.db.dialect];
         await c.db.exec(tx.begin);
         try {
+            // The status row first, before the plain read of the column
+            const { hint, suffix } = SqlTasksStore.lock(c.db.dialect);
+            await c.db.query(`SELECT ${c.q('Id')} FROM ${c.t('Statuses')}${hint} WHERE ${c.q('Id')} = ?${suffix}`, [statusId]);
             await run();
             await c.db.exec(tx.commit);
         } catch (err) {

@@ -891,7 +891,8 @@ export class TasksService {
             next.category = this.oneOf(body.category, 'category', CATEGORIES);
             if (next.category !== status.category) {
                 if (changeCategoryProblem(all, status.id, next.category)) throw TasksError.lastOfCategory('last_of_category', 'a project keeps at least one todo and one done status');
-                completed = next.category === 'done' ? 'set' : status.category === 'done' ? 'clear' : 'keep';
+                // Any change of category bumps the versions of the tasks; only a change into or out of done sets or clears completedAt
+                completed = next.category === 'done' ? 'set' : status.category === 'done' ? 'clear' : 'bump';
             }
         }
         await this.store.updateStatus(next, completed, this.stamp());
@@ -1157,6 +1158,7 @@ export class TasksService {
         if (!changed.length) return task;
         const result = await this.guardStatus(() => this.store.updateTask(task.id, {
             expectedVersion,
+            projectId: task.projectId,
             set,
             assignees,
             labels,
@@ -1250,7 +1252,7 @@ export class TasksService {
             activity.push(this.activity(task.id, access, now, 'changed', 'status', from ? { id: from.id, name: from.name } : null, { id: to.id, name: to.name }));
             fields.splice(0, 1, 'status');
         }
-        const result = await this.guardStatus(() => this.store.updateTask(task.id, { set, place: { statusId: to.id, before, after }, activity, watchers: [], mentions: [], now }));
+        const result = await this.guardStatus(() => this.store.updateTask(task.id, { projectId: task.projectId, set, place: { statusId: to.id, before, after }, activity, watchers: [], mentions: [], now }));
         if (!result.ok) throw TasksError.notFound();
         await this.emit('task:moved', access, ctx, { task: result.value, fields, move: { from: statuses.find((s) => s.id === task.statusId), to } });
         if (to.id !== task.statusId) this.tell(access, ctx, result.value, async () => ({ statusAudience: await this.store.listWatchers(task.id) }), { statusName: to.name }, `v${result.value.version}`);
@@ -1603,7 +1605,7 @@ export class TasksService {
         };
         const cache = this.cache;
         if (!cache) return run();
-        return cache.getOrCreate(`mywork-count:${access.identity}`, run, { ttl: LIST_CACHE_SECONDS, tags: ['lists', ...(access.userId ? [`mywork:${access.userId}`] : [])] });
+        return cache.getOrCreate(`mywork-count:${access.userId ?? 'system'}|${access.identity}`, run, { ttl: LIST_CACHE_SECONDS, tags: ['lists', ...(access.userId ? [`mywork:${access.userId}`] : [])] });
     }
 
     /**
