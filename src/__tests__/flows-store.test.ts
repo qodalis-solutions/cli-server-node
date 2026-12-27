@@ -1,5 +1,5 @@
 /**
- * The flows stores: one suite run against the memory store, SQLite (and PostgreSQL when FLOWS_TEST_PG is set), then the
+ * The flows stores: one suite run against the memory store, SQLite (and PostgreSQL, MySQL and SQL Server when QCLI_TEST_POSTGRES, QCLI_TEST_MYSQL and QCLI_TEST_MSSQL are set), then the
  * counted tests of contract section 9a on a connection that records its statements, and two stores on one database.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { sqliteConnection, type CliSqlConnection, type CliSqlSession } from '@qodalis/cli-server-plugin-databases';
+import { REAL_KINDS, openPool } from './tasks-test-helpers';
 import { MemoryFlowsStore } from '../../plugins/flows/memory-store';
 import { FLOWS_TABLES, SqlFlowsStore } from '../../plugins/flows/sql-store';
 import type { FlowTaskRecord } from '../../plugins/flows/tasks/model';
@@ -1070,21 +1071,20 @@ const sqliteHarness = async (): Promise<Harness> => {
 sharedSuite('memory', async () => ({ store: new MemoryFlowsStore(), cleanup: async () => undefined }));
 sharedSuite('sqlite', sqliteHarness);
 
-const PG = process.env.FLOWS_TEST_PG;
-if (PG) {
-    sharedSuite('postgresql', async () => {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { Pool } = require('pg') as typeof import('pg');
-        const { postgresConnection } = await import('@qodalis/cli-server-plugin-databases');
-        const pool = new Pool({ connectionString: PG, max: 10 });
+// The real databases, from the variables the other SQL tests use: QCLI_TEST_POSTGRES, QCLI_TEST_MYSQL, QCLI_TEST_MSSQL (a kind is skipped when its variable is not set)
+const PG = process.env.QCLI_TEST_POSTGRES;
+for (const kind of REAL_KINDS) {
+    sharedSuite(kind, async () => {
+        const { connection, close } = await openPool(kind);
         const prefix = `T${Math.random().toString(36).slice(2, 8)}`;
-        const store = new SqlFlowsStore({ connection: postgresConnection(pool as never), tablePrefix: prefix });
+        const store = new SqlFlowsStore({ connection, tablePrefix: prefix });
         return {
             store,
             cleanup: async () => {
                 await store.ready();
-                for (const table of [...FLOWS_TABLES].reverse().concat(['MigrationRuns', 'Migrations'] as never)) await pool.query(`DROP TABLE IF EXISTS "${prefix}${table}"`);
-                await pool.end();
+                const quote = (n: string) => (kind === 'mysql' ? `\`${n}\`` : `"${n}"`);
+                for (const table of [...FLOWS_TABLES].reverse().concat(['MigrationRuns', 'Migrations'] as never)) await connection.session((x) => x.exec(`DROP TABLE IF EXISTS ${quote(`${prefix}${table}`)}`));
+                await close();
             },
         };
     });

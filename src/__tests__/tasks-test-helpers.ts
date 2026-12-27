@@ -57,7 +57,7 @@ export interface RealDatabase {
 const realDatabases = new Map<RealKind, Promise<RealDatabase>>();
 const closers: Array<() => Promise<void>> = [];
 
-async function openPool(kind: RealKind): Promise<{ connection: CliSqlConnection; close(): Promise<void> }> {
+export async function openPool(kind: RealKind): Promise<{ connection: CliSqlConnection; close(): Promise<void> }> {
     if (kind === 'postgres') {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { Pool } = require('pg') as typeof import('pg');
