@@ -34,13 +34,14 @@ function demoSteps(seen: Seen): FlowStepType[] {
         title: 'Demo event',
         group: 'trigger',
         ports: ['out'],
-        configSchema: { type: 'object', properties: { project: { type: 'string' }, boom: { type: 'boolean' } } },
+        configSchema: { type: 'object', properties: { project: { type: 'string' }, boom: { type: 'boolean' }, refuse: { type: 'string' } } },
         eventTrigger: {
             events: () => ['demo:changed'],
             matches: (event, config) => String(event.data.project) === String(config.project),
             accept: (event, config, flow) => {
                 seen.accepted.push({ flow: flow.name, type: event.type });
                 if (config.boom === true) throw new Error('requires tasks:use');
+                if (config.refuse) return { refused: { code: String(config.refuse), message: `refused: ${String(config.refuse)}` } };
                 return { input: { project: event.data.project } };
             },
         },
@@ -83,13 +84,14 @@ afterEach(async () => {
         w.cli.logSocketManager.dispose();
     }
 });
-async function start(): Promise<World> {
+async function start(clock?: () => Date): Promise<World> {
     const cli = createCliServer({ allowAnonymousAdmin: true });
     const seen: Seen = { accepted: [], resolved: 0, boomOnResolve: false };
     const demo = { prefix: '/api/v1/qcli/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: demoSteps(seen) } };
     const flows = new CliFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
+        .setClock(clock ?? (() => new Date()))
         .setEventCatalog(() => ({ find: (type: string) => (type === 'flow:published' ? ({ type, source: 'flows', audience: { permission: 'flows:read' } } as never) : undefined) }))
         .build();
     cli.mountPlugin(demo);
@@ -239,4 +241,96 @@ describe('failEventWaits ends all the waits, however many (pages of 100)', () =>
         await until(async () => (await w.flows.service.runs(SYSTEM_CALLER, { flow: flow.id, status: 'failed', size: 1 })).total === 100, 30_000);
         expect(await w.flows.store.eventWaitsOfTypes(['demo:ping'])).toHaveLength(0);
     }, 90_000);
+});
+
+describe('lastTriggerError records refusals the flow owner must fix (shape { message, at, code? })', () => {
+    it('each cause sets it with its code: a throw is error, a refusal is forbidden or not_member, the event permission is forbidden', async () => {
+        const w = await start();
+        const boom = await publish(w, 'boom', { type: 'trigger.demo', config: { project: 'P', boom: true } });
+        const forbidden = await publish(w, 'forbidden', { type: 'trigger.demo', config: { project: 'P', refuse: 'forbidden' } });
+        const member = await publish(w, 'member', { type: 'trigger.demo', config: { project: 'P', refuse: 'not_member' } });
+        const perm = await publish(w, 'perm', { type: 'trigger.perm', config: {} });
+        await until(() => w.flows.triggers.index.match('demo:changed').length === 3 || undefined);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await w.cli.eventBus.publish('flow:published', { flowId: 'x', name: 'x' }, {} as never);
+        const read = async (id: string) => (await until(async () => (await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError)) as { message: string; at: string; code?: string };
+        expect(await read(boom)).toMatchObject({ code: 'error', message: expect.stringContaining('requires tasks:use') });
+        expect(await read(forbidden)).toMatchObject({ code: 'forbidden', message: 'refused: forbidden' });
+        expect(await read(member)).toMatchObject({ code: 'not_member', message: 'refused: not_member' });
+        expect(await read(perm)).toMatchObject({ code: 'forbidden', message: 'the flow is not granted flows:read' });
+    });
+
+    it('is shown by GET /flows and GET /flows/{id}', async () => {
+        const w = await start();
+        const id = await publish(w, 'shown', { type: 'trigger.demo', config: { project: 'P', refuse: 'forbidden' } });
+        await until(() => w.flows.triggers.index.match('demo:changed').length === 1 || undefined);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await until(async () => (await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError);
+        const one = await request(w.cli.app).get(`/api/v1/qcli/flows/${id}`).expect(200);
+        expect(one.body.lastTriggerError).toMatchObject({ code: 'forbidden' });
+        const list = await request(w.cli.app).get('/api/v1/qcli/flows').expect(200);
+        expect((list.body.items as Array<{ name: string; lastTriggerError?: { code: string } }>).find((f) => f.name === 'shown')?.lastTriggerError).toMatchObject({ code: 'forbidden' });
+    });
+
+    it('a busy stream writes once a minute: later events within the minute change nothing, an older one is written again', async () => {
+        let now = new Date('2026-12-28T10:00:00.000Z');
+        const w = await start(() => now);
+        const id = await publish(w, 'busy', { type: 'trigger.demo', config: { project: 'P', refuse: 'forbidden' } });
+        await until(() => w.flows.triggers.index.match('demo:changed').length === 1 || undefined);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        const first = (await until(async () => (await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError)) as { at: string };
+        for (let i = 0; i < 5; i++) {
+            now = new Date(now.getTime() + 5_000);
+            await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        }
+        await sleep(500);
+        await w.flows.triggers.flush();
+        expect(((await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError as { at: string }).at).toBe(first.at);
+        now = new Date(now.getTime() + 61_000);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await until(async () => ((await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError as { at: string }).at !== first.at);
+    });
+
+    it('a start by the trigger clears it, and so does publishing a new version', async () => {
+        const w = await start();
+        // the first event is refused, the flow is then changed to accept
+        const id = await publish(w, 'clears', { type: 'trigger.demo', config: { project: 'P', refuse: 'forbidden' } });
+        await until(() => w.flows.triggers.index.match('demo:changed').length === 1 || undefined);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await until(async () => (await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError);
+        const draft = await w.flows.service.get(SYSTEM_CALLER, id);
+        await w.flows.service.saveDraft(SYSTEM_CALLER, id, { definition: { ...draft.definition, nodes: draft.definition.nodes.map((n: any) => (n.id === 'trigger' ? { ...n, config: { project: 'P' } } : n)) }, expectedRevision: draft.draftRevision });
+        // publishing clears it
+        await w.flows.service.publish(SYSTEM_CALLER, id, {});
+        expect((await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError).toBeUndefined();
+        // a refusal again, then a start clears it: a second flow accepts after its first refusal
+        const two = await publish(w, 'two', { type: 'trigger.demo', config: { project: 'P', refuse: 'not_member' } });
+        await until(() => w.flows.triggers.index.match('demo:changed').length === 2 || undefined);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await until(async () => (await w.flows.service.get(SYSTEM_CALLER, two)).lastTriggerError);
+        await until(async () => (await runsOf(w, id)).length >= 1);
+        expect((await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError).toBeUndefined();
+        // the start of the trigger itself clears the stored error of that flow
+        w.flows.triggers.recordError(id, { message: 'old', code: 'error' });
+        expect((await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError).toBeDefined();
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await until(async () => !(await w.flows.service.get(SYSTEM_CALLER, id)).lastTriggerError);
+    });
+
+    it('an overlap refusal is no error', async () => {
+        const w = await start();
+        const hold = await w.flows.service.create(SYSTEM_CALLER, {
+            name: 'overlap',
+            definition: { schema: 1, limits: { overlap: 'skip', maxConcurrentRuns: 1 }, nodes: [{ id: 'trigger', type: 'trigger.demo', config: { project: 'P' } }, { id: 'hold', type: 'demo.hold', config: { key: 'o' } }, { id: 'finish', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 'hold', port: 'out' }, { id: 'e2', from: 'hold', to: 'finish', port: 'out' }] },
+        });
+        await w.flows.service.publish(SYSTEM_CALLER, hold.id, {});
+        await w.flows.service.setEnabled(SYSTEM_CALLER, hold.id, true);
+        await until(() => w.flows.triggers.index.match('demo:changed').length === 1 || undefined);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await until(async () => (await runsOf(w, hold.id)).length === 1);
+        await w.cli.eventBus.publish('demo:changed', { project: 'P' }, {} as never);
+        await sleep(600);
+        expect(w.flows.triggers.dropped).toBeGreaterThan(0);
+        expect((await w.flows.service.get(SYSTEM_CALLER, hold.id)).lastTriggerError).toBeUndefined();
+    });
 });

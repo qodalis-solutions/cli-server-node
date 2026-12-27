@@ -107,9 +107,11 @@ export interface FlowEventTriggerSpec {
     maxHops?: number;
     /**
      * Decides whether one event (of a type {@link events} gave) starts a run of the flow, and with which input; undefined: it does not.
-     * May read what it needs (a store); a failure starts nothing and is logged.
+     * May read what it needs (a store); a failure starts nothing and is logged. A refusal the flow's owner must fix (`{ refused }`: `forbidden` for a missing
+     * permission, `not_member` for a project it is not a member of) starts nothing and is shown on the flow as its last trigger error; the message names only what
+     * the flow's own config names, never data of the event.
      */
-    accept(event: CliEvent, config: Record<string, unknown>, flow: { id: string; name: string; permissions: string[] }): Promise<{ input: unknown } | undefined> | { input: unknown } | undefined;
+    accept(event: CliEvent, config: Record<string, unknown>, flow: { id: string; name: string; permissions: string[] }): Promise<FlowTriggerDecision | undefined> | FlowTriggerDecision | undefined;
     /**
      * A synchronous, pure test of the event against the flow's config, called before the flow is counted or admitted (overlap, queue limits, depth):
      * an event of another project never uses up the flow's slots. False: the event is none of this flow's business. Absent: every event of
@@ -119,6 +121,9 @@ export interface FlowEventTriggerSpec {
 }
 
 /** What a signal delivers to a waiting step: the port it leaves by, its output and variables. */
+/** What a plugin trigger's `accept` answers: the run's input, or a refusal the flow's owner must fix. */
+export type FlowTriggerDecision = { input: unknown } | { refused: { code: 'forbidden' | 'not_member' | string; message: string } };
+
 export interface FlowSignalResult {
     port: string;
     output?: unknown;

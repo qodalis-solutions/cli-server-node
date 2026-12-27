@@ -20,7 +20,7 @@ export const TASKS_CONSOLE_MODULE: CliConsoleModuleInfo = {
     group: 'operations',
     order: 25,
     permission: 'tasks:use',
-    widgets: [],
+    widgets: ['menu'],
     search: '/list?q=',
 };
 

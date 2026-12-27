@@ -45,9 +45,9 @@ describe.each(ORDERS)('H3 with the tasks trigger (%s)', (order) => {
         await newTask(w, 'ann', 'RB');
         await until(async () => (await runsOf(w, 'other')).length === 2, 'both runs of the event flow');
         expect(await runsOf(w, 'nogrant')).toHaveLength(0);
-        // no `accept` ever threw: the flow without tasks:use is simply not a member of anything
+        // no `accept` ever threw: the flow without tasks:use is refused, and its owner is told on the flow
         const view = await w.flows.service.get(SYSTEM_CALLER, nogrant);
-        expect(view.lastTriggerError).toBeUndefined();
+        expect(view.lastTriggerError).toMatchObject({ code: 'forbidden', message: 'the flow is not granted tasks:use' });
         expect(view.issues.map((i: any) => i.code)).toContain('tasks_use_missing');
         expect(view.issues.find((i: any) => i.code === 'tasks_use_missing')).toMatchObject({ severity: 'warning' });
     });
@@ -65,12 +65,12 @@ describe.each(ORDERS)('H3 with the tasks trigger (%s)', (order) => {
         expect((await w.flows.service.get(SYSTEM_CALLER, id)).issues.map((i: any) => i.code)).not.toContain('not_a_member');
     });
 
-    it('accept itself answers undefined for a flow with no grant (it does not throw)', async () => {
+    it('accept itself answers a refusal for a flow with no grant (it does not throw)', async () => {
         const w = await startBoth({ order, users: USERS });
         await newProject(w, 'ann', 'RB');
         const trigger = step(w, 'trigger.task').eventTrigger!;
         const event = createCliEvent('task:created', { projectKey: 'RB', ref: 'RB-1' }, { source: 'tasks' } as never);
-        await expect(Promise.resolve(trigger.accept(event, { on: ['created'], project: 'RB' }, { id: 'f1', name: 'nogrant', permissions: [] }))).resolves.toBeUndefined();
+        await expect(Promise.resolve(trigger.accept(event, { on: ['created'], project: 'RB' }, { id: 'f1', name: 'nogrant', permissions: [] }))).resolves.toEqual({ refused: { code: 'forbidden', message: 'the flow is not granted tasks:use' } });
         expect(trigger.matches!(event, { on: ['created'], project: 'RB' }, { id: 'f1', name: 'x' })).toBe(true);
         expect(trigger.matches!(event, { on: ['created'], project: 'OTHER' }, { id: 'f1', name: 'x' })).toBe(false);
         expect(trigger.matches!(event, { on: ['moved'], project: 'RB' }, { id: 'f1', name: 'x' })).toBe(false);

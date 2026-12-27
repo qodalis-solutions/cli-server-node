@@ -11,6 +11,7 @@ import {
     FLOW_TRIGGER_MAX_DEPTH,
     decideTaskTrigger,
     taskTriggerPrefilter,
+    taskTriggerRefusal,
     readTriggerConfig,
     triggerConfigProblems,
     triggerEventTypes,
@@ -403,13 +404,19 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
                 // The cheap rules first: an event of another project costs nothing
                 if (triggerConfigProblems(config).length || !taskTriggerPrefilter(cfg, flow.id, event as unknown as Parameters<typeof taskTriggerPrefilter>[2])) return undefined;
                 const caller = flowCaller(flow, flow.permissions);
-                // The flow acts only where it is a member (a project it cannot see, or only sees, starts nothing); a flow without tasks:use is not a member of anything
-                try {
-                    if ((await service.flowMemberRole(caller, cfg.project)) === null) return undefined;
-                } catch (err) {
-                    if (err instanceof TasksError && (err.status === 401 || err.status === 403 || err.status === 404)) return undefined;
-                    throw err;
+                // The flow acts only where it is a member (a project it cannot see, or only sees, starts nothing); a flow without tasks:use is a member of nothing.
+                // What its owner must fix is answered as a refusal, shown on the flow
+                const grantsUse = hasCliPermission(flow.permissions, PERMISSION) || hasCliPermission(flow.permissions, 'tasks:admin');
+                let member = false;
+                if (grantsUse) {
+                    try {
+                        member = (await service.flowMemberRole(caller, cfg.project)) !== null;
+                    } catch (err) {
+                        if (!(err instanceof TasksError && (err.status === 401 || err.status === 403 || err.status === 404))) throw err;
+                    }
                 }
+                const refused = taskTriggerRefusal({ grantsUse, member, project: cfg.project });
+                if (refused) return { refused };
                 const named = cfg.toStatus !== undefined && event.type === 'task:moved';
                 const statuses = named ? (await service.listStatuses(caller, cfg.project)).items.map((s) => ({ id: s.id, name: s.name })) : [];
                 if (!decideTaskTrigger(cfg, flow.id, event as unknown as Parameters<typeof decideTaskTrigger>[2], statuses).start) return undefined;

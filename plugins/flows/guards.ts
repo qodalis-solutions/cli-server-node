@@ -130,3 +130,8 @@ export function runNeedsPublishGuard(input: { version?: 'draft' | number | null;
     if (input.version === undefined || input.version === null) return false;
     return input.version === 'draft' || input.version !== input.publishedVersion;
 }
+
+/** The last trigger error of a flow whose event needs a permission the flow does not declare (checked before admission). */
+export function eventPermissionRefusal(permission: string): { code: 'forbidden'; message: string } {
+    return { code: 'forbidden', message: `the flow is not granted ${permission}` };
+}

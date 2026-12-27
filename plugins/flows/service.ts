@@ -120,7 +120,9 @@ export interface FlowsServiceOptions {
     /** What other plugins guard about flows: who reads run data, who puts a version live (spec 19.1). */
     guards?: FlowGuardSet;
     /** The last error the trigger of a flow raised in this process (`FlowView.lastTriggerError`). */
-    lastTriggerError?(flowId: string): { message: string; at: string } | undefined;
+    lastTriggerError?(flowId: string): { message: string; at: string; code?: string } | undefined;
+    /** Forgets it (a new version was published). */
+    clearTriggerError?(flowId: string): void;
 }
 
 /** What the sources part of the service needs of the definition sources (set by the plugin once they exist). */
@@ -158,7 +160,7 @@ export interface FlowView extends FlowListRow {
     draftRevision: number;
     issues: FlowIssue[];
     /** The last time the flow's trigger failed to judge an event (a plugin trigger that threw), in this process; the event batch went on without it. */
-    lastTriggerError?: { message: string; at: string };
+    lastTriggerError?: { message: string; at: string; code?: string };
 }
 
 /** What a start may carry besides `input` and `version`: `fromRun`, and the debug options (contract 23.3). */
@@ -483,7 +485,7 @@ export class FlowsService {
         const q = typeof query.q === 'string' && query.q ? query.q : undefined;
         const origin = typeof query.origin === 'string' && query.origin ? query.origin : undefined;
         const page = await this.store.listFlows({ q, enabled, origin, paging });
-        return { ...page, items: await Promise.all(page.items.map(async (row) => ({ ...this.titled(row), canRun: await this.canRun(caller, row.runners) }))) };
+        return { ...page, items: await Promise.all(page.items.map(async (row) => ({ ...this.titled(row), canRun: await this.canRun(caller, row.runners), ...this.triggerErrorOf(row.id) }))) };
     }
 
     async get(caller: FlowsCaller, idOrName: string): Promise<FlowView> {
@@ -493,6 +495,12 @@ export class FlowsService {
         const warnings = await this.guardIssues(flow, flow.draft);
         const lastTriggerError = this.options.lastTriggerError?.(flow.id);
         return { ...view, issues: [...view.issues, ...warnings], ...(lastTriggerError ? { lastTriggerError } : {}), canRun: await this.canRun(caller, flow.runners) };
+    }
+
+    /** `{ lastTriggerError }` for a flow whose trigger failed or refused an event lately (nothing otherwise). */
+    private triggerErrorOf(flowId: string): { lastTriggerError?: { message: string; at: string; code?: string } } {
+        const error = this.options.lastTriggerError?.(flowId);
+        return error ? { lastTriggerError: error } : {};
     }
 
     /** The warnings the guards of other plugins give a definition (a flow that is not a member of the project its trigger names, ...). */
@@ -668,6 +676,7 @@ export class FlowsService {
         await this.store.insertVersion({ flowId: flow.id, version, definition: clone(flow.draft), note: note ?? null, publishedAt: now, publishedBy: this.actor(caller) });
         await this.store.setFlowState(flow.id, { publishedVersion: version, draftChanged: false, trigger: triggerOf(flow.draft), limits: limitsOf(flow.draft), runners: runnersOf(flow.draft) }, { updatedAt: now, updatedBy: this.actor(caller) });
         await this.audit('flows.publish', caller, `flow:${flow.name}`, `Published version ${version} of flow ${flow.name}`, { flowId: flow.id, version });
+        this.options.clearTriggerError?.(flow.id);
         await this.emit('flow:published', flow, { version });
         return { version };
     }

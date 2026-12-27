@@ -3,7 +3,7 @@
 Tasks for the Qodalis CLI server: projects with a board, a workflow of statuses, labels, members and roles, and tasks with
 a readable reference (`RB-42`), assignees, priority, dates, subtasks, comments with mentions, an activity log and
 watchers. Plugins can add their own kinds to a person's **My work** list (see Other plugins). HTTP API at
-`/api/v1/qcli/tasks`; the Console page (module `tasks`, group Operations, permission `tasks:use`) is built from `@qodalis/console-module-tasks` and served by the server at `/qcli/modules/tasks`: `npm run copy-console` puts its build into `console/` (from a sibling `qodalis-console` checkout, the folder `TASKS_CONSOLE_DIST` names, or the installed npm package), `setConsoleDir(dir)` points the builder at another build and `setConsoleDir(false)` leaves the page out.
+`/api/v1/qcli/tasks`; the Console page (module `tasks`, group Operations, permission `tasks:use`, widget slot `menu`: the Console loads the module's menu badge, the count of `GET /my-work/count`) is built from `@qodalis/console-module-tasks` and served by the server at `/qcli/modules/tasks`: `npm run copy-console` puts its build into `console/` (from a sibling `qodalis-console` checkout, the folder `TASKS_CONSOLE_DIST` names, or the installed npm package), `setConsoleDir(dir)` points the builder at another build and `setConsoleDir(false)` leaves the page out.
 
 ## Install
 

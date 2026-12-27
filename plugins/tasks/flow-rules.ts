@@ -260,3 +260,18 @@ export function parseWaitTimeout(value: unknown): { ms: number } | { error: stri
     if (ms > MAX_WAIT_MS) return { error: 'a wait is at most 30 days' };
     return { ms };
 }
+
+// ---------------------------------------------------------------------------------------------------------------- refusals shown on the flow
+
+export type TriggerRefusal = { code: 'forbidden' | 'not_member'; message: string };
+
+/**
+ * Why a `trigger.task` refuses an event that passed its prefilter for a reason the flow's owner must fix (shown as the flow's last trigger error):
+ * the flow is not granted `tasks:use` (`forbidden`), or is not a member of the project its own config names (`not_member`; `tasks:admin` is no membership).
+ * The message names only the key from the flow's config, never data of the event. Null: no refusal.
+ */
+export function taskTriggerRefusal(input: { grantsUse: boolean; member: boolean; project: string }): TriggerRefusal | null {
+    if (!input.grantsUse) return { code: 'forbidden', message: 'the flow is not granted tasks:use' };
+    if (!input.member) return { code: 'not_member', message: `the flow is not a member of the project ${input.project}` };
+    return null;
+}

@@ -474,6 +474,7 @@ export class CliFlowsBuilder {
             ready: () => storeReady,
             guards,
             lastTriggerError: (flowId) => triggers.lastError(flowId),
+            clearTriggerError: (flowId) => triggers.clearError(flowId),
         });
         const flowsPort = {
             start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { templatedName?: boolean; manual?: boolean }) =>

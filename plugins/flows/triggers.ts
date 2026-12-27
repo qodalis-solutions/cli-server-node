@@ -1,3 +1,4 @@
+import { eventPermissionRefusal } from './guards';
 import { randomUUID } from 'crypto';
 import { eventGroupDeclaration, eventTriggers, hasCliPermission, triggerRequirement, type AuditEntry, type CliAttentionItemInput, type CliEvent, type CliNormalizedDeclaration, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { evaluate, isTruthy, parseExpression, type FlowExpressionNode } from './expression';
@@ -133,6 +134,8 @@ export class FlowTriggerIndex {
 }
 
 const NONE: EventTriggerEntry[] = [];
+/** A trigger error of a flow is written at most this often. */
+const ERROR_WRITE_MS = 60_000;
 
 export interface FlowTriggersOptions {
     store: FlowsStore;
@@ -336,7 +339,10 @@ export class FlowTriggers {
                         for (const s of batch) this.options.count?.(s.flowId, 'failed');
                         throw err;
                     }
-                    for (const s of batch) this.options.count?.(s.flowId, 'started');
+                    for (const s of batch) {
+                        this.options.count?.(s.flowId, 'started');
+                        this.clearError(s.flowId);
+                    }
                 }
                 try {
                     const fresh = await this.store.runCounts(flowIds);
@@ -428,6 +434,7 @@ export class FlowTriggers {
             const known = this.permissionCache.get(`${trigger.id}:${trigger.publishedVersion}`);
             if (known && !hasCliPermission(known, needs)) {
                 this.warnOnce(`${trigger.name} is not started by ${event.type}: its data needs ${needs}, which the flow does not declare`);
+                if (trigger.plugin) this.recordError(trigger.id, eventPermissionRefusal(needs));
                 return;
             }
         }
@@ -636,8 +643,12 @@ export class FlowTriggers {
             const permissions = (await this.held(start.run.flowId, start.run.flowVersion, strict, start.run.flowName)) ?? [];
             try {
                 const decided = await entry.plugin!.step.eventTrigger!.accept(event, entry.plugin!.config, { id: entry.id, name: entry.name, permissions });
-                this.lastErrors.delete(entry.id);
                 if (!decided) continue;
+                if ('refused' in decided) {
+                    // A refusal the flow's owner must fix: shown on the flow (not an admission refusal, which is no error)
+                    this.recordError(entry.id, { message: decided.refused.message, code: decided.refused.code });
+                    continue;
+                }
                 start.run.input = decided.input;
                 start.run.trigger = { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source, input: decided.input };
                 kept.push(start);
@@ -649,16 +660,29 @@ export class FlowTriggers {
         return kept;
     }
 
-    private readonly lastErrors = new Map<string, { message: string; at: string }>();
+    private readonly lastErrors = new Map<string, { message: string; at: string; code?: string }>();
 
-    /** The last time the plugin trigger of the flow failed to judge an event, in this process. */
-    lastError(flowId: string): { message: string; at: string } | undefined {
+    /** The last time the plugin trigger of the flow failed or refused an event the flow's owner must fix, in this process. */
+    lastError(flowId: string): { message: string; at: string; code?: string } | undefined {
         return this.lastErrors.get(flowId);
+    }
+
+    /** Records a trigger error: at most once per flow per minute, so a busy stream does not write on every event. */
+    recordError(flowId: string, error: { message: string; code?: string }): void {
+        const now = this.options.clock();
+        const stored = this.lastErrors.get(flowId);
+        if (stored && now.getTime() - Date.parse(stored.at) < ERROR_WRITE_MS) return;
+        this.lastErrors.set(flowId, { message: error.message, at: now.toISOString(), ...(error.code ? { code: error.code } : {}) });
+    }
+
+    /** Forgets the last trigger error of a flow (a run was started by its trigger, a new version was published). */
+    clearError(flowId: string): void {
+        this.lastErrors.delete(flowId);
     }
 
     private triggerFailed(entry: EventTriggerEntry, event: CliEvent, err: unknown): void {
         const message = err instanceof Error ? err.message : String(err);
-        this.lastErrors.set(entry.id, { message, at: this.options.clock().toISOString() });
+        this.recordError(entry.id, { message, code: 'error' });
         this.options.count?.(entry.id, 'failed');
         this.warnOnce(`the trigger of ${entry.name} on ${event.type} failed: ${message}`);
     }
@@ -677,6 +701,7 @@ export class FlowTriggers {
             if (hasCliPermission(held, start.needs)) kept.push(start);
             else {
                 // Never started: the counters are released below with the rest of the batch
+                if (start.accept) this.recordError(start.flowId, eventPermissionRefusal(start.needs as string));
                 this.warnOnce(`${start.run.flowName} is not started by ${String(start.run.trigger && (start.run.trigger as { event?: string }).event)}: its data needs ${start.needs}, which the flow does not declare`);
             }
         }

@@ -130,11 +130,11 @@ describe('consoleModulePage', () => {
 });
 
 describe('Console pages of the plugins', () => {
-    it('tasks: the Tasks page in the operations group with no widgets, or none', () => {
+    it('tasks: the Tasks page in the operations group with the menu badge widget', () => {
         const [page] = new CliTasksBuilder().setConsoleDir(build()).build().consolePages;
         expect(page.prefix).toBe('/qcli/modules/tasks');
         expect(page.extension).toMatchObject({ id: 'tasks', title: 'Tasks', group: 'operations', order: 25, permission: 'tasks:use', search: '/list?q=', entry: expect.stringMatching(/^\/qcli\/modules\/tasks\/extension\.js\?v=/) });
-        expect(page.extension.widgets ?? []).toEqual([]);
+        expect(page.extension.widgets).toEqual(['menu']);
         expect(TITLES(page.extension)).toEqual(LANGUAGES.slice().sort());
         expect(new CliTasksBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
     });
