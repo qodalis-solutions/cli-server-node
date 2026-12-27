@@ -6,7 +6,7 @@ import { DataExplorerRegistry } from './data-explorer-registry';
 import { DataExplorerExecutor } from './data-explorer-executor';
 import { DEFAULT_EXPORT_MAX_ROWS, DataExplorerOperationResult } from './data-explorer-operations';
 import { DATA_EXPLORER_EXPORT_FORMATS, DATA_EXPLORER_EXPORT_TYPES, DataExplorerExportFormat, DataExplorerExportWriter, writeExport } from './data-explorer-export';
-import { filterSchema, missingPermissions } from './data-explorer-policy';
+import { missingPermissions } from './data-explorer-policy';
 import { createSavedQueriesRouter } from './saved-queries/controller';
 import { scrubJsonErrors, scrubbedErrorHandler } from './data-explorer-scrub';
 import { canManageSavedQueries } from './saved-queries/service';
