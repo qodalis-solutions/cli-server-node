@@ -450,7 +450,8 @@ const usersPlugin = new CliUsersBuilder()
 // its data in memory, so nothing survives a restart; this brings it back). Demo-only passwords: ann and bob both use "demo".
 // ann is in finance, bob is in it, and root is in both next to admin.
 void usersPlugin.ready.then(async () => {
-    const tasks = ['commands:execute', 'flows:read', 'flows:tasks', 'tasks:use'];
+    // admin:access is the demo's server access permission: without it ann and bob could not sign in to try their tasks
+    const tasks = ['admin:access', 'commands:execute', 'flows:read', 'flows:tasks', 'tasks:use'];
     for (const name of ['finance', 'it']) {
         if (!(await usersPlugin.groupStore.getGroup(name))) await usersPlugin.groupStore.createGroup({ name, description: `Demo group for the example flows' tasks (${name})`, permissions: tasks });
     }
