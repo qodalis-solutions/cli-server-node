@@ -113,11 +113,11 @@ but it is still an instant: an ISO date-time is kept with its time of day (a sta
 
 ## Status names
 
-A status in a filter or a command is a name or an id. `GET /tasks?status=`, `tasks_list` and `todo ls --status` match a name ignoring case,
-spaces, dashes and underscores (`in-progress`, `IN_PROGRESS`, `inprogress` and `In progress` are the same status), for one project and across
-projects (the same name in several projects finds all of them); an id matches exactly. The commands and tools that pick a status or a label by
-name use the matcher without the last step (`todo move x inprogress` is refused, as `todo move x in-progress` is accepted: spaces, dashes and
-underscores count alike but are not dropped, as the shared vectors say). The SQL store normalises the stored name in the statement (`REPLACE(REPLACE(REPLACE(LOWER(name), ' ', ''), '-', ''), '_', '')`).
+A status in a filter or a command is a name or an id, matched by one rule everywhere (`looseName`): case is ignored and spaces, dashes and
+underscores are the same separator, a run of them counting as one. `GET /tasks?status=`, `tasks_list`, `todo ls --status` and `todo move` all
+agree: `in-progress`, `IN_PROGRESS` and `in  progress` are "In progress"; `inprogress` is not. It works for one project and across projects (the same
+name in several projects finds all of them); an id matches exactly. The SQL store does it in the one statement, on the stored name
+(`LOWER`, `-` and `_` replaced by a space, then five `REPLACE(x, '  ', ' ')` passes, enough for runs up to 32; the input is normalised in code).
 
 ## Projects: `role` and `member`
 

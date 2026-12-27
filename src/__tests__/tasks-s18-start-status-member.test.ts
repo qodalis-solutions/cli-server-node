@@ -138,7 +138,7 @@ describe.each(['memory', 'sql'] as const)('the status filter matches names loose
         await makeTask(w, 'ann', 'QA', { title: 'qa todo', assignees: ['ann'] });
         return { w, rb, qa, a, b };
     }
-    const VARIANTS = ['In progress', 'in-progress', 'IN_PROGRESS', 'inprogress', ' In  Progress ', 'in_progress'];
+    const VARIANTS = ['In progress', 'in-progress', 'IN_PROGRESS', 'in  progress', ' In - Progress ', 'in_progress'];
 
     it('finds the status by any spelling, across projects and in one project', async () => {
         const { w } = await start();
@@ -149,7 +149,7 @@ describe.each(['memory', 'sql'] as const)('the status filter matches names loose
             const one = await w.api('get', `/tasks?project=RB&status=${encodeURIComponent(status)}`, 'ann').expect(200);
             expect(one.body.items.map((t: { title: string }) => t.title), status).toEqual(['rb progress']);
         }
-        expect((await w.api('get', '/tasks?status=in-progres', 'ann').expect(200)).body.total).toBe(0);
+        for (const status of ['inprogress', 'in-progres']) expect((await w.api('get', `/tasks?status=${status}`, 'ann').expect(200)).body.total, status).toBe(0);
         expect((await w.api('get', '/tasks?status=done', 'ann').expect(200)).body.total).toBe(0);
     });
 
@@ -172,7 +172,7 @@ describe.each(['memory', 'sql'] as const)('the status filter matches names loose
                     .send({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name: 'tasks_list', arguments: args } })
             ).body.result.structuredContent;
         for (const status of VARIANTS) expect((await list({ status })).total, status).toBe(2);
-        for (const status of ['in-progress', 'IN_PROGRESS', 'inprogress', 'In progress']) {
+        for (const status of ['in-progress', 'IN_PROGRESS', 'in_progress', 'In progress']) {
             const r = await runCommand(w.cli, `todo ls --status ${status.includes(' ') ? `"${status}"` : status} --json`, w.tokens.ann, { outputVersion: 2 });
             expect(r.exitCode, `${status}: ${r.text}`).toBe(0);
             const body = JSON.parse(r.text);
@@ -180,11 +180,11 @@ describe.each(['memory', 'sql'] as const)('the status filter matches names loose
         }
     });
 
-    it('moves by name keep the commands matcher (separators count alike, are not dropped)', async () => {
+    it('moves by name use the same matcher as the filter', async () => {
         const { w, a } = await start();
         const r = await runCommand(w.cli, `todo move ${a.ref} TO-DO`, w.tokens.ann, { outputVersion: 2 });
         expect(r.exitCode, r.text).toBe(0);
-        // `todo` is not "To do" for a command (shared vectors), though the filter finds it
+        // `inprogress` is not "In progress" for a command either: one matcher
         expect((await runCommand(w.cli, `todo move ${a.ref} inprogress`, w.tokens.ann, { outputVersion: 2 })).exitCode).toBe(1);
         expect((await w.api('get', `/tasks/${a.ref}`, 'ann')).body.status.name).toBe('To do');
     });

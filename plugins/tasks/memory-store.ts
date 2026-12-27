@@ -13,7 +13,7 @@ import {
     type StatusRecord,
     type TaskRecord,
 } from './model';
-import { compactName, planPlacement } from './model';
+import { looseName, planPlacement } from './model';
 import { spreadRanks, rankAfter } from './ranks';
 import {
     KeyTakenError,
@@ -279,7 +279,7 @@ export class MemoryTasksStore implements TasksStore {
         if (q.projectId && t.projectId !== q.projectId) return false;
         const status = this.statuses.get(t.statusId);
         if (q.statusId && t.statusId !== q.statusId) return false;
-        if (q.statusName && (status ? compactName(status.name) : '') !== compactName(q.statusName)) return false;
+        if (q.statusName && (status ? looseName(status.name) : '') !== looseName(q.statusName)) return false;
         if (q.category === 'open' ? status?.category === 'done' : q.category && status?.category !== q.category) return false;
         if (q.assigneeId && !t.assignees.includes(q.assigneeId)) return false;
         if (q.reporterId && t.reporterId !== q.reporterId) return false;

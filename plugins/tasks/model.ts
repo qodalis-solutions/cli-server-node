@@ -320,11 +320,6 @@ export function addedMentionNames(before: string, after: string): string[] {
 /** A name compared loosely, the matcher of the commands and tools: case, and spaces, `-` and `_` count alike (`in-progress` is `In progress`). */
 export const looseName = (text: string): string => String(text ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
 
-/**
- * The status filter's key (spec section 18): the loose name without its separators at all, so `inprogress` finds "In progress" as well. A superset of
- * {@link looseName} (names equal under it have the same key); the commands keep picking a status by `looseName`, as the shared vectors say.
- */
-export const compactName = (text: string): string => String(text ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
 
 // ---------------------------------------------------------------------------------------------------------------- dates
 

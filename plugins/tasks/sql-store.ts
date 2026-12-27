@@ -24,7 +24,7 @@ import type {
     StatusRecord,
     TaskRecord,
 } from './model';
-import { compactName, planPlacementAsync } from './model';
+import { looseName, planPlacementAsync } from './model';
 import { rankAfter, spreadRanks } from './ranks';
 import {
     KeyTakenError,
@@ -734,8 +734,8 @@ export class SqlTasksStore implements TasksStore {
             };
             if (query.projectId) add(`t.${q('ProjectId')} = ?`, query.projectId);
             if (query.statusId) add(`t.${q('StatusId')} = ?`, query.statusId);
-            // The name matches ignoring case, spaces, dashes and underscores (`compactName`), on the stored name too; the status table is small and joined by its key
-            if (query.statusName) add(`REPLACE(REPLACE(REPLACE(LOWER(st.${q('Name')}), ' ', ''), '-', ''), '_', '') = ?`, compactName(query.statusName));
+            // The name matches like `looseName` (the commands' matcher): case ignored, spaces, dashes and underscores one separator, runs collapsed (the stored name: five halving passes, enough for runs up to 32)
+            if (query.statusName) add(`REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(st.${q('Name')}), '-', ' '), '_', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ') = ?`, looseName(query.statusName));
             if (query.category === 'open') add(`st.${q('Category')} <> 'done'`);
             else if (query.category) add(`st.${q('Category')} = ?`, query.category);
             if (query.assigneeId) add(`EXISTS (SELECT 1 FROM ${t('Assignees')} a WHERE a.${q('TaskId')} = t.${q('Id')} AND a.${q('UserId')} = ?)`, query.assigneeId);
