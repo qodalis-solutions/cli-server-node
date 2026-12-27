@@ -1,5 +1,5 @@
 import { FlowStepError, type CliPluginLogger, type FlowContext, type FlowStepContext, type FlowStepEvents, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
-import { cliEventBusWithSource } from '@qodalis/cli-server-abstractions';
+import { cliEventBusWithSource, markFlowCaller } from '@qodalis/cli-server-abstractions';
 import { CompiledCache, compileDefinition, type CompiledGraph, type CompiledNode } from './compile';
 import { TRIGGER_NODE_ID } from './model';
 import { SecretMasker, type FlowSecretResolver } from './secrets';
@@ -452,7 +452,7 @@ export class FlowEngine {
             signal,
             timeoutMs: node.policy.timeoutMs,
             // `flow` says that a command or a tool this step runs acts as the flow (plugins that know flows, tasks among them, check its memberships and count one more level of depth)
-            caller: { userId: name, userName: name, permissions: [...w.graph.permissions], flow: { id: w.run.flowId, name: w.run.flowName, runId: w.run.id, hops: w.run.hops, correlationId: w.run.correlationId } },
+            caller: markFlowCaller({ userId: name, userName: name, permissions: [...w.graph.permissions], flow: { id: w.run.flowId, name: w.run.flowName, runId: w.run.id, hops: w.run.hops, correlationId: w.run.correlationId } }),
             logger: {
                 debug: (message, ...args) => logger?.debug(w.masker.text(String(message)), ...args.map(mask)),
                 info: (message, ...args) => logger?.info(w.masker.text(String(message)), ...args.map(mask)),

@@ -270,7 +270,7 @@ export class MemoryTasksStore implements TasksStore {
     async createTask(input: NewTask, now: string): Promise<CreatedTask> {
         const project = this.projects.get(input.projectId);
         if (!project) throw new Error('unknown project');
-        if (input.source && input.sourceRef) {
+        if (input.dedupe && input.source && input.sourceRef) {
             const there = [...this.tasks.values()].find((t) => t.projectId === input.projectId && t.source === input.source && t.sourceRef === input.sourceRef && t.deletedAt === null);
             if (there && input.source === 'flows') return { ...clone(there), existed: true };
         }

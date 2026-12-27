@@ -2,6 +2,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
+import { runNeedsPublishGuard } from '../../plugins/flows/guards';
 import { FLOW_TRIGGER_MAX_DEPTH, decideTaskTrigger, flowLimitDecision, flowSourceRef, parseSourceRef, parseWaitTimeout, publishDecision, publishRefusalText, readTriggerConfig, runDataDecision, taskTriggerPrefilter, triggerConfigProblems, waitConfigProblems, waitResolution, waitTarget } from '../../plugins/tasks/flow-rules';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-27-tasks-flows-vectors.json'), 'utf8'));
@@ -65,5 +66,9 @@ describe('vectors: flows and tasks together', () => {
     it.each(vectors.sourceRef)('source reference: $parse$ref', (c: { make?: [string, string, number]; ref?: string; parse?: string | null; expect?: unknown }) => {
         if (c.make) expect(flowSourceRef(...c.make)).toBe(c.ref);
         else expect(parseSourceRef(c.parse)).toEqual(c.expect);
+    });
+
+    it.each(vectors.runNeedsPublishGuard)('which runs ask canPublish: $name', ({ version, publishedVersion, debug, expect: want }: { version: 'draft' | number | null; publishedVersion: number | null; debug: boolean; expect: boolean }) => {
+        expect(runNeedsPublishGuard({ version, publishedVersion, debug })).toBe(want);
     });
 });

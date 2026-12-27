@@ -258,7 +258,7 @@ export {
 } from './permission-aliases';
 export * from './table-names';
 export * from './cache';
-export { CliCaller, getCliCaller, runAsCliCaller } from './cli-caller';
+export { CliCaller, getCliCaller, isFlowCaller, markFlowCaller, runAsCliCaller } from './cli-caller';
 export { getRequestOrigin, runWithRequestOrigin } from './request-origin';
 export * from './config';
 export {

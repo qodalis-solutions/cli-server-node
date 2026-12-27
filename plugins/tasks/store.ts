@@ -119,6 +119,8 @@ export interface TaskChange {
 export type CreatedTask = TaskRecord & { existed?: true };
 
 export interface NewTask extends Omit<TaskRecord, 'number' | 'version' | 'deletedAt' | 'updatedAt' | 'rank'> {
+    /** Look the task up by `source` and `sourceRef` in the project first (after its row is locked) and answer it when it is there: only a step's own create (key `<runId>:<nodeId>:<visit>`) does; never a command or a tool of a run (their `sourceRef` is the run id). */
+    dedupe?: boolean;
     /** Without one the task goes to the end of its column, planned inside the write transaction. */
     rank?: string;
     activity: ActivityRecord[];

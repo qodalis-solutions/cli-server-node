@@ -65,7 +65,9 @@ function demoSteps(seen: Seen): FlowStepType[] {
             return { port: 'out', output: { done: true } };
         },
     };
-    return [trigger, loose, hold];
+    // A trigger on an event whose audience is a permission (flow:published needs flows:read)
+    const perm: FlowStepType = { ...trigger, type: 'trigger.perm', eventTrigger: { ...trigger.eventTrigger!, events: () => ['flow:published'], matches: () => true } };
+    return [trigger, loose, hold, perm];
 }
 
 interface World {
@@ -85,7 +87,11 @@ async function start(): Promise<World> {
     const cli = createCliServer({ allowAnonymousAdmin: true });
     const seen: Seen = { accepted: [], resolved: 0, boomOnResolve: false };
     const demo = { prefix: '/api/v1/qcli/demo', router: express.Router(), flowSteps: { plugin: 'demo', steps: demoSteps(seen) } };
-    const flows = new CliFlowsBuilder().useMemory().setConsoleDir(false).build();
+    const flows = new CliFlowsBuilder()
+        .useMemory()
+        .setConsoleDir(false)
+        .setEventCatalog(() => ({ find: (type: string) => (type === 'flow:published' ? ({ type, source: 'flows', audience: { permission: 'flows:read' } } as never) : undefined) }))
+        .build();
     cli.mountPlugin(demo);
     cli.mountPlugin(flows);
     await flows.ready;
@@ -196,4 +202,41 @@ describe('waits: a resolveWait that throws, and failEventWaits', () => {
         expect(await w.flows.store.eventWaitsOfTypes(['demo:ping'])).toHaveLength(1);
         expect(await w.flows.service.failEventWaits(b.flowId, 'demo.hold', { code: 'forbidden', message: 'x' }, () => false)).toBe(0);
     });
+});
+
+describe('the order in a plugin trigger (spec 19.2): prefilter, event permission, admission, accept', () => {
+    it('a flow that lacks the permission of the event type never has accept called for it', async () => {
+        const w = await start();
+        const id = await publish(w, 'noperm', { type: 'trigger.perm', config: {} });
+        await until(() => w.flows.triggers.index.match('flow:published').length === 1 || undefined);
+        await w.cli.eventBus.publish('flow:published', { flowId: 'x', name: 'x' }, {} as never);
+        await sleep(700);
+        await w.flows.triggers.flush();
+        expect(w.seen.accepted.filter((a) => a.flow === 'noperm')).toHaveLength(0);
+        expect(await runsOf(w, id)).toHaveLength(0);
+    });
+});
+
+describe('failEventWaits ends all the waits, however many (pages of 100)', () => {
+    it('100 parked runs of one flow all end, whatever page size the store answers', async () => {
+        const w = await start();
+        const flow = await w.flows.service.create(SYSTEM_CALLER, {
+            name: 'many',
+            definition: { schema: 1, limits: { maxConcurrentRuns: 100, maxQueued: 1000 }, nodes: [{ id: 'trigger', type: 'trigger.manual', config: {} }, { id: 'hold', type: 'demo.hold', config: { key: 'k' } }, { id: 'finish', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 'hold', port: 'out' }, { id: 'e2', from: 'hold', to: 'finish', port: 'out' }] },
+        });
+        await w.flows.service.publish(SYSTEM_CALLER, flow.id, {});
+        await w.flows.service.setEnabled(SYSTEM_CALLER, flow.id, true);
+        for (let i = 0; i < 100; i++) await w.flows.service.startRun(flow.id, {}, SYSTEM_CALLER);
+        await until(async () => (await w.flows.service.runs(SYSTEM_CALLER, { flow: flow.id, status: 'waiting', size: 1 })).total === 100, 30_000);
+        // a store that answers at most 40 rows a call (a smaller page than the service asks for)
+        const real = w.flows.store.listRuns.bind(w.flows.store);
+        w.flows.store.listRuns = (async (q: any) => {
+            const answer = await real({ ...q, paging: { ...q.paging, size: Math.min(q.paging.size, 40) } });
+            return answer;
+        }) as never;
+        const ended = await w.flows.service.failEventWaits(flow.id, 'demo.hold', { code: 'forbidden', message: 'out' });
+        expect(ended).toBe(100);
+        await until(async () => (await w.flows.service.runs(SYSTEM_CALLER, { flow: flow.id, status: 'failed', size: 1 })).total === 100, 30_000);
+        expect(await w.flows.store.eventWaitsOfTypes(['demo:ping'])).toHaveLength(0);
+    }, 90_000);
 });

@@ -327,7 +327,7 @@ export class FlowTriggers {
         try {
             for (let i = 0; i < mine.length; i += size) {
                 if (this.disposed) return;
-                const batch = await this.permitted(await this.accepted(mine.slice(i, i + size), true), true);
+                const batch = await this.accepted(await this.permitted(mine.slice(i, i + size), true), true);
                 const flowIds = [...new Set(batch.map((s) => s.flowId))];
                 if (batch.length) {
                     try {
@@ -422,6 +422,14 @@ export class FlowTriggers {
             const need = triggerRequirement(declared);
             if (!need.ok) return;
             needs = need.permission;
+        }
+        // The event's permission is checked before the flow is counted or admitted when the flow's permissions are known (read once per version, then cached)
+        if (needs) {
+            const known = this.permissionCache.get(`${trigger.id}:${trigger.publishedVersion}`);
+            if (known && !hasCliPermission(known, needs)) {
+                this.warnOnce(`${trigger.name} is not started by ${event.type}: its data needs ${needs}, which the flow does not declare`);
+                return;
+            }
         }
         const hops = event.hops ?? 0;
         const maxHops = trigger.plugin?.step.eventTrigger?.maxHops ?? MAX_TRIGGER_HOPS;
@@ -558,7 +566,7 @@ export class FlowTriggers {
         try {
             while (this.queue.length && !this.disposed) {
                 const taken = this.queue.splice(0, this.options.batchSize ?? INSERT_BATCH_SIZE);
-                const batch = await this.permitted(await this.accepted(taken));
+                const batch = await this.accepted(await this.permitted(taken));
                 const flowIds = [...new Set(batch.map((s) => s.flowId))];
                 try {
                     await this.store.insertRuns(batch.map((s) => s.run));

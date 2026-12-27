@@ -120,3 +120,13 @@ export function hideStep(row: FlowRunStepRecord): FlowRunStepRecord & { dataHidd
     const { trace: _trace, ...rest } = row;
     return { ...rest, input: null, output: null, error: row.error ? { ...row.error, message: HIDDEN } : null, dataHidden: true };
 }
+
+/**
+ * Which starts of a run ask `canPublish` (spec 19.2): a run of the draft, of a named version other than the published one, and any debug run (mocks
+ * and breakpoints need `debug`). The published version started unchanged (by hand, a trigger, a schedule, a job, a subflow) asks nothing more.
+ */
+export function runNeedsPublishGuard(input: { version?: 'draft' | number | null; publishedVersion: number | null; debug?: boolean }): boolean {
+    if (input.debug === true) return true;
+    if (input.version === undefined || input.version === null) return false;
+    return input.version === 'draft' || input.version !== input.publishedVersion;
+}

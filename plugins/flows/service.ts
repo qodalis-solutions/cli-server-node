@@ -22,7 +22,7 @@ import {
     type PageRequest,
 } from '@qodalis/cli-server-abstractions';
 import { FlowsError } from './errors';
-import { FlowGuardSet, hideListRow, hideRun, hideStep } from './guards';
+import { FlowGuardSet, runNeedsPublishGuard, hideListRow, hideRun, hideStep } from './guards';
 import { DEFAULT_FLOW_STATS_RANGE, FLOW_STATS_RANGES, flowStats, type FlowStatsRange } from './stats';
 import {
     DEFAULT_LIMITS,
@@ -267,23 +267,29 @@ export class FlowsService {
      * with `error`, so the flow's own error handling applies, and its wait rows are dropped. `filter` judges a wait by `waitingFor.data`.
      */
     async failEventWaits(flowId: string, stepType: string, error: { code: string; message: string }, filter?: (wait: { type?: string; match?: Record<string, unknown> }) => boolean): Promise<number> {
-        let ended = 0;
-        for (let page = 1; ; page++) {
-            const waiting = await this.store.listRuns({ flowId, status: 'waiting', waitingFor: ['event'], workerBefore: new Date().toISOString(), paging: { page, size: 100, skip: (page - 1) * 100 } });
-            for (const row of waiting.items) {
-                if (filter && !filter((row.waitData ?? {}) as { type?: string; match?: Record<string, unknown> })) continue;
-                const run = await this.store.getRun(row.id);
-                const token = run?.state.tokens[0];
-                if (!run || !token) continue;
-                const definition = run.draftDefinition ?? (await this.store.getVersion(run.flowId, run.flowVersion))?.definition;
-                if (definition?.nodes.find((n) => n.id === token.nodeId)?.type !== stepType) continue;
-                if (await this.signal(run.id, token.nodeId, token.visit, { port: 'out', error })) {
-                    await this.store.deleteEventWaits({ runId: run.id, stepId: token.nodeId, tokenId: String(token.visit) });
-                    ended++;
-                }
-            }
-            if (page * 100 >= waiting.total) return ended;
+        // The runs are collected first, then ended: each ended run leaves `waiting`, so reading pages while ending would skip some. A page is as many rows as the
+        // store gives (`skip` moves by what came back), not a number this code assumes
+        const candidates: Array<{ id: string; waitData?: Record<string, unknown> | null }> = [];
+        for (let skip = 0; ; ) {
+            const waiting = await this.store.listRuns({ flowId, status: 'waiting', waitingFor: ['event'], workerBefore: new Date().toISOString(), paging: { page: 1, size: 100, skip } });
+            candidates.push(...waiting.items);
+            skip += waiting.items.length;
+            if (!waiting.items.length || skip >= waiting.total) break;
         }
+        let ended = 0;
+        for (const row of candidates) {
+            if (filter && !filter((row.waitData ?? {}) as { type?: string; match?: Record<string, unknown> })) continue;
+            const run = await this.store.getRun(row.id);
+            const token = run?.state.tokens[0];
+            if (!run || !token) continue;
+            const definition = run.draftDefinition ?? (await this.store.getVersion(run.flowId, run.flowVersion))?.definition;
+            if (definition?.nodes.find((n) => n.id === token.nodeId)?.type !== stepType) continue;
+            if (await this.signal(run.id, token.nodeId, token.visit, { port: 'out', error })) {
+                await this.store.deleteEventWaits({ runId: run.id, stepId: token.nodeId, tokenId: String(token.visit) });
+                ended++;
+            }
+        }
+        return ended;
     }
 
     registerStep(step: FlowStepType, pluginId: string): void {
@@ -737,6 +743,8 @@ export class FlowsService {
             if (!found) throw FlowsError.notFound('version');
             definition = found.definition;
             flowVersion = found.version;
+            // A version that is not the published one was not what the project's admin consented to: the same guard as for putting it live
+            if (runNeedsPublishGuard({ version: found.version, publishedVersion: flow.publishedVersion })) await this.checkGuards(caller, flow, found.definition);
         } else {
             if (flow.publishedVersion === null) throw FlowsError.notPublished();
             const found = await this.store.getVersion(flow.id, flow.publishedVersion);
@@ -761,6 +769,7 @@ export class FlowsService {
             body = { ...body, input: from.input };
             fromData = (from.trigger as { data?: unknown } | null)?.data;
         }
+        if (body.debug === true && body.version !== 'draft') await this.checkGuards(caller, flow, definition);
         const debug = await this.debugOptions(caller, body, definition);
         const triggerNode = definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
         const manual = triggerNode?.type === 'trigger.manual' ? triggerNode.config : undefined;
@@ -881,6 +890,11 @@ export class FlowsService {
         const definition = run.draftDefinition ?? (await this.store.getVersion(run.flowId, run.flowVersion))?.definition ?? { schema: 1 as const, nodes: [], edges: [] };
         const breakpoints = body.breakpoints === undefined ? undefined : this.checkBreakpoints(body.breakpoints, definition);
         const mocks = body.mocks === undefined ? undefined : this.checkMocks(body.mocks, definition);
+        // Mocks steer what later steps read: the same guard as for a run that was not published as it is
+        if (mocks && Object.keys(mocks).length) {
+            const flow = await this.store.getFlow(run.flowId);
+            if (flow) await this.checkGuards(caller, flow, definition);
+        }
         const outcome = await this.store.signalRun(id, tok.nodeId, tok.visit, { port: 'out', output: { action, ...(breakpoints ? { breakpoints } : {}), ...(mocks ? { mocks } : {}) } }, this.now());
         if (outcome === 'not_waiting') throw FlowsError.notPaused();
         await this.audit('flows.run.debug', caller, `flow:${run.flowName}`, `Debugger ${action} on run ${id} of flow ${run.flowName}`, { flowId: run.flowId, runId: id, action });

@@ -781,16 +781,18 @@ export class SqlTasksStore implements TasksStore {
     async createTask(input: NewTask, now: string): Promise<CreatedTask> {
         return this.tx(async (c) => {
             const { db, t, q } = c;
-            // A step of a flow that runs again finds the task it made (its key is `<runId>:<nodeId>:<visit>`): nothing is written
-            if (input.source === 'flows' && input.sourceRef) {
+            // The status is locked first (a delete of it waits for this write); one that is gone refuses the create
+            if (!(await SqlTasksStore.lockStatus(c, input.statusId, input.projectId))) throw new StatusGoneError(input.statusId);
+            // A step of a flow that runs again (on this copy or another) finds the task it made: its key is `<runId>:<nodeId>:<visit>`. Only a step's own create asks
+            // (`dedupe`); the project row is locked first, so two copies retrying the same step queue here and the second finds the first's task
+            if (input.dedupe && input.source === 'flows' && input.sourceRef) {
+                await db.query(`UPDATE ${t('Projects')} SET ${q('NextNumber')} = ${q('NextNumber')} WHERE ${q('Id')} = ?`, [input.projectId]);
                 const there = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND ${q('SourceRef')} = ? AND ${q('ProjectId')} = ? AND ${q('DeletedAt')} IS NULL`, ['flows', input.sourceRef, input.projectId]);
                 if (there.length) {
                     const found = await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [String(there[0].Id)]);
                     if (found) return { ...found, existed: true as const };
                 }
             }
-            // The status is locked first (a delete of it waits for this write); one that is gone refuses the create
-            if (!(await SqlTasksStore.lockStatus(c, input.statusId, input.projectId))) throw new StatusGoneError(input.statusId);
             // The UPDATE takes the project's row lock first: concurrent creates in one project queue here, and a rollback gives the number back
             await db.query(`UPDATE ${t('Projects')} SET ${q('NextNumber')} = ${q('NextNumber')} + 1 WHERE ${q('Id')} = ?`, [input.projectId]);
             const next = await db.query<Row>(`SELECT ${q('NextNumber')} FROM ${t('Projects')} WHERE ${q('Id')} = ?`, [input.projectId]);

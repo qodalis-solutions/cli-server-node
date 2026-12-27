@@ -1295,6 +1295,8 @@ export class TasksService {
                     completedAt: completedAtAfter(null, status.category, null, now),
                     source,
                     sourceRef,
+                    // Only a step's own create (it has a key) is looked up again; a command or a tool of the run makes a new task each time
+                    ...(access.flow?.key ? { dedupe: true } : {}),
                     createdAt: now,
                     assignees,
                     labels: fields.labels ?? [],

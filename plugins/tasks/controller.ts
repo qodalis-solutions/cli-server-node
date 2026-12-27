@@ -1,4 +1,4 @@
-import { PagingError, hasCliPermission } from '@qodalis/cli-server-abstractions';
+import { PagingError, hasCliPermission, isFlowCaller } from '@qodalis/cli-server-abstractions';
 import { Router, json, type NextFunction, type Request, type Response } from 'express';
 import { TasksError } from './errors';
 import { SYSTEM_CALLER, type TasksCaller, type TasksService } from './service';
@@ -15,7 +15,7 @@ export function callerOf(req: Request): TasksCaller {
 export function callerFromAuth(auth: AuthLike | undefined): TasksCaller {
     if (!auth) return SYSTEM_CALLER;
     // A command or a tool that a step of a flow runs: the flow is the caller (its memberships, "Flow: <name>", one level deeper), not an account
-    if (auth.flow) return { userName: `flow:${auth.flow.name}`, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions, flow: { ...auth.flow } };
+    if (auth.flow && isFlowCaller(auth)) return { userName: `flow:${auth.flow.name}`, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions, flow: { ...auth.flow } };
     return { userId: auth.userId, userName: auth.userName, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
 }
 

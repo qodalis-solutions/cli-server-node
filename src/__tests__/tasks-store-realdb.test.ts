@@ -152,9 +152,12 @@ describe.each(STORE_KINDS)('tasks store: ranks and link rows (%s)', (kind) => {
         expect(await store.countFlowTasks({ sourceRef: 'r:n:1' })).toBe(1);
         expect(await store.countFlowTasks({ sourceRef: 'r:n:10' })).toBe(1);
         // the create of visit 1 is its own task, not an `existed` answer for visit 10
-        const again = await store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, source: 'flows', sourceRef: 'r:n:1' }), at(10));
+        const again = await store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, source: 'flows', sourceRef: 'r:n:1', dedupe: true }), at(10));
+        // without `dedupe` (a command or a tool of the run) the same ref makes another task
+        const plain = await store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, source: 'flows', sourceRef: 'r:n:1' }), at(11));
+        expect('existed' in plain).toBe(false);
         expect('existed' in again && again.existed).toBe(true);
-        expect(await store.countFlowTasks({ runId: 'r' })).toBe(4);
+        expect(await store.countFlowTasks({ runId: 'r' })).toBe(5);
     });
 
     it('a project key is compared exactly: `rb` is not `RB`', async () => {

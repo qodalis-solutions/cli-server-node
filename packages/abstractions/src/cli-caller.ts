@@ -37,3 +37,20 @@ export function getCliCaller<T extends CliCaller = CliCaller>(): T | undefined {
 export function runAsCliCaller<R>(caller: CliCaller, fn: () => R): R {
     return callerStorage.run(caller, fn);
 }
+
+// The flow identity is a mark on the object, not a field a request or an authentication adapter could send: only the flows engine marks the caller of
+// a step. A copy of the object (a spread) loses the mark. One set per process, even when the server and a plugin load different copies of this package.
+const FLOW_MARK_KEY = Symbol.for('qodalis.cli.flow-callers');
+const markHolder = globalThis as unknown as Record<symbol, WeakSet<object> | undefined>;
+const flowCallers: WeakSet<object> = (markHolder[FLOW_MARK_KEY] ??= new WeakSet<object>());
+
+/** Marks `caller` as the caller of a step of a flow run (done by the flows engine); returns it. */
+export function markFlowCaller<T extends object>(caller: T): T {
+    flowCallers.add(caller);
+    return caller;
+}
+
+/** True only for an object the flows engine marked: a `flow` field alone is not a flow identity. */
+export function isFlowCaller(caller: unknown): boolean {
+    return !!caller && typeof caller === 'object' && flowCallers.has(caller);
+}
