@@ -22,7 +22,7 @@ import { CliAdminBuilder } from '@qodalis/cli-server-plugin-admin';
 import { CliContentBuilder } from '@qodalis/cli-server-plugin-content';
 import { CliMessagingBuilder } from '@qodalis/cli-server-plugin-messaging';
 import { CliReportsBuilder } from '@qodalis/cli-server-plugin-reports';
-import { CliFlowsBuilder } from '@qodalis/cli-server-plugin-flows';
+import { CliFlowsBuilder, SYSTEM_CALLER as FLOWS_SYSTEM_CALLER } from '@qodalis/cli-server-plugin-flows';
 import { CliTasksBuilder, SYSTEM_CALLER } from '@qodalis/cli-server-plugin-tasks';
 import { xlsxExporter } from '@qodalis/cli-server-plugin-reports-xlsx';
 import { BrowserPool, createPdfExporter, createPngExporter } from '@qodalis/cli-server-plugin-reports-pdf';
@@ -714,6 +714,40 @@ void tasksPlugin.ready
         for (const task of seed) await service.createTask(SYSTEM_CALLER, { project: 'DEMO', ...task });
     })
     .catch((err) => console.error('[demo] seeding the demo project failed:', err));
+// Flows and tasks together: when a task of DEMO moves to a done status the flow `demo-comment-on-done` comments on it. The flow is a member of
+// DEMO (member kind flow; a project admin adds and removes it in the members list) and has been granted tasks:use. Made once, as an ordinary
+// flow (editable in the Console); the demo's own accounts need flows:read to see it.
+void Promise.all([tasksPlugin.ready, flowsPlugin.ready])
+    .then(async () => {
+        const name = 'demo-comment-on-done';
+        let flow = await flowsPlugin.store.getFlow(name);
+        if (!flow) {
+            const created = await flowsPlugin.service.create(FLOWS_SYSTEM_CALLER, {
+                name,
+                title: 'Comment on finished tasks',
+                description: 'When a task of the project DEMO moves to a done status, the flow comments on it. It is a member of DEMO and may use tasks.',
+                definition: {
+                    schema: 1,
+                    permissions: ['tasks:use'],
+                    nodes: [
+                        { id: 'trigger', type: 'trigger.task', config: { on: ['moved'], project: 'DEMO', toCategory: 'done' } },
+                        { id: 'cheer', type: 'tasks.comment', config: { ref: '{{ trigger.input.task.ref }}', body: 'Well done: "{{ trigger.input.task.title }}" is {{ trigger.input.task.status.name }}. (A comment from the demo flow.)' } },
+                    ],
+                    edges: [{ id: 'e1', from: 'trigger', to: 'cheer', port: 'out' }],
+                },
+            });
+            await flowsPlugin.service.publish(FLOWS_SYSTEM_CALLER, created.id, {});
+            await flowsPlugin.service.setEnabled(FLOWS_SYSTEM_CALLER, created.id, true);
+            flow = await flowsPlugin.store.getFlow(name);
+        }
+        const project = await tasksPlugin.store.getProject({ key: 'DEMO' });
+        if (!flow || !project) return;
+        const members = await tasksPlugin.store.getMembers(project.id);
+        if (!members.some((m) => m.kind === 'flow' && m.subjectId === flow!.id)) {
+            await tasksPlugin.store.replaceMembers(project.id, [...members, { projectId: project.id, kind: 'flow', subjectId: flow.id, role: 'member' }], new Date().toISOString());
+        }
+    })
+    .catch((err) => console.error('[demo] seeding the demo flow failed:', err));
 restart.onShutdown('reports-pdf', () => pdfPool.close(), 10_000);
 
 // -----------------------------------------------------------

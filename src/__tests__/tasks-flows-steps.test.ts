@@ -232,6 +232,26 @@ describe.each(ORDERS)('the tasks steps and trigger with both plugins (%s)', (ord
     });
 });
 
+describe.each(ORDERS)('the members editor offers the flows the person may read (%s)', (order) => {
+    it('the picker is the flows list (GET /flows?q=, flows:read): a person without flows:read gets none and cannot add a flow; deleting the flow takes it out of the project', async () => {
+        const w = await startBoth({ order, users: { ...USERS, cy: ['tasks:use'] } });
+        await newProject(w, 'ann', 'RB');
+        const id = await publishFlow(w, 'nightly-sync', { type: 'trigger.manual', config: {} }, [{ id: 'noop', type: 'control.set', config: { values: {} } }]);
+        await publishFlow(w, 'other-thing', { type: 'trigger.manual', config: {} }, [{ id: 'noop', type: 'control.set', config: { values: {} } }]);
+        const found = (await w.flowApi('get', '?q=nightly&size=10', 'ann')).body;
+        expect(found.items.map((f: any) => f.name)).toEqual(['nightly-sync']);
+        expect((await w.flowApi('get', '?q=nightly', 'cy')).status).toBe(403);
+        const members = [{ kind: 'user', subjectId: 'ann', role: 'admin' }, { kind: 'flow', subjectId: found.items[0].id, role: 'member' }];
+        expect((await w.api('put', '/projects/RB/members', 'ann', { members })).status).toBe(200);
+        await w.api('put', '/projects/RB/members', 'ann', { members: [...members.slice(0, 1), { kind: 'user', subjectId: 'cy', role: 'admin' }] }).expect(200);
+        expect((await w.api('put', '/projects/RB/members', 'cy', { members })).status).toBe(400);
+        await w.api('put', '/projects/RB/members', 'ann', { members }).expect(200);
+        expect((await w.api('get', '/projects/RB/members', 'ann')).body.items).toContainEqual({ kind: 'flow', subjectId: id, name: 'nightly-sync', role: 'member' });
+        await w.flows.service.remove(SYSTEM_CALLER, id, { force: true });
+        await until(async () => (await w.api('get', '/projects/RB/members', 'ann')).body.items.every((m: any) => m.kind !== 'flow'), 'the membership to go with the flow');
+    });
+});
+
 describe('the steps in YAML', () => {
     it('a flow with the trigger and tasks.wait writes and reads back in YAML: the trigger settings flat, the step settings under with, the ports as on_timeout and on_deleted', async () => {
         const w = await startBoth({ users: USERS });

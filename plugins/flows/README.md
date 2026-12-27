@@ -281,6 +281,29 @@ Steps shipped with the plugins: `messaging.send` (config `channel`, `to`, `subje
 `{ messageId }`; needs `messaging:send`) and `jobs.trigger` (config `job`, an id or a name; output `{ runId }`; needs `jobs:manage`).
 In YAML their settings go under `with`.
 
+### Steps and triggers that plugins add: event waits and trigger types
+
+A plugin's step may park the run on events and a plugin may add a **trigger type**; the tasks plugin does both (`tasks.wait`, `trigger.task`).
+
+- `FlowStepContext.events.wait(specs, { until, data })` registers one wait per event type for the visit (replacing earlier ones) and
+  `events.clear()` drops them; a spec is `{ event, match?, filter? }` as in `control.waitForEvent`. The step then returns
+  `{ wait: { signal: true, until } }`. The waits are rows of `QcliFlowEventWaits`, so they survive a restart and any copy delivers. When an event
+  reaches a row (after `match` and `filter`) the **step type's** `resolveWait(event, { runId, nodeId, visit, flow, permissions, data })` judges it: a
+  `{ port, output }` result resumes the run by that port, `undefined` keeps waiting; the other rows of the visit are dropped when one resumes it.
+  A step type that does this sets `parksOnEvents: true` (the run page says "waiting for an event", the run's end drops its waits, and a cycle
+  through it is not a busy loop). The store takes `insertEventWaits(rows)` (replaces the visit's rows) and `deleteEventWaits({ runId, stepId, tokenId })`.
+- A trigger type is a step type with `group: 'trigger'` and `eventTrigger: { events(config), maxHops?, accept(event, config, flow) }`; its name may be
+  `trigger.<name>` (the one use of that prefix by a plugin; the built-in names are refused). The index of published flows listens to the types
+  `events(config)` gives (the config is read from the published version, once per version); an event that matches calls `accept`, which answers
+  `{ input }` (the run's `trigger.input`) or `undefined` (no run), and may read a store; an event `maxHops` or more events deep is dropped and
+  audited. A failure of `accept` fails the delivery, so the event is delivered again.
+- `checkConfig(config)` on a step type adds problems of the values as written when a flow is validated (`invalid_field` on the node).
+- YAML: a plugin trigger's settings are written flat under `trigger:`, a plugin step's under `with:`, and its ports other than `out` as `on_<port>`
+  (`on_timeout`, `on_deleted`).
+- **My work.** When a service `tasks` (the tasks plugin) is there, in either mounting order, flows registers the provider `flows` (kind `approval`,
+  `invalidateOn` the events that open or close a task for people) with `tasks.myWork.register`. `FlowsService.flowNames(ids)` gives the tasks
+  plugin the names of flows. Nothing changes without the tasks plugin.
+
 ## Custom actions
 
 A custom action is a step type a person defines without code, in the Console, the terminal, the API or in the host's code. A
