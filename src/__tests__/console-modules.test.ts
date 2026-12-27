@@ -19,6 +19,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import { InMemoryFileStorageProvider } from '@qodalis/cli-server-plugin-filesystem';
 import { CliJobsBuilder } from '@qodalis/cli-server-plugin-jobs';
+import { CliTasksBuilder } from '../../plugins/tasks/builder';
 import { createCliServer, CliServerResult } from '../create-cli-server';
 import { CliAuditBuilder } from '../../plugins/audit/index';
 import { CliUsersBuilder } from '../../plugins/users/index';
@@ -129,6 +130,15 @@ describe('consoleModulePage', () => {
 });
 
 describe('Console pages of the plugins', () => {
+    it('tasks: the Tasks page in the operations group with no widgets, or none', () => {
+        const [page] = new CliTasksBuilder().setConsoleDir(build()).build().consolePages;
+        expect(page.prefix).toBe('/qcli/modules/tasks');
+        expect(page.extension).toMatchObject({ id: 'tasks', title: 'Tasks', group: 'operations', order: 25, permission: 'tasks:use', search: '/list?q=', entry: expect.stringMatching(/^\/qcli\/modules\/tasks\/extension\.js\?v=/) });
+        expect(page.extension.widgets ?? []).toEqual([]);
+        expect(TITLES(page.extension)).toEqual(LANGUAGES.slice().sort());
+        expect(new CliTasksBuilder().setConsoleDir(false).build().consolePages).toEqual([]);
+    });
+
     it('jobs: Jobs page with overview and palette widgets and search, or none', () => {
         const [page] = new CliJobsBuilder().setConsoleDir(build()).build().consolePages;
         expect(page.prefix).toBe('/qcli/modules/jobs');

@@ -32,3 +32,4 @@ export { TasksMcpToolProvider, type TasksMcpTool } from './mcp';
 export { NOTIFY_KINDS, DEFAULT_NOTIFY_SETTINGS, TasksNotifier, planNotifications, notificationInput, taskLink, type NotifyKind, type NotifySettings, type NotifySituation, type NotifyContent, type NotifyTarget } from './notifications';
 export { parseDueText, reminderKind, reminderWindows, localDay, startOfLocalDay, serverTimeZone, OVERDUE_DAYS, type DueText, type ReminderWindows } from './when';
 export { parseLine, wordsAfter, signed, splitList, type LineSpec, type ParsedLine } from './line';
+export { TASKS_CONSOLE_MODULE, tasksConsolePage } from './console-page';

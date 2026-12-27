@@ -6,11 +6,15 @@
     "types": "dist/index.d.ts",
     "files": [
         "dist",
+        "console",
         "LICENSE",
         "README.md"
     ],
     "scripts": {
-        "build": "tsc"
+        "copy-console": "node scripts/copy-console.js",
+        "prebuild": "npm run copy-console",
+        "build": "tsc",
+        "prepublishOnly": "npm run copy-console"
     },
     "keywords": [
         "cli",

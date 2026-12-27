@@ -1,3 +1,5 @@
+import type { CliConsoleModulePage } from '@qodalis/cli-server-abstractions';
+import { tasksConsolePage } from './console-page';
 import type { Router } from 'express';
 import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
@@ -34,6 +36,7 @@ export interface CliTasksPluginResult {
     router: Router;
     permissions: Array<{ name: string; description: string; group: string }>;
     installedPlugin: CliInstalledPlugin;
+    consolePages: CliConsoleModulePage[];
     events: CliEventDeclaration[];
     attentionProviders: ICliAttentionProvider[];
     service: TasksService;
@@ -75,6 +78,7 @@ export class CliTasksBuilder {
     private myWorkTimeoutMs = 2000;
     private notificationsFn: () => ICliNotifications | undefined = () => undefined;
     private timeZone?: string;
+    private consoleDir?: string | false;
     private notificationsExplicit = false;
 
     /** Keeps projects and tasks in memory (lost on a restart): development and tests. */
@@ -167,7 +171,14 @@ export class CliTasksBuilder {
         return this;
     }
 
+    /** The Console page's build (default: the copy next to the package, else the npm package); `false` leaves the page out. */
+    setConsoleDir(dir: string | false): this {
+        this.consoleDir = dir;
+        return this;
+    }
+
     build(): CliTasksPluginResult {
+        const consolePage = tasksConsolePage(this.consoleDir);
         const store = this.store ?? new MemoryTasksStore();
         let directory = this.directoryFn;
         let mountedNotifications: ICliNotifications | undefined;
@@ -224,6 +235,7 @@ export class CliTasksBuilder {
             router: createTasksController(service),
             permissions: TASKS_PERMISSION_ENTRIES,
             installedPlugin: tasksInstalledPlugin,
+            consolePages: consolePage ? [consolePage] : [],
             events: TASKS_EVENTS,
             attentionProviders: [
                 {
