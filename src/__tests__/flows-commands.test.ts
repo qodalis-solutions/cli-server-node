@@ -146,7 +146,7 @@ describe('flows commands', () => {
     it('publish, enable, disable, duplicate, delete: each changes the flow; delete needs --yes', async () => {
         const { run, service, make } = await start();
         await make('hello', hello, false);
-        expect(JSON.parse((await run('flows publish hello --note first --json')).text)).toEqual({ version: 1 });
+        expect(JSON.parse((await run('flows publish hello --note first --json')).text)).toEqual({ version: 1, issues: [] });
         expect((await run('flows enable hello --json')).text).toContain('"enabled": true');
         expect((await service.get(SYSTEM_CALLER, 'hello')).enabled).toBe(true);
         expect((await run('flows disable hello')).exitCode).toBe(0);

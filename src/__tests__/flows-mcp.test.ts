@@ -125,7 +125,7 @@ describe('flows MCP tools', () => {
         expect((await call('flows_validate', { name: 'hello' }, tokens.reader)).structuredContent).toEqual({ valid: true, issues: [] });
         const bad = await call('flows_validate', { name: 'hello', definition: { schema: 1, nodes: [{ id: 'x', type: 'nope.type', config: {} }], edges: [] } }, tokens.reader);
         expect(bad.structuredContent.valid).toBe(false);
-        expect((await call('flows_publish', { name: 'hello', note: 'n' }, tokens.publisher)).structuredContent).toEqual({ version: 1 });
+        expect((await call('flows_publish', { name: 'hello', note: 'n' }, tokens.publisher)).structuredContent).toEqual({ version: 1, issues: [] });
         expect((await call('flows_set_enabled', { name: 'hello', enabled: true }, tokens.publisher)).structuredContent.enabled).toBe(true);
         expect((await call('flows_set_enabled', { name: 'hello', enabled: false }, tokens.publisher)).structuredContent.enabled).toBe(false);
 

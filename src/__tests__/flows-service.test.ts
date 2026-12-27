@@ -221,17 +221,17 @@ describe('flows service: publishing', () => {
         expect(err.details).toEqual({ permissions: ['commands:execute'] });
         expect(err.message).toContain('commands:execute');
         expect((await t.store.getFlow(t.flow.id))?.publishedVersion).toBeNull();
-        expect(await t.service.publish(user('flows:publish', 'commands:execute'), 'cmd')).toEqual({ version: 1 });
+        expect(await t.service.publish(user('flows:publish', 'commands:execute'), 'cmd')).toEqual({ version: 1, issues: [] });
         // The system (sources, jobs) may do everything
         await t.service.saveDraft(admin, 'cmd', { definition: { ...command(), variables: { v: 1 } }, expectedRevision: 1 });
-        expect(await t.service.publish(SYSTEM_CALLER, 'cmd')).toEqual({ version: 2 });
+        expect(await t.service.publish(SYSTEM_CALLER, 'cmd')).toEqual({ version: 2, issues: [] });
     });
 
     it('publish increments the version and keeps older versions readable', async () => {
         const t = await made();
-        expect(await t.service.publish(admin, 'orders', { note: 'first' })).toEqual({ version: 1 });
+        expect(await t.service.publish(admin, 'orders', { note: 'first' })).toEqual({ version: 1, issues: [] });
         await t.service.saveDraft(admin, 'orders', { definition: simple({ variables: { v: 2 } }), expectedRevision: 1 });
-        expect(await t.service.publish(admin, 'orders')).toEqual({ version: 2 });
+        expect(await t.service.publish(admin, 'orders')).toEqual({ version: 2, issues: [] });
         const list = await t.service.versions(admin, 'orders');
         expect(list.items.map((v) => [v.version, v.note, v.publishedBy])).toEqual([[2, null, 'alice'], [1, 'first', 'alice']]);
         expect((await t.service.version(admin, 'orders', 1)).definition.variables).toBeUndefined();

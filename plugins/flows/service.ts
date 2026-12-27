@@ -424,6 +424,13 @@ export class FlowsService {
         }
     }
 
+    /** The view of a flow with what the guards of other plugins add (warnings that need the flow's id) and its last trigger error: what every answer carrying `issues` returns. */
+    private async viewOf(flow: FlowRecord): Promise<FlowView> {
+        const view = this.view(flow);
+        const lastTriggerError = this.options.lastTriggerError?.(flow.id);
+        return { ...view, issues: [...view.issues, ...(await this.guardIssues(flow, flow.draft))], ...(lastTriggerError ? { lastTriggerError } : {}) };
+    }
+
     private view(flow: FlowRecord): FlowView {
         const { draft, draftRevision, ...row } = flow;
         const inputSchema = manualInputSchema(draft);
@@ -491,10 +498,7 @@ export class FlowsService {
     async get(caller: FlowsCaller, idOrName: string): Promise<FlowView> {
         this.require(caller, FlowsPermissions.read);
         const flow = await this.load(idOrName);
-        const view = this.view(flow);
-        const warnings = await this.guardIssues(flow, flow.draft);
-        const lastTriggerError = this.options.lastTriggerError?.(flow.id);
-        return { ...view, issues: [...view.issues, ...warnings], ...(lastTriggerError ? { lastTriggerError } : {}), canRun: await this.canRun(caller, flow.runners) };
+        return { ...(await this.viewOf(flow)), canRun: await this.canRun(caller, flow.runners) };
     }
 
     /** `{ lastTriggerError }` for a flow whose trigger failed or refused an event lately (nothing otherwise). */
@@ -543,7 +547,7 @@ export class FlowsService {
         await this.insert(flow);
         if (options.audit !== false) await this.audit('flows.create', caller, `flow:${flow.name}`, `Created flow ${flow.name}`, { flowId: flow.id });
         await this.emit('flow:created', flow);
-        return this.view(flow);
+        return this.viewOf(flow);
     }
 
     private async insert(flow: FlowRecord): Promise<void> {
@@ -586,7 +590,7 @@ export class FlowsService {
         }
         if (options.audit !== false) await this.audit('flows.update', caller, `flow:${flow.name}`, `Updated the draft of flow ${flow.name}`, { flowId: flow.id });
         await this.emit('flow:updated', flow);
-        return this.view({ ...next, draftRevision: body.expectedRevision + 1 });
+        return this.viewOf({ ...next, draftRevision: body.expectedRevision + 1 });
     }
 
     async remove(caller: FlowsCaller, idOrName: string, options: { force?: boolean } = {}): Promise<void> {
@@ -645,7 +649,7 @@ export class FlowsService {
         await this.insert(flow);
         await this.audit('flows.create', caller, `flow:${flow.name}`, `Duplicated flow ${source.name} as ${flow.name}`, { flowId: flow.id, from: source.id });
         await this.emit('flow:created', flow);
-        return this.view(flow);
+        return this.viewOf(flow);
     }
 
     async validate(caller: FlowsCaller, idOrName: string, body: { definition?: unknown } = {}): Promise<{ valid: boolean; issues: FlowIssue[] }> {
@@ -658,7 +662,7 @@ export class FlowsService {
 
     // ------------------------------------------------------------------ versions and publishing
 
-    async publish(caller: FlowsCaller, idOrName: string, body: { note?: unknown } = {}): Promise<{ version: number }> {
+    async publish(caller: FlowsCaller, idOrName: string, body: { note?: unknown } = {}): Promise<{ version: number; issues: FlowIssue[] }> {
         this.require(caller, FlowsPermissions.publish);
         const note = FlowsService.checkText(body.note, 'note', 500);
         const flow = await this.load(idOrName);
@@ -678,7 +682,7 @@ export class FlowsService {
         await this.audit('flows.publish', caller, `flow:${flow.name}`, `Published version ${version} of flow ${flow.name}`, { flowId: flow.id, version });
         this.options.clearTriggerError?.(flow.id);
         await this.emit('flow:published', flow, { version });
-        return { version };
+        return { version, issues: [...issues, ...(await this.guardIssues(flow, flow.draft))] };
     }
 
     async setEnabled(caller: FlowsCaller, idOrName: string, enabled: boolean): Promise<FlowListRow> {
@@ -728,7 +732,7 @@ export class FlowsService {
         if (!(await this.store.updateFlow(next, flow.draftRevision))) throw FlowsError.conflict((await this.store.getFlow(flow.id))?.draftRevision ?? flow.draftRevision);
         await this.audit('flows.restore', caller, `flow:${flow.name}`, `Restored version ${version} of flow ${flow.name} into the draft`, { flowId: flow.id, version });
         await this.emit('flow:updated', flow);
-        return this.view({ ...next, draftRevision: flow.draftRevision + 1 });
+        return this.viewOf({ ...next, draftRevision: flow.draftRevision + 1 });
     }
 
     // ------------------------------------------------------------------ runs
@@ -1121,7 +1125,13 @@ export class FlowsService {
     async yamlCheck(caller: FlowsCaller, body: { yaml?: unknown; defaults?: { name?: string; title?: string } }) {
         this.require(caller, FlowsPermissions.read);
         const defaults = isObject(body.defaults) ? { name: typeof body.defaults.name === 'string' ? body.defaults.name : undefined, title: typeof body.defaults.title === 'string' ? body.defaults.title : undefined } : undefined;
-        return this.readYaml(body.yaml, defaults);
+        const read = this.readYaml(body.yaml, defaults);
+        return { ...read, flows: await Promise.all(read.flows.map(async (f) => ({ ...f, issues: this.mergeIssues(f.issues, await this.guardIssues(await this.store.getFlow(f.name), f.definition)) }))) };
+    }
+
+    private mergeIssues(a: FlowIssue[], b: FlowIssue[]): FlowIssue[] {
+        const seen = new Set(a.map((i) => `${i.code}|${i.nodeId ?? ''}|${i.field ?? ''}`));
+        return [...a, ...b.filter((i) => !seen.has(`${i.code}|${i.nodeId ?? ''}|${i.field ?? ''}`))];
     }
 
     /** YAML text of the given flows (`ids`: stored flows, by id or name) or of one definition given in the body. */
@@ -1151,7 +1161,7 @@ export class FlowsService {
      * them, with the publisher's permission check). `overwrite` replaces the draft of an existing flow of the Console; a
      * flow of a file or of code is never overwritten.
      */
-    async importYaml(caller: FlowsCaller, body: { yaml?: unknown; overwrite?: unknown }): Promise<{ flows: Array<{ id: string; name: string; created: boolean }> }> {
+    async importYaml(caller: FlowsCaller, body: { yaml?: unknown; overwrite?: unknown }): Promise<{ flows: Array<{ id: string; name: string; created: boolean; issues: FlowIssue[] }> }> {
         this.require(caller, FlowsPermissions.edit);
         const overwrite = body.overwrite === true;
         if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') throw FlowsError.invalidField('overwrite', 'overwrite must be true or false');
@@ -1179,7 +1189,7 @@ export class FlowsService {
                 await this.checkSubflowRunners(caller, flow.definition);
             }
         }
-        const result: Array<{ id: string; name: string; created: boolean }> = [];
+        const result: Array<{ id: string; name: string; created: boolean; issues: FlowIssue[] }> = [];
         for (const flow of read.flows) {
             const before = existing.get(flow.name);
             let view: FlowView;
@@ -1198,7 +1208,7 @@ export class FlowsService {
                 await this.setEnabled(caller, view.id, true);
             }
             await this.audit('flows.import', caller, `flow:${flow.name}`, `${before ? 'Replaced the draft of' : 'Imported'} flow ${flow.name} from YAML`, { flowId: view.id, overwrite: !!before });
-            result.push({ id: view.id, name: flow.name, created: !before });
+            result.push({ id: view.id, name: flow.name, created: !before, issues: view.issues });
         }
         return { flows: result };
     }
