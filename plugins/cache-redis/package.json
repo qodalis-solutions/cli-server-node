@@ -1,6 +1,6 @@
 {
     "name": "@qodalis/cli-server-plugin-cache-redis",
-    "version": "1.0.0-beta.55",
+    "version": "1.0.0-beta.58",
     "description": "Redis cache store for the Qodalis CLI server: every copy of the server shares one cache, in Redis alone or with a small memory in front kept in step by the event cache:invalidated",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
