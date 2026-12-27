@@ -187,6 +187,8 @@ export interface TasksStore {
     getMembers(projectId: string): Promise<MemberRecord[]>;
     getMembersOf(projectIds: string[]): Promise<MemberRecord[]>;
     replaceMembers(projectId: string, members: MemberRecord[], now: string): Promise<void>;
+    /** Removes a subject (a deleted flow) from the members of every project; answers the ids of the projects that had it. */
+    removeMembersOf(kind: MemberRecord['kind'], subjectId: string): Promise<string[]>;
 
     // ---- workflow
     listStatuses(projectId: string): Promise<StatusRecord[]>;

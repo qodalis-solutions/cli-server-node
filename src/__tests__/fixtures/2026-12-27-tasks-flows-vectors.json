@@ -1,0 +1,1131 @@
+{
+  "version": 1,
+  "about": "Shared vectors of the pure rules of flows and tasks together (spec section 19, 2026-12-27): trigger filter matching (event kinds, project, status by the commands matcher, category), the no-self-trigger rule and the depth limit of 5, trigger and wait config problems, and wait resolution. Every port runs this file.",
+  "maxDepth": 5,
+  "triggerFilter": [
+    {
+      "name": "created in the project",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "u1"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "created: project key compared ignoring case",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "demo"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "other project",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "OPS"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "project"
+      }
+    },
+    {
+      "name": "event not listed in on",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toCategory": "done"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "event"
+      }
+    },
+    {
+      "name": "an event of another kind",
+      "config": {
+        "on": [
+          "created",
+          "moved",
+          "commented"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:deleted",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "event"
+      }
+    },
+    {
+      "name": "several kinds: commented",
+      "config": {
+        "on": [
+          "created",
+          "commented"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:commented",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "moved with no filter",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "In progress",
+          "toCategory": "active"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "moved to the status named",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "Done"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "Done",
+          "toCategory": "done"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "status matched ignoring case",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "DONE"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "done",
+          "toCategory": "done"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "status matched with dashes and underscores as spaces",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "in-progress"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "In progress",
+          "toCategory": "active"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "status matched with underscores",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "IN_PROGRESS"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "In progress",
+          "toCategory": "active"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "status without the separator does not match",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "inprogress"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "In progress",
+          "toCategory": "active"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "status"
+      }
+    },
+    {
+      "name": "moved to another status",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "Done"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "Cancelled",
+          "toCategory": "done"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "status"
+      }
+    },
+    {
+      "name": "an event that names no status does not match a status filter",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "Done"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toCategory": "done"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "status"
+      }
+    },
+    {
+      "name": "moved to a category",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toCategory": "done"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "Cancelled",
+          "toCategory": "done"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "moved to another category",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toCategory": "done"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toStatusName": "Review",
+          "toCategory": "active"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "category"
+      }
+    },
+    {
+      "name": "the status filter applies to moved only: created passes",
+      "config": {
+        "on": [
+          "created",
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "Done"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "another flow made the change: it starts",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f2",
+            "flowId": "f2",
+            "runId": "r-f2"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "the flow made the change itself: no self-trigger",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f1",
+            "flowId": "f1",
+            "runId": "r-f1"
+          }
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "self"
+      }
+    },
+    {
+      "name": "self-trigger on moved",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toCategory": "done"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:moved",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "toCategory": "done",
+          "actor": {
+            "id": "flow:f1",
+            "flowId": "f1",
+            "runId": "r-f1"
+          }
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "self"
+      }
+    },
+    {
+      "name": "self is judged after the filters: another project wins",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "OPS",
+          "actor": {
+            "id": "flow:f1",
+            "flowId": "f1",
+            "runId": "r-f1"
+          }
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "project"
+      }
+    },
+    {
+      "name": "a person with the same id text as the flow is not the flow",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "f1"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "depth 0 starts",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f2",
+            "flowId": "f2",
+            "runId": "r-f2"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "depth 1 starts",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 1,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f2",
+            "flowId": "f2",
+            "runId": "r-f2"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "depth 2 starts",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 2,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f2",
+            "flowId": "f2",
+            "runId": "r-f2"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "depth 3 starts",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 3,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f2",
+            "flowId": "f2",
+            "runId": "r-f2"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "depth 4 starts",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 4,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f2",
+            "flowId": "f2",
+            "runId": "r-f2"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "depth 5 is dropped",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 5,
+        "data": {
+          "projectKey": "DEMO",
+          "actor": {
+            "id": "flow:f2",
+            "flowId": "f2",
+            "runId": "r-f2"
+          }
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "depth"
+      }
+    },
+    {
+      "name": "depth 9 is dropped",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "hops": 9,
+        "data": {
+          "projectKey": "DEMO"
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "depth"
+      }
+    },
+    {
+      "name": "an event without hops is depth 0",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:created",
+        "data": {
+          "projectKey": "DEMO"
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "a ping-pong: flow A changes, flow B hears it at depth 1",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toCategory": "done"
+      },
+      "flowId": "fb",
+      "event": {
+        "type": "task:moved",
+        "hops": 1,
+        "data": {
+          "projectKey": "DEMO",
+          "toCategory": "done",
+          "actor": {
+            "id": "flow:fa",
+            "flowId": "fa",
+            "runId": "r-fa"
+          }
+        }
+      },
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "a ping-pong at depth 5 stops",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toCategory": "done"
+      },
+      "flowId": "fa",
+      "event": {
+        "type": "task:moved",
+        "hops": 5,
+        "data": {
+          "projectKey": "DEMO",
+          "toCategory": "done",
+          "actor": {
+            "id": "flow:fb",
+            "flowId": "fb",
+            "runId": "r-fb"
+          }
+        }
+      },
+      "expect": {
+        "start": false,
+        "reason": "depth"
+      }
+    }
+  ],
+  "triggerConfigProblems": [
+    {
+      "name": "a valid trigger",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO"
+      },
+      "expect": []
+    },
+    {
+      "name": "on as one text",
+      "config": {
+        "on": "moved",
+        "project": "DEMO",
+        "toCategory": "done"
+      },
+      "expect": []
+    },
+    {
+      "name": "on is required",
+      "config": {
+        "project": "DEMO"
+      },
+      "expect": [
+        "on"
+      ]
+    },
+    {
+      "name": "on has an unknown kind",
+      "config": {
+        "on": [
+          "deleted"
+        ],
+        "project": "DEMO"
+      },
+      "expect": [
+        "on"
+      ]
+    },
+    {
+      "name": "project is required",
+      "config": {
+        "on": [
+          "created"
+        ]
+      },
+      "expect": [
+        "project"
+      ]
+    },
+    {
+      "name": "a blank project",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "  "
+      },
+      "expect": [
+        "project"
+      ]
+    },
+    {
+      "name": "toStatus and toCategory together",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toStatus": "Done",
+        "toCategory": "done"
+      },
+      "expect": [
+        "toCategory"
+      ]
+    },
+    {
+      "name": "an unknown category",
+      "config": {
+        "on": [
+          "moved"
+        ],
+        "project": "DEMO",
+        "toCategory": "finished"
+      },
+      "expect": [
+        "toCategory"
+      ]
+    },
+    {
+      "name": "toStatus without moved",
+      "config": {
+        "on": [
+          "created"
+        ],
+        "project": "DEMO",
+        "toStatus": "Done"
+      },
+      "expect": [
+        "toStatus"
+      ]
+    }
+  ],
+  "waitResolution": [
+    {
+      "name": "default target is the category done: moved to Done",
+      "config": {},
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "Done",
+          "category": "done"
+        }
+      },
+      "expect": {
+        "resolved": true,
+        "port": "out"
+      }
+    },
+    {
+      "name": "default target: moved to a todo status keeps waiting",
+      "config": {},
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "To do",
+          "category": "todo"
+        }
+      },
+      "expect": {
+        "resolved": false
+      }
+    },
+    {
+      "name": "default target: Cancelled is done too",
+      "config": {},
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "Cancelled",
+          "category": "done"
+        }
+      },
+      "expect": {
+        "resolved": true,
+        "port": "out"
+      }
+    },
+    {
+      "name": "a category target",
+      "config": {
+        "category": "active"
+      },
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "Review",
+          "category": "active"
+        }
+      },
+      "expect": {
+        "resolved": true,
+        "port": "out"
+      }
+    },
+    {
+      "name": "a category target not reached",
+      "config": {
+        "category": "active"
+      },
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "Done",
+          "category": "done"
+        }
+      },
+      "expect": {
+        "resolved": false
+      }
+    },
+    {
+      "name": "a status target by name",
+      "config": {
+        "status": "Review"
+      },
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "Review",
+          "category": "active"
+        }
+      },
+      "expect": {
+        "resolved": true,
+        "port": "out"
+      }
+    },
+    {
+      "name": "a status target ignoring case and separators",
+      "config": {
+        "status": "in_progress"
+      },
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "In progress",
+          "category": "active"
+        }
+      },
+      "expect": {
+        "resolved": true,
+        "port": "out"
+      }
+    },
+    {
+      "name": "a status target not reached",
+      "config": {
+        "status": "Review"
+      },
+      "event": "task:moved",
+      "task": {
+        "status": {
+          "name": "In progress",
+          "category": "active"
+        }
+      },
+      "expect": {
+        "resolved": false
+      }
+    },
+    {
+      "name": "an update that reaches the target resolves too",
+      "config": {},
+      "event": "task:updated",
+      "task": {
+        "status": {
+          "name": "Done",
+          "category": "done"
+        }
+      },
+      "expect": {
+        "resolved": true,
+        "port": "out"
+      }
+    },
+    {
+      "name": "an update that does not reach it keeps waiting",
+      "config": {},
+      "event": "task:updated",
+      "task": {
+        "status": {
+          "name": "To do",
+          "category": "todo"
+        }
+      },
+      "expect": {
+        "resolved": false
+      }
+    },
+    {
+      "name": "a deleted event leaves by deleted",
+      "config": {},
+      "event": "task:deleted",
+      "task": null,
+      "expect": {
+        "resolved": true,
+        "port": "deleted"
+      }
+    },
+    {
+      "name": "a deleted event with a task still readable",
+      "config": {},
+      "event": "task:deleted",
+      "task": {
+        "status": {
+          "name": "Done",
+          "category": "done"
+        }
+      },
+      "expect": {
+        "resolved": true,
+        "port": "deleted"
+      }
+    },
+    {
+      "name": "a moved event for a task that cannot be read leaves by deleted",
+      "config": {},
+      "event": "task:moved",
+      "task": null,
+      "expect": {
+        "resolved": true,
+        "port": "deleted"
+      }
+    },
+    {
+      "name": "a comment does not matter",
+      "config": {},
+      "event": "task:commented",
+      "task": {
+        "status": {
+          "name": "Done",
+          "category": "done"
+        }
+      },
+      "expect": {
+        "resolved": false
+      }
+    },
+    {
+      "name": "an event of another kind does not matter",
+      "config": {},
+      "event": "task:created",
+      "task": {
+        "status": {
+          "name": "Done",
+          "category": "done"
+        }
+      },
+      "expect": {
+        "resolved": false
+      }
+    }
+  ],
+  "waitConfigProblems": [
+    {
+      "name": "nothing: the default",
+      "config": {},
+      "expect": []
+    },
+    {
+      "name": "a status",
+      "config": {
+        "status": "Done"
+      },
+      "expect": []
+    },
+    {
+      "name": "a category",
+      "config": {
+        "category": "done"
+      },
+      "expect": []
+    },
+    {
+      "name": "both",
+      "config": {
+        "status": "Done",
+        "category": "done"
+      },
+      "expect": [
+        "category"
+      ]
+    },
+    {
+      "name": "an unknown category",
+      "config": {
+        "category": "finished"
+      },
+      "expect": [
+        "category"
+      ]
+    }
+  ]
+}

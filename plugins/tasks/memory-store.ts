@@ -68,7 +68,7 @@ export class MemoryTasksStore implements TasksStore {
         if ('all' in scope) return true;
         if (!project.private) return true;
         const groups = new Set(scope.groups.map((g) => g.toLowerCase()));
-        return this.membersOf(project.id).some((m) => (m.kind === 'user' ? m.subjectId === scope.userId : groups.has(m.subjectId.toLowerCase())));
+        return this.membersOf(project.id).some((m) => (m.kind === 'user' ? m.subjectId === scope.userId : m.kind === 'group' && groups.has(m.subjectId.toLowerCase())));
     }
 
     private categoryOf(statusId: string): StatusCategory | undefined {
@@ -162,6 +162,12 @@ export class MemoryTasksStore implements TasksStore {
 
     async replaceMembers(projectId: string, members: MemberRecord[], _now: string): Promise<void> {
         this.members = [...this.members.filter((m) => m.projectId !== projectId), ...clone(members)];
+    }
+
+    async removeMembersOf(kind: MemberRecord['kind'], subjectId: string): Promise<string[]> {
+        const gone = this.members.filter((m) => m.kind === kind && m.subjectId === subjectId);
+        this.members = this.members.filter((m) => !(m.kind === kind && m.subjectId === subjectId));
+        return [...new Set(gone.map((m) => m.projectId))];
     }
 
     // ------------------------------------------------------------------ workflow

@@ -14,12 +14,16 @@ export const TASKS_PREFIX = '/api/v1/qcli/tasks';
 export type Role = 'viewer' | 'member' | 'admin';
 export type StatusCategory = 'todo' | 'active' | 'done';
 export type Priority = 'none' | 'low' | 'medium' | 'high' | 'urgent';
-export type MemberKind = 'user' | 'group';
+export type MemberKind = 'user' | 'group' | 'flow';
 
 export const ROLES: readonly Role[] = ['viewer', 'member', 'admin'];
 export const CATEGORIES: readonly StatusCategory[] = ['todo', 'active', 'done'];
 export const PRIORITIES: readonly Priority[] = ['none', 'low', 'medium', 'high', 'urgent'];
-export const MEMBER_KINDS: readonly MemberKind[] = ['user', 'group'];
+export const MEMBER_KINDS: readonly MemberKind[] = ['user', 'group', 'flow'];
+/** The id a flow has as a reporter, a comment author and an actor of the history: `flow:<flowId>` (the name is read from the flows plugin). */
+export const FLOW_ACTOR_PREFIX = 'flow:';
+export const flowActorId = (flowId: string): string => `${FLOW_ACTOR_PREFIX}${flowId}`;
+export const isFlowActorId = (id: string): boolean => id.startsWith(FLOW_ACTOR_PREFIX);
 /** The weight of a priority in the order of My work (urgent first). */
 export const PRIORITY_WEIGHT: Record<Priority, number> = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };
 
@@ -107,6 +111,8 @@ export interface AccessSubject {
     use: boolean;
     /** The caller holds `tasks:admin` (every project). */
     admin: boolean;
+    /** The caller is a flow (a step of a run): it sees a project only as a member of kind `flow` with this id (or with `tasks:admin` granted). */
+    flowId?: string;
 }
 
 const ROLE_RANK: Record<Role, number> = { viewer: 1, member: 2, admin: 3 };
@@ -120,10 +126,12 @@ export const roleAtLeast = (role: Role | null, needed: Role): boolean => role !=
 export function roleIn(project: { private: boolean }, members: readonly MemberLike[], subject: AccessSubject): Role | null {
     if (subject.admin) return 'admin';
     if (!subject.use) return null;
+    // A flow has no account and no groups: a project is open to it only through its membership (a public project is not)
+    if (subject.flowId !== undefined) return members.find((m) => m.kind === 'flow' && m.subjectId === subject.flowId)?.role ?? null;
     const groups = new Set(subject.groups.map((g) => g.toLowerCase()));
     let best: Role | null = null;
     for (const m of members) {
-        const mine = m.kind === 'user' ? subject.userId !== undefined && m.subjectId === subject.userId : groups.has(m.subjectId.toLowerCase());
+        const mine = m.kind === 'user' ? subject.userId !== undefined && m.subjectId === subject.userId : m.kind === 'group' && groups.has(m.subjectId.toLowerCase());
         if (mine && (best === null || ROLE_RANK[m.role] > ROLE_RANK[best])) best = m.role;
     }
     if (best) return best;
@@ -132,8 +140,9 @@ export function roleIn(project: { private: boolean }, members: readonly MemberLi
 
 /** Whether the account, or one of its groups, is in the project's members list (`tasks:admin` and a public project give a role without it). */
 export function isMemberOf(members: readonly MemberLike[], subject: AccessSubject): boolean {
+    if (subject.flowId !== undefined) return members.some((m) => m.kind === 'flow' && m.subjectId === subject.flowId);
     const groups = new Set(subject.groups.map((g) => g.toLowerCase()));
-    return members.some((m) => (m.kind === 'user' ? subject.userId !== undefined && m.subjectId === subject.userId : groups.has(m.subjectId.toLowerCase())));
+    return members.some((m) => (m.kind === 'user' ? subject.userId !== undefined && m.subjectId === subject.userId : m.kind === 'group' && groups.has(m.subjectId.toLowerCase())));
 }
 
 /** Whether an account (an assignee, a mention) can see a project: the same rule as {@link roleIn} for someone else. */

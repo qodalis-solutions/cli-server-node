@@ -574,6 +574,14 @@ export class SqlTasksStore implements TasksStore {
         });
     }
 
+    async removeMembersOf(kind: MemberRecord['kind'], subjectId: string): Promise<string[]> {
+        return this.tx(async ({ db, t, q }) => {
+            const rows = await db.query<Row>(`SELECT ${q('ProjectId')} FROM ${t('Members')} WHERE ${q('Kind')} = ? AND ${q('SubjectId')} = ?`, [kind, subjectId]);
+            if (rows.length) await db.query(`DELETE FROM ${t('Members')} WHERE ${q('Kind')} = ? AND ${q('SubjectId')} = ?`, [kind, subjectId]);
+            return [...new Set(rows.map((r) => String(r.ProjectId)))];
+        });
+    }
+
     // ------------------------------------------------------------------ workflow
 
     private static readonly STATUS_COLUMNS = ['Id', 'ProjectId', 'Name', 'Category', 'Position', 'Color'] as const;
