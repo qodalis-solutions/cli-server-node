@@ -204,10 +204,12 @@ describe.each(['memory', 'sql'] as const)('todo commands (%s)', (store) => {
         expect(a.labels.map((l: { name: string }) => l.name).sort()).toEqual(['Bug', 'UI']);
         expect((await asJson(w, 'todo add two --due +3d --json')).dueAt).toBe('2026-12-30T00:00:00.000Z');
         expect((await asJson(w, 'todo add three --due tomorrow --json')).dueAt).toBe('2026-12-28T00:00:00.000Z');
-        expect((await asJson(w, 'todo add four --due 2026-12-30T08:15:00Z --json')).dueAt).toBe('2026-12-30T08:15:00.000Z');
+        // a due date is a day: an ISO time keeps its date part as written
+        expect((await asJson(w, 'todo add four --due 2026-12-30T08:15:00Z --json')).dueAt).toBe('2026-12-30T00:00:00.000Z');
+        expect((await asJson(w, 'todo add four-b --due 2026-12-30T23:15:00-08:00 --json')).dueAt).toBe('2026-12-30T00:00:00.000Z');
         const text = await run(w, 'todo add "Write the docs" -p rb');
         expect(text.exitCode).toBe(0);
-        expect(text.text).toBe('Created RB-5: Write the docs');
+        expect(text.text).toBe('Created RB-6: Write the docs');
         expect((await run(w, 'todo add five --due someday')).text).toMatch(/^Error: .*someday is not a date.* \(due\)$/);
         expect((await run(w, 'todo add six -l nolabel')).text).toMatch(/nolabel is not a label of this project \(labels\)/);
         expect((await run(w, 'todo add')).text).toBe('Error: give a title: todo add "title"');

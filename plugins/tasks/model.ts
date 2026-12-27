@@ -326,6 +326,16 @@ export function parseDateText(value: string): string | null {
     return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
+/**
+ * A due date (spec section 17): a calendar day. Takes `YYYY-MM-DD` or an ISO date-time (`2026-12-30T23:15-08:00`, `2026-12-30 08:15`) and
+ * keeps only the date part exactly as written; answers `YYYY-MM-DDT00:00:00.000Z` (it names the day, it is not an instant), or null when the
+ * text is not a real date or time (31 February, hour 24, other formats).
+ */
+export function parseDueDay(value: string): string | null {
+    if (parseDateText(value) === null) return null;
+    return `${value.slice(0, 10)}T00:00:00.000Z`;
+}
+
 // ---------------------------------------------------------------------------------------------------------------- records
 
 export interface ProjectRecord {

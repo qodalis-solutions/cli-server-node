@@ -92,8 +92,8 @@ describe('tasks MCP tools', () => {
 
         const got = await call('tasks_get', { ref: 'rb-1' }, 'mem');
         expect(got.structuredContent).toMatchObject({ ref: 'RB-1', description: 'see @mem', watching: true, comments: { total: 0, items: [] } });
-        // mem opening it read the mention
-        expect((await w.api('get', '/my-work?kind=mentioned', 'mem')).body.items).toEqual([]);
+        // a read never writes: mem's mention is still unread after tasks_get (and after the route's GET above)
+        expect((await w.api('get', '/my-work?kind=mentioned', 'mem')).body.items.map((i: { id: string }) => i.id)).toEqual(['RB-1']);
 
         const commented = await call('tasks_comment', { ref: 'RB-1', body: 'hello @ann' }, 'mem');
         expect(commented.structuredContent).toMatchObject({ body: 'hello @ann', author: { name: 'mem' } });
@@ -108,10 +108,10 @@ describe('tasks MCP tools', () => {
         const fresh = await call('tasks_update', { ref: 'RB-1', status: 'Review', expectedVersion: 2 }, 'mem');
         expect(fresh.structuredContent).toMatchObject({ status: { name: 'Review' }, version: 3 });
 
-        // my work: RB-1 is assigned to ann (and watched by her); she read the mention of her comment when she opened the task
+        // my work: RB-1 is assigned to ann (and watched by her); the mention in mem's comment is unread: opening the task does not read it
         const mine = await call('tasks_my_work', { kind: 'assigned' }, 'ann');
         expect(mine.structuredContent).toMatchObject({ total: 1, items: [{ kind: 'assigned', id: 'RB-1', source: 'tasks' }] });
-        expect((await call('tasks_my_work', {}, 'ann')).structuredContent).toMatchObject({ totals: { assigned: 1, due: 0, mentioned: 0, watching: 1 } });
+        expect((await call('tasks_my_work', {}, 'ann')).structuredContent).toMatchObject({ totals: { assigned: 1, due: 0, mentioned: 1, watching: 1 } });
         await makeTask(w, 'ann', 'RB', { title: 'Second' });
         const done = statusOf((await w.api('get', '/projects/RB', 'ann')).body, 'Done');
         const moved = await call('tasks_move', { ref: 'RB-1', status: 'done' }, 'mem');

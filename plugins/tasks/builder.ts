@@ -12,15 +12,14 @@ import { TasksMcpToolProvider } from './mcp';
 import { MemoryTasksStore } from './memory-store';
 import { tasksInstalledPlugin } from './package-info';
 import { DEFAULT_TASKS_SETTINGS, DIRECTORY_TAG, TasksService, type TasksSettings } from './service';
-import { serverTimeZone } from './when';
 import { SqlTasksStore, type TasksTableOptions } from './sql-store';
 import type { TasksStore } from './store';
 
 /** The job that removes the tasks deleted more than `deletedTaskDays` ago (registered with the jobs plugin when it is mounted). */
 export const CLEANUP_JOB_ID = 'tasks.cleanup';
-/** The job that tells people their tasks are due tomorrow or overdue, every day at 08:00 in the server's time zone (registered when the jobs plugin is mounted; without it there are no reminders). */
+/** The job that tells people their tasks are due tomorrow or overdue, every day at 08:00 in the tasks time zone (registered when the jobs plugin is mounted; without it there are no reminders). */
 export const REMINDERS_JOB_ID = 'tasks.reminders';
-/** Its schedule: 08:00 every day, in the time zone of the server process. */
+/** Its schedule: 08:00 every day, in the tasks time zone (the job is registered with it). */
 export const REMINDERS_SCHEDULE = '0 8 * * *';
 const DAY_MS = 86_400_000;
 
@@ -51,8 +50,10 @@ export interface CliTasksPluginResult {
     setServices(services: { get<T = unknown>(name: string): T | undefined }): void;
     /** The server's notifications (set when mounted; a builder given its own with {@link CliTasksBuilder.setNotifications} keeps that one). */
     setNotifications(notifications: ICliNotifications): void;
-    /** Tells the people their tasks are due tomorrow or overdue (what the daily job runs); returns the counts. */
-    sendReminders(): Promise<{ checked: number; due: number; overdue: number; notified: number }>;
+    /** Tells the people their tasks are due tomorrow or overdue, one digest each (what the daily job runs, once a day per deployment); returns the counts. */
+    sendReminders(): Promise<{ checked: number; due: number; overdue: number; notified: number; skipped: boolean }>;
+    /** Resolves when the notifications of the writes so far were sent (they are sent after the answer). */
+    whenNotified(): Promise<void>;
     /** Removes the tasks deleted more than the retention ago; returns how many. */
     cleanup(): Promise<number>;
     dispose(): Promise<void>;
@@ -148,7 +149,7 @@ export class CliTasksBuilder {
         return this;
     }
 
-    /** The IANA time zone of the days of the due reminders (default: the server's). */
+    /** The tasks time zone (IANA): the calendar day for overdue, the due filters, My work and the reminders, whose job is registered with it (default: the server's). */
     setTimeZone(timeZone: string | undefined): this {
         this.timeZone = timeZone;
         return this;
@@ -193,7 +194,7 @@ export class CliTasksBuilder {
             notifications: () => mountedNotifications ?? this.notificationsFn(),
             timeZone: this.timeZone,
         });
-        const actions = new TasksActions(service, this.clock, () => this.timeZone ?? serverTimeZone());
+        const actions = new TasksActions(service, this.clock, () => service.timeZone);
         const settings = () => this.settingsFn();
         let timer: NodeJS.Timeout | undefined;
         const jobsRegistered: string[] = [];
@@ -217,7 +218,7 @@ export class CliTasksBuilder {
                     try {
                         scheduler.register(
                             { executeAsync: async (context) => void Object.assign(context.properties, await service.sendDueReminders()) },
-                            { id: REMINDERS_JOB_ID, name: 'Tasks: due and overdue reminders', description: 'Tells the assignees of the tasks due tomorrow and of those that became overdue', group: 'tasks', tags: ['tasks'], schedule: REMINDERS_SCHEDULE, maxRetries: 0, overlapPolicy: 'skip', enabled: true },
+                            { id: REMINDERS_JOB_ID, name: 'Tasks: due and overdue reminders', description: 'Tells the assignees of the tasks due tomorrow and of those that became overdue', group: 'tasks', tags: ['tasks'], schedule: REMINDERS_SCHEDULE, timeZone: service.timeZone, maxRetries: 0, overlapPolicy: 'skip', enabled: true },
                         );
                         jobsRegistered.push(REMINDERS_JOB_ID);
                     } catch (err) {
@@ -255,6 +256,7 @@ export class CliTasksBuilder {
             },
             mcpProviders: [new TasksMcpToolProvider(actions)],
             shared: [{ name: 'tasks', value: service }],
+            whenNotified: () => service.whenNotified(),
             store,
             ready,
             setEventBus: (bus) => service.setEventBus(bus),
@@ -282,6 +284,7 @@ export class CliTasksBuilder {
             cleanup: () => service.cleanup(),
             dispose: async () => {
                 if (timer) clearInterval(timer);
+                await service.whenNotified();
                 for (const id of jobsRegistered.splice(0)) scheduler?.unregister?.(id);
                 for (const off of unregisterCache.splice(0)) off();
                 await store.close();

@@ -1,6 +1,6 @@
 /**
  * The shared vectors of the second part of the tasks plugin (`fixtures/2026-12-26-tasks-vectors.json`, additive sections): due dates as typed,
- * the days of the daily reminders in a time zone, who is told what, the query of `todo ls`, how a command line is read, and which status
+ * a due date as a stored calendar day, the days of the filters, My work and the daily reminders in a time zone, who is told what, the query of `todo ls`, how a command line is read, and which status
  * `done`, `toggle` and `move` reach. The Python and .NET plugins run the same sections.
  */
 import { describe, expect, it } from 'vitest';
@@ -9,7 +9,8 @@ import { join } from 'path';
 import { firstOfCategory, listQueryOf, pickStatus, toggleTarget, type ListOptions } from '../../plugins/tasks/actions';
 import { parseLine, signed, type LineSpec } from '../../plugins/tasks/line';
 import { NOTIFY_KINDS, planNotifications, type NotifyKind } from '../../plugins/tasks/notifications';
-import { parseDueText, reminderKind, reminderWindows } from '../../plugins/tasks/when';
+import { parseDueDay } from '../../plugins/tasks/model';
+import { dayBounds, parseDueText, reminderKind, reminderWindows } from '../../plugins/tasks/when';
 
 const vectors = JSON.parse(readFileSync(join(__dirname, 'fixtures', '2026-12-26-tasks-vectors.json'), 'utf8'));
 
@@ -21,11 +22,28 @@ describe('vectors: due dates as typed', () => {
     });
 });
 
-describe('vectors: the days of the daily reminders', () => {
-    it.each(vectors.reminders.cases)('$name', (c: { now: string; timeZone: string; expect: Record<string, string>; classify: Array<[string, 'due' | 'overdue' | null]> }) => {
-        const w = reminderWindows(new Date(c.now), c.timeZone);
-        expect({ today: w.today, startOfToday: w.startOfToday.toISOString(), startOfTomorrow: w.startOfTomorrow.toISOString(), startOfDayAfter: w.startOfDayAfter.toISOString(), overdueFrom: w.overdueFrom.toISOString() }).toEqual(c.expect);
-        for (const [dueAt, kind] of c.classify) expect(reminderKind(dueAt, w), `${dueAt} in ${c.timeZone}`).toBe(kind);
+describe('vectors: a due date is a calendar day', () => {
+    it.each(vectors.dueDay.inputs)('$input', (c: { input: string; expect: string | null }) => {
+        expect(parseDueDay(c.input)).toBe(c.expect);
+    });
+});
+
+describe('vectors: the days of the filters, My work and the daily reminders', () => {
+    it.each(vectors.reminders.cases)('$name', (c: { now: string; timeZone: string; expect: Record<string, string>; classify: Array<[string, { offset: number; overdue: boolean; dueToday: boolean; dueThisWeek: boolean; myWorkDue: boolean; reminder: 'due' | 'overdue' | null }]> }) => {
+        const now = new Date(c.now);
+        const b = dayBounds(now, c.timeZone);
+        const w = reminderWindows(now, c.timeZone);
+        expect({ today: b.today, startOfToday: b.startOfToday, endOfToday: b.endOfToday, endOfWeek: b.endOfWeek, dueBefore: b.dueBefore, startOfTomorrow: w.startOfTomorrow, startOfDayAfter: w.startOfDayAfter, overdueFrom: w.overdueFrom }).toEqual(c.expect);
+        expect(w.today).toBe(c.expect.today);
+        for (const [dueAt, want] of c.classify) {
+            const what = `${dueAt} (today ${b.today}, ${c.timeZone})`;
+            expect(reminderKind(dueAt, w), what).toBe(want.reminder);
+            // the filters of the lists compare stored days as text
+            expect(dueAt < b.startOfToday, `overdue ${what}`).toBe(want.overdue);
+            expect(dueAt >= b.startOfToday && dueAt < b.endOfToday, `today ${what}`).toBe(want.dueToday);
+            expect(dueAt >= b.startOfToday && dueAt < b.endOfWeek, `week ${what}`).toBe(want.dueThisWeek);
+            expect(dueAt < b.dueBefore, `My work ${what}`).toBe(want.myWorkDue);
+        }
     });
 });
 

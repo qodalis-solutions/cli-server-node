@@ -93,7 +93,7 @@ describe.each(['memory', 'sql'] as const)('tasks: people and lists (%s)', (store
             expect((await w.api('post', '/tasks/RB-1/comments', 'bob', { body: 'fyi @boss' })).status).toBe(201);
         });
 
-        it('keeps the unread mentions for My work; opening the task reads them; editing mentions only the new names', async () => {
+        it('keeps the unread mentions for My work until they are marked read (opening a task does not); editing mentions only the new names', async () => {
             const w = await world();
             await team(w);
             await makeTask(w, 'bob', 'RB', { title: 'Plan', description: 'with @cy' });
@@ -102,7 +102,10 @@ describe.each(['memory', 'sql'] as const)('tasks: people and lists (%s)', (store
             expect((await mentioned('ann')).items.map((i: { id: string }) => i.id)).toEqual(['RB-1']);
             expect((await mentioned('cy')).total).toBe(1);
             expect((await mentioned('bob')).total).toBe(0);
+            // A read never writes: opening the task leaves the mention unread; only the call that says so reads it
             await w.api('get', '/tasks/RB-1', 'ann').expect(200);
+            expect((await mentioned('ann')).total).toBe(1);
+            expect((await w.api('post', '/my-work/mentions/read', 'ann', { refs: ['RB-1'] }).expect(200)).body).toEqual({ marked: 1, mentioned: 0 });
             expect((await mentioned('ann')).total).toBe(0);
             expect((await mentioned('cy')).total).toBe(1);
             // an edit that keeps @ann and adds @cy mentions cy (once more), not ann

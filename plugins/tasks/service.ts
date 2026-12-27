@@ -19,6 +19,7 @@ import {
     deleteStatusProblem,
     formatRef,
     parseDateText,
+    parseDueDay,
     addedMentionNames,
     statusMoveData,
     parseProjectRef,
@@ -42,8 +43,8 @@ import {
     type TaskRecord,
 } from './model';
 import { MyWorkRegistry, type MyWorkItem } from './my-work';
-import { DEFAULT_NOTIFY_SETTINGS, TasksNotifier, type NotifyContent, type NotifySettings, type NotifySituation } from './notifications';
-import { reminderKind, reminderWindows } from './when';
+import { DEFAULT_NOTIFY_SETTINGS, NOTIFY_KINDS, REMINDERS_KEY_PREFIX, TasksNotifier, bulkNotificationInput, notificationInput, reminderDigestInput, reminderKey, type NotifyContent, type NotifyKind, type NotifySettings, type NotifySituation, type NotifyTaskRef } from './notifications';
+import { dayBounds, reminderKind, reminderWindows, serverTimeZone, SOON_DAYS } from './when';
 import {
     KeyTakenError,
     StatusGoneError,
@@ -52,6 +53,7 @@ import {
     type AccessScope,
     type CompletedEffect,
     type MyWorkKind,
+    type MyWorkQuery,
     type MyWorkRow,
     type TaskChange,
     type TaskQuery,
@@ -93,7 +95,7 @@ export interface TasksServiceOptions {
     myWorkTimeoutMs?: number;
     /** The server's notifications (the Console's bell), read live; without them nobody is notified. */
     notifications?: () => ICliNotifications | undefined;
-    /** The time zone of the daily reminders' days (default: the server's). */
+    /** The tasks time zone (IANA): the calendar day for overdue, the due filters, My work and the daily reminders (default: the server's). */
     timeZone?: string;
 }
 
@@ -185,6 +187,18 @@ interface TaskContext extends ProjectContext {
     task: TaskRecord;
 }
 
+/** The people a write concerns; the watchers are read when it is called (after the write, off the request). */
+type Situation = () => Promise<Omit<NotifySituation, 'canSee' | 'enabled' | 'actorId'>> | Omit<NotifySituation, 'canSee' | 'enabled' | 'actorId'>;
+
+/** What one task of a bulk request would have told, kept until the whole request is done. */
+interface BulkNote {
+    ctx: ProjectContext;
+    task: { id: string; number: number; title: string };
+    situation: Situation;
+    content: Partial<NotifyContent>;
+    token: string;
+}
+
 export interface UpdateInput {
     title?: string;
     description?: string;
@@ -204,6 +218,8 @@ const DIRECTORY_CACHE_SECONDS = 30;
 /** The tag of the cached user directory; the plugin entry drops it on the users plugin's user and group events. */
 export const DIRECTORY_TAG = 'directory';
 const DAY_MS = 86_400_000;
+/** The reminder runs are kept this many days. */
+const REMINDER_RUNS_DAYS = 30;
 const CLIP = 1000;
 
 /** What an event carries besides the project: the task, the names of its changed fields, and for a move where it went. */
@@ -355,6 +371,14 @@ export class TasksService {
         if (length < min) throw TasksError.invalidField(field, `${field} is required`);
         if (length > max) throw TasksError.invalidField(field, `${field} is at most ${max} characters`);
         return v;
+    }
+
+    /** A due date: a calendar day, from `YYYY-MM-DD` or an ISO date-time (only its date part counts), stored as `YYYY-MM-DDT00:00:00.000Z`. */
+    private dueDay(value: unknown, field: string): string | null {
+        if (value === null) return null;
+        const day = typeof value === 'string' ? parseDueDay(value) : null;
+        if (day === null) throw TasksError.invalidField(field, `${field} must be a date (2026-12-30) or an ISO 8601 date-time, or null`);
+        return day;
     }
 
     private date(value: unknown, field: string): string | null {
@@ -582,20 +606,69 @@ export class TasksService {
 
     // ------------------------------------------------------------------ notifications
 
-    /** Tells the people a write concerns (never the actor, never someone who cannot see the project now); a failure is logged, never thrown. */
-    private async tell(access: Access, ctx: ProjectContext, task: { id: string; number: number; title: string }, situation: Omit<NotifySituation, 'canSee' | 'enabled' | 'actorId'>, content: Partial<NotifyContent>, token: string): Promise<void> {
-        await this.notifier.deliver(ctx.project, ctx.members, { ...situation, actorId: access.userId }, { ref: formatRef(ctx.project.key, task.number), taskId: task.id, projectKey: ctx.project.key, taskTitle: task.title, actorName: access.actorName, ...content }, token);
+    /** The notifications being sent (after the writes that made them). */
+    private pending = new Set<Promise<void>>();
+
+    /**
+     * Tells the people a write concerns (never the actor, never someone who cannot see the project now). Called after the write was committed
+     * and does not wait: reading the watchers and the user directory, and sending, happen off the request, each notification in its own guard,
+     * and a failure is logged and never reaches the caller (spec section 17).
+     */
+    private tell(access: Access, ctx: ProjectContext, task: { id: string; number: number; title: string }, situation: Situation, content: Partial<NotifyContent>, token: string): void {
+        this.track(async () => {
+            const sit = await situation();
+            await this.notifier.deliver(ctx.project, ctx.members, { ...sit, actorId: access.userId }, this.notifyContent(access, ctx, task, content), token);
+        }, 'notifying');
     }
 
-    /** Withdraws the due and overdue notifications of a task whose reminders no longer apply (it is done, its due time moved, it was deleted). */
-    private resolveDueNotes(taskId: string, assignees: readonly string[], dueAt: string | null): void {
-        const notifications = this.options.notifications?.();
-        if (!notifications || !dueAt) return;
-        try {
-            for (const user of assignees) for (const kind of ['due', 'overdue']) notifications.resolve(`tasks.${kind}:${taskId}:${user}:${dueAt.slice(0, 10)}`);
-        } catch (err) {
-            this.options.logger?.warn(`tasks: withdrawing reminders: ${String(err)}`);
-        }
+    private notifyContent(access: Access, ctx: ProjectContext, task: { id: string; number: number; title: string }, content: Partial<NotifyContent>): NotifyContent {
+        return { ref: formatRef(ctx.project.key, task.number), taskId: task.id, projectKey: ctx.project.key, taskTitle: task.title, actorName: access.actorName, ...content };
+    }
+
+    private track(work: () => Promise<void>, what: string): void {
+        const run: Promise<void> = Promise.resolve()
+            .then(work)
+            .catch((err) => this.options.logger?.warn(`tasks: ${what}: ${err instanceof Error ? err.message : String(err)}`))
+            .finally(() => this.pending.delete(run));
+        this.pending.add(run);
+    }
+
+    /** Resolves when the notifications of the writes so far were sent (they are sent after the answer): tests and the shutdown wait for it. */
+    async whenNotified(): Promise<void> {
+        while (this.pending.size) await Promise.all([...this.pending]);
+    }
+
+    /**
+     * The notifications of a bulk request: one per person (spec section 17), not one per task. Each person is told by the first kind of
+     * {@link NOTIFY_KINDS} that names them in any of the tasks; one task alone reads as the notification of a single write.
+     */
+    private tellBulk(access: Access, entries: BulkNote[], requestId: string): void {
+        if (!entries.length) return;
+        this.track(async () => {
+            const users = await this.notifier.directory();
+            const byUser = new Map<string, Map<NotifyKind, BulkNote[]>>();
+            for (const entry of entries) {
+                const sit = await entry.situation();
+                for (const target of await this.notifier.plan(entry.ctx.project, entry.ctx.members, { ...sit, actorId: access.userId }, users)) {
+                    const kinds = byUser.get(target.userId) ?? new Map<NotifyKind, BulkNote[]>();
+                    kinds.set(target.kind, [...(kinds.get(target.kind) ?? []), entry]);
+                    byUser.set(target.userId, kinds);
+                }
+            }
+            for (const [userId, kinds] of byUser) {
+                const kind = NOTIFY_KINDS.find((k) => kinds.has(k))!;
+                const list = kinds.get(kind)!;
+                const content = (e: BulkNote) => this.notifyContent(access, e.ctx, e.task, e.content);
+                if (list.length === 1) {
+                    this.notifier.send(notificationInput(kind, userId, content(list[0]), list[0].token));
+                } else {
+                    const statuses = new Set(list.map((e) => e.content.statusName));
+                    this.notifier.send(
+                        bulkNotificationInput(kind, userId, list.map((e) => ({ ref: formatRef(e.ctx.project.key, e.task.number), taskId: e.task.id, title: e.task.title })), access.actorName, requestId, statuses.size === 1 ? [...statuses][0] : undefined),
+                    );
+                }
+            }
+        }, 'notifying a bulk change');
     }
 
     private activity(taskId: string, access: Access, at: string, kind: ActivityKind, field: string | null, from: unknown = null, to: unknown = null): ActivityRecord {
@@ -912,11 +985,11 @@ export class TasksService {
         if (body.title !== undefined) out.title = this.text(body.title, 'title', LIMITS.title, { min: 1 });
         if (body.description !== undefined) out.description = this.text(body.description, 'description', LIMITS.description, { trim: false });
         if (body.priority !== undefined) out.priority = this.oneOf(body.priority, 'priority', PRIORITIES);
-        if (body.dueAt !== undefined) out.dueAt = this.date(body.dueAt, 'dueAt');
+        if (body.dueAt !== undefined) out.dueAt = this.dueDay(body.dueAt, 'dueAt');
         if (body.startAt !== undefined) out.startAt = this.date(body.startAt, 'startAt');
         const start = out.startAt !== undefined ? out.startAt : (task?.startAt ?? null);
         const due = out.dueAt !== undefined ? out.dueAt : (task?.dueAt ?? null);
-        if ((out.startAt !== undefined || out.dueAt !== undefined) && start && due && start > due) throw TasksError.invalidField('startAt', 'startAt is after dueAt');
+        if ((out.startAt !== undefined || out.dueAt !== undefined) && start && due && start.slice(0, 10) > due.slice(0, 10)) throw TasksError.invalidField('startAt', 'startAt is after dueAt');
         if (body.statusId !== undefined) {
             if (typeof body.statusId !== 'string') throw TasksError.invalidField('statusId', 'statusId must be a status of the project');
             const statuses = await this.store.listStatuses(ctx.project.id);
@@ -992,7 +1065,7 @@ export class TasksService {
             ),
         );
         await this.emit('task:created', access, ctx, { task });
-        await this.tell(access, ctx, task, { assigned: assignees, mentioned: mentions.map((m) => m.userId) }, { excerpt: fields.description }, `v${task.version}`);
+        this.tell(access, ctx, task, () => ({ assigned: assignees, mentioned: mentions.map((m) => m.userId) }), { excerpt: fields.description }, `v${task.version}`);
         return this.taskView(task);
     }
 
@@ -1000,11 +1073,7 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.task(access, ref, 'viewer');
         const [view, watchers] = await Promise.all([this.taskView(ctx.task), this.store.listWatchers(ctx.task.id)]);
-        // Opening a task reads the mentions of the caller on it
-        if (access.userId) {
-            await this.store.markMentionsRead(ctx.task.id, access.userId, this.stamp());
-            await this.dropCounts(access.userId);
-        }
+        // A read never writes (spec section 17): the caller's mentions stay unread until `POST /my-work/mentions/read`
         return { ...view, watching: !!access.userId && watchers.includes(access.userId) };
     }
 
@@ -1039,7 +1108,7 @@ export class TasksService {
     }
 
     /** Writes the changes of `fields` over the task: activity rows, `completedAt` and the place at the end of the column for a status change, mentions, watchers. Nothing changed: nothing written. */
-    private async applyUpdate(access: Access, ctx: TaskContext, fields: UpdateInput, expectedVersion: number | undefined): Promise<TaskRecord> {
+    private async applyUpdate(access: Access, ctx: TaskContext, fields: UpdateInput, expectedVersion: number | undefined, bulk?: BulkNote[]): Promise<TaskRecord> {
         const task = ctx.task;
         const now = this.stamp();
         const set: TaskChange['set'] = {};
@@ -1105,20 +1174,20 @@ export class TasksService {
         if (statusMove) await this.emit('task:moved', access, ctx, { task: result.value, fields: ['status'], move: statusMove });
         const others = changed.filter((f) => f !== 'status');
         if (others.length) await this.emit('task:updated', access, ctx, { task: result.value, fields: others });
-        if (statusMove?.to.category === 'done' || set.dueAt !== undefined) this.resolveDueNotes(task.id, task.assignees, task.dueAt);
-        await this.tell(
-            access,
+        const note: BulkNote = {
             ctx,
-            result.value,
-            {
+            task: result.value,
+            // The watchers as they are after the write (a person just assigned is one)
+            situation: async () => ({
                 assigned: assignees?.filter((a) => !task.assignees.includes(a)),
                 mentioned: newMentions,
-                // The watchers as they are after the write (a person just assigned is one)
                 statusAudience: statusMove ? await this.store.listWatchers(task.id) : undefined,
-            },
-            { excerpt: set.description, statusName: statusMove?.to.name },
-            `v${result.value.version}`,
-        );
+            }),
+            content: { excerpt: set.description, statusName: statusMove?.to.name },
+            token: `v${result.value.version}`,
+        };
+        if (bulk) bulk.push(note);
+        else this.tell(access, ctx, note.task, note.situation, note.content, note.token);
         return result.value;
     }
 
@@ -1142,7 +1211,6 @@ export class TasksService {
             throw TasksError.conflict({ task: await this.taskView(result.current) });
         }
         this.audit(access, 'task.delete', formatRef(ctx.project.key, ctx.task.number));
-        this.resolveDueNotes(ctx.task.id, ctx.task.assignees, ctx.task.dueAt);
         await this.emit('task:deleted', access, ctx, { task: result.value });
     }
 
@@ -1185,10 +1253,7 @@ export class TasksService {
         const result = await this.guardStatus(() => this.store.updateTask(task.id, { set, place: { statusId: to.id, before, after }, activity, watchers: [], mentions: [], now }));
         if (!result.ok) throw TasksError.notFound();
         await this.emit('task:moved', access, ctx, { task: result.value, fields, move: { from: statuses.find((s) => s.id === task.statusId), to } });
-        if (to.id !== task.statusId) {
-            if (to.category === 'done') this.resolveDueNotes(task.id, task.assignees, task.dueAt);
-            await this.tell(access, ctx, result.value, { statusAudience: await this.store.listWatchers(task.id) }, { statusName: to.name }, `v${result.value.version}`);
-        }
+        if (to.id !== task.statusId) this.tell(access, ctx, result.value, async () => ({ statusAudience: await this.store.listWatchers(task.id) }), { statusName: to.name }, `v${result.value.version}`);
         return result.value;
     }
 
@@ -1205,12 +1270,14 @@ export class TasksService {
         if (!allowed.some((key) => set[key] !== undefined)) throw TasksError.invalidField('set', 'set must name at least one change');
         // The shape of the change is checked once, whatever the tasks
         if (set.priority !== undefined) this.oneOf(set.priority, 'set.priority', PRIORITIES);
-        if (set.dueAt !== undefined) this.date(set.dueAt, 'set.dueAt');
+        if (set.dueAt !== undefined) this.dueDay(set.dueAt, 'set.dueAt');
         if (set.statusId !== undefined && typeof set.statusId !== 'string') throw TasksError.invalidField('set.statusId', 'statusId must be a status id');
         for (const f of ['addAssignees', 'removeAssignees', 'addLabels', 'removeLabels']) {
             if (set[f] !== undefined && (!Array.isArray(set[f]) || (set[f] as unknown[]).some((x) => typeof x !== 'string'))) throw TasksError.invalidField(`set.${f}`, `${f} must be a list`);
         }
         const results: Array<Record<string, unknown>> = [];
+        // What each task would have told: one notification per person for the whole request, sent when it is done
+        const notes: BulkNote[] = [];
         for (const ref of unique(body.refs as string[])) {
             try {
                 // Each task is checked on its own: visible, writable, in a project that takes the change
@@ -1220,13 +1287,14 @@ export class TasksService {
                 if (set.priority !== undefined) patch.priority = set.priority;
                 if (set.dueAt !== undefined) patch.dueAt = set.dueAt;
                 const fields = await this.updateInput(patch, ctx, ctx.task);
-                const done = await this.applyUpdate(access, ctx, fields, ctx.task.version);
+                const done = await this.applyUpdate(access, ctx, fields, ctx.task.version, notes);
                 results.push({ ref, ok: true, task: await this.taskView(done) });
             } catch (err) {
                 if (err instanceof TasksError) results.push({ ref, ok: false, error: err.code, message: err.message, ...(err.field ? { field: err.field } : {}) });
                 else throw err;
             }
         }
+        this.tellBulk(access, notes, randomUUID());
         return { results, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
     }
 
@@ -1324,15 +1392,24 @@ export class TasksService {
         const cache = this.cache;
         if (!cache) return run();
         // The key says who asks and what: the answer depends on the caller's projects and on `assignee=me`; one project's writes drop its lists, any write the cross-project ones
-        const { now: _now, startOfToday, endOfToday, endOfWeek, ...rest } = q;
-        const key = `list:${createHash('sha256').update(JSON.stringify([access.identity, rest, startOfToday, endOfToday, endOfWeek, q.due === 'overdue' ? Math.floor(this.now().getTime() / (LIST_CACHE_SECONDS * 1000)) : 0])).digest('hex').slice(0, 40)}`;
+        // The days are part of the key: after midnight in the tasks time zone the same question has another answer
+        const key = `list:${createHash('sha256').update(JSON.stringify([access.identity, q])).digest('hex').slice(0, 40)}`;
         return cache.getOrCreate(key, run, { ttl: LIST_CACHE_SECONDS, tags: [projectId ? `project:${projectId}` : 'lists'] });
     }
 
-    private dayBounds(): Pick<TaskQuery, 'now' | 'startOfToday' | 'endOfToday' | 'endOfWeek'> {
-        const now = this.now();
-        const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-        return { now: now.toISOString(), startOfToday: new Date(start).toISOString(), endOfToday: new Date(start + DAY_MS).toISOString(), endOfWeek: new Date(start + 7 * DAY_MS).toISOString() };
+    /** The tasks time zone: the plugin option, else the server's. */
+    get timeZone(): string {
+        return this.options.timeZone || serverTimeZone();
+    }
+
+    /** The boundaries of the due filters: today and the days around it in the tasks time zone, as stored days. */
+    private dayBounds(): Pick<TaskQuery, 'startOfToday' | 'endOfToday' | 'endOfWeek'> {
+        const { startOfToday, endOfToday, endOfWeek } = dayBounds(this.now(), this.timeZone);
+        return { startOfToday, endOfToday, endOfWeek };
+    }
+
+    private myWorkQuery(access: Access, limit: number): MyWorkQuery {
+        return { userId: access.userId ?? NIL_ID, scope: access.scope, limit, dueBefore: dayBounds(this.now(), this.timeZone).dueBefore };
     }
 
     // ------------------------------------------------------------------ the board
@@ -1405,7 +1482,7 @@ export class TasksService {
         const comment: CommentRecord = { id, taskId: ctx.task.id, authorId: access.actorId, body: text, editedAt: null, deletedAt: null, createdAt: now, updatedAt: now };
         await this.store.insertComment(comment, this.activity(ctx.task.id, access, now, 'commented', null), mentions, []);
         await this.emit('task:commented', access, ctx, { task: ctx.task });
-        await this.tell(access, ctx, ctx.task, { mentioned: mentions.map((m) => m.userId), commentAudience: unique([...(await this.store.listWatchers(ctx.task.id)), ...ctx.task.assignees]) }, { excerpt: text }, comment.id);
+        this.tell(access, ctx, ctx.task, async () => ({ mentioned: mentions.map((m) => m.userId), commentAudience: unique([...(await this.store.listWatchers(ctx.task.id)), ...ctx.task.assignees]) }), { excerpt: text }, comment.id);
         return this.commentView(comment, await this.names([comment.authorId]));
     }
 
@@ -1429,7 +1506,7 @@ export class TasksService {
         const updated = await this.store.updateComment(comment.id, { body: text, editedAt: now }, this.activity(ctx.task.id, access, now, 'comment_edited', null), mentions, now);
         if (!updated) throw TasksError.notFound();
         await this.emit('task:commented', access, ctx, { task: ctx.task });
-        await this.tell(access, ctx, ctx.task, { mentioned: mentions.map((m) => m.userId) }, { excerpt: text }, comment.id);
+        this.tell(access, ctx, ctx.task, () => ({ mentioned: mentions.map((m) => m.userId) }), { excerpt: text }, comment.id);
         return this.commentView(updated, await this.names([updated.authorId]));
     }
 
@@ -1486,8 +1563,7 @@ export class TasksService {
         const kind = query.kind === undefined || query.kind === '' ? undefined : String(query.kind);
         const own = MY_WORK_KINDS as readonly string[];
         if (kind !== undefined && !own.includes(kind) && !this.myWork.kinds().includes(kind)) throw TasksError.invalidField('kind', `kind must be one of ${[...own, ...this.myWork.kinds()].join(', ')}`);
-        const now = this.now();
-        const q = { userId: access.userId ?? NIL_ID, scope: access.scope, limit: paging.skip + paging.size, now: now.toISOString(), dueBefore: new Date(now.getTime() + 3 * DAY_MS).toISOString() };
+        const q = this.myWorkQuery(access, paging.skip + paging.size);
         const ownKinds = (kind === undefined ? MY_WORK_KINDS : MY_WORK_KINDS.filter((k) => k === kind)) as MyWorkKind[];
         const rows: MyWorkRow[] = [];
         for (const k of ownKinds) rows.push(...(await this.store.myWork(k, q)));
@@ -1519,8 +1595,7 @@ export class TasksService {
     async myWorkCount(caller: TasksCaller) {
         const access = await this.access(caller);
         const run = async () => {
-            const now = this.now();
-            const q = { userId: access.userId ?? NIL_ID, scope: access.scope, limit: 0, now: now.toISOString(), dueBefore: new Date(now.getTime() + 3 * DAY_MS).toISOString() };
+            const q = this.myWorkQuery(access, 0);
             const [own, provided] = await Promise.all([access.userId ? this.store.myWorkCounts(q) : Promise.resolve({ assigned: 0, due: 0, mentioned: 0, watching: 0 }), this.myWork.counts(caller)]);
             const totals: Record<string, number> = { ...own, ...provided.totals };
             const waiting = own.assigned + own.mentioned + Object.entries(provided.totals).reduce((n, [, v]) => n + v, 0);
@@ -1532,62 +1607,77 @@ export class TasksService {
     }
 
     /**
-     * Marks the caller's unread mentions read: `{ ids: [<task ref or id>, ...] }` (the id of a `mentioned` item of My work is its task's ref) or
-     * `{ all: true }` (`{ ids: 'all' }` too). A task the caller cannot see is skipped. Answers the counts as they are now.
+     * Marks the caller's unread mentions read: `{ refs: [<task ref or id>, ...] }` (the id of a `mentioned` item of My work is its task's ref;
+     * `ids` is the same list under its old name) or `{ all: true }` (`{ ids: 'all' }` too). A task the caller cannot see is skipped. Answers
+     * `marked`, the number of the caller's mentions that changed, and the unread count now. This is the only way mentions become read.
      */
     async markMentionsRead(caller: TasksCaller, input: unknown) {
         const access = await this.access(caller);
         const body = this.bodyOf(input);
-        const all = body.all === true || body.ids === 'all';
-        if (!all && (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.some((x) => typeof x !== 'string'))) throw TasksError.invalidField('ids', 'ids must be a list of task refs, or "all"');
-        if (!all && (body.ids as string[]).length > LIMITS.bulkRefs) throw TasksError.invalidField('ids', `ids has at most ${LIMITS.bulkRefs} tasks`);
+        const list = body.refs !== undefined ? body.refs : body.ids;
+        const all = body.all === true || list === 'all';
+        if (!all && (!Array.isArray(list) || list.length === 0 || list.some((x) => typeof x !== 'string'))) throw TasksError.invalidField('refs', 'refs must be a list of task refs, or { all: true }');
+        if (!all && (list as string[]).length > LIMITS.bulkRefs) throw TasksError.invalidField('refs', `refs has at most ${LIMITS.bulkRefs} tasks`);
         if (!access.userId) throw TasksError.invalidRequest('only a signed-in account has mentions');
         const now = this.stamp();
         let marked = 0;
         if (all) {
-            marked = await this.store.markAllMentionsRead(access.userId, now);
+            marked = await this.store.markMentionsRead(access.userId, access.scope, now);
         } else {
-            for (const ref of unique(body.ids as string[])) {
+            const ids: string[] = [];
+            for (const ref of unique(list as string[])) {
                 try {
-                    const ctx = await this.task(access, ref, 'viewer');
-                    await this.store.markMentionsRead(ctx.task.id, access.userId, now);
-                    marked++;
+                    ids.push((await this.task(access, ref, 'viewer')).task.id);
                 } catch (err) {
                     if (!(err instanceof TasksError)) throw err;
                 }
             }
+            if (ids.length) marked = await this.store.markMentionsRead(access.userId, access.scope, now, ids);
         }
         await this.dropCounts(access.userId);
-        try {
-            await this.bus?.publish('task:mentions-read', { actor: { id: access.actorId, name: access.actorName }, marked }, { userIds: [access.userId] });
-        } catch (err) {
-            this.options.logger?.warn(`tasks: publishing task:mentions-read: ${String(err)}`);
+        // Nothing changed: nothing to tell the person's other windows
+        if (marked) {
+            try {
+                await this.bus?.publish('task:mentions-read', { actor: { id: access.actorId, name: access.actorName }, marked }, { userIds: [access.userId] });
+            } catch (err) {
+                this.options.logger?.warn(`tasks: publishing task:mentions-read: ${String(err)}`);
+            }
         }
-        const counts = await this.store.myWorkCounts({ userId: access.userId, scope: access.scope, limit: 0, now: this.stamp(), dueBefore: new Date(this.now().getTime() + 3 * DAY_MS).toISOString() });
+        const counts = await this.store.myWorkCounts(this.myWorkQuery(access, 0));
         return { marked, mentioned: counts.mentioned };
     }
 
     // ------------------------------------------------------------------ the daily reminders
 
     /**
-     * Tells the assignees of the open tasks due tomorrow and those that became overdue in the last 7 days (the days are the server's time
-     * zone's). Each person is told once per task and due day (the notification's key is the situation), and only if they can see the
-     * project now and the kind is on. Run by the daily job at 08:00; without the notifications service or the users plugin nobody is told.
+     * The daily reminders (spec section 17): each person gets one digest, "2 tasks are due tomorrow, 1 is overdue" (key `tasks.reminders:<user>:<day>`,
+     * linking to My work), made of the open tasks they are assigned that are due tomorrow and those that became overdue in the last 7 days
+     * ("tomorrow" and "today" are days of the tasks time zone). Only people who can see the project now, are enabled and hold `tasks:use` are told,
+     * and only for the kinds that are on. The digest of an earlier day is resolved, and so is the one of a person with nothing left to say.
+     * Runs once per day per deployment: the copy of the server that inserts the day into the reminder runs does the work, the others skip it.
+     * Without the notifications service or the users plugin nobody is told.
      */
-    async sendDueReminders(): Promise<{ checked: number; due: number; overdue: number; notified: number }> {
-        const result = { checked: 0, due: 0, overdue: 0, notified: 0 };
+    async sendDueReminders(): Promise<{ checked: number; due: number; overdue: number; notified: number; skipped: boolean }> {
+        const result = { checked: 0, due: 0, overdue: 0, notified: 0, skipped: false };
         if (!this.notifier.available) return result;
+        const kinds = (['due', 'overdue'] as const).filter((kind) => this.notifier.enabled(kind));
+        if (!kinds.length) return result;
         const now = this.now();
-        const w = reminderWindows(now, this.options.timeZone);
-        const bounds = { now: now.toISOString(), startOfToday: w.startOfToday.toISOString(), endOfToday: w.startOfTomorrow.toISOString(), endOfWeek: w.startOfTomorrow.toISOString() };
+        const w = reminderWindows(now, this.timeZone);
+        if (!(await this.store.claimReminderRun(w.today, now.toISOString()))) return { ...result, skipped: true };
+        await this.store.pruneReminderRuns(new Date(now.getTime() - REMINDER_RUNS_DAYS * DAY_MS).toISOString()).catch((err) => this.options.logger?.warn(`tasks: removing old reminder runs: ${String(err)}`));
+        const users = await this.notifier.directory();
+        const bounds = this.dayBounds();
         const projects = new Map<string, { project: ProjectRecord; members: MemberRecord[] } | null>();
+        const digests = new Map<string, { due: NotifyTaskRef[]; overdue: NotifyTaskRef[] }>();
         for (const [kind, from, to] of [
             ['due', w.startOfTomorrow, w.startOfDayAfter],
             ['overdue', w.overdueFrom, w.startOfToday],
         ] as const) {
+            if (!kinds.includes(kind)) continue;
             for (let page = 1; ; page++) {
                 const paging = pagingOf({ page, size: 100 });
-                const found = await this.store.listTasks({ scope: { all: true }, category: 'open', dueFrom: from.toISOString(), dueTo: to.toISOString(), sort: { field: 'due', desc: false }, paging, ...bounds });
+                const found = await this.store.listTasks({ scope: { all: true }, category: 'open', dueFrom: from, dueTo: to, sort: { field: 'due', desc: false }, paging, ...bounds });
                 for (const row of found.items) {
                     result.checked++;
                     if (!row.dueAt || reminderKind(row.dueAt, w) !== kind || !row.assignees.length) continue;
@@ -1597,12 +1687,25 @@ export class TasksService {
                     }
                     const known = projects.get(row.projectId);
                     if (!known) continue;
-                    const told = await this.notifier.deliver(known.project, known.members, { [kind]: row.assignees }, { ref: formatRef(known.project.key, row.number), taskId: row.id, projectKey: known.project.key, taskTitle: row.title, dueAt: row.dueAt }, row.dueAt.slice(0, 10));
                     result[kind]++;
-                    result.notified += told.length;
+                    const task: NotifyTaskRef = { ref: formatRef(known.project.key, row.number), taskId: row.id, title: row.title };
+                    for (const target of await this.notifier.plan(known.project, known.members, { [kind]: row.assignees }, users)) {
+                        const digest = digests.get(target.userId) ?? { due: [], overdue: [] };
+                        digest[kind].push(task);
+                        digests.set(target.userId, digest);
+                    }
                 }
                 if (page * 100 >= found.total) break;
             }
+        }
+        const kept: string[] = [];
+        for (const [userId, digest] of digests) {
+            if (this.notifier.send(reminderDigestInput(userId, w.today, digest))) (kept.push(reminderKey(userId, w.today)), result.notified++);
+        }
+        try {
+            this.options.notifications?.()?.resolveMissing(REMINDERS_KEY_PREFIX, kept);
+        } catch (err) {
+            this.options.logger?.warn(`tasks: withdrawing old reminders: ${String(err)}`);
         }
         return result;
     }

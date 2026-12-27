@@ -4747,193 +4747,1783 @@
     ]
   },
   "reminders": {
-    "about": "The days the daily 08:00 reminders look at, in the zone of the server. today = the calendar day of `now` in that zone; startOfToday/startOfTomorrow/startOfDayAfter are the instants those days start; overdueFrom is the start of the day 7 days back. A task with an open status and a due time gets \"due\" when it falls in [startOfTomorrow, startOfDayAfter), \"overdue\" in [overdueFrom, startOfToday), nothing otherwise (today itself, further ahead, longer ago). classify lists dueAt -> kind (null: none).",
+    "about": "The days the filters, My work and the daily reminders (08:00 in the tasks time zone) look at (spec section 17). today = the calendar day of `now` in the zone, as YYYY-MM-DD. Every bound is a stored day (YYYY-MM-DDT00:00:00.000Z) and a due date compares by its day: overdue = a day before startOfToday and not in a done status (a task due today is not overdue); due=today = [startOfToday, endOfToday); due=week = [startOfToday, endOfWeek), today up to today plus 6; My work's due kind = every day before dueBefore (today plus 3 and earlier) of an open task assigned to the person. The reminders tell: `due` for the day startOfTomorrow (before startOfDayAfter), `overdue` for [overdueFrom, startOfToday) (7 days back), nothing otherwise. classify lists a stored day -> what it earns, with `offset` days from today; the instants in `now` are chosen so the day in the zone differs from the day in UTC in some cases.",
     "cases": [
       {
-        "name": "UTC",
-        "now": "2026-12-27T08:00:00.000Z",
+        "name": "UTC, 08:00",
+        "now": "2026-12-28T08:00:00.000Z",
         "timeZone": "UTC",
+        "expect": {
+          "today": "2026-12-28",
+          "startOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfWeek": "2027-01-04T00:00:00.000Z",
+          "dueBefore": "2027-01-01T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-29T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-30T00:00:00.000Z",
+          "overdueFrom": "2026-12-21T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-20T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-27T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "UTC, the last second of the day",
+        "now": "2026-12-28T23:59:59.000Z",
+        "timeZone": "UTC",
+        "expect": {
+          "today": "2026-12-28",
+          "startOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfWeek": "2027-01-04T00:00:00.000Z",
+          "dueBefore": "2027-01-01T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-29T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-30T00:00:00.000Z",
+          "overdueFrom": "2026-12-21T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-20T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-27T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "UTC, the first second of the next day",
+        "now": "2026-12-29T00:00:00.000Z",
+        "timeZone": "UTC",
+        "expect": {
+          "today": "2026-12-29",
+          "startOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfToday": "2026-12-30T00:00:00.000Z",
+          "endOfWeek": "2027-01-05T00:00:00.000Z",
+          "dueBefore": "2027-01-02T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-30T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-31T00:00:00.000Z",
+          "overdueFrom": "2026-12-22T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-22T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-02T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-05T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "Europe/Chisinau, winter, 08:00 local",
+        "now": "2026-12-28T06:00:00.000Z",
+        "timeZone": "Europe/Chisinau",
+        "expect": {
+          "today": "2026-12-28",
+          "startOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfWeek": "2027-01-04T00:00:00.000Z",
+          "dueBefore": "2027-01-01T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-29T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-30T00:00:00.000Z",
+          "overdueFrom": "2026-12-21T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-20T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-27T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "Europe/Chisinau, 23:30 local on the 28th (21:30 in UTC)",
+        "now": "2026-12-28T21:30:00.000Z",
+        "timeZone": "Europe/Chisinau",
+        "expect": {
+          "today": "2026-12-28",
+          "startOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfWeek": "2027-01-04T00:00:00.000Z",
+          "dueBefore": "2027-01-01T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-29T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-30T00:00:00.000Z",
+          "overdueFrom": "2026-12-21T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-20T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-27T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "Europe/Chisinau, 00:30 local on the 29th (still the 28th in UTC)",
+        "now": "2026-12-28T22:30:00.000Z",
+        "timeZone": "Europe/Chisinau",
+        "expect": {
+          "today": "2026-12-29",
+          "startOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfToday": "2026-12-30T00:00:00.000Z",
+          "endOfWeek": "2027-01-05T00:00:00.000Z",
+          "dueBefore": "2027-01-02T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-30T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-31T00:00:00.000Z",
+          "overdueFrom": "2026-12-22T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-22T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-02T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-05T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "America/New_York, 22:00 local on the 28th (already the 29th in UTC)",
+        "now": "2026-12-29T03:00:00.000Z",
+        "timeZone": "America/New_York",
+        "expect": {
+          "today": "2026-12-28",
+          "startOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfWeek": "2027-01-04T00:00:00.000Z",
+          "dueBefore": "2027-01-01T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-29T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-30T00:00:00.000Z",
+          "overdueFrom": "2026-12-21T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-20T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-27T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "America/New_York, 08:00 local on the 28th",
+        "now": "2026-12-28T13:00:00.000Z",
+        "timeZone": "America/New_York",
+        "expect": {
+          "today": "2026-12-28",
+          "startOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfWeek": "2027-01-04T00:00:00.000Z",
+          "dueBefore": "2027-01-01T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-29T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-30T00:00:00.000Z",
+          "overdueFrom": "2026-12-21T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-20T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-27T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "America/New_York, 01:00 local on the 29th",
+        "now": "2026-12-29T06:00:00.000Z",
+        "timeZone": "America/New_York",
+        "expect": {
+          "today": "2026-12-29",
+          "startOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfToday": "2026-12-30T00:00:00.000Z",
+          "endOfWeek": "2027-01-05T00:00:00.000Z",
+          "dueBefore": "2027-01-02T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-30T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-31T00:00:00.000Z",
+          "overdueFrom": "2026-12-22T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-22T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-02T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-05T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "America/New_York, the day summer time starts",
+        "now": "2027-03-14T15:00:00.000Z",
+        "timeZone": "America/New_York",
+        "expect": {
+          "today": "2027-03-14",
+          "startOfToday": "2027-03-14T00:00:00.000Z",
+          "endOfToday": "2027-03-15T00:00:00.000Z",
+          "endOfWeek": "2027-03-21T00:00:00.000Z",
+          "dueBefore": "2027-03-18T00:00:00.000Z",
+          "startOfTomorrow": "2027-03-15T00:00:00.000Z",
+          "startOfDayAfter": "2027-03-16T00:00:00.000Z",
+          "overdueFrom": "2027-03-07T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2027-03-06T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-03-07T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2027-03-13T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2027-03-14T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-03-15T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2027-03-16T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-03-17T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-03-18T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-03-20T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-03-21T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "Pacific/Kiritimati, UTC+14, 23:59 local on the 28th (09:59 in UTC)",
+        "now": "2026-12-28T09:59:00.000Z",
+        "timeZone": "Pacific/Kiritimati",
+        "expect": {
+          "today": "2026-12-28",
+          "startOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfWeek": "2027-01-04T00:00:00.000Z",
+          "dueBefore": "2027-01-01T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-29T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-30T00:00:00.000Z",
+          "overdueFrom": "2026-12-21T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-20T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-27T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "Pacific/Kiritimati, 00:00 local on the 29th (still the 28th in UTC)",
+        "now": "2026-12-28T10:00:00.000Z",
+        "timeZone": "Pacific/Kiritimati",
+        "expect": {
+          "today": "2026-12-29",
+          "startOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfToday": "2026-12-30T00:00:00.000Z",
+          "endOfWeek": "2027-01-05T00:00:00.000Z",
+          "dueBefore": "2027-01-02T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-30T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-31T00:00:00.000Z",
+          "overdueFrom": "2026-12-22T00:00:00.000Z"
+        },
+        "classify": [
+          [
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-22T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
+          ],
+          [
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-02T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-05T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "America/Los_Angeles, UTC-8",
+        "now": "2026-12-27T23:30:00.000Z",
+        "timeZone": "America/Los_Angeles",
         "expect": {
           "today": "2026-12-27",
           "startOfToday": "2026-12-27T00:00:00.000Z",
+          "endOfToday": "2026-12-28T00:00:00.000Z",
+          "endOfWeek": "2027-01-03T00:00:00.000Z",
+          "dueBefore": "2026-12-31T00:00:00.000Z",
           "startOfTomorrow": "2026-12-28T00:00:00.000Z",
           "startOfDayAfter": "2026-12-29T00:00:00.000Z",
           "overdueFrom": "2026-12-20T00:00:00.000Z"
         },
         "classify": [
           [
-            "2026-12-28T00:00:00.000Z",
-            "due"
-          ],
-          [
-            "2026-12-28T23:59:59.000Z",
-            "due"
-          ],
-          [
-            "2026-12-29T00:00:00.000Z",
-            null
-          ],
-          [
-            "2026-12-27T00:00:00.000Z",
-            null
-          ],
-          [
-            "2026-12-27T15:00:00.000Z",
-            null
-          ],
-          [
-            "2026-12-26T23:00:00.000Z",
-            "overdue"
+            "2026-12-19T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
           ],
           [
             "2026-12-20T00:00:00.000Z",
-            "overdue"
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
           ],
           [
-            "2026-12-19T23:59:59.000Z",
-            null
-          ]
-        ]
-      },
-      {
-        "name": "Europe/Chisinau, winter, 08:00 local",
-        "now": "2026-12-27T06:00:00.000Z",
-        "timeZone": "Europe/Chisinau",
-        "expect": {
-          "today": "2026-12-27",
-          "startOfToday": "2026-12-26T22:00:00.000Z",
-          "startOfTomorrow": "2026-12-27T22:00:00.000Z",
-          "startOfDayAfter": "2026-12-28T22:00:00.000Z",
-          "overdueFrom": "2026-12-19T22:00:00.000Z"
-        },
-        "classify": [
-          [
-            "2026-12-28T00:00:00.000Z",
-            "due"
-          ],
-          [
-            "2026-12-27T21:59:59.000Z",
-            null
-          ],
-          [
-            "2026-12-27T22:00:00.000Z",
-            "due"
-          ],
-          [
-            "2026-12-26T21:00:00.000Z",
-            "overdue"
-          ],
-          [
-            "2026-12-26T22:00:00.000Z",
-            null
-          ]
-        ]
-      },
-      {
-        "name": "Pacific/Kiritimati, UTC+14, already the next day in UTC",
-        "now": "2026-12-27T23:30:00.000Z",
-        "timeZone": "Pacific/Kiritimati",
-        "expect": {
-          "today": "2026-12-28",
-          "startOfToday": "2026-12-27T10:00:00.000Z",
-          "startOfTomorrow": "2026-12-28T10:00:00.000Z",
-          "startOfDayAfter": "2026-12-29T10:00:00.000Z",
-          "overdueFrom": "2026-12-20T10:00:00.000Z"
-        },
-        "classify": [
-          [
-            "2026-12-28T00:00:00.000Z",
-            null
-          ],
-          [
-            "2026-12-29T00:00:00.000Z",
-            "due"
+            "2026-12-26T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
           ],
           [
             "2026-12-27T00:00:00.000Z",
-            "overdue"
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
           ],
           [
-            "2026-12-27T10:00:00.000Z",
-            null
-          ]
-        ]
-      },
-      {
-        "name": "America/Los_Angeles, UTC-8, still the same day",
-        "now": "2026-12-27T23:30:00.000Z",
-        "timeZone": "America/Los_Angeles",
-        "expect": {
-          "today": "2026-12-27",
-          "startOfToday": "2026-12-27T08:00:00.000Z",
-          "startOfTomorrow": "2026-12-28T08:00:00.000Z",
-          "startOfDayAfter": "2026-12-29T08:00:00.000Z",
-          "overdueFrom": "2026-12-20T08:00:00.000Z"
-        },
-        "classify": [
-          [
             "2026-12-28T00:00:00.000Z",
-            null
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
           ],
           [
             "2026-12-29T00:00:00.000Z",
-            "due"
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
           ],
           [
-            "2026-12-27T07:59:59.000Z",
-            "overdue"
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-02T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-03T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
           ]
         ]
       },
       {
         "name": "Asia/Kolkata, UTC+5:30",
-        "now": "2026-12-27T20:00:00.000Z",
+        "now": "2026-12-28T20:00:00.000Z",
         "timeZone": "Asia/Kolkata",
         "expect": {
-          "today": "2026-12-28",
-          "startOfToday": "2026-12-27T18:30:00.000Z",
-          "startOfTomorrow": "2026-12-28T18:30:00.000Z",
-          "startOfDayAfter": "2026-12-29T18:30:00.000Z",
-          "overdueFrom": "2026-12-20T18:30:00.000Z"
+          "today": "2026-12-29",
+          "startOfToday": "2026-12-29T00:00:00.000Z",
+          "endOfToday": "2026-12-30T00:00:00.000Z",
+          "endOfWeek": "2027-01-05T00:00:00.000Z",
+          "dueBefore": "2027-01-02T00:00:00.000Z",
+          "startOfTomorrow": "2026-12-30T00:00:00.000Z",
+          "startOfDayAfter": "2026-12-31T00:00:00.000Z",
+          "overdueFrom": "2026-12-22T00:00:00.000Z"
         },
         "classify": [
           [
-            "2026-12-28T18:30:00.000Z",
-            "due"
+            "2026-12-21T00:00:00.000Z",
+            {
+              "offset": -8,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": null
+            }
           ],
           [
-            "2026-12-28T18:29:59.000Z",
-            null
+            "2026-12-22T00:00:00.000Z",
+            {
+              "offset": -7,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
           ],
           [
-            "2026-12-27T18:29:59.000Z",
-            "overdue"
-          ]
-        ]
-      },
-      {
-        "name": "America/New_York, the day before summer time starts (tomorrow is 23 hours long)",
-        "now": "2027-03-13T13:00:00.000Z",
-        "timeZone": "America/New_York",
-        "expect": {
-          "today": "2027-03-13",
-          "startOfToday": "2027-03-13T05:00:00.000Z",
-          "startOfTomorrow": "2027-03-14T05:00:00.000Z",
-          "startOfDayAfter": "2027-03-15T04:00:00.000Z",
-          "overdueFrom": "2027-03-06T05:00:00.000Z"
-        },
-        "classify": [
-          [
-            "2027-03-15T03:59:59.000Z",
-            "due"
+            "2026-12-28T00:00:00.000Z",
+            {
+              "offset": -1,
+              "overdue": true,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": true,
+              "reminder": "overdue"
+            }
           ],
           [
-            "2027-03-15T04:00:00.000Z",
-            null
+            "2026-12-29T00:00:00.000Z",
+            {
+              "offset": 0,
+              "overdue": false,
+              "dueToday": true,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
           ],
           [
-            "2027-03-14T05:00:00.000Z",
-            "due"
+            "2026-12-30T00:00:00.000Z",
+            {
+              "offset": 1,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": "due"
+            }
+          ],
+          [
+            "2026-12-31T00:00:00.000Z",
+            {
+              "offset": 2,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-01T00:00:00.000Z",
+            {
+              "offset": 3,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": true,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-02T00:00:00.000Z",
+            {
+              "offset": 4,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-04T00:00:00.000Z",
+            {
+              "offset": 6,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": true,
+              "myWorkDue": false,
+              "reminder": null
+            }
+          ],
+          [
+            "2027-01-05T00:00:00.000Z",
+            {
+              "offset": 7,
+              "overdue": false,
+              "dueToday": false,
+              "dueThisWeek": false,
+              "myWorkDue": false,
+              "reminder": null
+            }
           ]
         ]
       }
@@ -5553,6 +7143,79 @@
       },
       {
         "text": "",
+        "expect": null
+      }
+    ]
+  },
+  "dueDay": {
+    "about": "A due date is a calendar day (spec section 17). Every input (routes, bulk, commands, tools, flow steps) accepts YYYY-MM-DD or an ISO date-time and keeps only the date part exactly as written; the stored and answered value is YYYY-MM-DDT00:00:00.000Z, which names the day and is not an instant. A text that is not a real date or time (31 February, hour 24, another format, a word such as tomorrow, which only the commands and tools understand before the service sees it) answers null (the routes: 400 invalid_field).",
+    "inputs": [
+      {
+        "input": "2026-12-30",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2026-12-30T00:00:00.000Z",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2026-12-30T23:15-08:00",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2026-12-30T23:15:00-08:00",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2026-12-30T00:30:00+14:00",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2026-12-30T08:15",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2026-12-30 08:15:30",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2026-12-30T23:59:59.999Z",
+        "expect": "2026-12-30T00:00:00.000Z"
+      },
+      {
+        "input": "2028-02-29",
+        "expect": "2028-02-29T00:00:00.000Z"
+      },
+      {
+        "input": "2026-02-29",
+        "expect": null
+      },
+      {
+        "input": "2026-02-31",
+        "expect": null
+      },
+      {
+        "input": "2026-12-30T24:00",
+        "expect": null
+      },
+      {
+        "input": "2026-12-30T08:60",
+        "expect": null
+      },
+      {
+        "input": "2026-12-30T",
+        "expect": null
+      },
+      {
+        "input": "30/12/2026",
+        "expect": null
+      },
+      {
+        "input": "tomorrow",
+        "expect": null
+      },
+      {
+        "input": "",
         "expect": null
       }
     ]

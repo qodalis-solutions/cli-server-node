@@ -11,6 +11,7 @@ import { CATEGORIES, DEFAULT_STATUSES, LIMITS, type StatusCategory } from './mod
 import { CliTasksBuilder, type TasksJobScheduler } from './builder';
 import { DEFAULT_NOTIFY_SETTINGS, NOTIFY_KINDS, type NotifyKind } from './notifications';
 import { DEFAULT_TASKS_SETTINGS, type TasksSettings } from './service';
+import { isTimeZone } from './when';
 
 export const plugin: CliPluginEntryInfo = {
     id: 'tasks',
@@ -38,6 +39,7 @@ const NOTIFY_LABELS: Record<NotifyKind, [string, string]> = {
 
 export const settings: CliConfigSettingDefinition[] = [
     { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    { key: 'timeZone', label: 'Time zone', description: 'The IANA time zone (Europe/Chisinau) whose calendar days decide what is overdue, due today or this week, My work and the daily reminders (08:00 in this zone); empty: the time zone of the server', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
     { key: 'allowProjectCreation', label: 'Who may create projects', description: 'everyone: every account with tasks:use; admins: only tasks:admin', type: 'enum', default: 'everyone', validation: { options: ['everyone', 'admins'] } },
     { key: 'deletedTaskDays', label: 'Deleted task days', description: 'A deleted task is kept this many days, then removed for good by the daily cleanup', type: 'number', default: 30, validation: { min: 1, max: 3650 } },
     {
@@ -76,6 +78,11 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
     } else {
         builder.useMemory();
+    }
+    const timeZone = text('timeZone');
+    if (timeZone) {
+        if (isTimeZone(timeZone)) builder.setTimeZone(timeZone);
+        else context.logger.warn(`tasks: the time zone ${timeZone} is not an IANA time zone: using the server's`);
     }
     builder.setNotifications(() => context.notifications as ICliNotifications | undefined).setSettings(readSettings).setAudit((entry) => context.audit(entry)).setLogger(context.logger);
     const scheduler = context.services.get<TasksJobScheduler>('jobs.scheduler');

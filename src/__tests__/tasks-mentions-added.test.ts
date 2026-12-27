@@ -53,6 +53,8 @@ describe.each(['memory', 'sql'] as const)('mentions when added (%s)', (store) =>
         const mine = async () => (await w.api('get', '/my-work', 'bob')).body.totals.mentioned;
         expect(await mine()).toBe(1);
         await w.api('get', `/tasks/${t.ref}`, 'bob').expect(200);
+        expect(await mine()).toBe(1);
+        await w.api('post', '/my-work/mentions/read', 'bob', { refs: [t.ref] }).expect(200);
         expect(await mine()).toBe(0);
         await w.api('put', `/tasks/${t.ref}`, 'ann', { expectedVersion: t.version, description: 'ask @bob please' }).expect(200);
         expect(await mine()).toBe(0);

@@ -66,33 +66,43 @@ describe.each(['memory', 'sql'] as const)('My work count and mentions (%s)', (st
         const hidden = await makeTask(w, 'ann', 'PR', { title: 'Hidden' });
         expect((await count(w, 'bob')).totals.mentioned).toBe(3);
 
-        const some = await w.api('post', '/my-work/mentions/read', 'bob', { ids: ['rb-1'.toUpperCase(), hidden.ref, 'RB-99', t1.id] }).expect(200);
-        expect(some.body).toEqual({ marked: 2, mentioned: 2 });
+        const some = await w.api('post', '/my-work/mentions/read', 'bob', { refs: ['rb-1'.toUpperCase(), hidden.ref, 'RB-99', t1.id] }).expect(200);
+        // marked counts the caller's mention rows that changed: the one on RB-1 (named twice, by ref and by id), none for what cannot be seen
+        expect(some.body).toEqual({ marked: 1, mentioned: 2 });
         expect((await count(w, 'bob')).totals.mentioned).toBe(2);
         expect((await w.api('get', '/my-work?kind=mentioned', 'bob')).body.items.map((i: { id: string }) => i.id).sort()).toEqual(['RB-2', 'RB-3']);
         const read = w.events.filter((e) => e.type === 'task:mentions-read');
         expect(read).toHaveLength(1);
-        expect(read[0].data).toMatchObject({ actor: { name: 'bob' }, marked: 2 });
+        expect(read[0].data).toMatchObject({ actor: { name: 'bob' }, marked: 1 });
 
         expect((await w.api('post', '/my-work/mentions/read', 'bob', { all: true }).expect(200)).body).toEqual({ marked: 2, mentioned: 0 });
+        // nothing unread: nothing changed, and the person's other windows are not told again
+        expect((await w.api('post', '/my-work/mentions/read', 'bob', { all: true }).expect(200)).body).toEqual({ marked: 0, mentioned: 0 });
+        expect((await w.api('post', '/my-work/mentions/read', 'bob', { refs: ['RB-1'] }).expect(200)).body).toEqual({ marked: 0, mentioned: 0 });
+        expect(w.events.filter((e) => e.type === 'task:mentions-read')).toHaveLength(2);
         await makeTask(w, 'ann', 'RB', { title: 'Four', description: 'cc @bob' });
+        // `ids` is the old name of `refs`, and `ids: 'all'` of `all: true`
         expect((await w.api('post', '/my-work/mentions/read', 'bob', { ids: 'all' }).expect(200)).body).toEqual({ marked: 1, mentioned: 0 });
+        await makeTask(w, 'ann', 'RB', { title: 'Four b', description: 'cc @bob' });
+        expect((await w.api('post', '/my-work/mentions/read', 'bob', { ids: ['RB-5'] }).expect(200)).body).toEqual({ marked: 1, mentioned: 0 });
         // another person's mentions are not touched
         await makeTask(w, 'bob', 'RB', { title: 'Five', description: 'cc @ann' });
         await w.api('post', '/my-work/mentions/read', 'bob', { all: true }).expect(200);
         expect((await count(w, 'ann')).totals.mentioned).toBe(1);
     });
 
-    it('opening a task reads its mentions and drops the count at once; a bad body is refused; the system has no mentions', async () => {
+    it('opening a task does not read its mentions (a read never writes); marking them drops the count at once; a bad body is refused; the system has no mentions', async () => {
         const w = await start(store);
         await makeTask(w, 'ann', 'RB', { title: 'One', description: 'cc @bob' });
         expect((await count(w, 'bob')).totals.mentioned).toBe(1);
         await w.api('get', '/tasks/RB-1', 'bob').expect(200);
+        expect((await count(w, 'bob')).totals.mentioned).toBe(1);
+        await w.api('post', '/my-work/mentions/read', 'bob', { refs: ['RB-1'] }).expect(200);
         expect((await count(w, 'bob')).totals.mentioned).toBe(0);
-        for (const body of [{}, { ids: [] }, { ids: 'some' }, { ids: [1] }, { ids: Array.from({ length: 201 }, (_, i) => `RB-${i + 1}`) }]) {
+        for (const body of [{}, { refs: [] }, { refs: 'some' }, { refs: [1] }, { refs: Array.from({ length: 201 }, (_, i) => `RB-${i + 1}`) }]) {
             const res = await w.api('post', '/my-work/mentions/read', 'bob', body);
             expect(res.status, JSON.stringify(body).slice(0, 40)).toBe(400);
-            expect(res.body).toMatchObject({ error: 'invalid_field', field: 'ids' });
+            expect(res.body).toMatchObject({ error: 'invalid_field', field: 'refs' });
         }
         expect((await w.api('post', '/my-work/mentions/read', 'none', { all: true })).status).toBe(403);
         const alone = await startWorld({ store, anonymous: true });

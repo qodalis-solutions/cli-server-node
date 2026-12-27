@@ -81,10 +81,10 @@ describe('tasks plugin entry', () => {
         expect(attention.items.find((i) => i.source === 'tasks')).toMatchObject({ level: 'warning', title: 'Tasks are kept in memory and are lost on restart' });
         const view = await cli.config.get('tasks', { hasPermission: () => true, via: 'api' } as never);
         const keys = view.sections.flatMap((s) => s.entries).map((e) => [e.key, e.value]);
-        expect(keys.map((k) => k[0])).toEqual(['database', 'allowProjectCreation', 'deletedTaskDays', 'defaultStatuses', 'notifyAssigned', 'notifyMentioned', 'notifyComments', 'notifyStatus', 'notifyDue', 'notifyOverdue']);
-        expect(keys.slice(0, 3)).toEqual([['database', ''], ['allowProjectCreation', 'everyone'], ['deletedTaskDays', 30]]);
+        expect(keys.map((k) => k[0])).toEqual(['database', 'timeZone', 'allowProjectCreation', 'deletedTaskDays', 'defaultStatuses', 'notifyAssigned', 'notifyMentioned', 'notifyComments', 'notifyStatus', 'notifyDue', 'notifyOverdue']);
+        expect(keys.slice(0, 4)).toEqual([['database', ''], ['timeZone', ''], ['allowProjectCreation', 'everyone'], ['deletedTaskDays', 30]]);
         // one switch per kind of notification, all on
-        expect(keys.slice(4)).toEqual([['notifyAssigned', true], ['notifyMentioned', true], ['notifyComments', true], ['notifyStatus', true], ['notifyDue', true], ['notifyOverdue', true]]);
+        expect(keys.slice(5)).toEqual([['notifyAssigned', true], ['notifyMentioned', true], ['notifyComments', true], ['notifyStatus', true], ['notifyDue', true], ['notifyOverdue', true]]);
         const manifest = JSON.parse(readFileSync(join(ROOT, 'plugins', 'tasks', 'package.json'), 'utf8')).qodalis.config.entries as Array<{ key: string; default: unknown }>;
         expect(manifest.map((e) => [e.key, e.default])).toEqual(keys);
         // the permissions are in the catalog
@@ -167,7 +167,7 @@ describe('the builder and its background work', () => {
         expect(ctx.properties.removed).toBe(0);
         const reminders = { properties: {} as Record<string, unknown>, logger: { info: () => undefined } };
         await jobs[1](reminders);
-        expect(reminders.properties).toEqual({ checked: 0, due: 0, overdue: 0, notified: 0 });
+        expect(reminders.properties).toEqual({ checked: 0, due: 0, overdue: 0, notified: 0, skipped: false });
         await plugin.dispose();
         expect(unregistered).toEqual(['tasks.cleanup', 'tasks.reminders']);
     });

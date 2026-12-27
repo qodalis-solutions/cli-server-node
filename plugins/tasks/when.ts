@@ -1,8 +1,10 @@
-import { parseDateText } from './model';
+import { parseDueDay } from './model';
 
 /**
- * Dates as a person types them (the `todo` commands, the MCP tools) and the days of the server's time zone (the daily due reminders).
- * Everything takes the clock and the time zone as arguments, so a test can put "now" anywhere on the globe.
+ * Dates as a person types them (the `todo` commands, the MCP tools) and the calendar days of the tasks time zone (the due filters, My work and
+ * the daily reminders). A due date is a calendar day (spec section 17): stored as `YYYY-MM-DDT00:00:00.000Z`, which names the day and is not an
+ * instant, and compared with "today in the tasks time zone". Everything takes the clock and the time zone as arguments, so a test can put "now"
+ * anywhere on the globe.
  */
 
 export interface LocalDay {
@@ -79,8 +81,8 @@ export type DueText = { ok: true; value: string | null } | { ok: false; message:
 /**
  * A due date as typed: an ISO date or time (`2026-12-30`, `2026-12-30T08:15`, with or without a zone), `today`, `tomorrow`, `yesterday`, a day of
  * the week (`fri`, `friday`: the next one after today, so on a Friday it is in 7 days), or an offset (`+3d`, `-2d`, `+2w`). `none`, `clear` and `-`
- * mean no date (`value: null`), only where `allowClear` says so. Words are case-insensitive. A day (not a time) is answered as `YYYY-MM-DD`,
- * the way the API takes a date without a zone; the day is the one of `timeZone` (default: the server's) at `now`.
+ * mean no date (`value: null`), only where `allowClear` says so. Words are case-insensitive. A word is answered as `YYYY-MM-DD`, counted from the
+ * day of `timeZone` (default: the server's) at `now`; an ISO text is passed on as typed (the API keeps its date part, so `2026-12-30T23:15-08:00` is 30 December).
  */
 export function parseDueText(text: string, now: Date, options: { timeZone?: string; allowClear?: boolean } = {}): DueText {
     const raw = String(text ?? '').trim();
@@ -102,42 +104,84 @@ export function parseDueText(text: string, now: Date, options: { timeZone?: stri
         return day(addDays(today, n));
     }
     if (/^\d{4}-/.test(raw)) {
-        return parseDateText(raw) === null ? { ok: false, message: `${raw} is not a real date` } : { ok: true, value: raw };
+        return parseDueDay(raw) === null ? { ok: false, message: `${raw} is not a real date` } : { ok: true, value: raw };
     }
     return { ok: false, message: `${raw} is not a date: use 2026-12-30, today, tomorrow, a weekday (fri) or +3d` };
 }
 
-/** The boundaries of the days the daily reminders look at, in a time zone, as instants. */
-export interface ReminderWindows {
-    /** The local day of `now` as `YYYY-MM-DD`. */
+/** The day a due date names, as stored and answered: `YYYY-MM-DDT00:00:00.000Z`. */
+export const dayMarker = (day: Pick<LocalDay, 'year' | 'month' | 'day'> | string): string => `${typeof day === 'string' ? day.slice(0, 10) : isoDay(day)}T00:00:00.000Z`;
+
+/** The boundaries of the due filters at a moment, as stored days (`YYYY-MM-DDT00:00:00.000Z`) of the tasks time zone. */
+export interface DayBounds {
+    /** The calendar day of the moment as `YYYY-MM-DD`. */
     today: string;
-    /** Overdue: due from this instant (7 local days back) up to {@link startOfToday}. */
-    overdueFrom: Date;
-    startOfToday: Date;
-    /** Due tomorrow: from this instant up to {@link startOfDayAfter}. */
-    startOfTomorrow: Date;
-    startOfDayAfter: Date;
+    /** Overdue: a day before this one (and not done). */
+    startOfToday: string;
+    /** `due=today` is [startOfToday, endOfToday). */
+    endOfToday: string;
+    /** `due=week` is [startOfToday, endOfWeek): today up to today plus 6 days. */
+    endOfWeek: string;
+    /** My work `due`: a day before this one, so today up to today plus 3 days (and every overdue one). */
+    dueBefore: string;
 }
 
-/** How many local days back a task stays "overdue" for the reminders (after that nobody is told again). */
+/** How many days ahead My work's `due` kind looks (today plus this many). */
+export const SOON_DAYS = 3;
+
+export function dayBounds(now: Date, timeZone: string = serverTimeZone()): DayBounds {
+    const today = localDay(now, timeZone);
+    return {
+        today: isoDay(today),
+        startOfToday: dayMarker(today),
+        endOfToday: dayMarker(addDays(today, 1)),
+        endOfWeek: dayMarker(addDays(today, 7)),
+        dueBefore: dayMarker(addDays(today, SOON_DAYS + 1)),
+    };
+}
+
+/** The days the daily reminders look at, in the tasks time zone, as stored days. */
+export interface ReminderWindows {
+    /** The calendar day of `now` as `YYYY-MM-DD`. */
+    today: string;
+    /** Overdue: due from this day (7 days back) up to {@link startOfToday} (exclusive). */
+    overdueFrom: string;
+    startOfToday: string;
+    /** Due tomorrow: the day {@link startOfTomorrow}, before {@link startOfDayAfter}. */
+    startOfTomorrow: string;
+    startOfDayAfter: string;
+}
+
+/** How many days back a task stays "overdue" for the reminders (after that nobody is told again). */
 export const OVERDUE_DAYS = 7;
 
 export function reminderWindows(now: Date, timeZone: string = serverTimeZone()): ReminderWindows {
     const today = localDay(now, timeZone);
     return {
         today: isoDay(today),
-        overdueFrom: startOfLocalDay(addDays(today, -OVERDUE_DAYS), timeZone),
-        startOfToday: startOfLocalDay(today, timeZone),
-        startOfTomorrow: startOfLocalDay(addDays(today, 1), timeZone),
-        startOfDayAfter: startOfLocalDay(addDays(today, 2), timeZone),
+        overdueFrom: dayMarker(addDays(today, -OVERDUE_DAYS)),
+        startOfToday: dayMarker(today),
+        startOfTomorrow: dayMarker(addDays(today, 1)),
+        startOfDayAfter: dayMarker(addDays(today, 2)),
     };
 }
 
-/** Which reminder a due time earns at `now`: due tomorrow (its local day is tomorrow), overdue (before today, at most {@link OVERDUE_DAYS} days back), or none. */
+/** Which reminder a due day earns at `today`: due tomorrow (its day is tomorrow), overdue (before today, at most {@link OVERDUE_DAYS} days back), or none. */
 export function reminderKind(dueAt: string, windows: ReminderWindows): 'due' | 'overdue' | null {
-    const t = Date.parse(dueAt);
-    if (Number.isNaN(t)) return null;
-    if (t >= windows.startOfTomorrow.getTime() && t < windows.startOfDayAfter.getTime()) return 'due';
-    if (t >= windows.overdueFrom.getTime() && t < windows.startOfToday.getTime()) return 'overdue';
+    if (!/^\d{4}-\d{2}-\d{2}/.test(dueAt)) return null;
+    const day = dayMarker(dueAt);
+    if (day >= windows.startOfTomorrow && day < windows.startOfDayAfter) return 'due';
+    if (day >= windows.overdueFrom && day < windows.startOfToday) return 'overdue';
     return null;
+}
+
+/** An IANA time zone name the platform knows. */
+export function isTimeZone(name: unknown): name is string {
+    if (typeof name !== 'string' || !name.trim()) return false;
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: name });
+        return true;
+    } catch {
+        return false;
+    }
 }

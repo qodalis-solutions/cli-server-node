@@ -74,7 +74,11 @@ export async function startWorld(options: WorldOptions = {}): Promise<TasksWorld
     const api: TasksWorld['api'] = (method, path, who, body) => {
         let r = request(cli.app)[method](`${TASKS}${path}`);
         if (who) r = r.set({ Authorization: `Bearer ${tokens[who]}` });
-        return body ? r.send(body) : r;
+        const test = body ? r.send(body) : r;
+        // The notifications of a write are sent after its answer: a test that reads the bell next waits for them
+        const then = test.then.bind(test);
+        test.then = ((ok: (res: request.Response) => unknown, bad: (err: unknown) => unknown) => then(async (res) => (await tasks.whenNotified(), res)).then(ok, bad)) as typeof test.then;
+        return test;
     };
     const dispose = async () => {
         await tasks.dispose();

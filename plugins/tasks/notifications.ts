@@ -112,6 +112,79 @@ export function notificationInput(kind: NotifyKind, userId: string, c: NotifyCon
     };
 }
 
+/** What a task is called in a digest: its ref and title. */
+export interface NotifyTaskRef {
+    ref: string;
+    taskId: string;
+    title: string;
+}
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+const FIRST_REFS = 5;
+
+/** `RB-1 Fix the login; RB-4 Docs; ... and 3 more` */
+function refsText(tasks: readonly NotifyTaskRef[]): string {
+    const shown = tasks.slice(0, FIRST_REFS).map((t) => `${t.ref} ${t.title}`);
+    return tasks.length > shown.length ? `${shown.join('; ')}; and ${tasks.length - shown.length} more` : shown.join('; ');
+}
+
+/**
+ * One notification for a person about several tasks of one request (a bulk change): "ann assigned you 12 tasks", with the first refs. The key
+ * names the request, so each bulk request is its own notification.
+ */
+export function bulkNotificationInput(kind: NotifyKind, userId: string, tasks: readonly NotifyTaskRef[], who: string, requestId: string, statusName?: string): CliNotificationInput {
+    const n = tasks.length;
+    const title: Record<NotifyKind, string> = {
+        assigned: `${who} assigned you ${plural(n, 'task', 'tasks')}`,
+        mentioned: `${who} mentioned you in ${plural(n, 'task', 'tasks')}`,
+        comment: `${who} commented on ${plural(n, 'task', 'tasks')}`,
+        status: statusName ? `${who} moved ${plural(n, 'task', 'tasks')} to ${statusName}` : `${who} changed the status of ${plural(n, 'task', 'tasks')}`,
+        due: `${plural(n, 'task is', 'tasks are')} due tomorrow`,
+        overdue: `${plural(n, 'task is', 'tasks are')} overdue`,
+    };
+    return {
+        key: `tasks.${kind}:bulk:${userId}:${requestId}`,
+        kind: `tasks.${kind}`,
+        severity: 'info',
+        title: clip(title[kind], 200),
+        message: clip(refsText(tasks), 2000),
+        link: '/x/tasks',
+        audienceUsers: [userId],
+        data: { kind, count: n, refs: tasks.slice(0, 20).map((t) => t.ref) },
+    };
+}
+
+/** What a person is told by the daily reminders: the tasks due tomorrow and the overdue ones that concern them. */
+export interface ReminderDigest {
+    due: readonly NotifyTaskRef[];
+    overdue: readonly NotifyTaskRef[];
+}
+
+/** The key prefix of the digests; the digest of a person and a day is `tasks.reminders:<userId>:<day>`. */
+export const REMINDERS_KEY_PREFIX = 'tasks.reminders:';
+export const reminderKey = (userId: string, day: string): string => `${REMINDERS_KEY_PREFIX}${userId}:${day}`;
+
+/** The daily digest of one person: "2 tasks are due tomorrow, 1 is overdue", linking to My work. */
+export function reminderDigestInput(userId: string, day: string, digest: ReminderDigest): CliNotificationInput {
+    const parts: string[] = [];
+    if (digest.due.length) parts.push(`${plural(digest.due.length, 'task is', 'tasks are')} due tomorrow`);
+    if (digest.overdue.length) parts.push(digest.due.length ? `${digest.overdue.length} ${digest.overdue.length === 1 ? 'is' : 'are'} overdue` : `${plural(digest.overdue.length, 'task is', 'tasks are')} overdue`);
+    const lines = [
+        ...(digest.overdue.length ? [`Overdue: ${refsText(digest.overdue)}`] : []),
+        ...(digest.due.length ? [`Due tomorrow: ${refsText(digest.due)}`] : []),
+    ];
+    return {
+        key: reminderKey(userId, day),
+        kind: 'tasks.reminders',
+        severity: digest.overdue.length ? 'warning' : 'info',
+        title: clip(parts.join(', '), 200),
+        message: clip(lines.join('. '), 2000),
+        link: '/x/tasks',
+        audienceUsers: [userId],
+        data: { day, due: digest.due.length, overdue: digest.overdue.length, refs: [...digest.overdue, ...digest.due].slice(0, 20).map((t) => t.ref) },
+    };
+}
+
 export interface TasksNotifierOptions {
     notifications: () => ICliNotifications | undefined;
     /** Every account the server knows (the cached directory); empty without a users plugin. */
@@ -120,7 +193,7 @@ export interface TasksNotifierOptions {
     logger?: CliPluginLogger;
 }
 
-/** Sends what {@link planNotifications} says, to the people who can see the project when it is sent. */
+/** Plans what {@link planNotifications} says for the people who can see the project when it is sent, and sends it, each notification in its own guard. */
 export class TasksNotifier {
     constructor(private readonly options: TasksNotifierOptions) {}
 
@@ -128,29 +201,55 @@ export class TasksNotifier {
         return !!this.options.notifications();
     }
 
+    /** Whether the plugin sends this kind (its setting). */
+    enabled(kind: NotifyKind): boolean {
+        return this.options.settings()[kind] !== false;
+    }
+
+    /** The accounts by id (read once for many plans). */
+    async directory(): Promise<Map<string, DirectoryUser>> {
+        return new Map((await this.options.users()).map((u) => [u.id, u]));
+    }
+
     /**
-     * Tells the people the situation names. `project` and `members` are read by the caller just before (the access is checked now, not
-     * when the task was made). Returns the targets told; a failure is logged, never thrown.
+     * Who is told what (never the actor, never an account that cannot see the project now, never a kind that is switched off). `project` and
+     * `members` are read by the caller just before. `users` is the directory when the caller already has it.
      */
-    async deliver(project: { private: boolean }, members: readonly MemberLike[], base: Omit<NotifySituation, 'canSee' | 'enabled'>, content: NotifyContent, token: string): Promise<NotifyTarget[]> {
+    async plan(project: { private: boolean }, members: readonly MemberLike[], base: Omit<NotifySituation, 'canSee' | 'enabled'>, users?: Map<string, DirectoryUser>): Promise<NotifyTarget[]> {
+        const named = [base.assigned, base.mentioned, base.commentAudience, base.statusAudience, base.due, base.overdue].flatMap((l) => l ?? []);
+        if (!named.length) return [];
+        const known = users ?? (await this.directory());
+        const visible = new Map<string, boolean>();
+        const canSee = (id: string): boolean => {
+            if (!visible.has(id)) {
+                const user = known.get(id);
+                visible.set(id, !!user && !user.disabled && canSeeProject(project, members, { userId: user.id, groups: user.groups, use: userHolds(user, TASKS_PERMISSIONS.use), admin: userHolds(user, TASKS_PERMISSIONS.admin) }));
+            }
+            return visible.get(id)!;
+        };
+        return planNotifications({ ...base, canSee, enabled: (kind) => this.enabled(kind) });
+    }
+
+    /** Sends one notification; a failure is logged and never stops the others. True when it was sent. */
+    send(input: CliNotificationInput): boolean {
         try {
             const service = this.options.notifications();
-            if (!service) return [];
-            const named = [base.assigned, base.mentioned, base.commentAudience, base.statusAudience, base.due, base.overdue].flatMap((l) => l ?? []);
-            if (!named.length) return [];
-            const users = new Map((await this.options.users()).map((u) => [u.id, u]));
-            const visible = new Map<string, boolean>();
-            const canSee = (id: string): boolean => {
-                if (!visible.has(id)) {
-                    const user = users.get(id);
-                    visible.set(id, !!user && !user.disabled && canSeeProject(project, members, { userId: user.id, groups: user.groups, use: userHolds(user, TASKS_PERMISSIONS.use), admin: userHolds(user, TASKS_PERMISSIONS.admin) }));
-                }
-                return visible.get(id)!;
-            };
-            const settings = this.options.settings();
-            const targets = planNotifications({ ...base, canSee, enabled: (kind) => settings[kind] !== false });
-            for (const t of targets) service.notify(notificationInput(t.kind, t.userId, content, token));
-            return targets;
+            if (!service) return false;
+            service.notify(input);
+            return true;
+        } catch (err) {
+            this.options.logger?.warn(`tasks: notifying ${input.key}: ${err instanceof Error ? err.message : String(err)}`);
+            return false;
+        }
+    }
+
+    /** Plans and sends the notifications of one write; each in its own guard. Returns the targets told; a failure is logged, never thrown. */
+    async deliver(project: { private: boolean }, members: readonly MemberLike[], base: Omit<NotifySituation, 'canSee' | 'enabled'>, content: NotifyContent, token: string): Promise<NotifyTarget[]> {
+        try {
+            if (!this.available) return [];
+            const told: NotifyTarget[] = [];
+            for (const t of await this.plan(project, members, base)) if (this.send(notificationInput(t.kind, t.userId, content, token))) told.push(t);
+            return told;
         } catch (err) {
             this.options.logger?.warn(`tasks: notifying: ${err instanceof Error ? err.message : String(err)}`);
             return [];

@@ -74,6 +74,17 @@
                     "requiresRestart": true
                 },
                 {
+                    "key": "timeZone",
+                    "label": "Time zone",
+                    "description": "The IANA time zone (Europe/Chisinau) whose calendar days decide what is overdue, due today or this week, My work and the daily reminders (08:00 in this zone); empty: the time zone of the server",
+                    "type": "string",
+                    "default": "",
+                    "validation": {
+                        "max": 64
+                    },
+                    "requiresRestart": true
+                },
+                {
                     "key": "allowProjectCreation",
                     "label": "Who may create projects",
                     "description": "everyone: every account with tasks:use; admins: only tasks:admin",
