@@ -587,11 +587,11 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
-    async countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number }> {
+    async countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number; claimedByOthers: number }> {
         return this.session(async (db, t, q) => {
             const w = SqlFlowsStore.taskWhere(q, t, ['open'], undefined, mine, undefined, now);
-            const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, SUM(CASE WHEN ${q('ClaimedBy')} = ? THEN 1 ELSE 0 END) AS ${q('C')} FROM ${t('FlowTasks')}${w.clause}`, [mine.userId, ...w.params]))[0];
-            return { open: num(row?.N), claimedByMe: num(row?.C) };
+            const row = (await db.query<Row>(`SELECT COUNT(*) AS ${q('N')}, SUM(CASE WHEN ${q('ClaimedBy')} = ? THEN 1 ELSE 0 END) AS ${q('C')}, SUM(CASE WHEN ${q('ClaimedBy')} IS NOT NULL AND ${q('ClaimedBy')} <> ? THEN 1 ELSE 0 END) AS ${q('O')} FROM ${t('FlowTasks')}${w.clause}`, [mine.userId, mine.userId, ...w.params]))[0];
+            return { open: num(row?.N), claimedByMe: num(row?.C), claimedByOthers: num(row?.O) };
         });
     }
 

@@ -474,7 +474,7 @@ export interface FlowsStore {
     getTaskByVisit(runId: string, nodeId: string, visit: number): Promise<FlowTaskRecord | undefined>;
     /** Newest first. With `mine`: tasks whose actors hold one of the keys, plus those the user claimed (one indexed query). */
     listTasks(query: FlowTaskQuery): Promise<FlowPage<FlowTaskRecord>>;
-    countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number }>;
+    countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number; claimedByOthers: number }>;
     /** The distinct permissions named by the actors of open tasks (a holder of a wildcard cannot be found by an index). */
     openTaskPermissions(): Promise<string[]>;
     /** Takes an open task nobody else claimed. */

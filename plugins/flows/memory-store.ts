@@ -104,9 +104,9 @@ export class MemoryFlowsStore implements FlowsStore {
         return page(rows.map(copy), query.paging);
     }
 
-    async countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number }> {
+    async countTasks(mine: FlowTaskMine, now?: string): Promise<{ open: number; claimedByMe: number; claimedByOthers: number }> {
         const open = [...this.tasks.values()].filter((t) => t.status === 'open' && !(now && t.dueAt && t.dueAt <= now) && MemoryFlowsStore.matches(t, mine));
-        return { open: open.length, claimedByMe: open.filter((t) => t.claimedBy?.id === mine.userId).length };
+        return { open: open.length, claimedByMe: open.filter((t) => t.claimedBy?.id === mine.userId).length, claimedByOthers: open.filter((t) => t.claimedBy && t.claimedBy.id !== mine.userId).length };
     }
 
     async openTaskPermissions(): Promise<string[]> {

@@ -15,6 +15,7 @@ import {
     triggerConfigProblems,
     triggerEventTypes,
     waitConfigProblems,
+    parseWaitTimeout,
     waitReached,
     type MovedTo,
     waitResolution,
@@ -26,13 +27,6 @@ import type { TasksCaller, TasksService } from './service';
 
 const GROUP = 'Tasks';
 const PERMISSION = 'tasks:use';
-/** The longest a `tasks.wait` waits: the flows plugin's longest wait. */
-const MAX_WAIT_MS = 30 * 86_400_000;
-/** How long it waits when no time is given: less than a run's own longest life (30 days), so the step leaves by `timeout` before the run does. */
-const DEFAULT_WAIT_MS = 7 * 86_400_000;
-const DURATION = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
-const UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const hasTemplate = (v: unknown): boolean => typeof v === 'string' && v.includes('{{');
 
@@ -119,14 +113,11 @@ const taskOf = <T extends { watching?: unknown }>(view: T): Omit<T, 'watching'> 
     return task;
 };
 
-/** The wait's time as a duration text (`30s`, `5m`, `2d`; default and longest 30 days). */
+/** The wait's time as a duration text (`30s`, `5m`, `2d`; default 7 days, at most 30). */
 function waitMs(value: unknown): number {
-    if (value === undefined || value === null || value === '') return DEFAULT_WAIT_MS;
-    const m = DURATION.exec(String(value));
-    const ms = m ? Number(m[1]) * UNITS[m[2]] : NaN;
-    if (!Number.isFinite(ms) || ms <= 0) throw new FlowStepError('config_error', 'timeout must be a duration such as 30s, 5m or 2d', { field: 'timeout' });
-    if (ms > MAX_WAIT_MS) throw new FlowStepError('config_error', 'a wait is at most 30 days', { field: 'timeout' });
-    return ms;
+    const parsed = parseWaitTimeout(value);
+    if ('error' in parsed) throw new FlowStepError('config_error', parsed.error, { field: 'timeout' });
+    return parsed.ms;
 }
 
 /**

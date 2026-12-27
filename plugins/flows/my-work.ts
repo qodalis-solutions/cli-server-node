@@ -21,7 +21,8 @@ export function approvalsProvider(tasks: FlowTasksService): MyWorkProvider {
         async list(user, query) {
             if (!query.kinds.includes('approval') || !user.can('flows:tasks')) return [];
             const { items } = await tasks.list(callerOf(user), { status: 'open', page: 1, size: Math.max(1, Math.min(100, query.limit)) });
-            return items.map(
+            // A task someone else claimed is not one this person may act on: it is theirs to answer
+            return items.filter((task) => !task.claimedBy || task.claimedBy.id === user.userId).map(
                 (task): MyWorkItem => ({
                     kind: 'approval',
                     id: task.id,
@@ -38,7 +39,8 @@ export function approvalsProvider(tasks: FlowTasksService): MyWorkProvider {
         },
         async count(user) {
             if (!user.can('flows:tasks')) return { approval: 0 };
-            return { approval: (await tasks.count(callerOf(user))).open };
+            const counted = await tasks.count(callerOf(user));
+            return { approval: counted.open - counted.claimedByOthers };
         },
     };
 }

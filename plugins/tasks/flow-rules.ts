@@ -68,9 +68,9 @@ export interface TaskEventLike {
         toStatusId?: string | null;
         toCategory?: string | null;
         /** For `task:commented`: what happened to the comment; the trigger `commented` fires for a comment that was added. */
-        commentAction?: 'added' | 'edited' | 'deleted';
+        commentAction?: 'added' | 'edited' | 'deleted' | null;
         /** Who changed the task: a flow's step carries `flowId` (and the run). */
-        actor?: { id?: string; flowId?: string; runId?: string } | null;
+        actor?: { id?: string; flowId?: string | null; runId?: string } | null;
     };
 }
 
@@ -86,13 +86,13 @@ export function decideTaskTrigger(config: TaskTriggerConfig, flowId: string, eve
     const on = TRIGGER_ON.find((o) => EVENT_OF[o] === event.type);
     if (!on || !config.on.includes(on)) return { start: false, reason: 'event' };
     if (String(event.data.projectKey ?? '').toUpperCase() !== config.project.toUpperCase()) return { start: false, reason: 'project' };
-    if (on === 'commented' && event.data.commentAction !== undefined && event.data.commentAction !== 'added') return { start: false, reason: 'event' };
+    if (on === 'commented' && event.data.commentAction != null && event.data.commentAction !== 'added') return { start: false, reason: 'event' };
     if (on === 'moved') {
         // The event names the status by id (never by name: an event carries no values); its name is the project's status of that id
         if (config.toStatus !== undefined && looseName(statuses.find((s) => s.id === event.data.toStatusId)?.name ?? '') !== looseName(config.toStatus)) return { start: false, reason: 'status' };
         if (config.toCategory !== undefined && event.data.toCategory !== config.toCategory) return { start: false, reason: 'category' };
     }
-    if (event.data.actor?.flowId !== undefined && event.data.actor.flowId === flowId) return { start: false, reason: 'self' };
+    if (event.data.actor?.flowId != null && event.data.actor.flowId === flowId) return { start: false, reason: 'self' };
     if ((event.hops ?? 0) >= FLOW_TRIGGER_MAX_DEPTH) return { start: false, reason: 'depth' };
     return { start: true };
 }
@@ -164,9 +164,9 @@ export function taskTriggerPrefilter(config: TaskTriggerConfig, flowId: string, 
     const on = TRIGGER_ON.find((o) => EVENT_OF[o] === event.type);
     if (!on || !config.on.includes(on)) return false;
     if (String(event.data.projectKey ?? '').toUpperCase() !== config.project.toUpperCase()) return false;
-    if (on === 'commented' && event.data.commentAction !== undefined && event.data.commentAction !== 'added') return false;
+    if (on === 'commented' && event.data.commentAction != null && event.data.commentAction !== 'added') return false;
     if (on === 'moved' && config.toCategory !== undefined && event.data.toCategory !== config.toCategory) return false;
-    if (event.data.actor?.flowId !== undefined && event.data.actor.flowId === flowId) return false;
+    if (event.data.actor?.flowId != null && event.data.actor.flowId === flowId) return false;
     return true;
 }
 
@@ -239,4 +239,24 @@ export function parseSourceRef(ref: string | null | undefined): { runId: string;
     const visit = Number(ref.slice(last + 1));
     if (last === first || !Number.isInteger(visit) || visit < 0) return { runId };
     return { runId, nodeId: ref.slice(first + 1, last), visit };
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the wait's time
+
+export const DEFAULT_WAIT_MS = 7 * 86_400_000;
+export const MAX_WAIT_MS = 30 * 86_400_000;
+const WAIT_DURATION = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
+const WAIT_UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+/**
+ * The time of `tasks.wait` as a duration text: a number and `ms`, `s`, `m`, `h` or `d` (a fraction is fine, no spaces, no other units, case matters).
+ * Absent, null or empty: 7 days. At most 30 days; zero and anything else is an error.
+ */
+export function parseWaitTimeout(value: unknown): { ms: number } | { error: string } {
+    if (value === undefined || value === null || value === '') return { ms: DEFAULT_WAIT_MS };
+    const m = WAIT_DURATION.exec(String(value));
+    const ms = m ? Number(m[1]) * WAIT_UNITS[m[2]] : NaN;
+    if (!Number.isFinite(ms) || ms <= 0) return { error: 'timeout must be a duration such as 30s, 5m or 2d' };
+    if (ms > MAX_WAIT_MS) return { error: 'a wait is at most 30 days' };
+    return { ms };
 }

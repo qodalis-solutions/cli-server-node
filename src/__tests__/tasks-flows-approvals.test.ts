@@ -59,6 +59,18 @@ describe.each(ORDERS)('Approvals in My work (%s)', (order) => {
         expect((await w.api('get', '/my-work/count', 'dan')).body).toMatchObject({ total: 1, totals: { approval: 1 } });
     });
 
+    it('a task someone else claimed is no longer an item or a count for the other actors', async () => {
+        const w = await startBoth({ order, users: USERS });
+        const t = await openApproval(w, 'shared', { users: ['ann', 'bob'] });
+        expect((await w.api('get', '/my-work/count', 'bob')).body.totals.approval).toBe(1);
+        await w.flowApi('post', `/tasks/${t.taskId}/claim`, 'ann').expect(200);
+        await until(async () => (await w.api('get', '/my-work/count', 'bob')).body.totals.approval === 0, 'the count of bob to drop', 2000);
+        expect((await w.api('get', '/my-work?kind=approval', 'bob')).body.items).toHaveLength(0);
+        const ann = (await w.api('get', '/my-work?kind=approval', 'ann')).body;
+        expect(ann.items.map((i: any) => i.state)).toEqual(['claimed']);
+        expect((await w.api('get', '/my-work/count', 'ann')).body.totals.approval).toBe(1);
+    });
+
     it('a claimed and a finished task: the count follows at once although it is cached, and the item goes when the task is decided', async () => {
         const w = await startBoth({ order, users: USERS });
         const a = await openApproval(w, 'for-ann', { users: ['ann'] });

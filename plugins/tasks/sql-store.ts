@@ -417,7 +417,7 @@ export class SqlTasksStore implements TasksStore {
         const groups = scope.groups.map((g) => g.toLowerCase());
         const member = `(m.${c.q('Kind')} = 'user' AND m.${c.q('SubjectId')} = ?)${groups.length ? ` OR (m.${c.q('Kind')} = 'group' AND LOWER(m.${c.q('SubjectId')}) IN (${marks(groups.length)}))` : ''}`;
         return {
-            sql: `(${p}.${c.q('Private')} = 0 OR EXISTS (SELECT 1 FROM ${c.t('Members')} m WHERE m.${c.q('ProjectId')} = ${p}.${c.q('Id')} AND (${member})))`,
+            sql: `(${'all' in scope || !scope.membersOnly ? `${p}.${c.q('Private')} = 0 OR ` : ''}EXISTS (SELECT 1 FROM ${c.t('Members')} m WHERE m.${c.q('ProjectId')} = ${p}.${c.q('Id')} AND (${member})))`,
             params: [scope.userId, ...groups],
         };
     }

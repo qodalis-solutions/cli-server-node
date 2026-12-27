@@ -309,3 +309,19 @@ describe.each(ORDERS)('people in step configs: account ids and user names (%s)',
         await expect(run('tasks.create', { project: 'RB', title: 'x', assignees: ['nobody'] }, 'r:a:3')).rejects.toMatchObject({ code: 'invalid_field' });
     });
 });
+
+describe.each(ORDERS)('L1 and L5 (%s)', (order) => {
+    it('the list scope of a flow sees no public project (a flow sees a project only as a member)', async () => {
+        const w = await startBoth({ order, users: USERS });
+        await newProject(w, 'ann', 'PUB');
+        const caller = { userName: 'flow:x', permissions: ['tasks:use'], can: (p: string) => p === 'tasks:use', flow: { id: 'f-x', name: 'x' } };
+        expect((await w.tasks.service.listProjects(caller, {})).total).toBe(0);
+        expect((await w.tasks.service.listProjects(SYSTEM_CALLER, {})).total).toBe(1);
+    });
+
+    it('a template in a trigger.task setting is an error: a trigger is read as written and would never fire', async () => {
+        const w = await startBoth({ order, users: USERS });
+        const flow = await w.flows.service.create(SYSTEM_CALLER, { name: 'templated', definition: { schema: 1, permissions: ['tasks:use'], nodes: [{ id: 'trigger', type: 'trigger.task', config: { on: ['created'], project: '{{ vars.key }}' } }, { id: 'finish', type: 'control.end', config: {} }], edges: [{ id: 'e1', from: 'trigger', to: 'finish', port: 'out' }] } });
+        expect(flow.issues).toContainEqual(expect.objectContaining({ severity: 'error', nodeId: 'trigger', field: 'project' }));
+    });
+});

@@ -15,7 +15,8 @@ import type {
 } from './model';
 
 /** Whose projects a query may read: every one (`tasks:admin`, the system), or those a user can see (not private, or a member by id or group). */
-export type AccessScope = { all: true } | { userId: string; groups: string[] };
+/** `membersOnly`: public projects are not seen either, only the ones that list the subject (a flow, which sees a project only as a member). */
+export type AccessScope = { all: true } | { userId: string; groups: string[]; membersOnly?: true };
 
 export interface Page<T> {
     items: T[];

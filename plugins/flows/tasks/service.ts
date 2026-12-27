@@ -287,7 +287,7 @@ export class FlowTasksService {
         return this.store.listTasks({ status: statuses, flow: typeof query.flow === 'string' && query.flow ? query.flow : undefined, run: typeof query.run === 'string' && query.run ? query.run : undefined, now: this.now(), ...(all ? {} : { mine: await this.mineOf(caller) }), paging: this.paging(query) });
     }
 
-    async count(caller: TasksCaller): Promise<{ open: number; claimedByMe: number }> {
+    async count(caller: TasksCaller): Promise<{ open: number; claimedByMe: number; claimedByOthers: number }> {
         this.require(caller, TASKS_PERMISSION);
         return this.store.countTasks(await this.mineOf(caller), this.now());
     }

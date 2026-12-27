@@ -67,7 +67,7 @@ export class MemoryTasksStore implements TasksStore {
 
     private visible(project: ProjectRecord, scope: AccessScope): boolean {
         if ('all' in scope) return true;
-        if (!project.private) return true;
+        if (!project.private && !scope.membersOnly) return true;
         const groups = new Set(scope.groups.map((g) => g.toLowerCase()));
         return this.membersOf(project.id).some((m) => (m.kind === 'user' ? m.subjectId === scope.userId : m.kind === 'group' && groups.has(m.subjectId.toLowerCase())));
     }

@@ -687,6 +687,8 @@ export class CliFlowsBuilder {
             pluginsChanged: () => {
                 if (latestServices) registerMyWork(latestServices);
                 pluginSteps.collect();
+                // A trigger type may have appeared or gone: the flows that use it are indexed again now, not at the next reconcile
+                void triggers.sync().catch((err) => this.loggerRef?.warn(`flows: re-indexing the triggers: ${String(err)}`));
                 void sources.collectPluginSources().catch((err) => this.loggerRef?.warn(`flows: collecting definition sources: ${String(err)}`));
             },
             setPermissionCatalog: (catalog) => {

@@ -344,7 +344,7 @@ export class TasksService {
             // A flow has no account and no groups: it acts with what it was granted, in the projects that list it as a member
             const flow = caller.flow;
             const subject: AccessSubject = { flowId: flow.id, groups: [], use, admin };
-            const scope: AccessScope = admin ? { all: true } : { userId: flowActorId(flow.id), groups: [] };
+            const scope: AccessScope = admin ? { all: true } : { userId: flowActorId(flow.id), groups: [], membersOnly: true };
             return { caller, userId: undefined, actorId: flowActorId(flow.id), actorName: `Flow: ${flow.name}`, subject, scope, identity: `f:${flow.id}`, flow };
         }
         const userId = caller.userId;
