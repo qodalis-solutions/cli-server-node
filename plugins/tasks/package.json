@@ -147,6 +147,28 @@
                     ]
                 },
                 {
+                    "key": "flowTasksPerRun",
+                    "label": "Tasks a flow creates per run",
+                    "description": "The most tasks the steps of one run of a flow create; the next one fails with limit_reached. 0: no limit",
+                    "type": "number",
+                    "default": 100,
+                    "validation": {
+                        "min": 0,
+                        "max": 100000
+                    }
+                },
+                {
+                    "key": "flowTasksPerHour",
+                    "label": "Tasks a flow creates per hour",
+                    "description": "The most tasks the steps of one flow create in an hour, over all its runs; the next one fails with limit_reached. 0: no limit",
+                    "type": "number",
+                    "default": 1000,
+                    "validation": {
+                        "min": 0,
+                        "max": 1000000
+                    }
+                },
+                {
                     "key": "notifyAssigned",
                     "label": "Notify: assigned to you",
                     "description": "Tell a person when a task is assigned to them",

@@ -1023,7 +1023,8 @@ describe('flows engine: configs, errors and sizes', () => {
         const flow = await e.addFlow(chain([['a', 'action.command', { command: 'x' }]], { permissions: ['commands:execute'], variables: { k: 1 } }), 'my-flow');
         const run = await e.addRun(flow);
         await e.runToEnd(run.id);
-        expect(seen?.caller).toEqual({ userId: 'flow:my-flow', userName: 'flow:my-flow', permissions: ['commands:execute'] });
+        // `flow` lets a command or a tool the step runs act as the flow (spec 19.1)
+        expect(seen?.caller).toEqual({ userId: 'flow:my-flow', userName: 'flow:my-flow', permissions: ['commands:execute'], flow: { id: expect.any(String), name: 'my-flow', runId: expect.any(String), hops: 0, correlationId: expect.any(String) } });
         expect(seen?.flow).toEqual({ id: flow.id, name: 'my-flow', version: 1 });
         expect(seen?.runId).toBe(run.id);
         expect(seen?.nodeId).toBe('a');

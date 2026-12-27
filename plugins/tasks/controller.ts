@@ -4,7 +4,7 @@ import { TasksError } from './errors';
 import { SYSTEM_CALLER, type TasksCaller, type TasksService } from './service';
 import { TASKS_PERMISSIONS, TASKS_PREFIX } from './model';
 
-type AuthLike = { userId?: string; userName?: string; permissions?: string[] };
+type AuthLike = { userId?: string; userName?: string; permissions?: string[]; flow?: { id: string; name: string; runId?: string; hops?: number; correlationId?: string } };
 
 /** The caller of a request: the signed-in user with their permissions, or (a server without sign-in) the system, who may do everything. */
 export function callerOf(req: Request): TasksCaller {
@@ -14,6 +14,8 @@ export function callerOf(req: Request): TasksCaller {
 /** The caller of an auth context (a request's, a terminal command's, an MCP call's): the user, or without one the system. */
 export function callerFromAuth(auth: AuthLike | undefined): TasksCaller {
     if (!auth) return SYSTEM_CALLER;
+    // A command or a tool that a step of a flow runs: the flow is the caller (its memberships, "Flow: <name>", one level deeper), not an account
+    if (auth.flow) return { userName: `flow:${auth.flow.name}`, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions, flow: { ...auth.flow } };
     return { userId: auth.userId, userName: auth.userName, can: (permission) => hasCliPermission(auth.permissions, permission), permissions: auth.permissions };
 }
 

@@ -10,11 +10,13 @@ import { TasksError } from './errors';
 import {
     FLOW_TRIGGER_MAX_DEPTH,
     decideTaskTrigger,
+    taskTriggerPrefilter,
     readTriggerConfig,
     triggerConfigProblems,
     triggerEventTypes,
     waitConfigProblems,
     waitReached,
+    type MovedTo,
     waitResolution,
     waitTarget,
     type WaitTarget,
@@ -24,8 +26,10 @@ import type { TasksCaller, TasksService } from './service';
 
 const GROUP = 'Tasks';
 const PERMISSION = 'tasks:use';
-/** The longest a `tasks.wait` waits (and its default): the flows plugin's longest wait. */
+/** The longest a `tasks.wait` waits: the flows plugin's longest wait. */
 const MAX_WAIT_MS = 30 * 86_400_000;
+/** How long it waits when no time is given: less than a run's own longest life (30 days), so the step leaves by `timeout` before the run does. */
+const DEFAULT_WAIT_MS = 7 * 86_400_000;
 const DURATION = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
 const UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
@@ -33,12 +37,17 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 const hasTemplate = (v: unknown): boolean => typeof v === 'string' && v.includes('{{');
 
 /** The caller a step of a run is: the flow, with the permissions it was granted and where the run is in a chain of flows. */
-export function flowCaller(flow: { id: string; name: string }, permissions: readonly string[], run: { runId?: string; hops?: number; correlationId?: string } = {}): TasksCaller {
+export function flowCaller(flow: { id: string; name: string }, permissions: readonly string[], run: { runId?: string; hops?: number; correlationId?: string; key?: string } = {}): TasksCaller {
     const held = [...permissions];
     return { userName: `flow:${flow.name}`, permissions: held, can: (p) => hasCliPermission(held, p), flow: { id: flow.id, name: flow.name, ...run } };
 }
 
-const callerOf = (ctx: FlowStepContext): TasksCaller => flowCaller(ctx.flow, ctx.caller.permissions ?? [], { runId: ctx.runId, hops: ctx.context.run.hops ?? 0, correlationId: ctx.context.run.correlationId });
+const callerOf = (ctx: FlowStepContext): TasksCaller => flowCaller(ctx.flow, ctx.caller.permissions ?? [], { runId: ctx.runId, hops: ctx.context.run.hops ?? 0, correlationId: ctx.context.run.correlationId, key: ctx.idempotencyKey });
+
+/** A step whose run was stopped (its timeout, a cancel) writes nothing. */
+const notStopped = (ctx: FlowStepContext): void => {
+    if (ctx.signal.aborted) throw new FlowStepError('aborted', 'the step was stopped before it wrote');
+};
 
 /** A failure of the tasks service is the failure of the step, with its code (`not_found`, `forbidden`, `invalid_field`, `conflict`, `project_archived`, ...). */
 function stepError(err: unknown): never {
@@ -112,7 +121,7 @@ const taskOf = <T extends { watching?: unknown }>(view: T): Omit<T, 'watching'> 
 
 /** The wait's time as a duration text (`30s`, `5m`, `2d`; default and longest 30 days). */
 function waitMs(value: unknown): number {
-    if (value === undefined || value === null || value === '') return MAX_WAIT_MS;
+    if (value === undefined || value === null || value === '') return DEFAULT_WAIT_MS;
     const m = DURATION.exec(String(value));
     const ms = m ? Number(m[1]) * UNITS[m[2]] : NaN;
     if (!Number.isFinite(ms) || ms <= 0) throw new FlowStepError('config_error', 'timeout must be a duration such as 30s, 5m or 2d', { field: 'timeout' });
@@ -151,6 +160,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
         outputSchema: TASK_OUTPUT,
         requiredPermissions: [PERMISSION],
         async execute(ctx) {
+            notStopped(ctx);
             const c = ctx.config;
             const view = await guarded(() =>
                 actions.create(callerOf(ctx), {
@@ -199,6 +209,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
         outputSchema: TASK_OUTPUT,
         requiredPermissions: [PERMISSION],
         async execute(ctx) {
+            notStopped(ctx);
             const c = ctx.config;
             const ref = requireText(c, 'ref');
             const due = c.clearDue === true ? null : text(c.due)?.trim() || undefined;
@@ -236,6 +247,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
         outputSchema: TASK_OUTPUT,
         requiredPermissions: [PERMISSION],
         async execute(ctx) {
+            notStopped(ctx);
             const ref = requireText(ctx.config, 'ref');
             const status = requireText(ctx.config, 'status');
             const view = await withOneRetry(() => actions.move(callerOf(ctx), ref, status));
@@ -258,6 +270,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
         outputSchema: { type: 'object', properties: { id: { type: 'string' }, taskId: { type: 'string' }, ref: { type: 'string' }, body: { type: 'string' }, author: { type: 'object' } } },
         requiredPermissions: [PERMISSION],
         async execute(ctx) {
+            notStopped(ctx);
             const ref = requireText(ctx.config, 'ref');
             const body = text(ctx.config.body) ?? '';
             const made = await guarded(() => actions.comment(callerOf(ctx), ref, body));
@@ -281,7 +294,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
                 ref: REF,
                 status: { type: 'string', title: 'Until the status', description: 'A status name of the task\'s project; or leave it and choose a category', format: 'task-status' },
                 category: { type: 'string', title: 'Or until the category', enum: [...CATEGORIES], default: 'done' },
-                timeout: { type: 'string', title: 'Give up after', description: 'A duration such as 30m, 2d (at most and by default 30 days); then the step leaves by timeout', format: 'duration' },
+                timeout: { type: 'string', title: 'Give up after', description: 'A duration such as 30m, 2d (at most 30 days, by default 7); then the step leaves by timeout', format: 'duration' },
             },
             required: ['ref'],
         },
@@ -290,6 +303,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
         parksOnEvents: true,
         checkConfig: (c) => waitConfigProblems(Object.fromEntries(Object.entries(c).filter(([, v]) => !hasTemplate(v)))),
         async execute(ctx) {
+            notStopped(ctx);
             const caller = callerOf(ctx);
             const ref = requireText(ctx.config, 'ref');
             const problems = waitConfigProblems(ctx.config);
@@ -307,8 +321,10 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
             try {
                 again = await readTask(caller, task.id);
             } catch (err) {
-                if (!(err instanceof TasksError && err.status === 404)) throw err;
+                if (!(err instanceof TasksError && (err.status === 404 || err.status === 403))) throw err;
                 await ctx.events.clear();
+                // Gone is `deleted`; a task that is still there and no longer readable is the flow's access lost
+                if (await service.taskExists(task.id)) throw new FlowStepError('forbidden', `the flow can no longer read the task ${task.ref}`);
                 return { port: 'deleted', output: { ref: task.ref, id: task.id, deleted: true } };
             }
             if (waitReached(target, again.status)) {
@@ -320,18 +336,32 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
         async resolveWait(event: CliEvent, parked: FlowParkedWait): Promise<FlowSignalResult | undefined> {
             const data = (isObject(parked.data) ? parked.data : {}) as { taskId?: string; ref?: string; target?: WaitTarget };
             if (!data.taskId || !data.target) return undefined;
-            // The task as it is now, read as the flow: the event says something changed, not what; a task the flow cannot read any more has left the wait
-            let current: Awaited<ReturnType<typeof readTask>> | null = null;
+            const caller = flowCaller(parked.flow, parked.permissions);
+            // The task as it is now, read as the flow: the event says something changed, not what. A task the flow cannot read any more is `forbidden`
+            // when it still exists, `deleted` when it is gone
+            let current: Awaited<ReturnType<typeof readTask>> | null | 'forbidden' = null;
             if (event.type !== 'task:deleted') {
                 try {
-                    current = await readTask(flowCaller(parked.flow, parked.permissions), data.taskId);
+                    current = await readTask(caller, data.taskId);
                 } catch (err) {
                     if (!(err instanceof TasksError && (err.status === 404 || err.status === 403))) throw err;
+                    current = (await service.taskExists(data.taskId)) ? 'forbidden' : null;
                 }
             }
-            const decided = waitResolution(data.target, event.type, current);
+            // Where a move went comes from the event (the status by its id), so a task reopened before this is judged does not miss its moment
+            let moved: MovedTo | undefined;
+            if (event.type === 'task:moved' && current !== null && current !== 'forbidden') {
+                const eventData = event.data as { toStatusId?: string | null; toCategory?: string | null };
+                let toStatusName: string | null | undefined = eventData.toStatusId === current.status.id ? current.status.name : undefined;
+                if (toStatusName === undefined && data.target.status !== undefined && eventData.toStatusId) {
+                    toStatusName = (await service.listStatuses(caller, current.projectKey)).items.find((st) => st.id === eventData.toStatusId)?.name ?? null;
+                }
+                moved = { toCategory: eventData.toCategory ?? undefined, toStatusName };
+            }
+            const decided = waitResolution(data.target, event.type, current, moved);
             if (!decided.resolved) return undefined;
-            return { port: decided.port, output: current ? taskOf(current) : { ref: data.ref, id: data.taskId, deleted: true } };
+            if ('error' in decided) return { port: 'out', error: { code: 'forbidden', message: `the flow can no longer read the task ${data.ref ?? data.taskId}` } };
+            return { port: decided.port, output: current && current !== 'forbidden' ? taskOf(current) : { ref: data.ref, id: data.taskId, deleted: true } };
         },
     };
 
@@ -361,21 +391,34 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
                 actor: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, kind: { type: 'string', enum: ['user', 'flow'] }, flowId: { type: 'string' }, runId: { type: 'string' } } },
             },
         },
-        checkConfig: (c) => triggerConfigProblems(Object.fromEntries(Object.entries(c).filter(([, v]) => !hasTemplate(v)))),
+        // The trigger's settings are read as written, never rendered (there is no run yet): a template in one never fires
+        checkConfig: (c) => [
+            ...Object.entries(c).filter(([, v]) => hasTemplate(v)).map(([field]) => ({ field, message: `${field} cannot be a template: a trigger is read as written, before any run exists` })),
+            ...triggerConfigProblems(Object.fromEntries(Object.entries(c).filter(([, v]) => !hasTemplate(v)))),
+        ],
         eventTrigger: {
             events: (config) => {
                 if (triggerConfigProblems(config).length) return [];
                 return triggerEventTypes(readTriggerConfig(config).on);
             },
             maxHops: FLOW_TRIGGER_MAX_DEPTH,
+            matches(event, config, flow) {
+                if (triggerConfigProblems(config).length) return false;
+                return taskTriggerPrefilter(readTriggerConfig(config), flow.id, event as unknown as Parameters<typeof taskTriggerPrefilter>[2]);
+            },
             async accept(event, config, flow) {
                 const cfg = readTriggerConfig(config);
                 const data = event.data as { projectKey?: string; ref?: string; toStatusId?: string; commentId?: string; actor?: { id?: string; name?: string; flowId?: string; runId?: string } };
                 // The cheap rules first: an event of another project costs nothing
-                if (triggerConfigProblems(config).length || String(data.projectKey ?? '').toUpperCase() !== cfg.project) return undefined;
+                if (triggerConfigProblems(config).length || !taskTriggerPrefilter(cfg, flow.id, event as unknown as Parameters<typeof taskTriggerPrefilter>[2])) return undefined;
                 const caller = flowCaller(flow, flow.permissions);
-                // The flow acts only where it is a member (a project it cannot see, or only sees, starts nothing)
-                if ((await service.flowMemberRole(caller, cfg.project)) === null) return undefined;
+                // The flow acts only where it is a member (a project it cannot see, or only sees, starts nothing); a flow without tasks:use is not a member of anything
+                try {
+                    if ((await service.flowMemberRole(caller, cfg.project)) === null) return undefined;
+                } catch (err) {
+                    if (err instanceof TasksError && (err.status === 401 || err.status === 403 || err.status === 404)) return undefined;
+                    throw err;
+                }
                 const named = cfg.toStatus !== undefined && event.type === 'task:moved';
                 const statuses = named ? (await service.listStatuses(caller, cfg.project)).items.map((s) => ({ id: s.id, name: s.name })) : [];
                 if (!decideTaskTrigger(cfg, flow.id, event as unknown as Parameters<typeof decideTaskTrigger>[2], statuses).start) return undefined;

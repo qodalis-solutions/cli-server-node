@@ -10,6 +10,7 @@ import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { CATEGORIES, DEFAULT_STATUSES, LIMITS, type StatusCategory } from './model';
 import { CliTasksBuilder, type TasksJobScheduler } from './builder';
 import { DEFAULT_NOTIFY_SETTINGS, NOTIFY_KINDS, type NotifyKind } from './notifications';
+import { DEFAULT_FLOW_TASKS_PER_HOUR, DEFAULT_FLOW_TASKS_PER_RUN } from './flow-rules';
 import { DEFAULT_TASKS_SETTINGS, type TasksSettings } from './service';
 import { isTimeZone } from './when';
 
@@ -49,12 +50,18 @@ export const settings: CliConfigSettingDefinition[] = [
         type: 'json',
         default: DEFAULT_STATUSES.map((s) => ({ name: s.name, category: s.category, color: s.color })),
     },
+    { key: 'flowTasksPerRun', label: 'Tasks a flow creates per run', description: 'The most tasks the steps of one run of a flow create; the next one fails with limit_reached. 0: no limit', type: 'number', default: DEFAULT_FLOW_TASKS_PER_RUN, validation: { min: 0, max: 100000 } },
+    { key: 'flowTasksPerHour', label: 'Tasks a flow creates per hour', description: 'The most tasks the steps of one flow create in an hour, over all its runs; the next one fails with limit_reached. 0: no limit', type: 'number', default: DEFAULT_FLOW_TASKS_PER_HOUR, validation: { min: 0, max: 1000000 } },
     ...NOTIFY_KINDS.map((kind): CliConfigSettingDefinition => ({ key: NOTIFY_SETTING_KEYS[kind], label: NOTIFY_LABELS[kind][0], description: NOTIFY_LABELS[kind][1], type: 'boolean', default: DEFAULT_NOTIFY_SETTINGS[kind] })),
 ];
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
     const provider = await context.settings({ title: 'Tasks', description: 'Projects, tasks, a board and My work', settings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
+    const count = (key: string, fallback: number): number => {
+        const value = Number(provider.value('settings', key));
+        return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+    };
     const readSettings = (): TasksSettings => {
         const days = Number(provider.value('settings', 'deletedTaskDays'));
         const raw = provider.value('settings', 'defaultStatuses');
@@ -67,6 +74,8 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
             allowProjectCreation: text('allowProjectCreation') === 'admins' ? 'admins' : 'everyone',
             deletedTaskDays: Number.isFinite(days) && days > 0 ? days : 30,
             defaultStatuses: statuses.length ? statuses : DEFAULT_TASKS_SETTINGS.defaultStatuses,
+            flowTasksPerRun: count('flowTasksPerRun', DEFAULT_FLOW_TASKS_PER_RUN),
+            flowTasksPerHour: count('flowTasksPerHour', DEFAULT_FLOW_TASKS_PER_HOUR),
             notify: Object.fromEntries(NOTIFY_KINDS.map((kind) => [kind, provider.value('settings', NOTIFY_SETTING_KEYS[kind]) !== false])) as Record<NotifyKind, boolean>,
         };
     };

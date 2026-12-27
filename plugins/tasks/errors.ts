@@ -49,6 +49,10 @@ export class TasksError extends Error {
     static archived(): TasksError {
         return new TasksError(409, 'project_archived', 'the project is archived: unarchive it to change it');
     }
+    /** A flow made as many tasks as it may in one run or in an hour. */
+    static limitReached(message: string): TasksError {
+        return new TasksError(429, 'limit_reached', message);
+    }
     static lastOfCategory(code: string, message: string): TasksError {
         return new TasksError(409, 'last_of_category', message, undefined, { rule: code });
     }

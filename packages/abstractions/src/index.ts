@@ -409,6 +409,8 @@ export {
 } from './definitions/definition-yaml';
 export type { YamlProblem, YamlPos, YamlLib, YamlOrdered, PlainValue } from './definitions/definition-yaml';
 
+export type { FlowGuardCaller, FlowGuardFlow, FlowGuardIssue, FlowGuards, FlowsWaitsPort } from './flows/flow-guards';
+
 // What the flows and tasks plugins know of each other (My work providers, flow names)
 export type { MyWorkItem, MyWorkUser, MyWorkProvider, MyWorkPriority, TasksMyWorkPort, FlowsNamesPort } from './tasks/tasks-contract';
 

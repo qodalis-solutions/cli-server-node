@@ -91,7 +91,7 @@ describe.each(ORDERS)('the tasks steps and trigger with both plugins (%s)', (ord
         await waitingRun(w, runId);
         // the follow-up exists in B, made by the flow, with the run as its source; the first task has the flow's comment
         const second = (await w.api('get', '/tasks/BBB-1', 'ann')).body;
-        expect(second).toMatchObject({ title: 'Follow up: Ship it', description: 'From AAA-1', priority: 'high', source: 'flows', sourceRef: runId, reporter: { name: 'Flow: follow-up' } });
+        expect(second).toMatchObject({ title: 'Follow up: Ship it', description: 'From AAA-1', priority: 'high', source: 'flows', sourceRef: `${runId}:make:1`, reporter: { name: 'Flow: follow-up' } });
         expect(second.dueAt).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00.000Z$/);
         const comments = (await w.api('get', '/tasks/AAA-1/comments', 'ann')).body.items;
         expect(comments.map((c: any) => [c.author.name, c.body])).toEqual([['Flow: follow-up', 'Follow-up BBB-1 created']]);

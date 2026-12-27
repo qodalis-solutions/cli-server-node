@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration, type TasksMyWorkPort } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration, type FlowGuards, type TasksMyWorkPort } from '@qodalis/cli-server-abstractions';
 import type {
     AuditEntry,
     CliAttentionItemInput,
@@ -22,6 +22,7 @@ import { CliFlowsCommandProcessor } from './commands';
 import { FlowsMcpToolProvider } from './mcp';
 import { STEP_CACHE_NAMESPACE } from './steps/step-cache';
 import { STEP_KEY_NAMESPACE, StepCacheKey } from './steps/step-cache-key';
+import { FlowGuardSet, guardsFromServices } from './guards';
 import { PluginSteps, pluginStepsFromServices, stepNameProblem } from './plugin-steps';
 import { FlowEngine } from './engine';
 import { FLOWS_EVENTS } from './events';
@@ -405,6 +406,9 @@ export class CliFlowsBuilder {
         };
         registerBuiltInSteps(registry, { scheduleAvailable: () => !!scheduler, deps: stepDeps });
         for (const { step, plugin } of this.hostSteps) registry.register(step, plugin);
+        // The guards other plugins share (`flows.guards:<id>`): who may read what runs hold, who may put a version live
+        let guardsFn: () => FlowGuards[] = () => [];
+        const guards = new FlowGuardSet(() => guardsFn(), this.loggerRef);
         const pluginSteps = new PluginSteps(registry, () => this.pluginStepsFn(), this.loggerRef);
         pluginSteps.collect(true);
 
@@ -430,7 +434,7 @@ export class CliFlowsBuilder {
                 return settings().maxParallelRuns;
             },
         };
-        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), eventWaits: (visit) => holder.waiters!.eventsFor(visit), onRunEnd: async (run, flags) => {
+        const engine = new FlowEngine({ store, registry, compiled, restricts: (flow) => guards.restricts(flow), clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), eventWaits: (visit) => holder.waiters!.eventsFor(visit), onRunEnd: async (run, flags) => {
                 if (flags.task) await holder.tasks?.cancelForRun(run.id);
                 await holder.subflows?.onRunEnd(run, flags);
                 // The run no longer waits for an event
@@ -467,6 +471,8 @@ export class CliFlowsBuilder {
             settings: { get cacheNamespaces() { return settings().cacheNamespaces; }, get maxRunSeconds() { return settings().maxRunSeconds; }, get maxRunDays() { return settings().maxRunDays; }, get runRetentionDays() { return settings().runRetentionDays; } },
             onRunQueued: () => worker.wake(),
             originTitle: (source) => holderSources.current?.titleOf(source),
+            guards,
+            lastTriggerError: (flowId) => triggers.lastError(flowId),
         });
         const flowsPort = {
             start: (flow: string, input: unknown, caller: { userId?: string; userName?: string; permissions?: string[] }, options?: { templatedName?: boolean; manual?: boolean }) =>
@@ -661,11 +667,12 @@ export class CliFlowsBuilder {
             },
             setEventSubscribers: (registrar) => {
                 unregisterSubscribers?.();
-                unregisterSubscribers = registerFlowSubscribers(registrar, () => store);
+                unregisterSubscribers = registerFlowSubscribers(registrar, () => store, () => triggers.index.pluginTriggers());
                 holder.count = (id, outcome) => registrar.count?.(id, outcome, 'flow');
             },
             setServices: (services) => {
                 latestServices = services;
+                guardsFn = guardsFromServices(services);
                 registerMyWork(services);
                 cacheService = services.get<ICliCache>('cache') ?? cacheService;
                 if (!this.taskDirectoryExplicit) this.taskDirectoryFn = () => usersDirectory(services);

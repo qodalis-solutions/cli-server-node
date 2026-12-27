@@ -260,7 +260,7 @@ export class CliTasksBuilder {
                 processors: [new CliTasksCommandProcessor(actions)],
             },
             mcpProviders: [new TasksMcpToolProvider(actions)],
-            shared: [{ name: 'tasks', value: service }],
+            shared: [{ name: 'tasks', value: service }, { name: 'flows.guards:tasks', value: service.flowGuards() }],
             flowSteps: { plugin: 'tasks', steps: createTasksFlowSteps(service, actions) },
             whenNotified: () => service.whenNotified(),
             store,

@@ -44,6 +44,12 @@ export class FlowTriggerIndex {
     private schedules: FlowTriggerRow[] = [];
     /** Event triggers left out because their filter does not parse (flow id to the message). */
     badFilters = new Map<string, { name: string; message: string }>();
+    private pluginRows: Array<{ id: string; name: string; type: string; patterns: string[] }> = [];
+
+    /** The flows with a plugin trigger type (`trigger.task`) and the event patterns each listens to (the subscribers list shows them like event triggers). */
+    pluginTriggers(): Array<{ id: string; name: string; type: string; patterns: string[] }> {
+        return this.pluginRows;
+    }
 
     rebuild(rows: FlowTriggerRow[], plugins: PluginTriggerConfigs = new Map()): void {
         const exact = new Map<string, EventTriggerEntry[]>();
@@ -51,6 +57,7 @@ export class FlowTriggerIndex {
         const byId = new Map<string, FlowTriggerRow>();
         const schedules: FlowTriggerRow[] = [];
         const bad = new Map<string, { name: string; message: string }>();
+        const pluginRows: Array<{ id: string; name: string; type: string; patterns: string[] }> = [];
         for (const row of rows) {
             byId.set(row.id, row);
             if (row.trigger.type === 'trigger.schedule') schedules.push(row);
@@ -62,6 +69,7 @@ export class FlowTriggerIndex {
                 } catch (err) {
                     bad.set(row.id, { name: row.name, message: err instanceof Error ? err.message : String(err) });
                 }
+                if (patterns.length) pluginRows.push({ id: row.id, name: row.name, type: row.trigger.type, patterns: [...new Set(patterns)] });
                 for (const pattern of new Set(patterns)) {
                     const map = pattern.endsWith(':*') ? namespaces : exact;
                     const key = pattern.endsWith(':*') ? pattern.slice(0, -1) : pattern;
@@ -94,6 +102,7 @@ export class FlowTriggerIndex {
         this.byId = byId;
         this.schedules = schedules;
         this.badFilters = bad;
+        this.pluginRows = pluginRows;
     }
 
     /** The triggers an event type matches: one lookup by the exact type, one by its namespace. */
@@ -396,6 +405,15 @@ export class FlowTriggers {
                 return;
             }
         }
+        // A plugin trigger's own cheap test first: an event of another project never uses a slot of the flow, is never counted and never refused
+        const prefilter = trigger.plugin?.step.eventTrigger?.matches;
+        if (prefilter) {
+            try {
+                if (!prefilter(event, trigger.plugin!.config, { id: trigger.id, name: trigger.name })) return;
+            } catch {
+                return;
+            }
+        }
         // A type that never triggers, or never for a flow, starts nothing; one that needs a permission is checked as the start is written
         let needs: string | undefined;
         const declared = this.options.events?.find(event.type);
@@ -606,19 +624,35 @@ export class FlowTriggers {
                 continue;
             }
             const { entry, event } = start.accept;
+            // The flow's permissions come from the store: a failure of it fails the delivery when `strict`, so the events come again
+            const permissions = (await this.held(start.run.flowId, start.run.flowVersion, strict, start.run.flowName)) ?? [];
             try {
-                const permissions = (await this.held(start.run.flowId, start.run.flowVersion, true, start.run.flowName)) ?? [];
                 const decided = await entry.plugin!.step.eventTrigger!.accept(event, entry.plugin!.config, { id: entry.id, name: entry.name, permissions });
+                this.lastErrors.delete(entry.id);
                 if (!decided) continue;
                 start.run.input = decided.input;
                 start.run.trigger = { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source, input: decided.input };
                 kept.push(start);
             } catch (err) {
-                if (strict) throw err;
-                this.warn(`the trigger of ${start.run.flowName} on ${event.type}`, err);
+                // A trigger that cannot judge an event starts nothing for its flow; it never takes the other flows' starts of the batch with it (spec 19.1)
+                this.triggerFailed(entry, event, err);
             }
         }
         return kept;
+    }
+
+    private readonly lastErrors = new Map<string, { message: string; at: string }>();
+
+    /** The last time the plugin trigger of the flow failed to judge an event, in this process. */
+    lastError(flowId: string): { message: string; at: string } | undefined {
+        return this.lastErrors.get(flowId);
+    }
+
+    private triggerFailed(entry: EventTriggerEntry, event: CliEvent, err: unknown): void {
+        const message = err instanceof Error ? err.message : String(err);
+        this.lastErrors.set(entry.id, { message, at: this.options.clock().toISOString() });
+        this.options.count?.(entry.id, 'failed');
+        this.warnOnce(`the trigger of ${entry.name} on ${event.type} failed: ${message}`);
     }
 
     /** The starts whose flow holds the permission their event's data needs (a start without such a need is kept as is). */

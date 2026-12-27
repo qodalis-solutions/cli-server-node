@@ -50,4 +50,9 @@ export interface TasksMyWorkPort {
 export interface FlowsNamesPort {
     /** The names of the flows with these ids (a flow that does not exist is left out). */
     flowNames(ids: string[]): Promise<Record<string, string>>;
+    /**
+     * Ends the parked event waits of steps of `stepType` in runs of the flow (the flow lost its place in a project): each such run's step fails with `error`.
+     * `filter` judges a wait by what it says of itself (`FlowWaitingFor.data`: `{ type, match }`); without it all of the flow's waits end. Answers how many ended.
+     */
+    failEventWaits?(flowId: string, stepType: string, error: { code: string; message: string }, filter?: (wait: { type?: string; match?: Record<string, unknown> }) => boolean): Promise<number>;
 }

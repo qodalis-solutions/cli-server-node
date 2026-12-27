@@ -10,6 +10,11 @@ export interface CliCaller {
     tokenId?: string;
     /** Effective permissions (`resource:action`, `*` wildcards). */
     permissions: string[];
+    /**
+     * Set when a step of a flow run acts (a command or a tool it runs): the plugins that know flows (tasks) treat the call as the flow's: its
+     * membership, its name, one more level of depth. `hops` is how deep the run is; `correlationId` is the run's.
+     */
+    flow?: { id: string; name: string; runId?: string; hops?: number; correlationId?: string };
 }
 
 // One store per process, even when the server and a plugin load different copies of this package

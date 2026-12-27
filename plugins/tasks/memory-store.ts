@@ -26,6 +26,7 @@ import {
     type MyWorkKind,
     type MyWorkQuery,
     type MyWorkRow,
+    type CreatedTask,
     type NewTask,
     type Page,
     type ProjectListQuery,
@@ -164,6 +165,10 @@ export class MemoryTasksStore implements TasksStore {
         this.members = [...this.members.filter((m) => m.projectId !== projectId), ...clone(members)];
     }
 
+    async membershipsOf(kind: MemberRecord['kind'], subjectId: string): Promise<MemberRecord[]> {
+        return clone(this.members.filter((m) => m.kind === kind && m.subjectId === subjectId));
+    }
+
     async removeMembersOf(kind: MemberRecord['kind'], subjectId: string): Promise<string[]> {
         const gone = this.members.filter((m) => m.kind === kind && m.subjectId === subjectId);
         this.members = this.members.filter((m) => !(m.kind === kind && m.subjectId === subjectId));
@@ -253,9 +258,17 @@ export class MemoryTasksStore implements TasksStore {
 
     // ------------------------------------------------------------------ tasks
 
-    async createTask(input: NewTask, now: string): Promise<TaskRecord> {
+    async countFlowTasks(by: { sourceRefPrefix: string } | { reporterId: string; since: string }): Promise<number> {
+        return [...this.tasks.values()].filter((t) => ('sourceRefPrefix' in by ? t.source === 'flows' && !!t.sourceRef && t.sourceRef.startsWith(by.sourceRefPrefix) : t.source === 'flows' && t.reporterId === by.reporterId && t.createdAt >= by.since)).length;
+    }
+
+    async createTask(input: NewTask, now: string): Promise<CreatedTask> {
         const project = this.projects.get(input.projectId);
         if (!project) throw new Error('unknown project');
+        if (input.source && input.sourceRef) {
+            const there = [...this.tasks.values()].find((t) => t.projectId === input.projectId && t.source === input.source && t.sourceRef === input.sourceRef && t.deletedAt === null);
+            if (there && input.source === 'flows') return { ...clone(there), existed: true };
+        }
         if (this.tasks.has(input.id)) throw new Error(`duplicate task id ${input.id}`);
         if (this.statuses.get(input.statusId)?.projectId !== input.projectId) throw new StatusGoneError(input.statusId);
         // Everything that can fail is checked above: the number is taken only for an insert that happens
@@ -417,11 +430,16 @@ export class MemoryTasksStore implements TasksStore {
 
     // ------------------------------------------------------------------ comments, activity, watchers, mentions
 
-    async insertComment(comment: CommentRecord, activity: ActivityRecord, mentions: MentionRecord[], watchers: string[]): Promise<void> {
+    async insertComment(comment: CommentRecord, activity: ActivityRecord, mentions: MentionRecord[], watchers: string[]): Promise<CommentRecord | undefined> {
+        if (comment.sourceRef) {
+            const there = [...this.comments.values()].find((c) => c.taskId === comment.taskId && c.sourceRef === comment.sourceRef && c.deletedAt === null);
+            if (there) return clone(there);
+        }
         this.comments.set(comment.id, clone(comment));
         this.activity.push(clone(activity));
         this.mentions.push(...clone(mentions));
         for (const userId of watchers) if (!this.watchers.some((w) => w.taskId === comment.taskId && w.userId === userId)) this.watchers.push({ taskId: comment.taskId, userId });
+        return undefined;
     }
 
     async getComment(id: string): Promise<CommentRecord | undefined> {

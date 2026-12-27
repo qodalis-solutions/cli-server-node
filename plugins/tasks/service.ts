@@ -1,7 +1,8 @@
 import { randomUUID, createHash } from 'crypto';
-import { PagingError, hasCliPermission, pagingOf, type FlowsNamesPort, type ICliCache, type ICliEventBus, type ICliNotifications, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
+import { PagingError, hasCliPermission, pagingOf, type FlowGuards, type FlowsNamesPort, type ICliCache, type ICliEventBus, type ICliNotifications, type CliPluginLogger, type AuditEntry } from '@qodalis/cli-server-abstractions';
 import { userHolds, type DirectoryUser, type TasksDirectory } from './directory';
 import { TasksError } from './errors';
+import { DEFAULT_FLOW_TASKS_PER_HOUR, DEFAULT_FLOW_TASKS_PER_RUN, flowLimitDecision, publishDecision, publishRefusalText, runDataDecision } from './flow-rules';
 import {
     CATEGORIES,
     DEFAULT_STATUSES,
@@ -78,7 +79,7 @@ export interface TasksCaller {
      * sees a project only as a member of kind `flow`. `runId` becomes the `sourceRef` of the tasks it creates; `hops` (how deep the run is) and
      * `correlationId` travel with the events its writes publish.
      */
-    flow?: { id: string; name: string; runId?: string; hops?: number; correlationId?: string };
+    flow?: { id: string; name: string; runId?: string; hops?: number; correlationId?: string; /** `<runId>:<nodeId>:<visit>` of the step: the `sourceRef` of what it makes, so a retried step makes it once. */ key?: string };
 }
 
 export const SYSTEM_CALLER: TasksCaller = { userName: 'system', can: () => true };
@@ -89,6 +90,10 @@ export interface TasksSettings {
     defaultStatuses: Array<{ name: string; category: StatusCategory; color?: string | null }>;
     /** Per kind of notification: sent or not (default: all sent). */
     notify?: Partial<NotifySettings>;
+    /** The most tasks a flow creates in one run (default 100; 0: no limit). */
+    flowTasksPerRun?: number;
+    /** The most tasks a flow creates in an hour (default 1000; 0: no limit). */
+    flowTasksPerHour?: number;
 }
 
 export const DEFAULT_TASKS_SETTINGS: TasksSettings = { allowProjectCreation: 'everyone', deletedTaskDays: 30, defaultStatuses: DEFAULT_STATUSES.map((s) => ({ ...s })) };
@@ -412,6 +417,117 @@ export class TasksService {
         } catch (err) {
             if (err instanceof StatusGoneError) throw TasksError.statusGone();
             throw err;
+        }
+    }
+
+
+    // ------------------------------------------------------------------ flows: limits, guards and waits (spec 19.1)
+
+    /** A flow creates at most `flowTasksPerRun` tasks in a run and `flowTasksPerHour` in an hour (0: no limit); the step then fails with `limit_reached`. */
+    private async checkFlowLimits(flow: NonNullable<TasksCaller['flow']>): Promise<void> {
+        const perRun = this.settings.flowTasksPerRun ?? DEFAULT_FLOW_TASKS_PER_RUN;
+        const perHour = this.settings.flowTasksPerHour ?? DEFAULT_FLOW_TASKS_PER_HOUR;
+        if (perRun <= 0 && perHour <= 0) return;
+        const inRun = perRun > 0 && flow.runId ? await this.store.countFlowTasks({ sourceRefPrefix: flow.runId }) : 0;
+        const since = new Date(this.now().getTime() - 3_600_000).toISOString();
+        const inHour = perHour > 0 ? await this.store.countFlowTasks({ reporterId: flowActorId(flow.id), since }) : 0;
+        const decided = flowLimitDecision({ perRun, perHour, inRun, inHour });
+        if (decided.ok) return;
+        // A step that runs again and finds the task it made is no new task: it is answered by the store
+        if (flow.key && (await this.store.countFlowTasks({ sourceRefPrefix: flow.key })) > 0) return;
+        throw TasksError.limitReached(decided.limit === 'run' ? `a flow creates at most ${decided.max} tasks in one run` : `a flow creates at most ${decided.max} tasks in an hour`);
+    }
+
+    /** The projects a flow is a member of, with their members (read once for the guards). */
+    private async flowProjects(flowId: string): Promise<Array<{ project: ProjectRecord; members: MemberRecord[]; flowRole: Role }>> {
+        const mine = await this.store.membershipsOf('flow', flowId);
+        if (!mine.length) return [];
+        const ids = unique(mine.map((m) => m.projectId));
+        const [projects, members] = await Promise.all([this.store.getProjects(ids), this.store.getMembersOf(ids)]);
+        return projects.map((project) => ({ project, members: members.filter((m) => m.projectId === project.id), flowRole: (mine.find((m) => m.projectId === project.id) as MemberRecord).role }));
+    }
+
+    /** The caller as the tasks service sees them, or null when they hold no `tasks:use` (nothing is open to them). */
+    private async guardSubject(caller: { userId?: string; can(permission: string): boolean }): Promise<Access | null> {
+        try {
+            return await this.access({ userId: caller.userId, userName: caller.userId, can: (p) => caller.can(p) });
+        } catch (err) {
+            if (err instanceof TasksError && err.status === 403) return null;
+            throw err;
+        }
+    }
+
+    private readonly restricted = new Map<string, { value: boolean; at: number }>();
+
+    /** The guards the flows plugin asks (shared as `flows.guards:tasks`): who reads what the runs of a flow hold, who puts a version of it live. */
+    flowGuards(): FlowGuards {
+        return {
+            canSeeRunData: async (caller, flow) => {
+                const admin = caller.can(TASKS_PERMISSIONS.admin);
+                const projects = await this.flowProjects(flow.id);
+                if (!projects.some((p) => p.project.private)) return true;
+                if (admin) return true;
+                const access = await this.guardSubject(caller);
+                return runDataDecision({
+                    callerAdmin: false,
+                    projects: projects.map((p) => ({ private: p.project.private, callerCanSee: !!access && roleIn(p.project, p.members, access.subject) !== null })),
+                });
+            },
+            restrictsRunData: async (flow) => {
+                const known = this.restricted.get(flow.id);
+                if (known && Date.now() - known.at < 5000) return known.value;
+                const value = (await this.flowProjects(flow.id)).some((p) => p.project.private);
+                this.restricted.set(flow.id, { value, at: Date.now() });
+                return value;
+            },
+            canPublish: async (caller, flow, definition) => {
+                const admin = caller.can(TASKS_PERMISSIONS.admin);
+                const projects = await this.flowProjects(flow.id);
+                const grantsAdmin = hasCliPermission(definition?.permissions ?? [], TASKS_PERMISSIONS.admin);
+                if (!projects.length && !grantsAdmin) return undefined;
+                const access = await this.guardSubject(caller);
+                const decision = publishDecision({
+                    callerAdmin: admin,
+                    flowGrantsAdmin: grantsAdmin,
+                    projects: projects.map((p) => ({ key: p.project.key, flowRole: p.flowRole, callerRole: access ? roleIn(p.project, p.members, access.subject) : null })),
+                });
+                return decision.allowed ? undefined : { message: publishRefusalText(decision) };
+            },
+            validate: async (flow, definition) => {
+                const out: Array<{ nodeId?: string; field?: string; code: string; message: string }> = [];
+                const uses = definition.nodes.filter((n) => n.type === 'trigger.task' || n.type.startsWith('tasks.'));
+                if (!uses.length) return out;
+                if (!hasCliPermission(definition.permissions ?? [], TASKS_PERMISSIONS.use)) {
+                    out.push({ nodeId: uses[0].id, field: 'permissions', code: 'tasks_use_missing', message: 'the flow does not grant tasks:use: its task steps and trigger will fail' });
+                }
+                if (flow.id) {
+                    const keys = new Set((await this.flowProjects(flow.id)).map((p) => p.project.key));
+                    for (const node of definition.nodes) {
+                        const written = node.type === 'trigger.task' || node.type === 'tasks.create' ? node.config.project : node.type.startsWith('tasks.') ? String(node.config.ref ?? '').split('-')[0] : undefined;
+                        if (typeof written !== 'string' || !written.trim() || written.includes('{{')) continue;
+                        const key = written.trim().toUpperCase();
+                        if (!keys.has(key)) out.push({ nodeId: node.id, field: node.type === 'trigger.task' || node.type === 'tasks.create' ? 'project' : 'ref', code: 'not_a_member', message: `the flow is not a member of the project ${key}: ask a project admin to add it in the project's members` });
+                    }
+                }
+                return out;
+            },
+        };
+    }
+
+    /** Whether the task exists (not deleted), whoever may read it: a wait tells a task that is gone from one it can no longer read. */
+    async taskExists(id: string): Promise<boolean> {
+        return !!(await this.store.getTask({ id }));
+    }
+
+    /** The waits of a flow on tasks of a project end with `forbidden` (the flow lost its place there). */
+    private async endFlowWaits(flowId: string, projectKey: string): Promise<void> {
+        const port = this.options.flows?.();
+        if (!port?.failEventWaits) return;
+        const prefix = `${projectKey}-`;
+        try {
+            await port.failEventWaits(flowId, 'tasks.wait', { code: 'forbidden', message: `the flow is no longer a member of the project ${projectKey}` }, (wait) => String(wait.match?.ref ?? '').startsWith(prefix));
+        } catch (err) {
+            this.options.logger?.warn(`tasks: ending the waits of flow ${flowId}: ${String(err)}`);
         }
     }
 
@@ -951,8 +1067,11 @@ export class TasksService {
         const members = await this.memberList(input, ctx.project.id, 'members', access, ctx.members);
         if (!members.some((m) => m.role === 'admin' && m.kind !== 'flow')) throw TasksError.invalidField('members', 'a project needs at least one admin (a person or a group)');
         await this.store.replaceMembers(ctx.project.id, members, this.stamp());
+        this.restricted.clear();
         this.audit(access, 'project.members', ctx.project.key);
         await this.emit('task:project-changed', access, { ...ctx, members }, { fields: ['members'] });
+        // A flow taken out of the members no longer reads the project: its runs that wait for a task there stop with `forbidden`
+        for (const gone of ctx.members.filter((m) => m.kind === 'flow' && !members.some((n) => n.kind === 'flow' && n.subjectId === m.subjectId))) await this.endFlowWaits(gone.subjectId, ctx.project.key);
         return this.memberViews(members);
     }
 
@@ -1158,7 +1277,8 @@ export class TasksService {
         const mentions = [...(await this.mentionsIn(fields.description ?? '', 'description', ctx))].map((u) => this.mention(id, null, u, access, now));
         // A step of a flow says where the task came from: the flows plugin and the run (never what its config says)
         const source = access.flow ? 'flows' : body.source === undefined || body.source === null ? null : this.text(body.source, 'source', 64, { min: 1 });
-        const sourceRef = access.flow ? (access.flow.runId ?? null) : body.sourceRef === undefined || body.sourceRef === null ? null : this.text(body.sourceRef, 'sourceRef', 200, { min: 1 });
+        if (access.flow) await this.checkFlowLimits(access.flow);
+        const sourceRef = access.flow ? (access.flow.key ?? access.flow.runId ?? null) : body.sourceRef === undefined || body.sourceRef === null ? null : this.text(body.sourceRef, 'sourceRef', 200, { min: 1 });
         const task = await this.guardStatus(() =>
             this.store.createTask(
                 {
@@ -1185,6 +1305,8 @@ export class TasksService {
                 now,
             ),
         );
+        // The step ran before and made this task: it is answered again, nothing is published a second time
+        if (task.existed) return this.taskView(task);
         await this.emit('task:created', access, ctx, { task });
         this.tell(access, ctx, task, () => ({ assigned: assignees, mentioned: mentions.map((m) => m.userId) }), { excerpt: fields.description }, `v${task.version}`);
         return this.taskView(task);
@@ -1602,8 +1724,10 @@ export class TasksService {
         const now = this.stamp();
         const id = randomUUID();
         const mentions = (await this.mentionsIn(text, 'body', ctx)).map((u) => this.mention(ctx.task.id, id, u, access, now));
-        const comment: CommentRecord = { id, taskId: ctx.task.id, authorId: access.actorId, body: text, editedAt: null, deletedAt: null, createdAt: now, updatedAt: now };
-        await this.store.insertComment(comment, this.activity(ctx.task.id, access, now, 'commented', null), mentions, []);
+        const comment: CommentRecord = { id, taskId: ctx.task.id, authorId: access.actorId, body: text, editedAt: null, deletedAt: null, createdAt: now, updatedAt: now, ...(access.flow?.key ? { sourceRef: access.flow.key } : {}) };
+        // A retried step of a flow finds the comment it wrote (same key): the task is not told twice
+        const earlier = await this.store.insertComment(comment, this.activity(ctx.task.id, access, now, 'commented', null), mentions, []);
+        if (earlier) return this.commentView(earlier, await this.names([earlier.authorId]));
         await this.emit('task:commented', access, ctx, { task: ctx.task, comment: { id, action: 'added' } });
         this.tell(access, ctx, ctx.task, async () => ({ mentioned: mentions.map((m) => m.userId), commentAudience: unique([...(await this.store.listWatchers(ctx.task.id)), ...ctx.task.assignees]) }), { excerpt: text }, comment.id);
         return this.commentView(comment, await this.names([comment.authorId]));

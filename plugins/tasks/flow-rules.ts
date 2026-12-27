@@ -127,15 +127,116 @@ export function waitReached(target: WaitTarget, status: { name: string; category
     return target.status !== undefined ? looseName(status.name) === looseName(target.status) : status.category === target.category;
 }
 
-export type WaitResolution = { resolved: false } | { resolved: true; port: 'out' | 'deleted' };
+export type WaitResolution = { resolved: false } | { resolved: true; port: 'out' | 'deleted' } | { resolved: true; error: 'forbidden' };
+
+/** What a `task:moved` event says of where the task went (the status by the name of its id in the project, the category), as it was when it moved. */
+export interface MovedTo {
+    toCategory?: string | null;
+    toStatusName?: string | null;
+}
 
 /**
- * What an event does to a wait: `task:deleted` (or a task that cannot be read any more) leaves by `deleted`; `task:moved` and `task:updated` leave
- * by `out` when the task, read as it is now, has reached the target; anything else keeps waiting. `current` is the task now, null when it is gone.
+ * What an event does to a wait. `task:deleted` leaves by `deleted`. A task the flow can no longer read (`current` is `'forbidden'`: membership removed,
+ * grant revoked) fails the wait with `forbidden`; one that is gone (`current` is null) leaves by `deleted`. `task:moved` is judged by where it moved
+ * (`moved`, when given), so a task reopened before the event is processed still counts; otherwise, and for `task:updated`, by the task as it is now
+ * (`current`). Anything else keeps waiting.
  */
-export function waitResolution(target: WaitTarget, eventType: string, current: { status: { name: string; category: string } } | null): WaitResolution {
+export function waitResolution(target: WaitTarget, eventType: string, current: { status: { name: string; category: string } } | null | 'forbidden', moved?: MovedTo): WaitResolution {
     if (eventType === 'task:deleted') return { resolved: true, port: 'deleted' };
     if (eventType !== 'task:moved' && eventType !== 'task:updated') return { resolved: false };
+    if (current === 'forbidden') return { resolved: true, error: 'forbidden' };
     if (current === null) return { resolved: true, port: 'deleted' };
+    if (eventType === 'task:moved' && moved && (moved.toCategory !== undefined || moved.toStatusName !== undefined)) {
+        const reached = target.status !== undefined ? looseName(moved.toStatusName ?? '') === looseName(target.status) : moved.toCategory === target.category;
+        return reached ? { resolved: true, port: 'out' } : { resolved: false };
+    }
     return waitReached(target, current.status) ? { resolved: true, port: 'out' } : { resolved: false };
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the prefilter (spec 19.1)
+
+/**
+ * The cheap, synchronous part of {@link decideTaskTrigger}, for the flows plugin to call before a flow is counted or admitted: the event is one of `on`,
+ * in the project, a comment that was added, a move to the category asked for, and not the flow's own change. It leaves out what needs the store (the
+ * name of the status, the membership) and the depth, which the flows plugin judges for the events that pass.
+ */
+export function taskTriggerPrefilter(config: TaskTriggerConfig, flowId: string, event: TaskEventLike): boolean {
+    const on = TRIGGER_ON.find((o) => EVENT_OF[o] === event.type);
+    if (!on || !config.on.includes(on)) return false;
+    if (String(event.data.projectKey ?? '').toUpperCase() !== config.project.toUpperCase()) return false;
+    if (on === 'commented' && event.data.commentAction !== undefined && event.data.commentAction !== 'added') return false;
+    if (on === 'moved' && config.toCategory !== undefined && event.data.toCategory !== config.toCategory) return false;
+    if (event.data.actor?.flowId !== undefined && event.data.actor.flowId === flowId) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------- run data and publishing (spec 19.1)
+
+/**
+ * May a caller read what the runs of a flow hold (input, outputs, variables, error texts)? `tasks:admin` always; otherwise the caller must be able
+ * to see every private project the flow is a member of. `flows:admin` does not count here. Each project: `private` and whether the caller sees it.
+ */
+export function runDataDecision(input: { callerAdmin: boolean; projects: ReadonlyArray<{ private: boolean; callerCanSee: boolean }> }): boolean {
+    return input.callerAdmin || input.projects.every((p) => !p.private || p.callerCanSee);
+}
+
+type RoleName = 'viewer' | 'member' | 'admin';
+const RANK: Record<RoleName, number> = { viewer: 1, member: 2, admin: 3 };
+
+export interface PublishDecision {
+    allowed: boolean;
+    /** Keys of the projects the caller is refused in and can see. */
+    visible: string[];
+    /** How many refusals are in projects the caller cannot see (their keys stay unnamed). */
+    hidden: number;
+    /** The new version grants `tasks:admin` and the caller does not hold it. */
+    needsAdmin: boolean;
+}
+
+/**
+ * May a caller put a version of a flow live (publish, enable, run the draft)? `tasks:admin` always. Otherwise, in each project the flow is a member of,
+ * the caller's role must be at least the flow's; a version that grants `tasks:admin` to the flow needs a caller who holds it. `callerRole` is null
+ * where the caller cannot see the project.
+ */
+export function publishDecision(input: { callerAdmin: boolean; flowGrantsAdmin: boolean; projects: ReadonlyArray<{ key: string; flowRole: RoleName; callerRole: RoleName | null }> }): PublishDecision {
+    if (input.callerAdmin) return { allowed: true, visible: [], hidden: 0, needsAdmin: false };
+    const refused = input.projects.filter((p) => p.callerRole === null || RANK[p.callerRole] < RANK[p.flowRole]);
+    const visible = refused.filter((p) => p.callerRole !== null).map((p) => p.key).sort();
+    const hidden = refused.length - visible.length;
+    return { allowed: refused.length === 0 && !input.flowGrantsAdmin, visible, hidden, needsAdmin: input.flowGrantsAdmin };
+}
+
+/** The text of a refusal: the visible projects by key, "and N they cannot see" for the rest. */
+export function publishRefusalText(decision: PublishDecision): string {
+    if (decision.needsAdmin && !decision.visible.length && !decision.hidden) return 'granting tasks:admin to a flow needs tasks:admin';
+    const parts = [...decision.visible, ...(decision.hidden ? [`${decision.visible.length ? 'and ' : ''}${decision.hidden} they cannot see`] : [])];
+    return `the flow acts in projects where you do not have its role: ${parts.join(', ').replace(', and ', ' and ')}${decision.needsAdmin ? '; granting tasks:admin to a flow needs tasks:admin' : ''}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------- limits and source references (spec 19.1)
+
+export const DEFAULT_FLOW_TASKS_PER_RUN = 100;
+export const DEFAULT_FLOW_TASKS_PER_HOUR = 1000;
+
+/** `limit_reached` when a flow made as many tasks as allowed in the run or in the last hour (0: no limit). The run is judged first. */
+export function flowLimitDecision(input: { perRun: number; perHour: number; inRun: number; inHour: number }): { ok: true } | { ok: false; limit: 'run' | 'hour'; max: number } {
+    if (input.perRun > 0 && input.inRun >= input.perRun) return { ok: false, limit: 'run', max: input.perRun };
+    if (input.perHour > 0 && input.inHour >= input.perHour) return { ok: false, limit: 'hour', max: input.perHour };
+    return { ok: true };
+}
+
+/** The `sourceRef` of a task or comment a step made: `<runId>:<nodeId>:<visit>`. */
+export const flowSourceRef = (runId: string, nodeId: string, visit: number): string => `${runId}:${nodeId}:${visit}`;
+
+/** What a `sourceRef` names: the run (the text before the first `:`; an older task has only the run id) and, from a step, its node and visit. */
+export function parseSourceRef(ref: string | null | undefined): { runId: string; nodeId?: string; visit?: number } | null {
+    if (typeof ref !== 'string' || !ref) return null;
+    const first = ref.indexOf(':');
+    if (first < 0) return { runId: ref };
+    const runId = ref.slice(0, first);
+    if (!runId) return null;
+    const last = ref.lastIndexOf(':');
+    const visit = Number(ref.slice(last + 1));
+    if (last === first || !Number.isInteger(visit) || visit < 0) return { runId };
+    return { runId, nodeId: ref.slice(first + 1, last), visit };
 }

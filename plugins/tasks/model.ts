@@ -425,6 +425,8 @@ export interface CommentRecord {
     deletedAt: string | null;
     createdAt: string;
     updatedAt: string;
+    /** A comment a step of a flow wrote: the step's key (`<runId>:<nodeId>:<visit>`), so a retried step writes it once. */
+    sourceRef?: string | null;
 }
 
 export type ActivityKind = 'created' | 'changed' | 'commented' | 'comment_edited' | 'comment_deleted' | 'deleted';

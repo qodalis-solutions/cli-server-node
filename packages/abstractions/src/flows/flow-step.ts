@@ -110,6 +110,12 @@ export interface FlowEventTriggerSpec {
      * May read what it needs (a store); a failure starts nothing and is logged.
      */
     accept(event: CliEvent, config: Record<string, unknown>, flow: { id: string; name: string; permissions: string[] }): Promise<{ input: unknown } | undefined> | { input: unknown } | undefined;
+    /**
+     * A synchronous, pure test of the event against the flow's config, called before the flow is counted or admitted (overlap, queue limits, depth):
+     * an event of another project never uses up the flow's slots. False: the event is none of this flow's business. Absent: every event of
+     * {@link events} goes on to admission.
+     */
+    matches?(event: CliEvent, config: Record<string, unknown>, flow: { id: string; name: string }): boolean;
 }
 
 /** What a signal delivers to a waiting step: the port it leaves by, its output and variables. */

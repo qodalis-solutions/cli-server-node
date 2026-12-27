@@ -36,6 +36,7 @@ import {
     type MyWorkKind,
     type MyWorkQuery,
     type MyWorkRow,
+    type CreatedTask,
     type NewTask,
     type Page,
     type ProjectListQuery,
@@ -130,7 +131,7 @@ function tableKit(db: CliSqlSession, names: Record<TableBase, string>, schema: s
     return { t, col, index, create };
 }
 
-/** The tasks tables as migrations (source `qcli-tasks`: `1` the tables of projects and tasks, `2` the reminder runs). */
+/** The tasks tables as migrations (source `qcli-tasks`: `1` the tables of projects and tasks, `2` the reminder runs, `3` source references of tasks and comments and memberships by subject). */
 export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
@@ -215,6 +216,32 @@ export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSo
                 await create('ReminderRuns', [col('Day', t.short), col('StartedAt', t.time)], ['Day']);
             },
             down: dropTables(['ReminderRuns']),
+        },
+        {
+            // Flows and tasks together (spec section 19.1): a task a step of a flow made is found again by `(Source, SourceRef)` so a retried step makes it once;
+            // the comment of a step carries the same key; the memberships of a flow are read by subject (a flow's projects)
+            id: '3',
+            name: 'flow steps: source references and memberships by subject',
+            up: async (db) => {
+                const d = db.dialect;
+                const { t, index } = tableKit(db, names, schema);
+                // SQL Server has no COLUMN keyword in ADD
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Comments, schema)} ADD ${d === 'mssql' ? '' : 'COLUMN '}${quoteIdent(d, 'SourceRef')} ${t.sourceRef} NULL`);
+                for (const idx of [index('Tasks', 'Source_SourceRef', ['Source', 'SourceRef']), index('Comments', 'TaskId_SourceRef', ['TaskId', 'SourceRef']), index('Members', 'Kind_SubjectId', ['Kind', 'SubjectId'])]) {
+                    if (!(await indexExists(db, names[idx.base], idx.name, schema))) await db.exec(idx.sql);
+                }
+            },
+            down: async (db) => {
+                const d = db.dialect;
+                const drop = async (base: TableBase, name: string) => {
+                    const idx = `IX_${names[base]}_${name}`;
+                    if (await indexExists(db, names[base], idx, schema)) await db.exec(d === 'mysql' || d === 'mssql' ? `DROP INDEX ${quoteIdent(d, idx)} ON ${quoteTable(d, names[base], schema)}` : `DROP INDEX ${quoteIdent(d, idx)}`);
+                };
+                await drop('Tasks', 'Source_SourceRef');
+                await drop('Comments', 'TaskId_SourceRef');
+                await drop('Members', 'Kind_SubjectId');
+                await db.exec(`ALTER TABLE ${quoteTable(d, names.Comments, schema)} DROP COLUMN ${quoteIdent(d, 'SourceRef')}`);
+            },
         },
     ]);
 }
@@ -574,6 +601,12 @@ export class SqlTasksStore implements TasksStore {
         });
     }
 
+    async membershipsOf(kind: MemberRecord['kind'], subjectId: string): Promise<MemberRecord[]> {
+        return this.session(async ({ db, t, q }) =>
+            (await db.query<Row>(`SELECT ${q('ProjectId')}, ${q('Kind')}, ${q('SubjectId')}, ${q('Role')} FROM ${t('Members')} WHERE ${q('Kind')} = ? AND ${q('SubjectId')} = ?`, [kind, subjectId])).map((r) => ({ projectId: String(r.ProjectId), kind: String(r.Kind) as MemberRecord['kind'], subjectId: String(r.SubjectId), role: String(r.Role) as MemberRecord['role'] })),
+        );
+    }
+
     async removeMembersOf(kind: MemberRecord['kind'], subjectId: string): Promise<string[]> {
         return this.tx(async ({ db, t, q }) => {
             const rows = await db.query<Row>(`SELECT ${q('ProjectId')} FROM ${t('Members')} WHERE ${q('Kind')} = ? AND ${q('SubjectId')} = ?`, [kind, subjectId]);
@@ -733,9 +766,27 @@ export class SqlTasksStore implements TasksStore {
         for (const id of new Set(ids)) await SqlTasksStore.insertOnce(c, table, ['TaskId', column, 'CreatedAt', 'UpdatedAt'], [taskId, id, now, now], ['TaskId', column]);
     }
 
-    async createTask(input: NewTask, now: string): Promise<TaskRecord> {
+    async countFlowTasks(by: { sourceRefPrefix: string } | { reporterId: string; since: string }): Promise<number> {
+        return this.session(async ({ db, t, q }) => {
+            const rows =
+                'sourceRefPrefix' in by
+                    ? await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND ${q('SourceRef')} LIKE ? ESCAPE '!'`, ['flows', `${likeEscape(by.sourceRefPrefix)}%`])
+                    : await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND ${q('ReporterId')} = ? AND ${q('CreatedAt')} >= ?`, ['flows', by.reporterId, by.since]);
+            return num(rows[0]?.N);
+        });
+    }
+
+    async createTask(input: NewTask, now: string): Promise<CreatedTask> {
         return this.tx(async (c) => {
             const { db, t, q } = c;
+            // A step of a flow that runs again finds the task it made (its key is `<runId>:<nodeId>:<visit>`): nothing is written
+            if (input.source === 'flows' && input.sourceRef) {
+                const there = await db.query<Row>(`SELECT ${q('Id')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND ${q('SourceRef')} = ? AND ${q('ProjectId')} = ? AND ${q('DeletedAt')} IS NULL`, ['flows', input.sourceRef, input.projectId]);
+                if (there.length) {
+                    const found = await SqlTasksStore.fullTask(c, `t.${q('Id')} = ?`, [String(there[0].Id)]);
+                    if (found) return { ...found, existed: true as const };
+                }
+            }
             // The status is locked first (a delete of it waits for this write); one that is gone refuses the create
             if (!(await SqlTasksStore.lockStatus(c, input.statusId, input.projectId))) throw new StatusGoneError(input.statusId);
             // The UPDATE takes the project's row lock first: concurrent creates in one project queue here, and a rollback gives the number back
@@ -991,19 +1042,24 @@ export class SqlTasksStore implements TasksStore {
     // ------------------------------------------------------------------ comments, activity, watchers, mentions
 
     private static comment(r: Row): CommentRecord {
-        return { id: String(r.Id), taskId: String(r.TaskId), authorId: String(r.AuthorId), body: String(r.Body ?? ''), editedAt: str(r.EditedAt), deletedAt: str(r.DeletedAt), createdAt: String(r.CreatedAt), updatedAt: String(r.UpdatedAt) };
+        return { id: String(r.Id), taskId: String(r.TaskId), authorId: String(r.AuthorId), body: String(r.Body ?? ''), editedAt: str(r.EditedAt), deletedAt: str(r.DeletedAt), createdAt: String(r.CreatedAt), updatedAt: String(r.UpdatedAt), sourceRef: str(r.SourceRef) };
     }
 
-    private static readonly COMMENT_COLUMNS = ['Id', 'TaskId', 'AuthorId', 'Body', 'EditedAt', 'DeletedAt', 'CreatedAt', 'UpdatedAt'] as const;
+    private static readonly COMMENT_COLUMNS = ['Id', 'TaskId', 'AuthorId', 'Body', 'EditedAt', 'DeletedAt', 'CreatedAt', 'UpdatedAt', 'SourceRef'] as const;
 
-    async insertComment(comment: CommentRecord, activity: ActivityRecord, mentions: MentionRecord[], watchers: string[]): Promise<void> {
-        await this.tx(async (c) => {
-            await c.db.query(`INSERT INTO ${c.t('Comments')} (${SqlTasksStore.COMMENT_COLUMNS.map(c.q).join(', ')}) VALUES (${marks(8)})`, [
-                comment.id, comment.taskId, comment.authorId, comment.body, comment.editedAt, comment.deletedAt, comment.createdAt, comment.updatedAt,
+    async insertComment(comment: CommentRecord, activity: ActivityRecord, mentions: MentionRecord[], watchers: string[]): Promise<CommentRecord | undefined> {
+        return this.tx(async (c) => {
+            if (comment.sourceRef) {
+                const there = await c.db.query<Row>(`SELECT ${SqlTasksStore.COMMENT_COLUMNS.map(c.q).join(', ')} FROM ${c.t('Comments')} WHERE ${c.q('TaskId')} = ? AND ${c.q('SourceRef')} = ? AND ${c.q('DeletedAt')} IS NULL`, [comment.taskId, comment.sourceRef]);
+                if (there.length) return SqlTasksStore.comment(there[0]);
+            }
+            await c.db.query(`INSERT INTO ${c.t('Comments')} (${SqlTasksStore.COMMENT_COLUMNS.map(c.q).join(', ')}) VALUES (${marks(9)})`, [
+                comment.id, comment.taskId, comment.authorId, comment.body, comment.editedAt, comment.deletedAt, comment.createdAt, comment.updatedAt, comment.sourceRef ?? null,
             ]);
             await SqlTasksStore.writeActivity(c, [activity], comment.createdAt);
             await SqlTasksStore.writeMentions(c, mentions, comment.createdAt);
             await SqlTasksStore.writeWatchers(c, comment.taskId, watchers, comment.createdAt);
+            return undefined;
         });
     }
 

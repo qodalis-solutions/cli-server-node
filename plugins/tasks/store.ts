@@ -114,6 +114,9 @@ export interface TaskChange {
     now: string;
 }
 
+/** A created task; `existed` is set when a task with the same `source` and `sourceRef` was already there in the project and nothing was written. */
+export type CreatedTask = TaskRecord & { existed?: true };
+
 export interface NewTask extends Omit<TaskRecord, 'number' | 'version' | 'deletedAt' | 'updatedAt' | 'rank'> {
     /** Without one the task goes to the end of its column, planned inside the write transaction. */
     rank?: string;
@@ -189,6 +192,8 @@ export interface TasksStore {
     replaceMembers(projectId: string, members: MemberRecord[], now: string): Promise<void>;
     /** Removes a subject (a deleted flow) from the members of every project; answers the ids of the projects that had it. */
     removeMembersOf(kind: MemberRecord['kind'], subjectId: string): Promise<string[]>;
+    /** Every membership of a subject (the projects a flow is a member of, and its role there). */
+    membershipsOf(kind: MemberRecord['kind'], subjectId: string): Promise<MemberRecord[]>;
 
     // ---- workflow
     listStatuses(projectId: string): Promise<StatusRecord[]>;
@@ -209,7 +214,12 @@ export interface TasksStore {
 
     // ---- tasks
     /** Inserts a task with the next number of its project, taken in the same transaction (a failed insert takes none), with its activity, watchers and mentions. Throws {@link StatusGoneError} when its status does not exist in the project at that moment. */
-    createTask(task: NewTask, now: string): Promise<TaskRecord>;
+    createTask(task: NewTask, now: string): Promise<CreatedTask>;
+    /**
+     * How many tasks flows made: of one run (`sourceRefPrefix` is `<runId>:`), or by one flow actor (`reporterId`) since a time. Deleted tasks count: a
+     * limit is about what a flow did, not what is left.
+     */
+    countFlowTasks(by: { sourceRefPrefix: string } | { reporterId: string; since: string }): Promise<number>;
     getTask(by: { id: string } | { projectId: string; number: number }): Promise<TaskRecord | undefined>;
     listTasks(query: TaskQuery): Promise<Page<TaskRow>>;
     /** The first `perStatus` tasks of every status of the project, by rank, with each status's total. */
@@ -231,7 +241,8 @@ export interface TasksStore {
     lastRank(statusId: string): Promise<Anchor | null>;
 
     // ---- comments, activity, watchers, mentions
-    insertComment(comment: CommentRecord, activity: ActivityRecord, mentions: MentionRecord[], watchers: string[]): Promise<void>;
+    /** Inserts the comment; when it has a `sourceRef` and the task already has a live comment with it, writes nothing and answers that comment. */
+    insertComment(comment: CommentRecord, activity: ActivityRecord, mentions: MentionRecord[], watchers: string[]): Promise<CommentRecord | undefined>;
     getComment(id: string): Promise<CommentRecord | undefined>;
     updateComment(id: string, patch: { body?: string; editedAt?: string | null; deletedAt?: string | null }, activity: ActivityRecord, mentions: MentionRecord[], now: string): Promise<CommentRecord | undefined>;
     listComments(taskId: string, paging: PageRequest): Promise<Page<CommentRecord>>;

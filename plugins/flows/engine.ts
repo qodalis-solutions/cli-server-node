@@ -60,6 +60,8 @@ export interface FlowEngineOptions {
      */
     onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean; eventWait: boolean }) => Promise<void> | void;
     /** The event waits of a step that parks on events (`FlowStepContext.events`): the flows plugin's `EventWaiters.eventsFor`. */
+    /** True when a guard of another plugin may hide the data of this flow's runs (events of its runs then carry no error texts). */
+    restricts?: (flow: { id: string; name: string }) => Promise<boolean> | boolean;
     eventWaits?: (visit: { runId: string; nodeId: string; visit: number; stepType: string; flow: { id: string; name: string }; permissions: readonly string[]; now: () => Date }) => FlowStepEvents;
     /** Resolves `secrets.<NAME>` while a step's config is rendered. */
     secrets?: FlowSecretResolver;
@@ -449,7 +451,8 @@ export class FlowEngine {
             idempotencyKey: `${w.run.id}:${node.id}:${w.state.visits[node.id]}`,
             signal,
             timeoutMs: node.policy.timeoutMs,
-            caller: { userId: name, userName: name, permissions: [...w.graph.permissions] },
+            // `flow` says that a command or a tool this step runs acts as the flow (plugins that know flows, tasks among them, check its memberships and count one more level of depth)
+            caller: { userId: name, userName: name, permissions: [...w.graph.permissions], flow: { id: w.run.flowId, name: w.run.flowName, runId: w.run.id, hops: w.run.hops, correlationId: w.run.correlationId } },
             logger: {
                 debug: (message, ...args) => logger?.debug(w.masker.text(String(message)), ...args.map(mask)),
                 info: (message, ...args) => logger?.info(w.masker.text(String(message)), ...args.map(mask)),
@@ -784,11 +787,20 @@ export class FlowEngine {
         return true;
     }
 
+    /** True when a guard of another plugin may hide the data of this flow's runs: the error text then stays out of the events (anyone with flows:read gets them). */
+    private async restricted(w: Work): Promise<boolean> {
+        try {
+            return (await this.options.restricts?.({ id: w.run.flowId, name: w.run.flowName })) === true;
+        } catch {
+            return true;
+        }
+    }
+
     private async emit(w: Work, type: string, status: string = w.run.status): Promise<void> {
         try {
             await this.bus.publish(
                 type,
-                { flowId: w.run.flowId, name: w.run.flowName, runId: w.run.id, status, ...(w.run.error ? { error: w.run.error } : {}) },
+                { flowId: w.run.flowId, name: w.run.flowName, runId: w.run.id, status, ...(w.run.error ? { error: (await this.restricted(w)) ? { ...w.run.error, message: '[hidden]' } : w.run.error } : {}) },
                 { permission: 'flows:read' },
                 { correlationId: w.run.correlationId, hops: w.run.hops },
             );

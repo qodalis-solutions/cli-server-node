@@ -22,6 +22,7 @@ import {
     type PageRequest,
 } from '@qodalis/cli-server-abstractions';
 import { FlowsError } from './errors';
+import { FlowGuardSet, hideListRow, hideRun, hideStep } from './guards';
 import { DEFAULT_FLOW_STATS_RANGE, FLOW_STATS_RANGES, flowStats, type FlowStatsRange } from './stats';
 import {
     DEFAULT_LIMITS,
@@ -114,6 +115,10 @@ export interface FlowsServiceOptions {
     onRunQueued?(): void;
     /** The title of a definition source (`originTitle` of a flow). */
     originTitle?(source: string): string | undefined;
+    /** What other plugins guard about flows: who reads run data, who puts a version live (spec 19.1). */
+    guards?: FlowGuardSet;
+    /** The last error the trigger of a flow raised in this process (`FlowView.lastTriggerError`). */
+    lastTriggerError?(flowId: string): { message: string; at: string } | undefined;
 }
 
 /** What the sources part of the service needs of the definition sources (set by the plugin once they exist). */
@@ -150,6 +155,8 @@ export interface FlowView extends FlowListRow {
     definition: FlowDefinition;
     draftRevision: number;
     issues: FlowIssue[];
+    /** The last time the flow's trigger failed to judge an event (a plugin trigger that threw), in this process; the event batch went on without it. */
+    lastTriggerError?: { message: string; at: string };
 }
 
 /** What a start may carry besides `input` and `version`: `fromRun`, and the debug options (contract 23.3). */
@@ -169,6 +176,8 @@ export interface FlowRunView extends Omit<FlowRunRecord, 'claimToken' | 'leaseUn
     waitingFor?: FlowWaitingFor;
     /** The definition the run executes: its version's, or its copy of the draft. */
     definition: FlowDefinition | null;
+    /** True when a guard of another plugin hides what the run holds from this caller (input, outputs, variables, error texts). */
+    dataHidden?: true;
 }
 
 /** The schema a manual trigger asks its input to fit: built from `params`, or the written `inputSchema`. */
@@ -251,6 +260,30 @@ export class FlowsService {
             if (flow && flow.id === id) out[id] = flow.name;
         }
         return out;
+    }
+
+    /**
+     * Ends the parked event waits of steps of `stepType` in the runs of a flow (a plugin took away what the wait stands on): each such run's step fails
+     * with `error`, so the flow's own error handling applies, and its wait rows are dropped. `filter` judges a wait by `waitingFor.data`.
+     */
+    async failEventWaits(flowId: string, stepType: string, error: { code: string; message: string }, filter?: (wait: { type?: string; match?: Record<string, unknown> }) => boolean): Promise<number> {
+        let ended = 0;
+        for (let page = 1; ; page++) {
+            const waiting = await this.store.listRuns({ flowId, status: 'waiting', waitingFor: ['event'], workerBefore: new Date().toISOString(), paging: { page, size: 100, skip: (page - 1) * 100 } });
+            for (const row of waiting.items) {
+                if (filter && !filter((row.waitData ?? {}) as { type?: string; match?: Record<string, unknown> })) continue;
+                const run = await this.store.getRun(row.id);
+                const token = run?.state.tokens[0];
+                if (!run || !token) continue;
+                const definition = run.draftDefinition ?? (await this.store.getVersion(run.flowId, run.flowVersion))?.definition;
+                if (definition?.nodes.find((n) => n.id === token.nodeId)?.type !== stepType) continue;
+                if (await this.signal(run.id, token.nodeId, token.visit, { port: 'out', error })) {
+                    await this.store.deleteEventWaits({ runId: run.id, stepId: token.nodeId, tokenId: String(token.visit) });
+                    ended++;
+                }
+            }
+            if (page * 100 >= waiting.total) return ended;
+        }
     }
 
     registerStep(step: FlowStepType, pluginId: string): void {
@@ -350,6 +383,23 @@ export class FlowsService {
         return this.canRun(caller, flow.runners);
     }
 
+    /** The guards of other plugins may refuse to let the caller put this definition of the flow live (403 `forbidden`). */
+    private async checkGuards(caller: FlowsCaller, flow: { id: string; name: string }, definition: FlowDefinition): Promise<void> {
+        const refusal = await this.options.guards?.publishRefusal(caller, { id: flow.id, name: flow.name }, definition);
+        if (refusal) throw new FlowsError(403, 'forbidden', refusal.message);
+    }
+
+    /** Whether a guard hides the data of this flow's runs from the caller (cached for one answer by `memo`). */
+    private async dataHidden(caller: FlowsCaller, flow: { id: string; name: string }, memo?: Map<string, boolean>): Promise<boolean> {
+        const guards = this.options.guards;
+        if (!guards) return false;
+        const known = memo?.get(flow.id);
+        if (known !== undefined) return known;
+        const hidden = await guards.hidden(caller, flow);
+        memo?.set(flow.id, hidden);
+        return hidden;
+    }
+
     /** Saving a definition that starts other flows with `run_flow`: the saver may start each of them (a name written out; a template is only known at run time). */
     private async checkSubflowRunners(caller: FlowsCaller, definition: FlowDefinition): Promise<void> {
         for (const node of definition.nodes ?? []) {
@@ -426,7 +476,15 @@ export class FlowsService {
     async get(caller: FlowsCaller, idOrName: string): Promise<FlowView> {
         this.require(caller, FlowsPermissions.read);
         const flow = await this.load(idOrName);
-        return { ...this.view(flow), canRun: await this.canRun(caller, flow.runners) };
+        const view = this.view(flow);
+        const warnings = await this.guardIssues(flow, flow.draft);
+        const lastTriggerError = this.options.lastTriggerError?.(flow.id);
+        return { ...view, issues: [...view.issues, ...warnings], ...(lastTriggerError ? { lastTriggerError } : {}), canRun: await this.canRun(caller, flow.runners) };
+    }
+
+    /** The warnings the guards of other plugins give a definition (a flow that is not a member of the project its trigger names, ...). */
+    private async guardIssues(flow: { id: string; name: string } | undefined, definition: FlowDefinition): Promise<FlowIssue[]> {
+        return (await this.options.guards?.issues(flow ?? {}, definition as never)) ?? [];
     }
 
     async create(caller: FlowsCaller, body: { name?: unknown; title?: unknown; description?: unknown; definition?: unknown }, options: { audit?: boolean } = {}): Promise<FlowView> {
@@ -574,7 +632,7 @@ export class FlowsService {
         const flow = await this.load(idOrName);
         const definition = body.definition === undefined ? flow.draft : this.definitionOf(body.definition);
         const issues = this.issuesOf(definition);
-        return { valid: isValid(issues), issues };
+        return { valid: isValid(issues), issues: [...issues, ...(await this.guardIssues(flow, definition))] };
     }
 
     // ------------------------------------------------------------------ versions and publishing
@@ -590,6 +648,7 @@ export class FlowsService {
         const lacking = (flow.draft.permissions ?? []).filter((p) => !caller.can(p));
         if (lacking.length) throw FlowsError.permissionEscalation(lacking);
         await this.checkSubflowRunners(caller, flow.draft);
+        await this.checkGuards(caller, flow, flow.draft);
         const newest = (await this.store.listVersions(flow.id, { page: 1, size: 1, skip: 0 })).items[0];
         const version = Math.max(newest?.version ?? 0, flow.publishedVersion ?? 0) + 1;
         const now = this.now();
@@ -605,6 +664,7 @@ export class FlowsService {
         const flow = await this.load(idOrName);
         if (FlowsService.isCode(flow) && flow.enabledBySource) throw FlowsError.codeFlow();
         if (enabled && flow.publishedVersion === null) throw FlowsError.notPublished();
+        if (enabled) await this.checkGuards(caller, flow, (await this.store.getVersion(flow.id, flow.publishedVersion as number))?.definition ?? flow.draft);
         const now = this.now();
         await this.store.setFlowState(flow.id, { enabled }, { updatedAt: now, updatedBy: this.actor(caller) });
         await this.audit(enabled ? 'flows.enable' : 'flows.disable', caller, `flow:${flow.name}`, `${enabled ? 'Enabled' : 'Disabled'} flow ${flow.name}`, { flowId: flow.id });
@@ -671,6 +731,7 @@ export class FlowsService {
             const lacking = (flow.draft.permissions ?? []).filter((p) => !caller.can(p));
             if (lacking.length) throw FlowsError.permissionEscalation(lacking);
             await this.checkSubflowRunners(caller, flow.draft);
+            await this.checkGuards(caller, flow, flow.draft);
         } else if (body.version !== undefined) {
             const found = Number.isInteger(body.version) ? await this.store.getVersion(flow.id, body.version) : undefined;
             if (!found) throw FlowsError.notFound('version');
@@ -696,6 +757,7 @@ export class FlowsService {
             this.require(caller, FlowsPermissions.read);
             const from = await this.store.getRun(body.fromRun);
             if (!from) throw FlowsError.notFound('run');
+            if (await this.dataHidden(caller, { id: from.flowId, name: from.flowName })) throw new FlowsError(403, 'forbidden', 'the data of that run is hidden from you');
             body = { ...body, input: from.input };
             fromData = (from.trigger as { data?: unknown } | null)?.data;
         }
@@ -863,7 +925,13 @@ export class FlowsService {
         const limits = new Map<string, number>();
         for (const id of active.keys()) limits.set(id, (await this.store.getFlow(id))?.limits.maxConcurrentRuns ?? Infinity);
         const ctx = { store: this.store, now: () => this.nowDate(), active, maxConcurrent: (id: string) => limits.get(id) ?? Infinity };
-        const items: Array<FlowRunListRow & { waitingFor?: FlowWaitingFor }> = await Promise.all(result.items.map(async (r) => ({ ...r, ...(await waitingFor(r, ctx).then((w) => (w ? { waitingFor: w } : {}))) })));
+        const memo = new Map<string, boolean>();
+        const items: Array<FlowRunListRow & { waitingFor?: FlowWaitingFor; dataHidden?: true }> = await Promise.all(
+            result.items.map(async (r) => {
+                const row = { ...r, ...(await waitingFor(r, ctx).then((w) => (w ? { waitingFor: w } : {}))) };
+                return (await this.dataHidden(caller, { id: r.flowId, name: r.flowName }, memo)) ? hideListRow(row) : row;
+            }),
+        );
         return { items, total: result.total };
     }
 
@@ -877,7 +945,11 @@ export class FlowsService {
         if (!cache) return flowStats(this.store, range, this.nowDate());
         // The answer does not depend on the caller (only flows:read, checked above): one computation per range for 10 seconds, whichever copy and viewer asks;
         // its `to` and buckets are those of the computation that is kept. Nothing invalidates it: the time is the bound.
-        return cache.getOrCreate(`stats:${range}`, () => flowStats(this.store, range, this.nowDate()), { ttl: FLOW_STATS_CACHE_SECONDS, tags: ['stats'] });
+        const stats = await cache.getOrCreate(`stats:${range}`, () => flowStats(this.store, range, this.nowDate()), { ttl: FLOW_STATS_CACHE_SECONDS, tags: ['stats'] });
+        // The text of the last error of a flow may hold what its run read: left out for a caller a guard keeps from that data
+        const memo = new Map<string, boolean>();
+        const failing = await Promise.all(stats.failing.map(async (f) => ((await this.dataHidden(caller, { id: f.flowId, name: f.flowName }, memo)) ? { ...f, lastError: null } : f)));
+        return { ...stats, failing };
     }
 
     private async loadRun(id: string): Promise<FlowRunRecord> {
@@ -893,7 +965,8 @@ export class FlowsService {
         const active = run.status === 'queued' ? await this.store.activeRunCounts([run.flowId]) : undefined;
         const limit = run.status === 'queued' ? (await this.store.getFlow(run.flowId))?.limits.maxConcurrentRuns : undefined;
         const waiting = await waitingFor(run, { store: this.store, now: () => this.nowDate(), active, maxConcurrent: () => limit ?? Infinity }, true);
-        return { ...run, definition, ...(waiting ? { waitingFor: waiting } : {}) };
+        const view = { ...run, definition, ...(waiting ? { waitingFor: waiting } : {}) };
+        return (await this.dataHidden(caller, { id: run.flowId, name: run.flowName })) ? hideRun(view) : view;
     }
 
     /** Why a run failed or where it is stuck (23.4, `flows_run_explain`): status, what it waits for, the failing step with its error and rendered input, and the trace of a debug run. */
@@ -914,15 +987,18 @@ export class FlowsService {
             debug: run.debug === true,
             ...(run.waitingFor ? { waitingFor: run.waitingFor } : {}),
             ...(run.error ? { error: run.error } : {}),
-            ...(failing ? { failingStep: { nodeId: failing.nodeId, type: failing.type, status: failing.status, attempt: failing.attempt, error: failing.error, input: failing.input, output: failing.output } } : {}),
-            steps: rows.map((r) => ({ nodeId: r.nodeId, visit: r.visit, status: r.status, port: r.port, ...(r.trace ? { trace: r.trace } : {}) })),
+            ...(run.dataHidden ? { dataHidden: true } : {}),
+            ...(failing ? { failingStep: run.dataHidden ? { nodeId: failing.nodeId, type: failing.type, status: failing.status, attempt: failing.attempt, error: failing.error ? { code: failing.error.code, message: '[hidden]' } : null } : { nodeId: failing.nodeId, type: failing.type, status: failing.status, attempt: failing.attempt, error: failing.error, input: failing.input, output: failing.output } } : {}),
+            steps: rows.map((r) => ({ nodeId: r.nodeId, visit: r.visit, status: r.status, port: r.port, ...(r.trace && !run.dataHidden ? { trace: r.trace } : {}) })),
         };
     }
 
     async steps(caller: FlowsCaller, id: string, query: Record<string, unknown> = {}) {
         this.require(caller, FlowsPermissions.read);
-        await this.loadRun(id);
-        return this.store.listSteps(id, this.paging(query));
+        const run = await this.loadRun(id);
+        const page = await this.store.listSteps(id, this.paging(query));
+        if (!(await this.dataHidden(caller, { id: run.flowId, name: run.flowName }))) return page;
+        return { ...page, items: page.items.map(hideStep), dataHidden: true as const };
     }
 
     async cancel(caller: FlowsCaller, id: string): Promise<{ runId: string; cancelRequested: true }> {
