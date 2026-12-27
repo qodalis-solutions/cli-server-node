@@ -58,8 +58,61 @@ export {
     DataExplorerCaller,
     DataExplorerAuditEntry,
     DataExplorerErrorCode,
+    DataExplorerMaskingMode,
+    DataExplorerKind,
+    DataExplorerTerms,
+    DataExplorerCapabilities,
+    DataExplorerObject,
+    DataExplorerObjectsRequest,
+    DataExplorerObjectsPage,
+    DataExplorerField,
+    DataExplorerIndex,
+    DataExplorerReference,
+    DataExplorerProperty,
+    DataExplorerObjectDetails,
+    DataExplorerResultSet,
+    DataExplorerBrowseRequest,
+    DataExplorerBrowseResult,
+    DataExplorerPlanNode,
+    DataExplorerPlan,
+    DataExplorerOperationContext,
     isReadOnlySource,
 } from './data-explorer-types';
+export {
+    MONGO_READ_OPERATIONS,
+    MONGO_WRITE_OPERATIONS,
+    MongoQuery,
+    parseMongoQuery,
+    parseRelaxedJson,
+} from './data-explorer-mongo-query';
+export { normalizeValue } from './data-explorer-values';
+export { scrubSecrets } from './data-explorer-scrub';
+export { DATA_EXPLORER_PARAMETER_TYPES, ExactNumeric, InvalidParameterError, exactNumericParameters, isParameterType } from './data-explorer-parameter-types';
+export type { DataExplorerParameterType } from './data-explorer-parameter-types';
+export {
+    RELATIONS_DEFAULT_LIMIT,
+    RELATIONS_MAX_LIMIT,
+    RELATIONS_MAX_FIELDS,
+    ACCESS_MAX_OBJECTS,
+    DataExplorerRelationsRequest,
+    DataExplorerRelationField,
+    DataExplorerRelationObject,
+    DataExplorerRelationEnd,
+    DataExplorerRelation,
+    DataExplorerRelationsResult,
+    DataExplorerRelations,
+    DataExplorerAccessLevel,
+    DataExplorerAccessFlag,
+    DataExplorerAccessSummary,
+    DataExplorerAccessObject,
+    DataExplorerAccessRequest,
+    DataExplorerAccessAccount,
+    DataExplorerAccessResult,
+    DataExplorerAccess,
+    referentialRuleOf,
+    accessLevelsOf,
+    attemptAccess,
+} from './data-explorer-relations';
 export { IDataExplorerProvider } from './data-explorer-provider';
 export {
     DATA_EXPLORER_SERVICE,
@@ -73,6 +126,8 @@ export {
     MissingParameterError,
     hasParameters,
     bindNamedParameters,
+    declaredNames,
+    ignoredParameterMessages,
 } from './sql-parameters';
 export { ICliProcessorFilter } from './cli-processor-filter';
 export { ICliStreamCommandProcessor, isStreamCapable } from './cli-stream-command-processor';
@@ -225,3 +280,5 @@ export {
     CliAttentionResult,
     ICliAttentionService,
 } from './server-health';
+export * from './sql-lexer';
+export { redisWords } from './redis-words';
