@@ -10,11 +10,14 @@ const mockScan = vi.fn();
 const mockPipelineExec = vi.fn();
 const mockPipeline = vi.fn(() => ({
     type: vi.fn().mockReturnThis(),
+    callBuffer: vi.fn().mockReturnThis(),
     exec: mockPipelineExec,
 }));
 
 const MockRedis = vi.fn(function (this: any) {
     this.call = mockCall;
+    // the provider reads replies as bytes (`callBuffer`); this fake answers the same values either way
+    this.callBuffer = mockCall;
     this.disconnect = mockDisconnect;
     this.scan = mockScan;
     this.pipeline = mockPipeline;
@@ -113,21 +116,22 @@ describe('RedisDataExplorerProvider', () => {
     });
 
     it('should parse a command with space-separated arguments', async () => {
-        mockCall.mockResolvedValueOnce('hello');
+        // GET reads the value through GETRANGE with its length and existence (no value is read whole)
+        mockPipelineExec.mockResolvedValueOnce([[null, 'hello'], [null, 5], [null, 1]]);
 
         const result = await provider.executeAsync(makeContext('GET mykey'));
 
         expect(result.success).toBe(true);
-        expect(mockCall).toHaveBeenCalledWith('GET', 'mykey');
+        expect(mockCall).not.toHaveBeenCalled();
         expect(result.rows[0]).toEqual(['mykey', 'hello']);
     });
 
     it('should split arguments at any whitespace, as the allowed-keys check does', async () => {
-        mockCall.mockResolvedValueOnce(['1', '2']);
+        mockPipelineExec.mockResolvedValueOnce(['a', 'b', 'c'].flatMap(() => [[null, '1'], [null, 1], [null, 1]]));
 
-        await provider.executeAsync(makeContext('MGET a\nb\rc'));
+        const result = await provider.executeAsync(makeContext('MGET a\nb\rc'));
 
-        expect(mockCall).toHaveBeenCalledWith('MGET', 'a', 'b', 'c');
+        expect(result.rows.map((r) => r[0])).toEqual(['a', 'b', 'c']);
     });
 
     it('should parse arguments with double-quoted strings', async () => {
@@ -187,7 +191,8 @@ describe('RedisDataExplorerProvider', () => {
     // -----------------------------------------------------------------------
 
     it('should normalise KEYS response to single key column', async () => {
-        mockCall.mockResolvedValueOnce(['foo', 'bar', 'baz']);
+        // KEYS is read as SCAN MATCH steps, never as one reply
+        mockCall.mockResolvedValueOnce(['0', ['foo', 'bar', 'baz']]);
 
         const result = await provider.executeAsync(makeContext('KEYS *'));
 
@@ -200,8 +205,8 @@ describe('RedisDataExplorerProvider', () => {
     // normalizeResult: HGETALL (object form)
     // -----------------------------------------------------------------------
 
-    it('should normalise HGETALL response from object to field/value rows', async () => {
-        mockCall.mockResolvedValueOnce({ name: 'Alice', age: '30' });
+    it('should normalise HGETALL response (read as HSCAN steps) to field/value rows', async () => {
+        mockCall.mockResolvedValueOnce(['0', ['name', 'Alice', 'age', '30']]);
 
         const result = await provider.executeAsync(makeContext('HGETALL user:1'));
 
@@ -211,14 +216,16 @@ describe('RedisDataExplorerProvider', () => {
     });
 
     it('should normalise HGETALL response from flat array to field/value rows', async () => {
-        mockCall.mockResolvedValueOnce(['name', 'Bob', 'age', '25']);
+        mockCall.mockResolvedValueOnce(['5', ['name', 'Bob', 'age', '25']]).mockResolvedValueOnce(['0', ['age', '25', 'zip', '9']]);
 
         const result = await provider.executeAsync(makeContext('HGETALL user:2'));
 
         expect(result.columns).toEqual(['field', 'value']);
+        // a field that two steps both return is listed once
         expect(result.rows).toEqual([
             ['name', 'Bob'],
             ['age', '25'],
+            ['zip', '9'],
         ]);
     });
 
@@ -227,7 +234,7 @@ describe('RedisDataExplorerProvider', () => {
     // -----------------------------------------------------------------------
 
     it('should normalise HKEYS response', async () => {
-        mockCall.mockResolvedValueOnce(['field1', 'field2']);
+        mockCall.mockResolvedValueOnce(['0', ['field1', 'v1', 'field2', 'v2']]);
 
         const result = await provider.executeAsync(makeContext('HKEYS myhash'));
 
@@ -240,7 +247,7 @@ describe('RedisDataExplorerProvider', () => {
     // -----------------------------------------------------------------------
 
     it('should normalise HVALS response', async () => {
-        mockCall.mockResolvedValueOnce(['val1', 'val2']);
+        mockCall.mockResolvedValueOnce(['0', ['f1', 'val1', 'f2', 'val2']]);
 
         const result = await provider.executeAsync(makeContext('HVALS myhash'));
 
@@ -253,9 +260,13 @@ describe('RedisDataExplorerProvider', () => {
     // -----------------------------------------------------------------------
 
     it('should normalise LRANGE response with index', async () => {
-        mockCall.mockResolvedValueOnce(['a', 'b', 'c']);
+        // a negative end is made absolute from LLEN, so the range can be clamped to the row cap
+        mockCall.mockResolvedValueOnce(3).mockResolvedValueOnce(['a', 'b', 'c']);
 
         const result = await provider.executeAsync(makeContext('LRANGE mylist 0 -1'));
+
+        expect(mockCall).toHaveBeenNthCalledWith(1, 'LLEN', 'mylist');
+        expect(mockCall).toHaveBeenNthCalledWith(2, 'LRANGE', 'mylist', '0', '2');
 
         expect(result.columns).toEqual(['index', 'value']);
         expect(result.rows).toEqual([
@@ -283,7 +294,7 @@ describe('RedisDataExplorerProvider', () => {
     // -----------------------------------------------------------------------
 
     it('should normalise SMEMBERS response to member column', async () => {
-        mockCall.mockResolvedValueOnce(['alpha', 'beta']);
+        mockCall.mockResolvedValueOnce(['0', ['alpha', 'beta']]);
 
         const result = await provider.executeAsync(makeContext('SMEMBERS myset'));
 
@@ -311,7 +322,7 @@ describe('RedisDataExplorerProvider', () => {
     // -----------------------------------------------------------------------
 
     it('should normalise MGET response mapping keys to values', async () => {
-        mockCall.mockResolvedValueOnce(['val1', null, 'val3']);
+        mockPipelineExec.mockResolvedValueOnce([[null, 'val1'], [null, 4], [null, 1], [null, ''], [null, 0], [null, 0], [null, 'val3'], [null, 4], [null, 1]]);
 
         const result = await provider.executeAsync(makeContext('MGET k1 k2 k3'));
 
@@ -403,7 +414,7 @@ describe('RedisDataExplorerProvider', () => {
     // -----------------------------------------------------------------------
 
     it('should populate source, language, defaultOutputFormat, and rowCount', async () => {
-        mockCall.mockResolvedValueOnce(['k1', 'k2']);
+        mockCall.mockResolvedValueOnce(['0', ['k1', 'k2']]);
 
         const result = await provider.executeAsync(makeContext('KEYS *'));
 

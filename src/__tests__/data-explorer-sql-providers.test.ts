@@ -73,7 +73,12 @@ vi.mock('pg', () => {
         this.query = mockPgQuery;
         this.end = mockPgEnd;
     });
-    return { Client };
+    class Query {
+        constructor(config: object) {
+            Object.assign(this, config);
+        }
+    }
+    return { Client, Query };
 });
 
 // ---------------------------------------------------------------------------
@@ -90,7 +95,15 @@ vi.mock('mysql2/promise', () => ({
 
 vi.mock('mssql', () => ({
     connect: vi.fn().mockResolvedValue(mockPool),
+    // The provider opens a pool of its own per request: a fake pool that is the mock pool
+    ConnectionPool: Object.assign(
+        vi.fn(function (this: any) {
+            Object.assign(this, mockPool, { connect: vi.fn().mockResolvedValue(undefined) });
+        }),
+        { parseConnectionString: vi.fn().mockReturnValue({}) },
+    ),
     NVarChar: 'NVarChar',
+    Int: 'Int',
     Transaction: vi.fn(function (this: any) {
         this.begin = mockMssqlBegin;
         this.rollback = mockMssqlRollback;
@@ -250,38 +263,24 @@ describe('PostgresDataExplorerProvider', () => {
     // getSchemaAsync
     // -----------------------------------------------------------------------
 
-    it('should return tables with columns and primary key info', async () => {
-        mockPgQuery
-            // Tables
-            .mockResolvedValueOnce({
-                rows: [
-                    { table_name: 'users', table_type: 'BASE TABLE' },
-                    { table_name: 'user_view', table_type: 'VIEW' },
-                ],
-            })
-            // Columns for 'users'
-            .mockResolvedValueOnce({
-                rows: [
-                    { column_name: 'id', data_type: 'integer', is_nullable: 'NO' },
-                    { column_name: 'name', data_type: 'character varying', is_nullable: 'YES' },
-                ],
-            })
-            // PK for 'users'
-            .mockResolvedValueOnce({ rows: [{ column_name: 'id' }] })
-            // Columns for 'user_view'
-            .mockResolvedValueOnce({
-                rows: [{ column_name: 'id', data_type: 'integer', is_nullable: 'NO' }],
-            })
-            // PK for 'user_view'
-            .mockResolvedValueOnce({ rows: [] });
+    it('should return tables with columns and primary key info (one catalog query)', async () => {
+        mockPgQuery.mockResolvedValueOnce({
+            rows: [
+                { schema_name: 'public', table_name: 'users', kind: 'r', column_name: 'id', data_type: 'integer', nullable: false, is_primary: true },
+                { schema_name: 'public', table_name: 'users', kind: 'r', column_name: 'name', data_type: 'character varying(120)', nullable: true, is_primary: false },
+                { schema_name: 'public', table_name: 'user_view', kind: 'v', column_name: 'id', data_type: 'integer', nullable: false, is_primary: false },
+            ],
+        });
 
         const schema = await provider.getSchemaAsync(makeProviderOptions('pg-db'));
 
+        expect(mockPgQuery).toHaveBeenCalledTimes(1);
         expect(schema.source).toBe('pg-db');
         expect(schema.tables).toHaveLength(2);
 
         const usersTable = schema.tables.find((t) => t.name === 'users')!;
         expect(usersTable.type).toBe('table');
+        expect(usersTable.namespace).toBe('public');
 
         const idCol = usersTable.columns.find((c) => c.name === 'id')!;
         expect(idCol.primaryKey).toBe(true);
@@ -397,34 +396,19 @@ describe('MysqlDataExplorerProvider', () => {
     // getSchemaAsync
     // -----------------------------------------------------------------------
 
-    it('should return tables with columns', async () => {
-        mockMysqlExecute
-            // Tables
-            .mockResolvedValueOnce([
-                [
-                    { table_name: 'orders', table_type: 'BASE TABLE' },
-                    { table_name: 'order_view', table_type: 'VIEW' },
-                ],
-                [],
-            ])
-            // Columns for 'orders'
-            .mockResolvedValueOnce([
-                [
-                    { COLUMN_NAME: 'order_id', DATA_TYPE: 'int', IS_NULLABLE: 'NO', COLUMN_KEY: 'PRI' },
-                    { COLUMN_NAME: 'amount', DATA_TYPE: 'decimal', IS_NULLABLE: 'YES', COLUMN_KEY: '' },
-                ],
-                [],
-            ])
-            // Columns for 'order_view'
-            .mockResolvedValueOnce([
-                [
-                    { COLUMN_NAME: 'order_id', DATA_TYPE: 'int', IS_NULLABLE: 'NO', COLUMN_KEY: '' },
-                ],
-                [],
-            ]);
+    it('should return tables with columns (one catalog query)', async () => {
+        mockMysqlExecute.mockResolvedValueOnce([
+            [
+                { table_name: 'orders', table_type: 'BASE TABLE', column_name: 'order_id', column_type: 'int', is_nullable: 'NO', column_key: 'PRI' },
+                { table_name: 'orders', table_type: 'BASE TABLE', column_name: 'amount', column_type: 'decimal(10,2)', is_nullable: 'YES', column_key: '' },
+                { table_name: 'order_view', table_type: 'VIEW', column_name: 'order_id', column_type: 'int', is_nullable: 'NO', column_key: '' },
+            ],
+            [],
+        ]);
 
         const schema = await provider.getSchemaAsync(makeProviderOptions('mysql-db'));
 
+        expect(mockMysqlExecute).toHaveBeenCalledTimes(1);
         expect(schema.source).toBe('mysql-db');
         expect(schema.tables).toHaveLength(2);
 
@@ -562,31 +546,18 @@ describe('MssqlDataExplorerProvider', () => {
     // getSchemaAsync
     // -----------------------------------------------------------------------
 
-    it('should return tables with columns and identity-based primary keys', async () => {
-        mockMssqlQuery
-            // Tables
-            .mockResolvedValueOnce({
-                recordset: [
-                    { TABLE_NAME: 'Customers', TABLE_TYPE: 'BASE TABLE' },
-                    { TABLE_NAME: 'CustomerView', TABLE_TYPE: 'VIEW' },
-                ],
-            })
-            // Columns for 'Customers'
-            .mockResolvedValueOnce({
-                recordset: [
-                    { COLUMN_NAME: 'CustomerID', DATA_TYPE: 'int', IS_NULLABLE: 'NO', IS_IDENTITY: 1 },
-                    { COLUMN_NAME: 'FullName', DATA_TYPE: 'nvarchar', IS_NULLABLE: 'YES', IS_IDENTITY: null },
-                ],
-            })
-            // Columns for 'CustomerView'
-            .mockResolvedValueOnce({
-                recordset: [
-                    { COLUMN_NAME: 'CustomerID', DATA_TYPE: 'int', IS_NULLABLE: 'NO', IS_IDENTITY: null },
-                ],
-            });
+    it('should return tables with columns and real primary keys (one catalog query)', async () => {
+        mockMssqlQuery.mockResolvedValueOnce({
+            recordset: [
+                { schema_name: 'dbo', table_name: 'Customers', kind: 'U ', column_name: 'CustomerID', type_name: 'int', max_length: 4, precision: 10, scale: 0, is_nullable: 0, is_primary: 1 },
+                { schema_name: 'dbo', table_name: 'Customers', kind: 'U ', column_name: 'FullName', type_name: 'nvarchar', max_length: 200, precision: 0, scale: 0, is_nullable: 1, is_primary: 0 },
+                { schema_name: 'dbo', table_name: 'CustomerView', kind: 'V ', column_name: 'CustomerID', type_name: 'int', max_length: 4, precision: 10, scale: 0, is_nullable: 0, is_primary: 0 },
+            ],
+        });
 
         const schema = await provider.getSchemaAsync(makeProviderOptions('mssql-db'));
 
+        expect(mockMssqlQuery).toHaveBeenCalledTimes(1);
         expect(schema.source).toBe('mssql-db');
         expect(schema.tables).toHaveLength(2);
 
@@ -594,13 +565,14 @@ describe('MssqlDataExplorerProvider', () => {
         expect(customersTable.type).toBe('table');
 
         const pkCol = customersTable.columns.find((c) => c.name === 'CustomerID')!;
-        expect(pkCol.primaryKey).toBe(true);   // IS_IDENTITY === 1
+        expect(pkCol.primaryKey).toBe(true);   // from sys.indexes.is_primary_key
         expect(pkCol.nullable).toBe(false);
         expect(pkCol.type).toBe('int');
 
         const nameCol = customersTable.columns.find((c) => c.name === 'FullName')!;
-        expect(nameCol.primaryKey).toBe(false); // IS_IDENTITY is null
+        expect(nameCol.primaryKey).toBe(false);
         expect(nameCol.nullable).toBe(true);
+        expect(nameCol.type).toBe('nvarchar(100)');
 
         const viewTable = schema.tables.find((t) => t.name === 'CustomerView')!;
         expect(viewTable.type).toBe('view');
@@ -635,7 +607,7 @@ describe('SQL providers on read-only sources', () => {
         expect(result.success).toBe(true);
         expect(mockPgQuery.mock.calls.map((c) => c[0])).toEqual([
             'BEGIN READ ONLY',
-            { text: 'SELECT 1 AS id', queryMode: 'extended' },
+            { text: 'SELECT 1 AS id', queryMode: 'extended', rowMode: 'array' },
             'ROLLBACK',
         ]);
     });
@@ -651,7 +623,7 @@ describe('SQL providers on read-only sources', () => {
         expect(result.error).toContain('read-only transaction');
         expect(mockPgQuery.mock.calls.map((c) => c[0])).toEqual([
             'BEGIN READ ONLY',
-            { text: 'DELETE FROM t', queryMode: 'extended' },
+            { text: 'DELETE FROM t', queryMode: 'extended', rowMode: 'array' },
             'ROLLBACK',
         ]);
     });
@@ -660,7 +632,7 @@ describe('SQL providers on read-only sources', () => {
         mockPgQuery.mockResolvedValue({ fields: [], rows: [] });
         const provider = new PostgresDataExplorerProvider({ connectionString: 'postgresql://x' });
         await provider.executeAsync(makeContext('UPDATE t SET a = 1'));
-        expect(mockPgQuery.mock.calls.map((c) => c[0])).toEqual([{ text: 'UPDATE t SET a = 1', queryMode: 'extended' }]);
+        expect(mockPgQuery.mock.calls.map((c) => c[0])).toEqual([{ text: 'UPDATE t SET a = 1', queryMode: 'extended', rowMode: 'array' }]);
     });
 
     it('MySQL runs the query in START TRANSACTION READ ONLY and rolls back', async () => {
@@ -669,7 +641,8 @@ describe('SQL providers on read-only sources', () => {
         const provider = new MysqlDataExplorerProvider({ connectionString: 'mysql://x' });
         const result = await provider.executeAsync(readOnlyContext('SELECT 1 AS id'));
         expect(result.success).toBe(true);
-        expect(mockMysqlQuery.mock.calls.map((c) => c[0])).toEqual(['START TRANSACTION READ ONLY', 'ROLLBACK']);
+        // the session reads dates in UTC first (a real driver builds Dates in the time zone of the process otherwise)
+        expect(mockMysqlQuery.mock.calls.map((c) => c[0])).toEqual(["SET time_zone = '+00:00'", 'SET SESSION TRANSACTION READ ONLY', 'START TRANSACTION READ ONLY', 'ROLLBACK']);
     });
 
     it('SQL Server runs the query in a transaction that is rolled back', async () => {
@@ -712,7 +685,7 @@ describe('SQL providers bind @name parameters', () => {
         expect(result.success).toBe(true);
         expect(mockPgQuery.mock.calls.map((c) => c[0])).toEqual([
             'BEGIN READ ONLY',
-            { text: 'SELECT id FROM t WHERE a = $1 AND id IN ($2, $3) AND d >= $4 AND b = $1', values: ['x', 1, 2, from], queryMode: 'extended' },
+            { text: 'SELECT id FROM t WHERE a = $1 AND id IN ($2, $3) AND d >= $4 AND b = $1', values: ['x', 1, 2, from], queryMode: 'extended', rowMode: 'array' },
             'ROLLBACK',
         ]);
     });
@@ -721,7 +694,7 @@ describe('SQL providers bind @name parameters', () => {
         mockPgQuery.mockResolvedValue({ fields: [], rows: [] });
         const provider = new PostgresDataExplorerProvider({ connectionString: 'postgresql://x' });
         await provider.executeAsync(withParams('SELECT 1 WHERE n = @n', { n: "'; DROP TABLE x; --" }));
-        expect(mockPgQuery.mock.calls[0][0]).toEqual({ text: 'SELECT 1 WHERE n = $1', values: ["'; DROP TABLE x; --"], queryMode: 'extended' });
+        expect(mockPgQuery.mock.calls[0][0]).toEqual({ text: 'SELECT 1 WHERE n = $1', values: ["'; DROP TABLE x; --"], queryMode: 'extended', rowMode: 'array' });
     });
 
     it('Postgres answers a missing parameter with its code, without running anything', async () => {

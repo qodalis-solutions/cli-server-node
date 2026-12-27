@@ -15,6 +15,7 @@ const { mockRequest, MockClient } = vi.hoisted(() => {
 });
 
 vi.mock('@elastic/elasticsearch', () => ({
+    Serializer: class {},
     Client: MockClient,
 }));
 
@@ -61,7 +62,8 @@ describe('ElasticsearchDataExplorerProvider', () => {
     });
 
     it('should construct the ES Client with the provided node URL', () => {
-        expect(MockClient).toHaveBeenCalledWith({ node: 'http://localhost:9200' });
+        // an answer is read up to 64 MiB, whatever the row cap (finding: no path reads without a bound)
+        expect(MockClient).toHaveBeenCalledWith({ node: 'http://localhost:9200', Serializer: expect.any(Function), maxResponseSize: 67108864, maxCompressedResponseSize: 67108864 });
     });
 
     // -----------------------------------------------------------------------
@@ -203,9 +205,10 @@ describe('ElasticsearchDataExplorerProvider', () => {
         const result = await provider.executeAsync(makeContext('GET /my-index/_search'));
 
         expect(result.success).toBe(true);
-        expect(result.columns).toEqual(['_id', 'title', 'author']);
-        expect(result.rows[0]).toEqual(['doc1', 'Hello', 'Alice']);
-        expect(result.rows[1]).toEqual(['doc2', 'World', 'Bob']);
+        // Hits lead with the metadata columns, then the _source keys
+        expect(result.columns).toEqual(['_id', '_index', '_score', 'title', 'author']);
+        expect(result.rows[0]).toEqual(['doc1', undefined, undefined, 'Hello', 'Alice']);
+        expect(result.rows[1]).toEqual(['doc2', undefined, undefined, 'World', 'Bob']);
         expect(result.rowCount).toBe(2);
     });
 
@@ -224,7 +227,7 @@ describe('ElasticsearchDataExplorerProvider', () => {
         expect(result.columns).toContain('_id');
         expect(result.columns).toContain('field_a');
         expect(result.columns).toContain('field_b');
-        expect(result.rows[0]).toHaveLength(3); // _id, field_a, field_b (field_b => undefined)
+        expect(result.rows[0]).toHaveLength(5); // _id, _index, _score, field_a, field_b (field_b => undefined)
     });
 
     it('should return empty rows for _search with no hits', async () => {
@@ -233,7 +236,7 @@ describe('ElasticsearchDataExplorerProvider', () => {
         const result = await provider.executeAsync(makeContext('GET /my-index/_search'));
 
         expect(result.success).toBe(true);
-        expect(result.columns).toEqual(['_id']);
+        expect(result.columns).toEqual(['_id', '_index', '_score']);
         expect(result.rows).toHaveLength(0);
     });
 
