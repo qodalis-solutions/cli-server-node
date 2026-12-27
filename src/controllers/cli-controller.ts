@@ -116,7 +116,11 @@ export function createCliController(
         logger.debug('Executing command: %s', command.command);
 
         const abortController = new AbortController();
-        req.on('close', () => abortController.abort());
+        // The response's close, not the request's: the request's fires once its body is read (Node 16+), which would abort
+        // every command that awaits something (a database, a prompt) at once. A client that goes away ends the response early.
+        res.on('close', () => {
+            if (!res.writableEnded) abortController.abort();
+        });
 
         const started = Date.now();
         let response: Awaited<ReturnType<ICliCommandExecutorService['executeAsync']>> | undefined;
