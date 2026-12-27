@@ -3,6 +3,7 @@
  * column masking, rate limits, audit and export flags (spec: web-cli
  * docs/superpowers/specs/2026-11-12-data-explorer-hardening-design.md).
  */
+import { confirmedRun } from './helpers/dx-confirm';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'http';
 import express from 'express';
@@ -211,7 +212,10 @@ describe('allowed objects', () => {
             expect(objectsError(o, q), q).toContain("'secrets'");
             expect(readOnlyError(L.Sql, q.replace('FROM secrets', 'FROM secrets; DELETE FROM users')), q).toBeDefined();
         }
-        for (const q of ["SELECT $$ a ' b $$ FROM users", 'SELECT `name` FROM `users` WHERE x = "a"', 'SELECT * FROM [dbo].[users]']) {
+        // `$$ ... $$` is a string on PostgreSQL only: a source without a dialect must pass every reading, so it needs the dialect (follow-up 7)
+        expect(objectsError({ ...o, dialect: 'mssql' }, 'SELECT * FROM [dbo].[users]')).toBeUndefined();
+        expect(objectsError({ ...o, dialect: 'postgres' }, "SELECT $$ a ' b $$ FROM users")).toBeUndefined();
+        for (const q of ['SELECT `name` FROM `users` WHERE x = "a"']) {
             expect(objectsError(o, q), q).toBeUndefined();
             expect(readOnlyError(L.Sql, q), q).toBeUndefined();
         }
@@ -400,7 +404,7 @@ describe('name case hint', () => {
             },
             opts(o),
         );
-        return new DataExplorerExecutor(registry).executeAsync({ source: 'db', query: 'SELECT 1' });
+        return confirmedRun(new DataExplorerExecutor(registry), { source: 'db', query: 'SELECT 1' });
     }
 
     it('adds the hint on a new line to a failed SQL query (answered or thrown)', async () => {
@@ -538,7 +542,6 @@ describe('masked columns', () => {
             'SELECT * FROM users',
             'SELECT email FROM users',
             'SELECT DISTINCT u.email, name FROM users u',
-            'SELECT TOP 5 email FROM users',
             'SELECT password_hash FROM users;',
             'SELECT * FROM phones',
             'SELECT p.number FROM phones AS p',
@@ -546,6 +549,9 @@ describe('masked columns', () => {
         ]) {
             expect(maskedColumnError(o, q), q).toBeUndefined();
         }
+        // TOP is T-SQL only: a source without a dialect must pass every reading (follow-up 7)
+        expect(maskedColumnError({ ...o, dialect: 'mssql' }, 'SELECT TOP 5 email FROM users')).toBeUndefined();
+        expect(maskedColumnError({ ...o, dialect: 'mssql' }, 'SELECT TOP (10) email FROM users')).toBeUndefined();
     });
 
     it('refuses every other use', () => {
@@ -569,7 +575,9 @@ describe('masked columns', () => {
         ]) {
             expect(maskedColumnError(o, q), q).toContain('can only be selected by its own name');
         }
-        expect(maskedColumnError(o, 'SELECT email AS e FROM users')).toBe("Masked column 'email' can only be selected by its own name");
+        expect(maskedColumnError(o, 'SELECT email AS e FROM users')).toBe(
+            "Masked column 'email' can only be selected by its own name: it is inside an expression or with an alias. Select it as a plain item of the outermost SELECT list, without an alias, and filter, sort or join on other columns",
+        );
     });
 
     it('refuses whole rows and Unicode-escaped names', () => {
@@ -577,10 +585,11 @@ describe('masked columns', () => {
             'SELECT u FROM users u',
             'SELECT row_to_json(u) FROM users AS u',
             "SELECT * FROM users WHERE users::text LIKE '%@%'",
-            'WITH x AS (SELECT * FROM users) SELECT x FROM x',
         ]) {
             expect(maskedColumnError(o, q), q).toContain('is a whole row');
         }
+        // `*` inside a CTE is refused by its own rule (follow-up 7)
+        expect(maskedColumnError(o, 'WITH x AS (SELECT * FROM users) SELECT x FROM x')).toContain('anywhere but as a complete plain item');
         expect(maskedColumnError(o, 'SELECT u FROM users u')).toBe("'u' is a whole row and this source masks columns: select its columns by name");
         expect(maskedColumnError(o, 'SELECT U&"\\0065mail" AS e FROM users')).toBe(
             'This source masks columns: write names without Unicode escapes (U&"...")',
@@ -624,8 +633,8 @@ describe('DataExplorerExecutor', () => {
 
     it('runs writes when readOnly is false', async () => {
         const { executor, executeAsync } = setup({ readOnly: false });
-        expect((await executor.executeAsync({ source: 'db', query: 'DELETE FROM users' })).success).toBe(true);
-        expect(executeAsync).toHaveBeenCalledOnce();
+        expect((await confirmedRun(executor, { source: 'db', query: 'DELETE FROM users' })).success).toBe(true);
+        expect(executeAsync).toHaveBeenCalledTimes(2);
     });
 
     it('skips the check for providers that only read', async () => {
@@ -686,7 +695,7 @@ describe('DataExplorerExecutor', () => {
     it('refuses masked columns under another name before the provider runs, and audits it', async () => {
         const { executor, audit, executeAsync } = setup({ maskColumns: ['email'] });
         const res = await executor.executeAsync({ source: 'db', query: 'SELECT email AS e FROM users' }, { userId: 'u1' });
-        expect(res).toMatchObject({ success: false, errorCode: 'masked_column', error: "Masked column 'email' can only be selected by its own name" });
+        expect(res).toMatchObject({ success: false, errorCode: 'masked_column', error: expect.stringContaining("Masked column 'email' can only be selected by its own name") });
         expect(executeAsync).not.toHaveBeenCalled();
         expect(audit[0].metadata.error).toBe(res.error);
     });
