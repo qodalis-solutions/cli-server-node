@@ -130,6 +130,12 @@ export function roleIn(project: { private: boolean }, members: readonly MemberLi
     return project.private ? null : 'viewer';
 }
 
+/** Whether the account, or one of its groups, is in the project's members list (`tasks:admin` and a public project give a role without it). */
+export function isMemberOf(members: readonly MemberLike[], subject: AccessSubject): boolean {
+    const groups = new Set(subject.groups.map((g) => g.toLowerCase()));
+    return members.some((m) => (m.kind === 'user' ? subject.userId !== undefined && m.subjectId === subject.userId : groups.has(m.subjectId.toLowerCase())));
+}
+
 /** Whether an account (an assignee, a mention) can see a project: the same rule as {@link roleIn} for someone else. */
 export const canSeeProject = (project: { private: boolean }, members: readonly MemberLike[], subject: AccessSubject): boolean => roleIn(project, members, subject) !== null;
 
@@ -308,6 +314,17 @@ export function addedMentionNames(before: string, after: string): string[] {
     const had = new Set(parseMentions(before).map((n) => n.toLowerCase()));
     return parseMentions(after).filter((n) => !had.has(n.toLowerCase()));
 }
+
+// ---------------------------------------------------------------------------------------------------------------- names
+
+/** A name compared loosely, the matcher of the commands and tools: case, and spaces, `-` and `_` count alike (`in-progress` is `In progress`). */
+export const looseName = (text: string): string => String(text ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+
+/**
+ * The status filter's key (spec section 18): the loose name without its separators at all, so `inprogress` finds "In progress" as well. A superset of
+ * {@link looseName} (names equal under it have the same key); the commands keep picking a status by `looseName`, as the shared vectors say.
+ */
+export const compactName = (text: string): string => String(text ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
 
 // ---------------------------------------------------------------------------------------------------------------- dates
 

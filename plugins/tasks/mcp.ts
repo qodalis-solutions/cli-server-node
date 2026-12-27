@@ -140,6 +140,7 @@ export class TasksMcpToolProvider {
                         status: { type: 'string', description: 'A status of the project (name or id)' },
                         priority,
                         dueAt: { ...dateText('The due date, or null to clear it'), type: ['string', 'null'] },
+                        startAt: { ...dateText('The start date, or null to clear it'), type: ['string', 'null'] },
                         assignees: { type: 'array', items: { type: 'string' }, description: 'Replace the assignees (user names)', maxItems: LIMITS.assigneesPerTask },
                         addAssignees: { type: 'array', items: { type: 'string' }, maxItems: LIMITS.assigneesPerTask },
                         removeAssignees: { type: 'array', items: { type: 'string' }, maxItems: LIMITS.assigneesPerTask },
@@ -158,6 +159,7 @@ export class TasksMcpToolProvider {
                         const body: Record<string, unknown> = { expectedVersion: args.expectedVersion };
                         for (const key of ['title', 'description', 'priority', 'assignees', 'addAssignees', 'removeAssignees', 'addLabels', 'removeLabels']) if (args[key] !== undefined && args[key] !== null) body[key] = args[key];
                         if (args.dueAt === null || str(args.dueAt)) body.dueAt = args.dueAt;
+                        if (args.startAt === null || str(args.startAt)) body.startAt = args.startAt;
                         if (str(args.status)) body.statusId = (await a.statusOf(caller, await a.projectOf(caller, r), String(args.status))).id;
                         return ok(await s.updateTask(caller, r, body));
                     }
@@ -168,6 +170,7 @@ export class TasksMcpToolProvider {
                             status: str(args.status),
                             priority: str(args.priority),
                             due: args.dueAt === null ? null : str(args.dueAt),
+                            start: args.startAt === null ? null : str(args.startAt),
                             assignees: list(args.assignees),
                             addAssignees: list(args.addAssignees),
                             removeAssignees: list(args.removeAssignees),

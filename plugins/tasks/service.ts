@@ -25,6 +25,7 @@ import {
     parseProjectRef,
     parseTaskRef,
     roleAtLeast,
+    isMemberOf,
     roleIn,
     textLength,
     workflowProblems,
@@ -157,6 +158,8 @@ export interface ProjectView {
     archivedAt: string | null;
     version: number;
     role: Role;
+    /** Whether the account, or one of its groups, is in the members list: `role` is also given by `tasks:admin` and by a public project. */
+    member: boolean;
     createdAt: string;
     updatedAt: string;
     taskCount?: number;
@@ -181,6 +184,7 @@ interface ProjectContext {
     project: ProjectRecord;
     members: MemberRecord[];
     role: Role;
+    member: boolean;
 }
 
 interface TaskContext extends ProjectContext {
@@ -321,7 +325,7 @@ export class TasksService {
         if (!project || role === null) throw TasksError.notFound();
         if (!roleAtLeast(role, need)) throw TasksError.forbidden(`the project role ${need}`);
         if (need !== 'viewer' && project.archivedAt) throw TasksError.archived();
-        return { project, members, role };
+        return { project, members, role, member: isMemberOf(members, access.subject) };
     }
 
     /** A task by `KEY-n` or id, with its project: the reads are the same whether the task is missing or hidden. */
@@ -388,11 +392,16 @@ export class TasksService {
         return day;
     }
 
-    private date(value: unknown, field: string): string | null {
-        if (value === null) return null;
-        const iso = typeof value === 'string' ? parseDateText(value) : null;
-        if (iso === null) throw TasksError.invalidField(field, `${field} must be an ISO 8601 date or time, or null`);
-        return iso;
+    /**
+     * A start (spec section 18): the words and days of {@link resolveDueAt}, resolved the same way, answered as the stored day
+     * `YYYY-MM-DDT00:00:00.000Z`. A start keeps its time of day, unlike a due date (it is an instant): an ISO date-time is kept as the instant it names.
+     */
+    resolveStartAt(value: unknown, field = 'startAt'): string | null {
+        if (typeof value === 'string') {
+            const instant = parseDateText(value.trim());
+            if (instant !== null) return instant;
+        }
+        return this.resolveDueAt(value, field);
     }
 
     private oneOf<T extends string>(value: unknown, field: string, list: readonly T[]): T {
@@ -486,8 +495,8 @@ export class TasksService {
 
     // ------------------------------------------------------------------ views
 
-    private projectView(p: ProjectRecord, role: Role, extra: Partial<ProjectView> = {}): ProjectView {
-        return { id: p.id, key: p.key, name: p.name, description: p.description, private: p.private, archived: p.archivedAt !== null, archivedAt: p.archivedAt, version: p.version, role, createdAt: p.createdAt, updatedAt: p.updatedAt, ...extra };
+    private projectView(p: ProjectRecord, role: Role, member: boolean, extra: Partial<ProjectView> = {}): ProjectView {
+        return { id: p.id, key: p.key, name: p.name, description: p.description, private: p.private, archived: p.archivedAt !== null, archivedAt: p.archivedAt, version: p.version, role, member, createdAt: p.createdAt, updatedAt: p.updatedAt, ...extra };
     }
 
     private statusView = (s: StatusRecord): StatusView => ({ id: s.id, name: s.name, category: s.category, position: s.position, color: s.color });
@@ -693,7 +702,7 @@ export class TasksService {
         const members = await this.store.getMembersOf(page.items.map((p) => p.id));
         return {
             total: page.total,
-            items: page.items.map((p) => this.projectView(p, roleIn(p, members.filter((m) => m.projectId === p.id), access.subject) ?? 'viewer', { taskCount: p.taskCount, openCount: p.openCount })),
+            items: page.items.map((p) => this.projectView(p, roleIn(p, members.filter((m) => m.projectId === p.id), access.subject) ?? 'viewer', isMemberOf(members.filter((m) => m.projectId === p.id), access.subject), { taskCount: p.taskCount, openCount: p.openCount })),
         };
     }
 
@@ -720,10 +729,10 @@ export class TasksService {
             if (err instanceof KeyTakenError) throw TasksError.keyTaken(project.key);
             throw err;
         }
-        const ctx: ProjectContext = { project, members, role: 'admin' };
+        const ctx: ProjectContext = { project, members, role: 'admin', member: isMemberOf(members, access.subject) };
         this.audit(access, 'project.create', project.key);
         await this.emit('task:project-changed', access, ctx, { fields: ['created'] });
-        return this.projectView(project, 'admin', { statuses: statuses.map(this.statusView), labels: [], taskCount: 0, openCount: 0 });
+        return this.projectView(project, 'admin', ctx.member, { statuses: statuses.map(this.statusView), labels: [], taskCount: 0, openCount: 0 });
     }
 
     private defaultStatuses(projectId: string): StatusRecord[] {
@@ -737,7 +746,7 @@ export class TasksService {
         const access = await this.access(caller);
         const ctx = await this.project(access, ref, 'viewer');
         const [statuses, labels] = await Promise.all([this.store.listStatuses(ctx.project.id), this.store.listLabels(ctx.project.id)]);
-        return this.projectView(ctx.project, ctx.role, { statuses: statuses.map(this.statusView), labels: labels.map(this.labelView) });
+        return this.projectView(ctx.project, ctx.role, ctx.member, { statuses: statuses.map(this.statusView), labels: labels.map(this.labelView) });
     }
 
     async updateProject(caller: TasksCaller, ref: string, input: unknown) {
@@ -756,12 +765,12 @@ export class TasksService {
         const result = await this.store.updateProject(ctx.project.id, expected, patch, this.stamp());
         if (!result.ok) {
             if (result.reason === 'not_found') throw TasksError.notFound();
-            throw TasksError.conflict({ project: this.projectView(result.current, ctx.role) });
+            throw TasksError.conflict({ project: this.projectView(result.current, ctx.role, ctx.member) });
         }
         const next: ProjectContext = { ...ctx, project: result.value };
         this.audit(access, 'project.update', ctx.project.key);
         await this.emit('task:project-changed', access, next, { fields: Object.keys(patch) });
-        return this.projectView(result.value, ctx.role);
+        return this.projectView(result.value, ctx.role, ctx.member);
     }
 
     async archive(caller: TasksCaller, ref: string, archived: boolean) {
@@ -769,12 +778,12 @@ export class TasksService {
         // Unarchiving must work on an archived project: the archived check is for what changes inside it
         const ctx = await this.project(access, ref, 'viewer');
         if (!roleAtLeast(ctx.role, 'admin')) throw TasksError.forbidden('the project role admin');
-        if ((ctx.project.archivedAt !== null) === archived) return this.projectView(ctx.project, ctx.role);
+        if ((ctx.project.archivedAt !== null) === archived) return this.projectView(ctx.project, ctx.role, ctx.member);
         const result = await this.store.updateProject(ctx.project.id, undefined, { archivedAt: archived ? this.stamp() : null }, this.stamp());
         if (!result.ok) throw TasksError.notFound();
         this.audit(access, archived ? 'project.archive' : 'project.unarchive', ctx.project.key);
         await this.emit('task:project-changed', access, { ...ctx, project: result.value }, { fields: ['archived'] });
-        return this.projectView(result.value, ctx.role);
+        return this.projectView(result.value, ctx.role, ctx.member);
     }
 
     /** Deleting a project is for `tasks:admin`, with its key typed as confirmation. */
@@ -994,7 +1003,7 @@ export class TasksService {
         if (body.description !== undefined) out.description = this.text(body.description, 'description', LIMITS.description, { trim: false });
         if (body.priority !== undefined) out.priority = this.oneOf(body.priority, 'priority', PRIORITIES);
         if (body.dueAt !== undefined) out.dueAt = this.resolveDueAt(body.dueAt, 'dueAt');
-        if (body.startAt !== undefined) out.startAt = this.date(body.startAt, 'startAt');
+        if (body.startAt !== undefined) out.startAt = this.resolveStartAt(body.startAt, 'startAt');
         const start = out.startAt !== undefined ? out.startAt : (task?.startAt ?? null);
         const due = out.dueAt !== undefined ? out.dueAt : (task?.dueAt ?? null);
         if ((out.startAt !== undefined || out.dueAt !== undefined) && start && due && start.slice(0, 10) > due.slice(0, 10)) throw TasksError.invalidField('startAt', 'startAt is after dueAt');

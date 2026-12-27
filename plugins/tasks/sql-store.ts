@@ -24,7 +24,7 @@ import type {
     StatusRecord,
     TaskRecord,
 } from './model';
-import { planPlacementAsync } from './model';
+import { compactName, planPlacementAsync } from './model';
 import { rankAfter, spreadRanks } from './ranks';
 import {
     KeyTakenError,
@@ -442,7 +442,9 @@ export class SqlTasksStore implements TasksStore {
     async getProject(by: { id: string } | { key: string }): Promise<ProjectRecord | undefined> {
         return this.session(async ({ db, t, q }) => {
             const rows = await db.query<Row>(`SELECT ${PROJECT_COLUMNS.map(q).join(', ')} FROM ${t('Projects')} WHERE ${'id' in by ? q('Id') : q('Key')} = ?`, ['id' in by ? by.id : by.key]);
-            return rows.length ? SqlTasksStore.project(rows[0]) : undefined;
+            // A key is compared exactly: SQL Server and MySQL compare text case-insensitively by default, so `demo` would find `DEMO`
+            const found = rows.find((r) => 'id' in by || String(r.Key) === by.key);
+            return found ? SqlTasksStore.project(found) : undefined;
         });
     }
 
@@ -732,7 +734,8 @@ export class SqlTasksStore implements TasksStore {
             };
             if (query.projectId) add(`t.${q('ProjectId')} = ?`, query.projectId);
             if (query.statusId) add(`t.${q('StatusId')} = ?`, query.statusId);
-            if (query.statusName) add(`LOWER(st.${q('Name')}) = ?`, query.statusName.toLowerCase());
+            // The name matches ignoring case, spaces, dashes and underscores (`compactName`), on the stored name too; the status table is small and joined by its key
+            if (query.statusName) add(`REPLACE(REPLACE(REPLACE(LOWER(st.${q('Name')}), ' ', ''), '-', ''), '_', '') = ?`, compactName(query.statusName));
             if (query.category === 'open') add(`st.${q('Category')} <> 'done'`);
             else if (query.category) add(`st.${q('Category')} = ?`, query.category);
             if (query.assigneeId) add(`EXISTS (SELECT 1 FROM ${t('Assignees')} a WHERE a.${q('TaskId')} = t.${q('Id')} AND a.${q('UserId')} = ?)`, query.assigneeId);

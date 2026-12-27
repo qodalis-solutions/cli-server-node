@@ -1,7 +1,7 @@
 import { TasksError } from './errors';
-import { PRIORITIES, parseTaskRef, roleAtLeast, type Priority, type StatusCategory } from './model';
+import { PRIORITIES, looseName, parseTaskRef, roleAtLeast, type Priority, type StatusCategory } from './model';
 import type { TasksCaller, TasksService } from './service';
-import { parseDueText, serverTimeZone } from './when';
+import { serverTimeZone } from './when';
 
 /**
  * The verbs of the `todo` commands and the MCP tools: one place that turns what a person types (a ref in lower case, `@ann`, a status or a label
@@ -23,8 +23,7 @@ export const normalizeKey = (text: string): string => String(text ?? '').trim().
 /** A person as typed: `@ann` and `ann` are `ann`. */
 export const personName = (text: string): string => String(text ?? '').trim().replace(/^@/, '');
 
-/** A name compared loosely: case, and spaces, `-` and `_` count alike (`in-progress` is `In progress`). */
-export const looseName = (text: string): string => String(text ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+export { looseName };
 
 export interface StatusLike {
     id: string;
@@ -113,6 +112,8 @@ export interface EditInput {
     description?: string;
     /** The text as typed (the service resolves it), or `null` to clear it. */
     due?: string | null;
+    /** The text as typed (the service resolves it), or `null` to clear it. */
+    start?: string | null;
     priority?: string;
     status?: string;
     addAssignees?: string[];
@@ -129,13 +130,6 @@ export class TasksActions {
         private readonly clock: () => Date = () => new Date(),
         private readonly timeZone: () => string = serverTimeZone,
     ) {}
-
-    /** A start text as the API's `startAt`: a date or time, or `null` (cleared). Words are counted here; the due date's are resolved by the service. */
-    start(text: string): string | null {
-        const parsed = parseDueText(text, this.clock(), { timeZone: this.timeZone(), allowClear: true });
-        if (!parsed.ok) throw TasksError.invalidField('start', parsed.message);
-        return parsed.value;
-    }
 
     priority(text: string): Priority {
         const t = String(text ?? '').trim().toLowerCase();
@@ -200,7 +194,7 @@ export class TasksActions {
         if (input.labels?.length) body.labels = await this.labelIds(caller, project, input.labels);
         if (input.status) body.statusId = (await this.statusOf(caller, project, input.status)).id;
         if (input.due) body.dueAt = input.due;
-        if (input.start) body.startAt = this.start(input.start);
+        if (input.start) body.startAt = input.start;
         if (input.parent) body.parentId = normalizeRef(input.parent);
         return this.service.createTask(caller, body);
     }
@@ -212,6 +206,7 @@ export class TasksActions {
         if (input.description !== undefined) body.description = input.description;
         if (input.priority) body.priority = this.priority(input.priority);
         if (input.due !== undefined) body.dueAt = input.due;
+        if (input.start !== undefined) body.startAt = input.start;
         if (input.assignees) body.assignees = input.assignees.map(personName);
         if (input.addAssignees?.length) body.addAssignees = input.addAssignees.map(personName);
         if (input.removeAssignees?.length) body.removeAssignees = input.removeAssignees.map(personName);
@@ -221,7 +216,7 @@ export class TasksActions {
             if (input.removeLabels?.length) body.removeLabels = await this.labelIds(caller, key, input.removeLabels);
         }
         if (input.status) body.statusId = (await this.statusOf(caller, await this.projectKeyOf(caller, r), input.status)).id;
-        if (!Object.keys(body).length) throw TasksError.invalidRequest('nothing to change: give a title, --due, --priority, -l or -a');
+        if (!Object.keys(body).length) throw TasksError.invalidRequest('nothing to change: give a title, --due, --start, --priority, -l or -a');
         return this.service.updateTaskLatest(caller, r, body);
     }
 

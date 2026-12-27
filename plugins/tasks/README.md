@@ -107,7 +107,24 @@ date, with 400 `invalid_field` on `dueAt`.
 "Today" is the calendar day in the tasks time zone, for every judgement of the plugin: a task is **overdue** when its day is
 before today and its status is not done (a task due today is not overdue); `due=today` is the day equal to today; `due=week` is
 today up to today plus 6 days; My work's `due` is every open assigned task due up to today plus 3 days (overdue ones included); the
-daily reminders look at the same days. `startAt` is still an instant (a start after the due day is refused: the days are compared).
+daily reminders look at the same days. `startAt` takes the same words and days (`POST /tasks`, `PUT /tasks/{ref}`, `tasks_create`,
+`tasks_update`, `todo add|edit --start`; a word is answered as the day `YYYY-MM-DDT00:00:00.000Z`; `null` clears, `none` is refused by the API),
+but it is still an instant: an ISO date-time is kept with its time of day (a start after the due day is refused: the days are compared).
+
+## Status names
+
+A status in a filter or a command is a name or an id. `GET /tasks?status=`, `tasks_list` and `todo ls --status` match a name ignoring case,
+spaces, dashes and underscores (`in-progress`, `IN_PROGRESS`, `inprogress` and `In progress` are the same status), for one project and across
+projects (the same name in several projects finds all of them); an id matches exactly. The commands and tools that pick a status or a label by
+name use the matcher without the last step (`todo move x inprogress` is refused, as `todo move x in-progress` is accepted: spaces, dashes and
+underscores count alike but are not dropped, as the shared vectors say). The SQL store normalises the stored name in the statement (`REPLACE(REPLACE(REPLACE(LOWER(name), ' ', ''), '-', ''), '_', '')`).
+
+## Projects: `role` and `member`
+
+Every project in `GET /projects`, `GET /projects/{key}` and `tasks_projects` carries `role` (what the account can do there) and `member`
+(`true` when the account, or one of its groups, is in the project's members list). `tasks:admin` has the role `admin` on every project whether or
+not it is in the list, and so has a role on a public project it is not in (`viewer`): `member` tells these apart, so a client that wants "a project
+that is mine" checks `member: true` and `role: 'admin'`.
 
 ## Settings
 

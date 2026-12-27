@@ -55,7 +55,7 @@ const LIST_SPEC: LineSpec = {
     short: SHORT,
 };
 const ADD_SPEC: LineSpec = { values: ['project', 'due', 'start', 'priority', 'status', 'description', 'parent'], lists: ['assignee', 'label'], bools: ['json'], short: SHORT };
-const EDIT_SPEC: LineSpec = { values: ['due', 'priority', 'status', 'description'], lists: ['assignee', 'label'], bools: ['json'], short: SHORT };
+const EDIT_SPEC: LineSpec = { values: ['due', 'start', 'priority', 'status', 'description'], lists: ['assignee', 'label'], bools: ['json'], short: SHORT };
 const REF_SPEC: LineSpec = { values: [], lists: [], bools: ['json', 'yes'], short: {} };
 const ASSIGN_SPEC: LineSpec = { values: [], lists: [], bools: ['json', 'only'], short: {} };
 const BOARD_SPEC: LineSpec = { values: ['project'], lists: [], bools: ['json'], short: SHORT };
@@ -193,7 +193,7 @@ class AddProcessor extends TodoProcessor {
         param('assignee', 'Assign to @user (repeat or separate with commas)', ['a']),
         param('label', 'A label of the project (repeat or separate with commas)', ['l']),
         param('due', 'ISO date or time, today, tomorrow, a weekday (fri) or +3d', ['d']),
-        param('start', 'Start date (as --due)'),
+        param('start', 'Start date or time (as --due)'),
         param('priority', 'none, low, medium, high or urgent'),
         param('status', 'A status of the project (default: the first todo status)'),
         param('description', 'The description (markdown)'),
@@ -215,7 +215,7 @@ class AddProcessor extends TodoProcessor {
             assignees: splitList(line.lists.assignee),
             labels: splitList(line.lists.label),
             due: v.due !== undefined && isClearWord(v.due) ? undefined : v.due,
-            start: v.start,
+            start: v.start !== undefined && isClearWord(v.start) ? undefined : v.start,
             parent: v.parent,
         });
         if (line.bools.has('json')) json(out, task);
@@ -230,6 +230,7 @@ class EditProcessor extends TodoProcessor {
     protected spec = EDIT_SPEC;
     parameters = [
         param('due', 'ISO date or time, today, tomorrow, a weekday, +3d, or none to clear', ['d']),
+        param('start', 'Start date or time (as --due), or none to clear'),
         param('priority', 'none, low, medium, high or urgent'),
         param('label', 'Labels to add (+name or name) or remove (-name)', ['l']),
         param('assignee', 'People to add (+@user or @user) or remove (-@user)', ['a']),
@@ -249,6 +250,7 @@ class EditProcessor extends TodoProcessor {
             title: title || undefined,
             description: v.description,
             due: v.due === undefined ? undefined : isClearWord(v.due) ? null : v.due,
+            start: v.start === undefined ? undefined : isClearWord(v.start) ? null : v.start,
             priority: v.priority,
             status: v.status,
             addLabels: labels.add,
