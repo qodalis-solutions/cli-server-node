@@ -243,7 +243,7 @@ With the flows plugin mounted (in either order; neither imports the other) the p
   | `tasks.update` | `ref`\*, `title`, `description`, `priority`, `due`, `clearDue`, `start`, `clearStart`, `assignees`, `addAssignees`, `removeAssignees`, `addLabels`, `removeLabels` | the task |
   | `tasks.move` | `ref`\*, `status`\* (name) | the task |
   | `tasks.comment` | `ref`\*, `body`\* | the comment (`id`, `author`, `body`, `ref`) |
-  | `tasks.wait` | `ref`\*, `status` or `category` (default `done`), `timeout` (default and longest 30 days) | the task; ports `out`, `timeout`, `deleted` |
+  | `tasks.wait` | `ref`\*, `status` or `category` (default `done`), `timeout` (default 7 days, longest 30 days) | the task; ports `out`, `timeout`, `deleted` |
 
   `due` and `start` take the words of section "Due dates". Error codes: `not_found`, `forbidden`, `invalid_field` (also an unknown status or
   label name), `invalid_request` (`tasks.update` with nothing to change), `project_archived`, `conflict`, `config_error`. `tasks.update` and

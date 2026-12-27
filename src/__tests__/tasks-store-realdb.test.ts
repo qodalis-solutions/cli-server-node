@@ -123,6 +123,25 @@ describe.each(STORE_KINDS)('tasks store: ranks and link rows (%s)', (kind) => {
         expect(await store.claimReminderRun('2026-12-27', at(2))).toBe(true);
     });
 
+    it('the tasks of a run are those whose sourceRef is the run id or starts with `<runId>:`; a run id that begins another is not it, and LIKE wildcards in an id are literal', async () => {
+        const { store } = await setup();
+        const s = await seed(store);
+        const make = (sourceRef: string, n: number) => store.createTask(newTask({ projectId: s.project.id, statusId: s.statuses[0].id, source: 'flows', sourceRef }), at(n));
+        // `ab` is a prefix of `abc`; `a_b` and `a%b` would match `aXb` and `aXXb` as LIKE patterns; `[a]` is a MSSQL character class
+        const refs = ['ab:n1:1', 'ab:n2:1', 'ab', 'abc:n1:1', 'abc:n1:2', 'abc', 'aXb:n1:1', 'aXXb:n1:1', 'a_b:n1:1', 'a%b:n1:1', 'a!b:n1:1', 'a:n1:1', '[a]:n1:1'];
+        for (const [i, r] of refs.entries()) await make(r, i + 1);
+        const count = (runId: string) => store.countFlowTasks({ runId });
+        expect(await count('ab')).toBe(3);
+        expect(await count('abc')).toBe(3);
+        expect(await count('a')).toBe(1);
+        expect(await count('a_b')).toBe(1);
+        expect(await count('a%b')).toBe(1);
+        expect(await count('a!b')).toBe(1);
+        expect(await count('[a]')).toBe(1);
+        expect(await count('a%')).toBe(0);
+        expect(await count('nothing')).toBe(0);
+    });
+
     it('a project key is compared exactly: `rb` is not `RB`', async () => {
         const { store } = await setup();
         const s = await seed(store, { key: 'RB' });

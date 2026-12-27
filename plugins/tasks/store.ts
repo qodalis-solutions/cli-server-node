@@ -217,10 +217,10 @@ export interface TasksStore {
     /** Inserts a task with the next number of its project, taken in the same transaction (a failed insert takes none), with its activity, watchers and mentions. Throws {@link StatusGoneError} when its status does not exist in the project at that moment. */
     createTask(task: NewTask, now: string): Promise<CreatedTask>;
     /**
-     * How many tasks flows made: of one run (`sourceRefPrefix` is `<runId>:`), or by one flow actor (`reporterId`) since a time. Deleted tasks count: a
+     * How many tasks flows made: of one run (`runId`: `sourceRef` is the id or starts with `<runId>:`, so a run id that begins another's does not count its tasks; `sourceRefPrefix` is a plain prefix), or by one flow actor (`reporterId`) since a time. Deleted tasks count: a
      * limit is about what a flow did, not what is left.
      */
-    countFlowTasks(by: { sourceRefPrefix: string } | { reporterId: string; since: string }): Promise<number>;
+    countFlowTasks(by: { sourceRefPrefix: string } | { runId: string } | { reporterId: string; since: string }): Promise<number>;
     getTask(by: { id: string } | { projectId: string; number: number }): Promise<TaskRecord | undefined>;
     listTasks(query: TaskQuery): Promise<Page<TaskRow>>;
     /** The first `perStatus` tasks of every status of the project, by rank, with each status's total. */

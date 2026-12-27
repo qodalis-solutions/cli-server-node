@@ -647,6 +647,10 @@ export class FlowEngine {
             if (tok.result?.error) return this.failStep(w, node, tok, row, { code: tok.result.error.code, message: tok.result.error.message });
             // Woken by a signal: its result decides the port; woken by the clock: the step timed out
             const delivered = tok.result ?? { port: 'timeout', output: { timedOut: true } };
+            // Left by the clock: the rows of this visit's event waits were never delivered, so they go now (not when the run ends)
+            if (!tok.result && (node.type === 'control.waitForEvent' || this.options.registry.get(node.type)?.parksOnEvents === true)) {
+                await this.store.deleteEventWaits({ runId: w.run.id, stepId: node.id, tokenId: String(w.state.visits[node.id] ?? 1) });
+            }
             const out = delivered.output === undefined ? null : delivered.output;
             if (w.run.debug) {
                 this.traceEvent(w, row, 'resumed', tok.result ? `signal: ${delivered.port}` : 'timer');

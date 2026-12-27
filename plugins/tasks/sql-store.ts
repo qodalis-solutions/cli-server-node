@@ -766,12 +766,14 @@ export class SqlTasksStore implements TasksStore {
         for (const id of new Set(ids)) await SqlTasksStore.insertOnce(c, table, ['TaskId', column, 'CreatedAt', 'UpdatedAt'], [taskId, id, now, now], ['TaskId', column]);
     }
 
-    async countFlowTasks(by: { sourceRefPrefix: string } | { reporterId: string; since: string }): Promise<number> {
+    async countFlowTasks(by: { sourceRefPrefix: string } | { runId: string } | { reporterId: string; since: string }): Promise<number> {
         return this.session(async ({ db, t, q }) => {
             const rows =
                 'sourceRefPrefix' in by
                     ? await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND ${q('SourceRef')} LIKE ? ESCAPE '!'`, ['flows', `${likeEscape(by.sourceRefPrefix)}%`])
-                    : await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND ${q('ReporterId')} = ? AND ${q('CreatedAt')} >= ?`, ['flows', by.reporterId, by.since]);
+                    : 'runId' in by
+                      ? await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND (${q('SourceRef')} = ? OR ${q('SourceRef')} LIKE ? ESCAPE '!')`, ['flows', by.runId, `${likeEscape(by.runId)}:%`])
+                      : await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Tasks')} WHERE ${q('Source')} = ? AND ${q('ReporterId')} = ? AND ${q('CreatedAt')} >= ?`, ['flows', by.reporterId, by.since]);
             return num(rows[0]?.N);
         });
     }

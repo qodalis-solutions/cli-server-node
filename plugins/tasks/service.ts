@@ -428,7 +428,7 @@ export class TasksService {
         const perRun = this.settings.flowTasksPerRun ?? DEFAULT_FLOW_TASKS_PER_RUN;
         const perHour = this.settings.flowTasksPerHour ?? DEFAULT_FLOW_TASKS_PER_HOUR;
         if (perRun <= 0 && perHour <= 0) return;
-        const inRun = perRun > 0 && flow.runId ? await this.store.countFlowTasks({ sourceRefPrefix: flow.runId }) : 0;
+        const inRun = perRun > 0 && flow.runId ? await this.store.countFlowTasks({ runId: flow.runId }) : 0;
         const since = new Date(this.now().getTime() - 3_600_000).toISOString();
         const inHour = perHour > 0 ? await this.store.countFlowTasks({ reporterId: flowActorId(flow.id), since }) : 0;
         const decided = flowLimitDecision({ perRun, perHour, inRun, inHour });
