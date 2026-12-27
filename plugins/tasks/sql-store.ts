@@ -51,7 +51,7 @@ import {
 export const TASKS_MIGRATION_SOURCE = 'qcli-tasks';
 
 /** Base names of the tables; the full name is the prefix (default `Qcli`) + `Tasks` + this: `QcliTasksProjects`, ... */
-export const TASKS_TABLES = ['Projects', 'Members', 'Statuses', 'Labels', 'Tasks', 'Assignees', 'TaskLabels', 'Comments', 'Activity', 'Watchers', 'Mentions'] as const;
+export const TASKS_TABLES = ['Projects', 'Members', 'Statuses', 'Labels', 'Tasks', 'Assignees', 'TaskLabels', 'Comments', 'Activity', 'Watchers', 'Mentions', 'ReminderRuns'] as const;
 type TableBase = (typeof TASKS_TABLES)[number];
 
 export interface TasksTableOptions extends Pick<CliTableNameOptions, 'tablePrefix' | 'schema' | 'tables'> {}
@@ -107,34 +107,44 @@ async function indexExists(db: CliSqlSession, table: string, index: string, sche
     }
 }
 
-/** The tasks tables as migrations (source `qcli-tasks`, migration `1`). */
+/** What the migrations share: the column types of the dialect, and a `create` that makes a table and its indexes one by one (a run that stopped halfway is completed by the next). */
+function tableKit(db: CliSqlSession, names: Record<TableBase, string>, schema: string | undefined) {
+    const d = db.dialect;
+    const t = TYPES[d];
+    const q = (name: string) => quoteIdent(d, name);
+    const qt = (base: TableBase) => quoteTable(d, names[base], schema);
+    const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
+    const stamps = [col('CreatedAt', t.time), col('UpdatedAt', t.time)];
+    const index = (base: TableBase, name: string, columns: string[], unique = false): TableIndex => ({
+        base,
+        name: `${unique ? 'UX' : 'IX'}_${names[base]}_${name}`,
+        sql: `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(`${unique ? 'UX' : 'IX'}_${names[base]}_${name}`)} ON ${qt(base)} (${columns.map(q).join(', ')})`,
+    });
+    const create = async (base: TableBase, columns: string[], primaryKey: string[], indexes: TableIndex[] = []) => {
+        const table = names[base];
+        if (!(await tableExists(db, table, schema))) {
+            await db.exec(`CREATE TABLE ${qt(base)} (${[...columns, ...stamps, `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${primaryKey.map(q).join(', ')})`].join(', ')})`);
+        }
+        for (const idx of indexes) if (!(await indexExists(db, table, idx.name, schema))) await db.exec(idx.sql);
+    };
+    return { t, col, index, create };
+}
+
+/** The tasks tables as migrations (source `qcli-tasks`: `1` the tables of projects and tasks, `2` the reminder runs). */
 export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSource {
     const names = tableNames(options);
     const schema = options.schema;
+    const dropTables = (bases: readonly TableBase[]) => async (db: CliSqlSession) => {
+        for (const base of [...bases].reverse()) {
+            if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
+        }
+    };
     return codeSource(TASKS_MIGRATION_SOURCE, [
         {
             id: '1',
             name: 'tasks tables',
             up: async (db) => {
-                const d = db.dialect;
-                const t = TYPES[d];
-                const q = (name: string) => quoteIdent(d, name);
-                const qt = (base: TableBase) => quoteTable(d, names[base], schema);
-                const col = (name: string, type: string, nullable = false) => `${q(name)} ${type} ${nullable ? 'NULL' : 'NOT NULL'}`;
-                const stamps = [col('CreatedAt', t.time), col('UpdatedAt', t.time)];
-                const index = (base: TableBase, name: string, columns: string[], unique = false): TableIndex => ({
-                    base,
-                    name: `${unique ? 'UX' : 'IX'}_${names[base]}_${name}`,
-                    sql: `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${q(`${unique ? 'UX' : 'IX'}_${names[base]}_${name}`)} ON ${qt(base)} (${columns.map(q).join(', ')})`,
-                });
-                // A table and its indexes are checked one by one: a run that stopped after the table (or after some indexes) is completed by the next
-                const create = async (base: TableBase, columns: string[], primaryKey: string[], indexes: TableIndex[] = []) => {
-                    const table = names[base];
-                    if (!(await tableExists(db, table, schema))) {
-                        await db.exec(`CREATE TABLE ${qt(base)} (${[...columns, ...stamps, `CONSTRAINT ${q(`PK_${table}`)} PRIMARY KEY (${primaryKey.map(q).join(', ')})`].join(', ')})`);
-                    }
-                    for (const idx of indexes) if (!(await indexExists(db, table, idx.name, schema))) await db.exec(idx.sql);
-                };
+                const { t, col, index, create } = tableKit(db, names, schema);
                 await create(
                     'Projects',
                     [col('Id', t.key), col('Key', t.short), col('Name', t.name), col('Description', t.long), col('Private', t.int), col('ArchivedAt', t.time, true), col('NextNumber', t.int), col('Version', t.int)],
@@ -194,11 +204,17 @@ export function tasksMigrations(options: TasksTableOptions = {}): CliMigrationSo
                     [index('Mentions', 'UserId_ReadAt', ['UserId', 'ReadAt']), index('Mentions', 'TaskId', ['TaskId'])],
                 );
             },
-            down: async (db) => {
-                for (const base of [...TASKS_TABLES].reverse()) {
-                    if (await tableExists(db, names[base], schema)) await db.exec(`DROP TABLE ${quoteTable(db.dialect, names[base], schema)}`);
-                }
+            down: dropTables(TASKS_TABLES.filter((base) => base !== 'ReminderRuns')),
+        },
+        {
+            // One row per day the daily reminders ran (spec section 17): the copy of the server whose insert succeeds sends them
+            id: '2',
+            name: 'reminder runs',
+            up: async (db) => {
+                const { t, col, create } = tableKit(db, names, schema);
+                await create('ReminderRuns', [col('Day', t.short), col('StartedAt', t.time)], ['Day']);
             },
+            down: dropTables(['ReminderRuns']),
         },
     ]);
 }
@@ -705,7 +721,7 @@ export class SqlTasksStore implements TasksStore {
             if (query.parentId === 'none') add(`t.${q('ParentId')} IS NULL`);
             else if (query.parentId) add(`t.${q('ParentId')} = ?`, query.parentId);
             if (query.due === 'none') add(`t.${q('DueAt')} IS NULL`);
-            else if (query.due === 'overdue') add(`t.${q('DueAt')} < ? AND st.${q('Category')} <> 'done'`, query.now);
+            else if (query.due === 'overdue') add(`t.${q('DueAt')} < ? AND st.${q('Category')} <> 'done'`, query.startOfToday);
             else if (query.due === 'today') add(`t.${q('DueAt')} >= ? AND t.${q('DueAt')} < ?`, query.startOfToday, query.endOfToday);
             else if (query.due === 'week') add(`t.${q('DueAt')} >= ? AND t.${q('DueAt')} < ?`, query.startOfToday, query.endOfWeek);
             if (query.dueFrom !== undefined) add(`t.${q('DueAt')} >= ?`, query.dueFrom);
@@ -971,14 +987,42 @@ export class SqlTasksStore implements TasksStore {
         return this.session(async ({ db, t, q }) => (await db.query<Row>(`SELECT ${q('UserId')} FROM ${t('Watchers')} WHERE ${q('TaskId')} = ? ORDER BY ${q('UserId')}`, [taskId])).map((r) => String(r.UserId)));
     }
 
-    async markMentionsRead(taskId: string, userId: string, now: string): Promise<void> {
-        await this.session(({ db, t, q }) => db.query(`UPDATE ${t('Mentions')} SET ${q('ReadAt')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('TaskId')} = ? AND ${q('UserId')} = ? AND ${q('ReadAt')} IS NULL`, [now, now, taskId, userId]));
+    async markMentionsRead(userId: string, scope: AccessScope, now: string, taskIds?: string[]): Promise<number> {
+        return this.tx(async (c) => {
+            const { db, t, q } = c;
+            // Without task ids: the tasks of the scope that hold an unread mention of the user (a deleted task and one out of scope never)
+            let ids = taskIds;
+            if (!ids) {
+                const { from, params } = SqlTasksStore.myWorkFrom(c, 'mentioned', { userId, scope, limit: 0, dueBefore: now });
+                ids = (await db.query<Row>(`SELECT t.${q('Id')} AS ${q('Id')} ${from}`, params)).map((r) => String(r.Id));
+            }
+            let marked = 0;
+            for (const part of chunks(ids)) {
+                const where = `${q('UserId')} = ? AND ${q('ReadAt')} IS NULL AND ${q('TaskId')} IN (${marks(part.length)})`;
+                const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Mentions')} WHERE ${where}`, [userId, ...part]))[0]?.N);
+                if (!n) continue;
+                await db.query(`UPDATE ${t('Mentions')} SET ${q('ReadAt')} = ?, ${q('UpdatedAt')} = ? WHERE ${where}`, [now, now, userId, ...part]);
+                marked += n;
+            }
+            return marked;
+        });
     }
 
-    async markAllMentionsRead(userId: string, now: string): Promise<number> {
+    async claimReminderRun(day: string, now: string): Promise<boolean> {
+        try {
+            await this.session(({ db, t, q }) => db.query(`INSERT INTO ${t('ReminderRuns')} (${['Day', 'StartedAt', 'CreatedAt', 'UpdatedAt'].map(q).join(', ')}) VALUES (?, ?, ?, ?)`, [day, now, now, now]));
+            return true;
+        } catch (err) {
+            // The day is the primary key: a row that exists is the claim of another run
+            if (isUniqueViolation(err)) return false;
+            throw err;
+        }
+    }
+
+    async pruneReminderRuns(before: string): Promise<number> {
         return this.session(async ({ db, t, q }) => {
-            const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('Mentions')} WHERE ${q('UserId')} = ? AND ${q('ReadAt')} IS NULL`, [userId]))[0]?.N);
-            if (n) await db.query(`UPDATE ${t('Mentions')} SET ${q('ReadAt')} = ?, ${q('UpdatedAt')} = ? WHERE ${q('UserId')} = ? AND ${q('ReadAt')} IS NULL`, [now, now, userId]);
+            const n = num((await db.query<Row>(`SELECT COUNT(*) AS ${q('N')} FROM ${t('ReminderRuns')} WHERE ${q('StartedAt')} < ?`, [before]))[0]?.N);
+            if (n) await db.query(`DELETE FROM ${t('ReminderRuns')} WHERE ${q('StartedAt')} < ?`, [before]);
             return n;
         });
     }

@@ -292,7 +292,7 @@ export class MemoryTasksStore implements TasksStore {
                 if (t.dueAt !== null) return false;
             } else {
                 if (t.dueAt === null) return false;
-                if (q.due === 'overdue' && !(t.dueAt < q.now && status?.category !== 'done')) return false;
+                if (q.due === 'overdue' && !(t.dueAt < q.startOfToday && status?.category !== 'done')) return false;
                 if (q.due === 'today' && !(t.dueAt >= q.startOfToday && t.dueAt < q.endOfToday)) return false;
                 if (q.due === 'week' && !(t.dueAt >= q.startOfToday && t.dueAt < q.endOfWeek)) return false;
             }
@@ -447,13 +447,31 @@ export class MemoryTasksStore implements TasksStore {
         return this.watchers.filter((w) => w.taskId === taskId).map((w) => w.userId).sort();
     }
 
-    async markMentionsRead(taskId: string, userId: string, now: string): Promise<void> {
-        for (const m of this.mentions) if (m.taskId === taskId && m.userId === userId && m.readAt === null) m.readAt = now;
+    async markMentionsRead(userId: string, scope: AccessScope, now: string, taskIds?: string[]): Promise<number> {
+        const wanted = taskIds ? new Set(taskIds) : undefined;
+        let n = 0;
+        for (const m of this.mentions) {
+            if (m.userId !== userId || m.readAt !== null || (wanted && !wanted.has(m.taskId))) continue;
+            const task = this.tasks.get(m.taskId);
+            const project = task ? this.projects.get(task.projectId) : undefined;
+            if (!task || task.deletedAt !== null || !project || !this.visible(project, scope)) continue;
+            m.readAt = now;
+            n++;
+        }
+        return n;
     }
 
-    async markAllMentionsRead(userId: string, now: string): Promise<number> {
+    private readonly reminderRuns = new Map<string, string>();
+
+    async claimReminderRun(day: string, now: string): Promise<boolean> {
+        if (this.reminderRuns.has(day)) return false;
+        this.reminderRuns.set(day, now);
+        return true;
+    }
+
+    async pruneReminderRuns(before: string): Promise<number> {
         let n = 0;
-        for (const m of this.mentions) if (m.userId === userId && m.readAt === null) (m.readAt = now), n++;
+        for (const [day, at] of [...this.reminderRuns]) if (at < before) (this.reminderRuns.delete(day), n++);
         return n;
     }
 

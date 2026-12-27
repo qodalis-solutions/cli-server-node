@@ -68,8 +68,10 @@ export interface TaskQuery {
     qRef?: { key: string; number: number };
     sort: { field: TaskSortField; desc: boolean };
     paging: PageRequest;
-    /** The boundaries of the due filters, as ISO times (the clock of the service). */
-    now: string;
+    /**
+     * The boundaries of the due filters, as stored days (`YYYY-MM-DDT00:00:00.000Z`) of the tasks time zone (spec section 17): `overdue` is a day
+     * before {@link startOfToday} (and not done), `today` is [startOfToday, endOfToday), `week` is [startOfToday, endOfWeek).
+     */
     startOfToday: string;
     endOfToday: string;
     endOfWeek: string;
@@ -133,8 +135,7 @@ export interface MyWorkQuery {
     scope: AccessScope;
     /** At most this many rows of each kind asked for. */
     limit: number;
-    now: string;
-    /** `due`: tasks due before this time. */
+    /** `due`: tasks due on a day before this one (a stored day, `YYYY-MM-DDT00:00:00.000Z`): today plus 3 days at most, and every overdue one. */
     dueBefore: string;
 }
 
@@ -234,9 +235,17 @@ export interface TasksStore {
     addWatchers(taskId: string, userIds: string[], now: string): Promise<void>;
     removeWatcher(taskId: string, userId: string): Promise<void>;
     listWatchers(taskId: string): Promise<string[]>;
-    markMentionsRead(taskId: string, userId: string, now: string): Promise<void>;
-    /** Marks every unread mention of the user read; returns how many mentions were unread. */
-    markAllMentionsRead(userId: string, now: string): Promise<number>;
+    /**
+     * Marks the user's unread mentions read and answers how many mention rows changed. With `taskIds`: on those tasks; without: on every task
+     * `scope` sees (a deleted task is never counted). Only the user's own rows are touched.
+     */
+    markMentionsRead(userId: string, scope: AccessScope, now: string, taskIds?: string[]): Promise<number>;
+
+    // ---- the daily reminders
+    /** Records that the reminders of a day (`YYYY-MM-DD`) started; false when another run (another copy of the server) already did. */
+    claimReminderRun(day: string, now: string): Promise<boolean>;
+    /** Removes the runs that started before this time; answers how many. */
+    pruneReminderRuns(before: string): Promise<number>;
 
     // ---- my work
     myWork(kind: MyWorkKind, query: MyWorkQuery): Promise<MyWorkRow[]>;

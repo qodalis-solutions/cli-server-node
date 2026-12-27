@@ -16,10 +16,10 @@ const query = (over: Partial<TaskQuery> = {}): TaskQuery => ({
     scope: { all: true },
     sort: { field: 'created', desc: false },
     paging: paging(1, 100),
-    now: at(1000),
-    startOfToday: at(900),
-    endOfToday: at(900 + 86_400),
-    endOfWeek: at(900 + 7 * 86_400),
+    // Today is 26 December 2026 (the days are stored as `YYYY-MM-DDT00:00:00.000Z`)
+    startOfToday: '2026-12-26T00:00:00.000Z',
+    endOfToday: '2026-12-27T00:00:00.000Z',
+    endOfWeek: '2027-01-02T00:00:00.000Z',
     ...over,
 });
 
@@ -105,7 +105,7 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
         expect(await store.updateTask(t.id, { set: { title: 'moved' }, activity: [], watchers: [], mentions: [], now: at(4) })).toMatchObject({ ok: true, value: { version: 3 } });
         expect((await store.listActivity(t.id, paging())).items).toEqual(activity);
         expect(await store.updateTask(uuid(), { set: {}, activity: [], watchers: [], mentions: [], now: at(5) })).toEqual({ ok: false, reason: 'not_found' });
-        expect((await store.myWork('mentioned', { userId: 'u3', scope: { all: true }, limit: 10, now: at(10), dueBefore: at(100) })).map((r) => r.task.id)).toEqual([t.id]);
+        expect((await store.myWork('mentioned', { userId: 'u3', scope: { all: true }, limit: 10, dueBefore: at(100) })).map((r) => r.task.id)).toEqual([t.id]);
     });
 
     describe('lists', () => {
@@ -118,9 +118,9 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
             await store.insertLabel(bug, at(0));
             const mk = (p: typeof a, status: number, over: Record<string, unknown>) =>
                 store.createTask(newTask({ projectId: p.project.id, statusId: p.statuses[status].id, ...over }), at(1));
-            const t1 = await mk(a, 1, { title: 'Write docs', description: 'about the API', assignees: ['u1'], priority: 'low', createdAt: at(10), dueAt: at(990) });
-            const t2 = await mk(a, 2, { title: 'Fix login', assignees: ['u1', 'u2'], labels: [bug.id], priority: 'urgent', createdAt: at(20), dueAt: at(1100), reporterId: 'u2' });
-            const t3 = await mk(a, 3, { title: 'Ship it', priority: 'medium', createdAt: at(30), completedAt: at(30), dueAt: at(500) });
+            const t1 = await mk(a, 1, { title: 'Write docs', description: 'about the API', assignees: ['u1'], priority: 'low', createdAt: at(10), dueAt: '2026-12-25T00:00:00.000Z' });
+            const t2 = await mk(a, 2, { title: 'Fix login', assignees: ['u1', 'u2'], labels: [bug.id], priority: 'urgent', createdAt: at(20), dueAt: '2026-12-26T00:00:00.000Z', reporterId: 'u2' });
+            const t3 = await mk(a, 3, { title: 'Ship it', priority: 'medium', createdAt: at(30), completedAt: at(30), dueAt: '2026-12-24T00:00:00.000Z' });
             const t4 = await mk(a, 1, { title: 'Sub of docs', parentId: t1.id, createdAt: at(40), rank: 'W' });
             const t5 = await mk(b, 1, { title: 'Secret plan', createdAt: at(50), priority: 'high', assignees: ['u1'] });
             return { store, a, b, bug, t1, t2, t3, t4, t5, statements: ts.statements };
@@ -158,15 +158,20 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
             expect(await f({ projectId: a.project.id, category: 'todo', assigneeId: 'u1' })).toEqual([t1.id]);
         });
 
-        it('filters by due: overdue (not done), today, this week, none', async () => {
+        it('filters by due day: overdue (a day before today, not done), today, this week (today to today plus 6), none', async () => {
             const { store, t1, t2, t3, t4, t5 } = await world();
             const f = async (due: TaskQuery['due']) => ids((await store.listTasks(query({ due }))).items);
-            // now = at(1000), today from at(900): t1 (990) is overdue and due today, t3 (500) is overdue but done and not today, t2 (1100) is due today
+            // today is 26 December: t1 is due yesterday (overdue), t2 today (not overdue), t3 the day before but done
             expect(await f('overdue')).toEqual([t1.id]);
-            expect(await f('today')).toEqual([t1.id, t2.id]);
-            expect(await f('week')).toEqual([t1.id, t2.id]);
+            expect(await f('today')).toEqual([t2.id]);
+            expect(await f('week')).toEqual([t2.id]);
             expect(await f('none')).toEqual([t4.id, t5.id]);
             void t3;
+            // the week ends 1 January (today plus 6): 2 January is not in it
+            await store.updateTask(t4.id, { set: { dueAt: '2027-01-01T00:00:00.000Z' }, activity: [], watchers: [], mentions: [], now: at(2) });
+            await store.updateTask(t5.id, { set: { dueAt: '2027-01-02T00:00:00.000Z' }, activity: [], watchers: [], mentions: [], now: at(2) });
+            expect(await f('week')).toEqual([t2.id, t4.id]);
+            expect(await f('overdue')).toEqual([t1.id]);
         });
 
         it('searches the title, the description and the ref, case-insensitively, and escapes wildcards', async () => {
@@ -421,9 +426,9 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
             await store.removeWatcher(t.id, 'u7');
             expect(await store.listWatchers(t.id)).toEqual(['u2']);
             await store.updateTask(t.id, { set: {}, activity: [], watchers: [], mentions: [{ id: uuid(), taskId: t.id, commentId: null, userId: 'u2', byId: 'u1', at: at(3), readAt: null }], now: at(3) });
-            const q = { userId: 'u2', scope: { all: true } as const, limit: 10, now: at(10), dueBefore: at(100) };
+            const q = { userId: 'u2', scope: { all: true } as const, limit: 10, dueBefore: at(100) };
             expect((await store.myWork('mentioned', q)).map((r) => [r.task.id, r.at])).toEqual([[t.id, at(3)]]);
-            await store.markMentionsRead(t.id, 'u2', at(4));
+            expect(await store.markMentionsRead('u2', { all: true }, at(4), [t.id])).toBe(1);
             expect(await store.myWork('mentioned', q)).toEqual([]);
         });
     });
@@ -443,7 +448,7 @@ describe.each(['memory', 'sql'] as const)('tasks store (%s)', (kind) => {
             await mk(priv, 1, { assignees: ['me'] }); // a private project the scope does not see
             await mk(s, 1, { assignees: ['you'], watchers: ['you'] });
             const watched = await mk(s, 1, { watchers: ['me'], priority: 'high', createdAt: at(7) });
-            const q = { userId: 'me', scope: { userId: 'me', groups: [] }, limit: 10, now: at(50), dueBefore: at(200) };
+            const q = { userId: 'me', scope: { userId: 'me', groups: [] }, limit: 10, dueBefore: at(200) };
             expect((await store.myWork('assigned', q)).map((r) => r.task.id)).toEqual([urgent.id, newer.id, low.id]);
             expect((await store.myWork('due', q)).map((r) => r.task.id)).toEqual([low.id]);
             expect((await store.myWork('watching', q)).map((r) => r.task.id)).toEqual([watched.id, low.id]);
