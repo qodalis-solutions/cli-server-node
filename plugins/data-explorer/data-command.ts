@@ -356,6 +356,18 @@ class DataLeaf extends CliCommandProcessor {
         this.examples = spec.examples;
     }
 
+    /**
+     * An option the sub-command does not declare is a mistake (`--max-row 5`), never ignored: the query would run with the default cap. The names
+     * are compared without case and dashes, so a structured caller's `maxRows` is the declared `max-rows`. `--` ends the options (the parser
+     * puts what follows into the positionals); `value` is the positionals the server adds, `param` is read from the raw line.
+     */
+    private refuseUnknownOptions(command: CliProcessCommand): void {
+        const norm = (name: string): string => name.replace(/^-+/, '').replace(/-/g, '').toLowerCase();
+        const known = new Set(['value', 'param', ...(this.parameters ?? []).flatMap((p) => [p.name, ...(p.aliases ?? [])]).map(norm)]);
+        const unknown = Object.keys(command.args ?? {}).filter((key) => !known.has(norm(key)));
+        if (unknown.length) throw new UsageError(`unknown option ${[...new Set(unknown)].map((key) => `--${key}`).join(', ')}`);
+    }
+
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput, signal?: AbortSignal): Promise<number> {
         const facade = this.facade();
         const json = bool(command, 'json');
@@ -375,6 +387,7 @@ class DataLeaf extends CliCommandProcessor {
             if (flag(command, 'yes', 'y') !== undefined) {
                 throw new UsageError('--yes does not exist on the server: a statement that changes data runs only with --confirm <token> of the answer that listed it.');
             }
+            this.refuseUnknownOptions(command);
             const env: Env = { facade, command, out, call: { caller: facade.currentCaller(), signal }, positionals: getPositionals(command), json };
             return await this.spec.run(env);
         } catch (err) {
@@ -909,6 +922,8 @@ function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProces
 /** The `data` command (the sub-commands call the facade the server shares as `data-explorer.facade`). */
 export class DataCommandProcessor extends CliCommandProcessor {
     command = 'data';
+    /** The 18 `data_*` tools of the data explorer's own provider serve the commands: the command tree is not offered a second time. */
+    exposeToMcp = false;
     description = 'Work with the server\'s data sources: sources, schema, objects, query, browse, export, saved queries';
     documentation =
         'The data explorer from the server\'s command line: what scripts and agents that run server commands use (the browser-side data-explorer plugin runs in the browser and talks to the HTTP API). Every sub-command runs as you, with the permissions, row cap, allowed objects, masking and read-only rules of the REST API. Add --json for exactly the REST JSON. Exit codes: 0 done, 1 failed or refused, 2 a write needs confirmation (re-run with --confirm <token>) or the command line is wrong.\n\n' +

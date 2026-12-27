@@ -1115,7 +1115,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         const deBuilder = builder.dataExplorerBuilder;
         if (!deRouter && deBuilder && (deBuilder.registry.size > 0 || pluginLoaded)) {
             const deExecutor = dataExecutor()!;
-            deBuilder.registry.schemaCache = cache.namespace('data-explorer');
+            deBuilder.registry.schemaCache = cache.namespace('data-explorer', { private: true });
             const dataCaller = dataCallerOf;
             deRouter = createDataExplorerController(deBuilder.registry, deExecutor, {
                 caller: (req) => dataCaller(req.qcliServerAuth, clientAddress(req, trustProxy)),

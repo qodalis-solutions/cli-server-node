@@ -7,6 +7,7 @@ import { createCliServer, type CliServerResult } from '../create-cli-server';
 import { CliJobsBuilder, SYSTEM_JOBS_CALLER, type CliJobsPluginResult } from '../../plugins/jobs/index';
 import { CliMessagingBuilder, type CliMessagingPluginResult } from '../../plugins/messaging/index';
 import { CliFlowsBuilder, SYSTEM_CALLER, type CliFlowsPluginResult } from '../../plugins/flows/index';
+import { CliTasksBuilder, type CliTasksPluginResult } from '../../plugins/tasks/index';
 import { CliEchoCommandProcessor } from '../../demo/src/processors/cli-echo-command-processor';
 import { createAccountAction, helloFromCodeFlow, rollDiceStep } from '../../demo/src/demo-flows';
 import { waitUntil } from './jobs-test-helpers';
@@ -20,6 +21,7 @@ interface Demo {
     cli: CliServerResult;
     jobs: CliJobsPluginResult;
     flows: CliFlowsPluginResult;
+    tasks: CliTasksPluginResult;
     notes: Array<{ key: string; title: string; message: string; severity?: string; link?: string }>;
     requests: string[];
     dispose(): Promise<void>;
@@ -57,6 +59,9 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
     const messaging = new CliMessagingBuilder().secret('demo-secret').setConsoleDir(false).build();
     messaging.service.addBuiltinProvider('capture');
     cli.mountPlugin(messaging);
+    // The example flow task-follow-up uses the tasks plugin's trigger and steps, as the demo mounts it
+    const tasks = new CliTasksBuilder().background(false).useMemory().build();
+    cli.mountPlugin(tasks as never);
     const flows = new CliFlowsBuilder()
         .useMemory()
         .setConsoleDir(false)
@@ -75,7 +80,7 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         .setNotifications(() => notifications)
         .build();
     cli.mountPlugin(flows);
-    await flows.ready;
+    await Promise.all([tasks.ready, flows.ready]);
     await jobs.ready;
     await jobs.scheduler.start();
     const demo: Demo = {
@@ -83,12 +88,14 @@ async function startDemo(answer: unknown = { current: { temperature_2m: 12 } }):
         cli,
         jobs,
         flows,
+        tasks,
         notes,
         requests,
         async dispose() {
             await jobs.scheduler.stop();
             await jobs.dispose();
             await flows.dispose();
+            await tasks.dispose();
             await messaging.dispose?.();
             cli.eventSocketManager.dispose();
             cli.logSocketManager.dispose();
@@ -116,6 +123,7 @@ describe('the demo examples', () => {
             ['debug-me', 'code'],
             ['employee-onboarding', 'code'],
             ['failed-job-alert', 'code'],
+            ['follow-up', 'code'],
             ['hello', 'code'],
             ['hello-from-code', 'code'],
             ['incident-response', 'code'],

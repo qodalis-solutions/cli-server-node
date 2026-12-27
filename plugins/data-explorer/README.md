@@ -323,6 +323,12 @@ reads can be exported", and a text of several statements answers `single_stateme
   appears in a later chunk is exported. An empty result is `[]`.
 - NDJSON: one such object per line, keyed the same way.
 
+### The schema cache is private
+
+A source's schema (after the allowed objects, masks and permissions) is kept in the server's cache namespace `data-explorer`
+(`data-explorer:schema:<source>`). The namespace is **private**: the Cache tab and the cache API list its keys, sizes and expiry and
+never show a value, so a person with `cache:manage` cannot read the table and column names of a source they may not query.
+
 ### Bounded reads
 
 The row cap bounds what the server reads from the database, not only what it returns, so a result is never read into memory in full
@@ -508,7 +514,12 @@ data browse crm users --sort created --desc --size 20 --fields id,email
   MCP tools' answer (the routes answer 204).
 - **Exit codes:** 0 done; 1 failed or refused (`forbidden`, `read_only`, `masked_column`, `invalid_parameter`, an unknown source, ...);
   2 a statement that changes data needs confirmation, or the command line is wrong (a missing argument, an unknown option value,
-  a malformed `--param`).
+  a malformed `--param`, an unknown option).
+- **Unknown options are an error.** An option a sub-command does not declare (`--max-row 5`) answers `unknown option --max-row`
+  (several: `unknown option --a, --b`) with exit code 2 and runs nothing; `--json` prints `{ "error": "unknown option --max-row", "errorCode": "usage" }`.
+  `--` ends the options. (The `todo` command of the tasks plugin says the same with exit code 1.)
+- **Not offered as MCP command tools.** The command sets `exposeToMcp = false`: the `data_*` MCP tools above are the MCP form of
+  these sub-commands, so `tools/list` has each once (no `data_saved_show` next to `data_saved_get`).
 - **Parameters:** `--param name=value` is text; `--param name:type=value` names one of `text`, `integer`, `decimal`, `number`,
   `boolean`, `date`, `datetime`, `null`, `json` (`boolean` takes `true` or `false`, `json` a JSON value, `null` no value). An
   `integer`, `decimal` or `number` stays text on the wire and is bound exactly (beyond 2^53, or more than 15 digits); a value that

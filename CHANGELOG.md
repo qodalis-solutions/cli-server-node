@@ -7,6 +7,14 @@ Notable changes to the Node CLI server packages (`@qodalis/cli-server-node`, `@q
 
 The coming version. Plain summary first, then the changes that need action from whoever runs a server, then the details by change.
 
+### Data explorer and flows together
+
+- **The `data` command is not offered as MCP command tools** (`exposeToMcp = false`): the 18 `data_*` tools stay, and `tools/list` no longer has `data_saved_show` next to `data_saved_get`.
+- **The schema cache namespace `data-explorer` is private**: the Cache tab and the cache API list its keys but never show a value.
+- **The health list scrubs connection secrets**: descriptions and `lastError` pass through the data explorer's `scrubSecrets` after the URL redaction, so `Password=...;`, `pwd=`, `password:` forms, `user:pass@host` and bearer tokens in a driver's error are masked.
+- **`data` refuses an unknown option**: `unknown option --max-row` (exit code 2, nothing runs; `--` ends the options), as `todo` does with exit code 1.
+- The example flow `task-follow-up` (`trigger.task` and the `tasks.*` steps) is in the demo and the flow fixtures.
+
 ### Tasks plugin
 
 - **New plugin `@qodalis/cli-server-plugin-tasks`** (`plugins/tasks`): projects with a board, workflow statuses, labels, members and roles; tasks with a readable ref (`RB-42`), assignees, subtasks, comments with mentions, activity and watchers; `GET /my-work` with providers other plugins register; permissions `tasks:use` and `tasks:admin`; events `task:*` narrowed to the accounts that can see the project; boards and lists cached 10 seconds. Memory store or SQL through the databases plugin (`qcli-tasks`). Every status change is a `task:moved` event (move, update, bulk, status deleted with `moveTo`) and raises the task's version; a task is written into a status only if the status still exists (409 `conflict` otherwise, checked in the write transaction, ranks planned there too); only the mentions an edit adds are checked; the user directory is read through the server cache (30 seconds, dropped on user and group events); unknown body fields are ignored; creating a project with a key in use answers 409 `key_taken` even for a project the caller cannot see. Needs the users and databases plugins. Not yet: per-person notification preferences.
