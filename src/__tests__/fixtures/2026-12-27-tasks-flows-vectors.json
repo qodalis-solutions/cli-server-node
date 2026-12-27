@@ -1592,6 +1592,195 @@
           "name": "Cancelled"
         }
       ]
+    },
+    {
+      "name": "a comment that was added starts",
+      "config": {
+        "on": [
+          "commented"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:commented",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "commentAction": "added"
+        }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ],
+      "expect": {
+        "start": true
+      }
+    },
+    {
+      "name": "a comment that was edited does not",
+      "config": {
+        "on": [
+          "commented"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:commented",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "commentAction": "edited"
+        }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ],
+      "expect": {
+        "start": false,
+        "reason": "event"
+      }
+    },
+    {
+      "name": "a comment that was deleted does not",
+      "config": {
+        "on": [
+          "commented"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:commented",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO",
+          "commentAction": "deleted"
+        }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ],
+      "expect": {
+        "start": false,
+        "reason": "event"
+      }
+    },
+    {
+      "name": "a comment event that says nothing of the action starts",
+      "config": {
+        "on": [
+          "commented"
+        ],
+        "project": "DEMO"
+      },
+      "flowId": "f1",
+      "event": {
+        "type": "task:commented",
+        "hops": 0,
+        "data": {
+          "projectKey": "DEMO"
+        }
+      },
+      "statuses": [
+        {
+          "id": "s-backlog",
+          "name": "Backlog"
+        },
+        {
+          "id": "s-todo",
+          "name": "To do"
+        },
+        {
+          "id": "s-progress",
+          "name": "In progress"
+        },
+        {
+          "id": "s-review",
+          "name": "Review"
+        },
+        {
+          "id": "s-done",
+          "name": "Done"
+        },
+        {
+          "id": "s-cancelled",
+          "name": "Cancelled"
+        }
+      ],
+      "expect": {
+        "start": true
+      }
     }
   ],
   "triggerConfigProblems": [

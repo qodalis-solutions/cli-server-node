@@ -48,6 +48,11 @@ export interface FlowStepType {
      */
     parksOnEvents?: boolean;
     /**
+     * Extra checks of a node's config when a flow is validated (after the schema): the problems of the values as written (a field whose text has a
+     * `{{ }}` template is for the step to skip). Each is reported as `invalid_field` on the node.
+     */
+    checkConfig?(config: Record<string, unknown>): Array<{ field: string; message: string }>;
+    /**
      * For a step that parks on events with `FlowStepContext.events.wait(...)`: judges an event that reached one of its waits (after the wait's
      * `match` and `filter`). Returns the result that resumes the run (its port and output), or undefined to keep waiting. It is looked up by the
      * step type when the event arrives, so a wait survives a restart of the server.

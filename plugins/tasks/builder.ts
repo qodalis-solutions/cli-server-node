@@ -1,9 +1,10 @@
 import type { CliConsoleModulePage } from '@qodalis/cli-server-abstractions';
 import { tasksConsolePage } from './console-page';
 import type { Router } from 'express';
-import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus, ICliNotifications, FlowsNamesPort } from '@qodalis/cli-server-abstractions';
+import type { AuditEntry, CliEventDeclaration, ICliAttentionProvider, CliInstalledPlugin, CliPluginLogger, ICliCache, ICliEventBus, ICliNotifications, FlowsNamesPort, FlowStepType } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
 import { TasksActions } from './actions';
+import { createTasksFlowSteps } from './flow-steps';
 import { CliTasksCommandProcessor } from './commands';
 import { TASKS_PERMISSION_ENTRIES, TASKS_PREFIX, createTasksController } from './controller';
 import { usersDirectory, type TasksDirectory } from './directory';
@@ -42,6 +43,8 @@ export interface CliTasksPluginResult {
     /** The `todo` command tree and the MCP tools. */
     module: { name: string; version: string; description: string; author: { name: string; email: string }; icon: string; processors: CliTasksCommandProcessor[] };
     mcpProviders: TasksMcpToolProvider[];
+    /** The steps `tasks.*` and the trigger `trigger.task`, for the flows plugin (the server shares them as `flows.steps:tasks`). */
+    flowSteps: { plugin: 'tasks'; steps: FlowStepType[] };
     shared: Array<{ name: string; value: unknown }>;
     store: TasksStore;
     ready: Promise<void>;
@@ -258,6 +261,7 @@ export class CliTasksBuilder {
             },
             mcpProviders: [new TasksMcpToolProvider(actions)],
             shared: [{ name: 'tasks', value: service }],
+            flowSteps: { plugin: 'tasks', steps: createTasksFlowSteps(service, actions) },
             whenNotified: () => service.whenNotified(),
             store,
             ready,

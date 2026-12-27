@@ -256,6 +256,7 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
         const step = registry.get(node.type)!;
         const config = isObject(node.config) ? node.config : {};
         for (const found of checkConfig(step.configSchema, config)) out.push({ ...found, nodeId: node.id });
+        for (const found of step.checkConfig?.(config) ?? []) out.push(problem('invalid_field', found.message, { nodeId: node.id, field: found.field }));
         for (const found of secretIssues(step.configSchema, config, step.secrets === true, node.type === 'trigger.webhook' ? 'secret' : undefined)) out.push({ ...found, nodeId: node.id });
         if (node.type === 'action.publishEvent' && typeof config.event === 'string' && !config.event.includes('{{') && context.reservedEventType?.(config.event)) {
             out.push(problem('reserved_event_type', `${config.event} is an event of another plugin: a flow cannot publish it`, { nodeId: node.id, field: 'event' }));

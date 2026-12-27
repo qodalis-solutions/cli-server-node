@@ -21,6 +21,8 @@ export {
     type TasksSettings,
 } from './service';
 export { TASKS_EVENTS } from './events';
+export * from './flow-rules';
+export { createTasksFlowSteps, flowCaller } from './flow-steps';
 export { tasksInstalledPlugin, TASKS_PLUGIN_ID } from './package-info';
 export { createTasksController, tasksErrorHandler, callerOf, callerFromAuth, TASKS_PERMISSION_ENTRIES } from './controller';
 export { CliTasksBuilder, CLEANUP_JOB_ID, REMINDERS_JOB_ID, REMINDERS_SCHEDULE, type CliTasksPluginResult, type TasksJobScheduler } from './builder';

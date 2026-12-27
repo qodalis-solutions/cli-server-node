@@ -245,6 +245,8 @@ const CLIP = 1000;
 /** What an event carries besides the project: the task, the names of its changed fields, and for a move where it went. */
 interface EventData {
     task?: { id: string; number: number; version: number };
+    /** For `task:commented`: which comment (an id, never its text) and what happened to it. */
+    comment?: { id: string; action: 'added' | 'edited' | 'deleted' };
     fields?: string[];
     move?: { from: StatusRecord | undefined; to: StatusRecord };
 }
@@ -690,6 +692,7 @@ export class TasksService {
                         ...(data.task ? { ref: formatRef(ctx.project.key, data.task.number), taskId: data.task.id, version: data.task.version } : { version: ctx.project.version }),
                         actor: { id: access.actorId, name: access.actorName, ...(access.flow ? { flowId: access.flow.id, ...(access.flow.runId ? { runId: access.flow.runId } : {}) } : {}) },
                         ...(data.fields ? { fields: data.fields } : {}),
+                        ...(data.comment ? { commentId: data.comment.id, commentAction: data.comment.action } : {}),
                         ...(data.move ? statusMoveData(data.move.from, data.move.to) : {}),
                     },
                     audience,
@@ -1601,7 +1604,7 @@ export class TasksService {
         const mentions = (await this.mentionsIn(text, 'body', ctx)).map((u) => this.mention(ctx.task.id, id, u, access, now));
         const comment: CommentRecord = { id, taskId: ctx.task.id, authorId: access.actorId, body: text, editedAt: null, deletedAt: null, createdAt: now, updatedAt: now };
         await this.store.insertComment(comment, this.activity(ctx.task.id, access, now, 'commented', null), mentions, []);
-        await this.emit('task:commented', access, ctx, { task: ctx.task });
+        await this.emit('task:commented', access, ctx, { task: ctx.task, comment: { id, action: 'added' } });
         this.tell(access, ctx, ctx.task, async () => ({ mentioned: mentions.map((m) => m.userId), commentAudience: unique([...(await this.store.listWatchers(ctx.task.id)), ...ctx.task.assignees]) }), { excerpt: text }, comment.id);
         return this.commentView(comment, await this.names([comment.authorId]));
     }
@@ -1625,7 +1628,7 @@ export class TasksService {
         const mentions = (await this.mentionsIn(text, 'body', ctx, comment.body)).map((u) => this.mention(ctx.task.id, comment.id, u, access, now));
         const updated = await this.store.updateComment(comment.id, { body: text, editedAt: now }, this.activity(ctx.task.id, access, now, 'comment_edited', null), mentions, now);
         if (!updated) throw TasksError.notFound();
-        await this.emit('task:commented', access, ctx, { task: ctx.task });
+        await this.emit('task:commented', access, ctx, { task: ctx.task, comment: { id: comment.id, action: 'edited' } });
         this.tell(access, ctx, ctx.task, () => ({ mentioned: mentions.map((m) => m.userId) }), { excerpt: text }, comment.id);
         return this.commentView(updated, await this.names([updated.authorId]));
     }
@@ -1638,7 +1641,30 @@ export class TasksService {
         if (comment.authorId !== access.actorId && !roleAtLeast(ctx.role, 'admin')) throw TasksError.forbidden('the project role admin to delete the comments of others');
         const now = this.stamp();
         await this.store.updateComment(comment.id, { deletedAt: now }, this.activity(ctx.task.id, access, now, 'comment_deleted', null), [], now);
-        await this.emit('task:commented', access, ctx, { task: ctx.task });
+        await this.emit('task:commented', access, ctx, { task: ctx.task, comment: { id: comment.id, action: 'deleted' } });
+    }
+
+    /** One comment of a task (what a flow's trigger hands to its run). */
+    async getComment(caller: TasksCaller, ref: string, commentId: string) {
+        const access = await this.access(caller);
+        const ctx = await this.task(access, ref, 'viewer');
+        const comment = await this.commentOf(ctx, commentId);
+        return this.commentView(comment, await this.names([comment.authorId]));
+    }
+
+    /**
+     * The role a flow has in a project as a member of it (null when it is not in the members list, whatever `tasks:admin` would give it, and
+     * when the project is hidden from it): the rule of `trigger.task`, which fires only for projects the flow is a member of.
+     */
+    async flowMemberRole(caller: TasksCaller, projectKey: string): Promise<Role | null> {
+        const access = await this.access(caller);
+        try {
+            const ctx = await this.project(access, projectKey, 'viewer');
+            return ctx.member ? ctx.role : null;
+        } catch (err) {
+            if (err instanceof TasksError && err.status === 404) return null;
+            throw err;
+        }
     }
 
     async listActivity(caller: TasksCaller, ref: string, query: Record<string, unknown> = {}) {

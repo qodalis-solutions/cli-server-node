@@ -611,7 +611,7 @@ export class FlowTriggers {
                 const decided = await entry.plugin!.step.eventTrigger!.accept(event, entry.plugin!.config, { id: entry.id, name: entry.name, permissions });
                 if (!decided) continue;
                 start.run.input = decided.input;
-                start.run.trigger = { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source };
+                start.run.trigger = { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source, input: decided.input };
                 kept.push(start);
             } catch (err) {
                 if (strict) throw err;

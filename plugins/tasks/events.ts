@@ -12,6 +12,8 @@ const FIELDS = eventFields({
     fromCategory: 'string',
     toCategory: 'string',
     fields: { type: 'array', description: 'The names of the fields that changed, never their values' },
+    commentId: 'string',
+    commentAction: 'string',
 });
 
 const SAMPLE = { projectId: 'p1', projectKey: 'RB', ref: 'RB-42', taskId: 't1', actor: { id: 'u1', name: 'ann' }, version: 3 };
