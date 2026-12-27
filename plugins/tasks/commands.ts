@@ -74,8 +74,10 @@ function read(command: CliProcessCommand, names: readonly string[], spec: LineSp
             if (truthy(raw)) parsed.bools.add(name);
         } else if (spec.lists.includes(name)) {
             parsed.lists[name] = (Array.isArray(raw) ? raw : [raw]).map(String);
-        } else if (spec.values.includes(name) && raw !== true && raw !== false && raw !== undefined) {
-            parsed.values[name] = String(raw);
+        } else if (spec.values.includes(name)) {
+            if (raw !== true && raw !== false && raw !== undefined) parsed.values[name] = String(raw);
+        } else {
+            parsed.unknown.push(`--${key}`);
         }
     }
     return parsed;
@@ -95,7 +97,10 @@ abstract class TodoProcessor extends CliCommandProcessor {
         return this.actions.service;
     }
     protected parsed(command: CliProcessCommand): ParsedLine {
-        return read(command, this.names, this.spec);
+        const line = read(command, this.names, this.spec);
+        // An option the command does not know is a mistake (`--asignee`), never ignored: it would list or change something else than was asked
+        if (line.unknown.length) throw TasksError.invalidRequest(`unknown option ${[...new Set(line.unknown)].join(', ')}`);
+        return line;
     }
     /** Runs the work; an error is written and ends the command with 1. */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
@@ -443,6 +448,8 @@ export class CliTasksCommandProcessor extends CliCommandProcessor {
     description = 'Tasks: your open tasks, and add, edit, finish, move and comment on the tasks of the projects you work in';
     module = 'tasks';
     icon = '✅';
+    /** The MCP tools `tasks_*` do the same work (and there is no delete among them): the commands are not offered twice. */
+    exposeToMcp = false;
     processors: ICliCommandProcessor[];
     private readonly list: LsProcessor;
 

@@ -88,7 +88,8 @@ export function parseLine(words: readonly string[], spec: LineSpec): ParsedLine 
             else if (i + 1 < words.length && !stops(words[i + 1])) out.values[name] = words[++i];
             else out.values[name] = '';
         } else {
-            out.unknown.push(word);
+            // `--name=value` is reported by its name
+            out.unknown.push(`--${name}`);
         }
     }
     return out;

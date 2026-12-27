@@ -158,11 +158,7 @@ export class TasksMcpToolProvider {
                         const body: Record<string, unknown> = { expectedVersion: args.expectedVersion };
                         for (const key of ['title', 'description', 'priority', 'assignees', 'addAssignees', 'removeAssignees', 'addLabels', 'removeLabels']) if (args[key] !== undefined && args[key] !== null) body[key] = args[key];
                         if (str(args.dueAt)) body.dueAt = a.due(String(args.dueAt), 'dueAt');
-                        if (str(args.status)) {
-                            const found = (await s.listStatuses(caller, (await a.get(caller, r)).projectKey)).items.find((x) => x.id === args.status || x.name.toLowerCase() === String(args.status).toLowerCase());
-                            if (!found) throw TasksError.invalidField('status', `${String(args.status)} is not a status of the project`);
-                            body.statusId = found.id;
-                        }
+                        if (str(args.status)) body.statusId = (await a.statusOf(caller, await a.projectOf(caller, r), String(args.status))).id;
                         return ok(await s.updateTask(caller, r, body));
                     }
                     return ok(
@@ -190,8 +186,7 @@ export class TasksMcpToolProvider {
                 call: guarded(async (args, caller) => {
                     if (!args.before && !args.after) return ok(await a.move(caller, String(args.ref ?? ''), String(args.status ?? '')));
                     const r = normalizeRef(String(args.ref));
-                    const found = (await s.listStatuses(caller, (await a.get(caller, r)).projectKey)).items.find((x) => x.id === args.status || x.name.toLowerCase() === String(args.status).toLowerCase());
-                    if (!found) throw TasksError.invalidField('status', `${String(args.status)} is not a status of the project`);
+                    const found = await a.statusOf(caller, await a.projectOf(caller, r), String(args.status));
                     return ok(await s.moveTask(caller, r, { statusId: found.id, ...(args.before ? { before: normalizeRef(String(args.before)) } : {}), ...(args.after ? { after: normalizeRef(String(args.after)) } : {}) }));
                 }),
             },

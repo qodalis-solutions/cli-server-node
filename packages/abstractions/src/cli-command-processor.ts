@@ -43,6 +43,11 @@ export interface ICliCommandProcessor {
      * Implied by {@link valueRequired}. MCP exposes it as an optional `value` argument.
      */
     acceptsValue?: boolean;
+    /**
+     * When false, the command (and its sub-commands) is not offered as MCP tools by the server's commands provider: a plugin that has
+     * dedicated tools for the same work (the tasks plugin's `tasks_*`) keeps the two families from differing in what they can do.
+     */
+    exposeToMcp?: boolean;
     /** Semantic version of this processor. */
     version: string;
     /** Nested sub-command processors. */
@@ -103,6 +108,7 @@ export abstract class CliCommandProcessor implements ICliCommandProcessor {
     allowUnlistedCommands?: boolean;
     valueRequired?: boolean;
     acceptsValue?: boolean;
+    exposeToMcp?: boolean;
     version: string = '1.0.0';
     processors?: ICliCommandProcessor[];
     parameters?: ICliCommandParameterDescriptor[];

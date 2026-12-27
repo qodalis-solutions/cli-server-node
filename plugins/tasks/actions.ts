@@ -1,5 +1,5 @@
 import { TasksError } from './errors';
-import { PRIORITIES, parseTaskRef, type Priority, type StatusCategory } from './model';
+import { PRIORITIES, parseTaskRef, roleAtLeast, type Priority, type StatusCategory } from './model';
 import type { TasksCaller, TasksService } from './service';
 import { parseDueText, serverTimeZone } from './when';
 
@@ -151,7 +151,8 @@ export class TasksActions {
         return (await this.service.getTask(caller, ref)).projectKey;
     }
 
-    private async statusOf(caller: TasksCaller, projectKey: string, text: string): Promise<StatusLike & { id: string }> {
+    /** A status of a project by id or by name (ignoring case, spaces, dashes and underscores): the one matcher of every command and tool. */
+    async statusOf(caller: TasksCaller, projectKey: string, text: string): Promise<StatusLike & { id: string }> {
         const statuses = (await this.service.listStatuses(caller, projectKey)).items;
         const found = pickStatus(statuses, text);
         if (!found) throw TasksError.invalidField('status', `${text} is not a status of ${projectKey} (${statuses.map((s) => s.name).join(', ')})`);
@@ -164,9 +165,19 @@ export class TasksActions {
         return names.map((n) => labels.find((l) => l.id === n || looseName(l.name) === looseName(n))?.id ?? n);
     }
 
-    /** Without `-p`: the caller's only active project; with several or none, a clear message. */
+    /** The project key of a ref or an id, for a tool that names the project of a task. */
+    projectOf(caller: TasksCaller, ref: string): Promise<string> {
+        return this.projectKeyOf(caller, normalizeRef(ref));
+    }
+
+    /** Without `-p`: the caller's only active project they can write to (role member or admin); with several or none, a clear message. */
     async defaultProject(caller: TasksCaller): Promise<string> {
-        const projects = (await this.service.listProjects(caller, { size: 100 })).items.filter((p) => !p.archived);
+        const projects: Array<{ key: string }> = [];
+        for (let page = 1; page <= 10; page++) {
+            const found = await this.service.listProjects(caller, { page, size: 100 });
+            projects.push(...found.items.filter((p) => !p.archived && roleAtLeast(p.role, 'member')));
+            if (page * 100 >= found.total) break;
+        }
         if (projects.length === 1) return projects[0].key;
         throw TasksError.invalidRequest(projects.length ? `name the project with -p KEY (${projects.map((p) => p.key).join(', ')})` : 'there is no project to add the task to: create one first');
     }
