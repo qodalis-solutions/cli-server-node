@@ -1,4 +1,4 @@
-import { FlowStepError, type CliPluginLogger, type FlowContext, type FlowStepContext, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { FlowStepError, type CliPluginLogger, type FlowContext, type FlowStepContext, type FlowStepEvents, type FlowStepResult, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { cliEventBusWithSource } from '@qodalis/cli-server-abstractions';
 import { CompiledCache, compileDefinition, type CompiledGraph, type CompiledNode } from './compile';
 import { TRIGGER_NODE_ID } from './model';
@@ -59,6 +59,8 @@ export interface FlowEngineOptions {
      * idempotent, so a crash in between repeats it when the run is claimed again; a failure stops the end (the run is retried).
      */
     onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean; eventWait: boolean }) => Promise<void> | void;
+    /** The event waits of a step that parks on events (`FlowStepContext.events`): the flows plugin's `EventWaiters.eventsFor`. */
+    eventWaits?: (visit: { runId: string; nodeId: string; visit: number; stepType: string; flow: { id: string; name: string }; permissions: readonly string[]; now: () => Date }) => FlowStepEvents;
     /** Resolves `secrets.<NAME>` while a step's config is rendered. */
     secrets?: FlowSecretResolver;
     /** Test hook: a scripted executor for a node id, used instead of its step type's `execute`. */
@@ -126,11 +128,12 @@ export const NO_DEADLINE = '9999-12-31T23:59:59.999Z';
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const kindsOf = new WeakMap<object, { task: boolean; subflow: boolean; eventWait: boolean }>();
-const nodeKinds = (graph: CompiledGraph): { task: boolean; subflow: boolean; eventWait: boolean } => {
+const nodeKinds = (graph: CompiledGraph, registry: FlowStepRegistry): { task: boolean; subflow: boolean; eventWait: boolean } => {
     let known = kindsOf.get(graph);
     if (!known) {
         const types = new Set([...graph.nodes.values()].map((n) => n.type));
-        known = { task: types.has('human.task'), subflow: types.has('control.subflow'), eventWait: types.has('control.waitForEvent') };
+        // A plugin's step that parks on events (`parksOnEvents`) owes the same cleanup as `control.waitForEvent`
+        known = { task: types.has('human.task'), subflow: types.has('control.subflow'), eventWait: types.has('control.waitForEvent') || [...types].some((t) => registry.get(t)?.parksOnEvents === true) };
         kindsOf.set(graph, known);
     }
     return known;
@@ -461,6 +464,9 @@ export class FlowEngine {
             ...(node.body ? { fromBody: this.fromBody(w, node) } : {}),
             secrets: w.masker.reader(this.options.secrets),
             ...(w.run.debug ? { debug: true } : {}),
+            ...(this.options.eventWaits && this.options.registry.get(node.type)?.parksOnEvents
+                ? { events: this.options.eventWaits({ runId: w.run.id, nodeId: node.id, visit: w.state.visits[node.id], stepType: node.type, flow: { id: w.run.flowId, name: w.run.flowName }, permissions: w.graph.permissions, now: () => this.now() }) }
+                : {}),
         };
     }
 
@@ -676,7 +682,7 @@ export class FlowEngine {
         // What it waits for, written with the park and cleared by the claim that resumes it (contract 23.1)
         const tok = w.state.tokens[0];
         const waitType = tok ? w.graph.nodes.get(tok.nodeId)?.type : undefined;
-        const waitKind: FlowWaitKind = tok?.pause ? 'debugger' : !tok?.wait ? 'retry' : waitType === 'human.task' ? 'task' : waitType === 'control.waitForEvent' ? 'event' : waitType === 'control.subflow' ? 'subflow' : 'timer';
+        const waitKind: FlowWaitKind = tok?.pause ? 'debugger' : !tok?.wait ? 'retry' : waitType === 'human.task' ? 'task' : waitType === 'control.waitForEvent' || (waitType !== undefined && this.options.registry.get(waitType)?.parksOnEvents === true) ? 'event' : waitType === 'control.subflow' ? 'subflow' : 'timer';
         const waitNode = tok ? w.graph.nodes.get(tok.nodeId) : undefined;
         const stepName = (w.graph.definition.nodes.find((n) => n.id === tok?.nodeId) as { title?: string } | undefined)?.title ?? tok?.nodeId ?? '';
         const why = describeWait(waitKind, { row: tok ? w.rows.get(w.state.stepCount) : undefined, attempt: tok ? tok.attempt - 1 : undefined, retries: waitNode?.policy.retries, wakeAt, stepName });
@@ -696,7 +702,7 @@ export class FlowEngine {
         const completedAt = this.iso();
         // What the end owes others happens before the final save: if this process dies in between, the run is claimed again and ends again
         if (this.options.onRunEnd && !w.lost) {
-            const flags = nodeKinds(w.graph);
+            const flags = nodeKinds(w.graph, this.options.registry);
             const child = isObject(w.run.trigger) && (w.run.trigger as { kind?: unknown }).kind === 'flow';
             if (flags.task || flags.subflow || flags.eventWait || child) await this.options.onRunEnd({ ...w.run, status, output: result.output ?? null, error, completedAt, state: w.state }, flags);
         }

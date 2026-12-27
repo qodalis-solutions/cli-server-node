@@ -6,12 +6,22 @@ export const RESERVED_STEP_PREFIXES: readonly string[] = ['trigger', 'control', 
 const PLUGIN_ID = /^[a-z][a-z0-9-]{0,39}$/;
 const STEP_NAME = /^[a-z][a-zA-Z0-9_]{0,39}$/;
 
-/** The problem of a step type name given by the plugin `pluginId` (`<pluginId>.<name>`), or undefined. */
-export function stepNameProblem(type: string, pluginId?: string): string | undefined {
+/** The built-in trigger types: a plugin's trigger type may not take their names. */
+const BUILT_IN_TRIGGERS = new Set(['trigger.manual', 'trigger.event', 'trigger.schedule', 'trigger.webhook']);
+
+/**
+ * The problem of a step type name given by the plugin `pluginId` (`<pluginId>.<name>`), or undefined. With `step`, a trigger type of a plugin
+ * (group `trigger` with an `eventTrigger`) may be named `trigger.<name>`, the one use of the reserved prefix `trigger` by a plugin.
+ */
+export function stepNameProblem(type: string, pluginId?: string, step?: Pick<FlowStepType, 'group' | 'eventTrigger'>): string | undefined {
     const dot = type.indexOf('.');
     if (dot <= 0) return `the step type ${type} must be <prefix>.<name>`;
     const prefix = type.slice(0, dot);
     const name = type.slice(dot + 1);
+    if (prefix === 'trigger' && step?.group === 'trigger' && step.eventTrigger) {
+        if (BUILT_IN_TRIGGERS.has(type)) return `the step type ${type} is a built-in trigger`;
+        return STEP_NAME.test(name) ? undefined : `the step type ${type} has an invalid name (a letter, then letters, digits and _, at most 40)`;
+    }
     if (RESERVED_STEP_PREFIXES.includes(prefix)) return `the step type ${type} uses the reserved prefix ${prefix}.`;
     if (!PLUGIN_ID.test(prefix)) return `the step type ${type} has an invalid prefix`;
     if (!STEP_NAME.test(name)) return `the step type ${type} has an invalid name (a letter, then letters, digits and _, at most 40)`;
@@ -45,7 +55,7 @@ export class PluginSteps {
             const mine = this.contributed.get(plugin) ?? new Map<string, FlowStepType>();
             const now = new Set<string>();
             for (const step of steps ?? []) {
-                const problem = stepNameProblem(step.type, plugin);
+                const problem = stepNameProblem(step.type, plugin, step);
                 if (problem) {
                     if (strict) throw new Error(`flows: the plugin ${plugin} shares a wrong step type: ${problem}`);
                     this.logger?.warn(`flows: the plugin ${plugin} shares a wrong step type (${problem}); it is left out`);

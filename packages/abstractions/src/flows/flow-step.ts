@@ -1,5 +1,6 @@
 import type { CliCaller } from '../cli-caller';
 import type { CliPluginLogger } from '../plugin-entry';
+import type { CliEvent } from '../events/cli-event';
 
 /** A JSON Schema subset (section 7 of the flows contract): `type`, `properties`, `required`, `enum`, `format`, ranges. */
 export type FlowJsonSchema = Record<string, unknown>;
@@ -41,7 +42,69 @@ export interface FlowStepType {
     unavailableReason?: () => string | undefined;
     /** Pure: no side effect, so the engine may run it again without a round trip. */
     inline?: boolean;
+    /**
+     * The step parks the run on events (`FlowStepContext.events`): the run's end drops its waits, and the run page reads "waiting for an event".
+     * A cycle through such a step is not a busy loop.
+     */
+    parksOnEvents?: boolean;
+    /**
+     * For a step that parks on events with `FlowStepContext.events.wait(...)`: judges an event that reached one of its waits (after the wait's
+     * `match` and `filter`). Returns the result that resumes the run (its port and output), or undefined to keep waiting. It is looked up by the
+     * step type when the event arrives, so a wait survives a restart of the server.
+     */
+    resolveWait?(event: CliEvent, wait: FlowParkedWait): Promise<FlowSignalResult | undefined> | FlowSignalResult | undefined;
+    /**
+     * For a trigger type (group `trigger`) a plugin adds: starts runs from events. The type name may be `trigger.<name>` (the one place a plugin
+     * uses that prefix). The flows plugin keeps its index of the published flows by the event types {@link FlowEventTriggerSpec.events} gives.
+     */
+    eventTrigger?: FlowEventTriggerSpec;
     execute?(ctx: FlowStepContext): Promise<FlowStepResult>;
+}
+
+/** What a parked step stored for an event wait, handed back to {@link FlowStepType.resolveWait}. */
+export interface FlowParkedWait {
+    runId: string;
+    nodeId: string;
+    visit: number;
+    flow: { id: string; name: string };
+    /** The permissions the run's flow holds. */
+    permissions: string[];
+    /** What the step gave `events.wait` as `data`. */
+    data: unknown;
+}
+
+/** One event a parked step waits for. */
+export interface FlowEventWaitSpec {
+    /** One event type (not a pattern). */
+    event: string;
+    /** Equal values of `event.<path>` (as the `match` of `control.waitForEvent`), checked before `resolveWait`. */
+    match?: Record<string, unknown>;
+    /** An expression over the event (as the `filter` of `control.waitForEvent`). */
+    filter?: string;
+}
+
+/** Event waits for the visit of the step that is running (a step that returns `{ wait: { signal: true, until } }` afterwards). */
+export interface FlowStepEvents {
+    /**
+     * Registers the waits of this visit, replacing those it registered before. They are rows of the store, so they survive a restart and any copy
+     * of the server delivers. After `until` (an ISO time) an event no longer resumes the run (the step's own `until` does, by the port `timeout`).
+     */
+    wait(specs: FlowEventWaitSpec[], options: { until: string; data?: unknown }): Promise<void>;
+    /** Drops the waits of this visit (the step found its condition true after registering them). */
+    clear(): Promise<void>;
+}
+
+/** What a plugin's trigger type says about the events that start its flows. */
+export interface FlowEventTriggerSpec {
+    /** The event types (exact, or `ns:*`) a flow with this trigger config listens to; an empty list: none. */
+    events(config: Record<string, unknown>): string[];
+    /** The most events deep (`CliEvent.hops`) that may still start a run; an event as deep or deeper is dropped and logged. Default: the flows plugin's limit. */
+    maxHops?: number;
+    /**
+     * Decides whether one event (of a type {@link events} gave) starts a run of the flow, and with which input; undefined: it does not.
+     * May read what it needs (a store); a failure starts nothing and is logged.
+     */
+    accept(event: CliEvent, config: Record<string, unknown>, flow: { id: string; name: string; permissions: string[] }): Promise<{ input: unknown } | undefined> | { input: unknown } | undefined;
 }
 
 /** What a signal delivers to a waiting step: the port it leaves by, its output and variables. */
@@ -81,6 +144,8 @@ export interface FlowStepContext {
     secrets?: Record<string, unknown>;
     /** True in a debug run (a step that keeps results in the cache reads them there but never stores). */
     debug?: boolean;
+    /** Event waits of this visit; present when the host has them (the flows plugin). */
+    events?: FlowStepEvents;
 }
 
 export type FlowStepResult =

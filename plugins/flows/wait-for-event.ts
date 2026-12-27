@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { eventGroupDeclaration, checkEventTrigger, hasCliPermission, eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { eventGroupDeclaration, checkEventTrigger, hasCliPermission, eventTriggers, triggerRequirement, FlowStepError, type CliNormalizedDeclaration, type CliEvent, type CliPluginLogger, type FlowEventWaitSpec, type FlowSignalResult, type FlowStepEvents, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { isTruthy, evaluate, parseExpression } from './expression';
 import { MAX_WAIT_MS } from './steps/control';
 import { parseDuration } from './model';
@@ -26,6 +26,8 @@ interface StoredMatch {
     until: number;
     /** The permissions the run holds (its flow's): a permission-scoped event type is delivered only to a run that holds its permission. */
     permissions?: string[];
+    /** A wait a plugin's step registered (`ctx.events.wait`): the step type that judges the event (`resolveWait`), the flow, and what the step stored. */
+    step?: { type: string; flow: { id: string; name: string }; data?: unknown };
 }
 
 const SWEEP_MS = 600_000;
@@ -49,8 +51,37 @@ export class EventWaiters {
     private readonly warned = new Set<string>();
 
     constructor(
-        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; count?: (flowId: string, outcome: 'resumed' | 'failed') => void; events?: { find(type: string): CliNormalizedDeclaration | undefined } },
+        private readonly options: { service: () => FlowsService; store: FlowsStore; eventBus: ICliEventBus; clock: () => Date; logger?: CliPluginLogger; count?: (flowId: string, outcome: 'resumed' | 'failed') => void; events?: { find(type: string): CliNormalizedDeclaration | undefined }; registry?: { get(type: string): FlowStepType | undefined } },
     ) {}
+
+    /**
+     * The event waits of one visit of a plugin's step (`FlowStepContext.events`): `wait` writes one row per event type in one write (replacing the
+     * visit's earlier rows), `clear` drops them. The rows are judged by `resolveWait` of the step type when an event arrives.
+     */
+    eventsFor(visit: { runId: string; nodeId: string; visit: number; stepType: string; flow: { id: string; name: string }; permissions: readonly string[]; now: () => Date }): FlowStepEvents {
+        const tokenId = String(visit.visit);
+        return {
+            wait: async (specs: FlowEventWaitSpec[], options: { until: string; data?: unknown }) => {
+                const until = Date.parse(options.until);
+                if (!Number.isFinite(until)) throw new FlowStepError('config_error', 'until must be an ISO time');
+                const createdAt = visit.now().toISOString();
+                const rows = specs.map((spec) => {
+                    if (typeof spec.event !== 'string' || !spec.event || spec.event.includes('*')) throw new FlowStepError('config_error', `an event wait names one event type, not a pattern (${String(spec.event)})`);
+                    const stored: StoredMatch = {
+                        ...(spec.match && Object.keys(spec.match).length ? { match: spec.match } : {}),
+                        ...(spec.filter ? { filter: spec.filter } : {}),
+                        until,
+                        permissions: [...visit.permissions],
+                        step: { type: visit.stepType, flow: visit.flow, ...(options.data !== undefined ? { data: options.data } : {}) },
+                    };
+                    return { id: randomUUID(), runId: visit.runId, stepId: visit.nodeId, tokenId, type: spec.event, matchJson: JSON.stringify(stored), createdAt };
+                });
+                if (rows.length) await this.options.store.insertEventWaits(rows);
+                else await this.options.store.deleteEventWaits({ runId: visit.runId, stepId: visit.nodeId, tokenId });
+            },
+            clear: async () => void (await this.options.store.deleteEventWaits({ runId: visit.runId, stepId: visit.nodeId, tokenId })),
+        };
+    }
 
     /** Tells the subscribers service what an event did to the flow of a run (one store read, only when something listens). */
     private async countRun(runId: string, outcome: 'resumed' | 'failed'): Promise<void> {
@@ -170,10 +201,29 @@ export class EventWaiters {
                         continue;
                     }
                 }
-                const output = { event: root };
+                let result: FlowSignalResult = { port: 'out', output: { event: root } };
+                if (stored.step) {
+                    // A wait of a plugin's step: the step type judges the event (it may keep waiting)
+                    const type = this.options.registry?.get(stored.step.type);
+                    if (!type?.resolveWait) {
+                        this.options.logger?.warn(`flows: run ${row.runId} waits for ${event.type} in a step (${stored.step.type}) that cannot judge it`);
+                        continue;
+                    }
+                    let judged: FlowSignalResult | undefined;
+                    try {
+                        judged = await type.resolveWait(event, { runId: row.runId, nodeId: row.stepId, visit: Number(row.tokenId), flow: stored.step.flow, permissions: stored.permissions ?? [], data: stored.step.data });
+                    } catch (err) {
+                        this.options.logger?.warn(`flows: judging ${event.type} for run ${row.runId}: ${String(err)}`);
+                        failure ??= err;
+                        failed.add(row.id);
+                        continue;
+                    }
+                    if (!judged) continue;
+                    result = judged;
+                }
                 try {
                     // `false`: the run is no longer waiting there (it timed out or ended): the row goes either way
-                    await this.options.service().signal(row.runId, row.stepId, Number(row.tokenId), { port: 'out', output });
+                    await this.options.service().signal(row.runId, row.stepId, Number(row.tokenId), result);
                     void this.countRun(row.runId, 'resumed');
                 } catch (err) {
                     void this.countRun(row.runId, 'failed');
@@ -185,6 +235,8 @@ export class EventWaiters {
                     continue;
                 }
                 done.add(row.id);
+                // The other waits of the same visit are not needed any more
+                if (stored.step) for (const other of rows) if (other.runId === row.runId && other.stepId === row.stepId && other.tokenId === row.tokenId) done.add(other.id);
             }
         }
         if (done.size) await this.options.store.deleteEventWaits({ ids: [...done] });

@@ -528,7 +528,9 @@ export interface FlowsStore {
     /** The waits there are, per flow and awaited type, at most `limit` (by flow name, then type). */
     eventWaitCounts(limit: number): Promise<FlowEventWaitCount[]>;
     /** Deletes waits by id, of a run, or created before a time; how many. */
-    deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number>;
+    deleteEventWaits(by: { ids?: readonly string[]; runId?: string; stepId?: string; tokenId?: string; createdBefore?: string }): Promise<number>;
+    /** Records the waits of one visit of a step (all rows share the run, step and token): the rows of that visit written before are replaced by these. An empty list writes nothing. */
+    insertEventWaits(rows: readonly FlowEventWaitRow[]): Promise<void>;
     /** Deletes finished runs completed before `before`, and their steps, `batchSize` runs per transaction; how many runs. */
     pruneRuns(before: string, batchSize?: number): Promise<number>;
 }

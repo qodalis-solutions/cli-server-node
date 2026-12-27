@@ -363,7 +363,7 @@ export { CliPluginCommandExecutor, COMMANDS_EXECUTOR_SERVICE, missingPermissions
 export { CliActionError } from './actions/action-error';
 export { runCommandAction, CommandActionDeps, CommandActionInput, CommandActionResult } from './actions/command-action';
 export { runHttpAction, hostAllowed, HttpActionDeps, HttpActionInput, HttpActionResult, HTTP_ACTION_MAX_BODY_BYTES } from './actions/http-action';
-export { FlowStepType, FlowStepContext, FlowStepResult, FlowSignalResult, FlowStepError, FlowContext, FlowJsonSchema } from './flows/flow-step';
+export { FlowStepType, FlowStepContext, FlowStepResult, FlowSignalResult, FlowStepError, FlowContext, FlowJsonSchema, FlowParkedWait, FlowEventWaitSpec, FlowStepEvents, FlowEventTriggerSpec } from './flows/flow-step';
 
 export {
     WATCH_DEBOUNCE_MS as DEFINITION_WATCH_DEBOUNCE_MS,
@@ -408,6 +408,9 @@ export {
     writeYamlDocuments,
 } from './definitions/definition-yaml';
 export type { YamlProblem, YamlPos, YamlLib, YamlOrdered, PlainValue } from './definitions/definition-yaml';
+
+// What the flows and tasks plugins know of each other (My work providers, flow names)
+export type { MyWorkItem, MyWorkUser, MyWorkProvider, MyWorkPriority, TasksMyWorkPort, FlowsNamesPort } from './tasks/tasks-contract';
 
 // Expression language (shared by the flows and jobs plugins)
 export {

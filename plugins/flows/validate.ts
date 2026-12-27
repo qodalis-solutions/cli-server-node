@@ -362,7 +362,7 @@ export function validateDefinition(definition: FlowDefinition, registry: FlowSte
 
     // Cycles that pass through no wait
     // A wait (also a task or an event wait), or a loop, makes a cycle harmless: a loop is the one cycle allowed without a wait
-    const waits = new Set(unique.filter((n) => ['control.wait', 'control.waitForEvent', 'human.task', 'control.loop'].includes(n.type)).map((n) => n.id));
+    const waits = new Set(unique.filter((n) => ['control.wait', 'control.waitForEvent', 'human.task', 'control.loop'].includes(n.type) || registry.get(n.type)?.parksOnEvents === true).map((n) => n.id));
     for (const id of cyclesWithoutWait(
         unique.map((n) => n.id),
         waits,

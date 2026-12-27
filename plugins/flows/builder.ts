@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration } from '@qodalis/cli-server-abstractions';
+import { checkEventTrigger, clearExpressionCaches, expressionCacheStats, hasCliPermission, type CliEventSubscribersRegistrar, type CliNormalizedDeclaration, type TasksMyWorkPort } from '@qodalis/cli-server-abstractions';
 import type {
     AuditEntry,
     CliAttentionItemInput,
@@ -33,6 +33,7 @@ import { FlowWebhooks, HOOKS_PREFIX } from './webhooks';
 import { FlowTasksService, type TaskDirectory } from './tasks/service';
 import { createTaskStep } from './tasks/step';
 import { usersDirectory } from './tasks/directory';
+import { approvalsProvider } from './my-work';
 import type { ActionDefinition } from './actions/model';
 import { MemoryFlowsStore } from './memory-store';
 import { flowsInstalledPlugin } from './package-info';
@@ -429,7 +430,7 @@ export class CliFlowsBuilder {
                 return settings().maxParallelRuns;
             },
         };
-        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), onRunEnd: async (run, flags) => {
+        const engine = new FlowEngine({ store, registry, compiled, clock: this.clock, eventBus: lazyBus, logger: this.loggerRef, settings: runtime, secrets, wake: (ms) => holder.worker?.wake(ms), eventWaits: (visit) => holder.waiters!.eventsFor(visit), onRunEnd: async (run, flags) => {
                 if (flags.task) await holder.tasks?.cancelForRun(run.id);
                 await holder.subflows?.onRunEnd(run, flags);
                 // The run no longer waits for an event
@@ -444,7 +445,7 @@ export class CliFlowsBuilder {
             limits: (flowId) => holder.triggers?.index.limits(flowId) ?? compiled.maxConcurrentRuns(flowId),
             logger: this.loggerRef,
         });
-        const triggers = new FlowTriggers({ store, eventBus: lazyBus, clock: this.clock, scheduler, logger: this.loggerRef, audit: this.auditFn, wake: () => worker.wake(), count: (id, outcome) => holder.count?.(id, outcome), events: { find: (type) => this.catalogFn()?.find(type) }, permissionsOf: async (flowId, version) => (await store.getVersion(flowId, version))?.definition.permissions ?? [] });
+        const triggers = new FlowTriggers({ store, eventBus: lazyBus, clock: this.clock, scheduler, logger: this.loggerRef, audit: this.auditFn, wake: () => worker.wake(), count: (id, outcome) => holder.count?.(id, outcome), events: { find: (type) => this.catalogFn()?.find(type) }, stepType: (type) => registry.get(type), permissionsOf: async (flowId, version) => (await store.getVersion(flowId, version))?.definition.permissions ?? [] });
         holder.worker = worker;
         holder.triggers = triggers;
         const service = new FlowsService({
@@ -504,7 +505,7 @@ export class CliFlowsBuilder {
         holder.subflows = subflows;
         const subflowType = registry.get('control.subflow');
         if (subflowType) registry.register({ ...subflowType, ...subflows.step() }, 'flows');
-        const waiters = new EventWaiters({ service: () => service, store, eventBus: lazyBus, clock: this.clock, logger: this.loggerRef, count: (id, outcome) => holder.count?.(id, outcome), events: { find: (type) => this.catalogFn()?.find(type) } });
+        const waiters = new EventWaiters({ service: () => service, store, eventBus: lazyBus, clock: this.clock, logger: this.loggerRef, registry, count: (id, outcome) => holder.count?.(id, outcome), events: { find: (type) => this.catalogFn()?.find(type) } });
         holder.waiters = waiters;
         const waitType = registry.get('control.waitForEvent');
         if (waitType) registry.register({ ...waitType, ...waiters.step() }, 'flows');
@@ -532,6 +533,21 @@ export class CliFlowsBuilder {
         let pruneJobRegistered = false;
         let started = false;
         let unsubscribePlugins: (() => void) | undefined;
+        // The My work provider (spec section 19), registered with the service `tasks` whenever it is there: at mount, or when the tasks plugin mounts later
+        let unregisterMyWork: (() => void) | undefined;
+        let myWorkWith: unknown;
+        const registerMyWork = (services: { get<T = unknown>(name: string): T | undefined }): void => {
+            const port = services.get<TasksMyWorkPort>('tasks');
+            if (!port?.myWork || typeof port.myWork.register !== 'function' || myWorkWith === port) return;
+            unregisterMyWork?.();
+            try {
+                unregisterMyWork = port.myWork.register(approvalsProvider(tasks));
+                myWorkWith = port;
+            } catch (err) {
+                this.loggerRef?.warn(`flows: registering My work: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        };
+        let latestServices: { get<T = unknown>(name: string): T | undefined } | undefined;
         let unsubscribeActions: (() => void) | undefined;
         // The server disposes a mounted plugin and the entry registers its own hook: the second call gets the first's result
         let disposing: Promise<void> | undefined;
@@ -649,6 +665,8 @@ export class CliFlowsBuilder {
                 holder.count = (id, outcome) => registrar.count?.(id, outcome, 'flow');
             },
             setServices: (services) => {
+                latestServices = services;
+                registerMyWork(services);
                 cacheService = services.get<ICliCache>('cache') ?? cacheService;
                 if (!this.taskDirectoryExplicit) this.taskDirectoryFn = () => usersDirectory(services);
                 if (!this.pluginStepsExplicit) this.pluginStepsFn = pluginStepsFromServices(services);
@@ -660,6 +678,7 @@ export class CliFlowsBuilder {
                 pluginSteps.collect();
             },
             pluginsChanged: () => {
+                if (latestServices) registerMyWork(latestServices);
                 pluginSteps.collect();
                 void sources.collectPluginSources().catch((err) => this.loggerRef?.warn(`flows: collecting definition sources: ${String(err)}`));
             },
@@ -669,6 +688,8 @@ export class CliFlowsBuilder {
             prune,
             dispose: () => (disposing ??= (async () => {
                 for (const off of unregisterCaches.splice(0)) off();
+                unregisterMyWork?.();
+                unregisterMyWork = undefined;
                 unsubscribePlugins?.();
                 unsubscribeActions?.();
                 unsubscribeStepKey?.();

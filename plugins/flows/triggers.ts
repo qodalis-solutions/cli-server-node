@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { eventGroupDeclaration, eventTriggers, hasCliPermission, triggerRequirement, type AuditEntry, type CliAttentionItemInput, type CliEvent, type CliNormalizedDeclaration, type CliPluginLogger, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { eventGroupDeclaration, eventTriggers, hasCliPermission, triggerRequirement, type AuditEntry, type CliAttentionItemInput, type CliEvent, type CliNormalizedDeclaration, type CliPluginLogger, type FlowStepType, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { evaluate, isTruthy, parseExpression, type FlowExpressionNode } from './expression';
 import { REAL_TIMER, type FlowTimer } from './engine';
 import { TRIGGER_NODE_ID } from './model';
@@ -26,7 +26,12 @@ export const scheduleJobId = (flowId: string) => `flows:${flowId}`;
 /** An event trigger of the index: the row with its filter parsed once. */
 export interface EventTriggerEntry extends FlowTriggerRow {
     filter?: FlowExpressionNode;
+    /** A trigger type of a plugin: its type and the config of the flow's trigger node; `accept` of the type decides what starts a run. */
+    plugin?: { step: FlowStepType; config: Record<string, unknown> };
 }
+
+/** The config of the trigger nodes of the flows whose trigger type a plugin added (flow id to the type and config). */
+export type PluginTriggerConfigs = Map<string, { step: FlowStepType; config: Record<string, unknown> }>;
 
 /**
  * The enabled, published flows by trigger, held in memory: exact event type to triggers and namespace (`ns:*`) to triggers,
@@ -40,7 +45,7 @@ export class FlowTriggerIndex {
     /** Event triggers left out because their filter does not parse (flow id to the message). */
     badFilters = new Map<string, { name: string; message: string }>();
 
-    rebuild(rows: FlowTriggerRow[]): void {
+    rebuild(rows: FlowTriggerRow[], plugins: PluginTriggerConfigs = new Map()): void {
         const exact = new Map<string, EventTriggerEntry[]>();
         const namespaces = new Map<string, EventTriggerEntry[]>();
         const byId = new Map<string, FlowTriggerRow>();
@@ -49,6 +54,24 @@ export class FlowTriggerIndex {
         for (const row of rows) {
             byId.set(row.id, row);
             if (row.trigger.type === 'trigger.schedule') schedules.push(row);
+            const plugin = plugins.get(row.id);
+            if (plugin) {
+                let patterns: string[] = [];
+                try {
+                    patterns = plugin.step.eventTrigger?.events(plugin.config) ?? [];
+                } catch (err) {
+                    bad.set(row.id, { name: row.name, message: err instanceof Error ? err.message : String(err) });
+                }
+                for (const pattern of new Set(patterns)) {
+                    const map = pattern.endsWith(':*') ? namespaces : exact;
+                    const key = pattern.endsWith(':*') ? pattern.slice(0, -1) : pattern;
+                    const entry: EventTriggerEntry = { ...row, plugin };
+                    const list = map.get(key);
+                    if (list) list.push(entry);
+                    else map.set(key, [entry]);
+                }
+                continue;
+            }
             if (row.trigger.type !== 'trigger.event' || !row.trigger.event) continue;
             const entry: EventTriggerEntry = { ...row };
             if (row.trigger.filter) {
@@ -117,8 +140,10 @@ export interface FlowTriggersOptions {
     count?: (flowId: string, outcome: 'started' | 'failed') => void;
     /** The event catalog: a type that never triggers, or whose data needs a permission the flow lacks, starts nothing (contract 3A.1). */
     events?: { find(type: string): CliNormalizedDeclaration | undefined };
-    /** The permissions a published version declares (asked only for events of a type that needs one). */
+    /** The permissions a published version declares (asked only for events of a type that needs one, and for a plugin's trigger type). */
     permissionsOf?: (flowId: string, version: number) => Promise<string[]>;
+    /** The step type of a name (the registry): a trigger type a plugin added has an `eventTrigger`. */
+    stepType?: (type: string) => FlowStepType | undefined;
     timer?: FlowTimer;
     maxPending?: number;
     batchSize?: number;
@@ -129,6 +154,8 @@ export interface FlowTriggersOptions {
 interface PendingStart {
     flowId: string;
     run: FlowRunRecord;
+    /** A plugin's trigger type decides (`accept`) whether this start happens and with which input. */
+    accept?: { entry: EventTriggerEntry; event: CliEvent };
     /** A permission the flow must hold to be started by this event (the data stays readable by `flows:read`). */
     needs?: string;
 }
@@ -239,8 +266,9 @@ export class FlowTriggers {
                 // The stamp first: a change made while the rows are read is seen by the next check
                 const stamp = await this.store.changeStamp();
                 const rows = await this.store.listTriggerFlows();
+                const plugins = await this.pluginTriggers(rows);
                 if (this.disposed) return;
-                this.index.rebuild(rows);
+                this.index.rebuild(rows, plugins);
                 this.stamp = stamp;
                 this.reconcileJobs();
                 for (const [flowId, entry] of this.index.badFilters) this.options.logger?.warn(`flows: flow ${entry.name} (${flowId}): its trigger filter does not parse: ${entry.message}`);
@@ -249,6 +277,29 @@ export class FlowTriggers {
             this.syncing = undefined;
         });
         return this.syncing;
+    }
+
+    /** The trigger configs of the flows whose trigger type a plugin added (read from the published version, once per version). */
+    private readonly pluginConfigs = new Map<string, Record<string, unknown>>();
+
+    private async pluginTriggers(rows: FlowTriggerRow[]): Promise<PluginTriggerConfigs> {
+        const out: PluginTriggerConfigs = new Map();
+        const wanted = new Set<string>();
+        for (const row of rows) {
+            const step = this.options.stepType?.(row.trigger.type);
+            if (!step?.eventTrigger || (step.available?.() ?? true) === false) continue;
+            const key = `${row.id}:${row.publishedVersion}`;
+            wanted.add(key);
+            let config = this.pluginConfigs.get(key);
+            if (!config) {
+                const node = (await this.store.getVersion(row.id, row.publishedVersion))?.definition.nodes.find((n) => n.id === TRIGGER_NODE_ID);
+                config = (node?.config as Record<string, unknown> | undefined) ?? {};
+                this.pluginConfigs.set(key, config);
+            }
+            out.set(row.id, { step, config });
+        }
+        for (const key of [...this.pluginConfigs.keys()]) if (!wanted.has(key)) this.pluginConfigs.delete(key);
+        return out;
     }
 
     // ------------------------------------------------------------------ events
@@ -267,7 +318,7 @@ export class FlowTriggers {
         try {
             for (let i = 0; i < mine.length; i += size) {
                 if (this.disposed) return;
-                const batch = await this.permitted(mine.slice(i, i + size), true);
+                const batch = await this.permitted(await this.accepted(mine.slice(i, i + size), true), true);
                 const flowIds = [...new Set(batch.map((s) => s.flowId))];
                 if (batch.length) {
                     try {
@@ -338,7 +389,7 @@ export class FlowTriggers {
     private consider(trigger: EventTriggerEntry, event: CliEvent, sink?: PendingStart[]): void {
         // A flow never starts from its own run events
         if (event.type.startsWith('flow:run-') && event.data.flowId === trigger.id) return;
-        if (trigger.filter) {
+        if (trigger.filter && !trigger.plugin) {
             try {
                 if (!isTruthy(evaluate(trigger.filter, { event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }))) return;
             } catch {
@@ -355,7 +406,8 @@ export class FlowTriggers {
             needs = need.permission;
         }
         const hops = event.hops ?? 0;
-        if (hops >= MAX_TRIGGER_HOPS) return this.refuse(trigger, event);
+        const maxHops = trigger.plugin?.step.eventTrigger?.maxHops ?? MAX_TRIGGER_HOPS;
+        if (hops >= maxHops) return this.refuse(trigger, event, maxHops);
         if (!this.admit(trigger)) return;
         if (this.queue.length + (sink?.length ?? 0) >= (this.options.maxPending ?? MAX_PENDING_STARTS)) {
             this.drop(trigger);
@@ -363,7 +415,7 @@ export class FlowTriggers {
         }
         const now = this.options.clock().toISOString();
         const run = this.newRun(trigger, now, `event:${trigger.id}:${event.id}`, { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source }, event.data, event.correlationId ?? randomUUID(), hops);
-        const start: PendingStart = { flowId: trigger.id, run, ...(needs ? { needs } : {}) };
+        const start: PendingStart = { flowId: trigger.id, run, ...(needs ? { needs } : {}), ...(trigger.plugin ? { accept: { entry: trigger, event } } : {}) };
         if (sink) sink.push(start);
         else this.queue.push(start);
         if (this.queue.length + (sink?.length ?? 0) > this.peakPending) this.peakPending = this.queue.length + (sink?.length ?? 0);
@@ -425,7 +477,7 @@ export class FlowTriggers {
         return false;
     }
 
-    private refuse(trigger: FlowTriggerRow, event: CliEvent): void {
+    private refuse(trigger: FlowTriggerRow, event: CliEvent, maxHops = MAX_TRIGGER_HOPS): void {
         this.dropped++;
         const minute = Math.floor(this.options.clock().getTime() / 60_000);
         if (this.refusedAt.get(trigger.id) === minute) return;
@@ -437,7 +489,7 @@ export class FlowTriggers {
                 username: 'flows',
                 actor: 'flows',
                 target: `flow:${trigger.name}`,
-                details: `Refused ${event.type}: it is ${event.hops} events deep (at most ${MAX_TRIGGER_HOPS - 1})`,
+                details: `Refused ${event.type}: it is ${event.hops} events deep (at most ${maxHops - 1})`,
                 properties: { flowId: trigger.id, event: event.type, eventId: event.id, hops: event.hops },
             }),
         ).catch((err) => this.warn('auditing a refused trigger', err));
@@ -488,7 +540,7 @@ export class FlowTriggers {
         try {
             while (this.queue.length && !this.disposed) {
                 const taken = this.queue.splice(0, this.options.batchSize ?? INSERT_BATCH_SIZE);
-                const batch = await this.permitted(taken);
+                const batch = await this.permitted(await this.accepted(taken));
                 const flowIds = [...new Set(batch.map((s) => s.flowId))];
                 try {
                     await this.store.insertRuns(batch.map((s) => s.run));
@@ -518,6 +570,57 @@ export class FlowTriggers {
 
     private readonly permissionCache = new Map<string, string[]>();
 
+    /** The permissions of a published version, cached; undefined when the read failed (a failed read is not remembered). */
+    private async held(flowId: string, version: number, strict: boolean, name: string): Promise<string[] | undefined> {
+        const key = `${flowId}:${version}`;
+        let held = this.permissionCache.get(key);
+        if (held) return held;
+        let read: string[] | undefined;
+        let failed: unknown;
+        try {
+            read = await this.options.permissionsOf?.(flowId, version);
+        } catch (err) {
+            failed = err;
+        }
+        if (failed !== undefined) {
+            if (strict) throw failed;
+            this.warn(`reading the permissions of ${name}`, failed);
+            return undefined;
+        }
+        held = read ?? [];
+        if (this.permissionCache.size > 1000) this.permissionCache.clear();
+        this.permissionCache.set(key, held);
+        return held;
+    }
+
+    /**
+     * The starts of a plugin's trigger type go through its `accept`, which decides and gives the run's input (a start without one passes). `strict` (the
+     * batch handler): a failure of `accept` or of a read throws, so the events are delivered again; else it is logged and the start dropped.
+     */
+    private async accepted(starts: PendingStart[], strict = false): Promise<PendingStart[]> {
+        if (!starts.some((s) => s.accept)) return starts;
+        const kept: PendingStart[] = [];
+        for (const start of starts) {
+            if (!start.accept) {
+                kept.push(start);
+                continue;
+            }
+            const { entry, event } = start.accept;
+            try {
+                const permissions = (await this.held(start.run.flowId, start.run.flowVersion, true, start.run.flowName)) ?? [];
+                const decided = await entry.plugin!.step.eventTrigger!.accept(event, entry.plugin!.config, { id: entry.id, name: entry.name, permissions });
+                if (!decided) continue;
+                start.run.input = decided.input;
+                start.run.trigger = { kind: 'event', event: event.type, data: event.data, id: event.id, timestamp: event.timestamp, source: event.source };
+                kept.push(start);
+            } catch (err) {
+                if (strict) throw err;
+                this.warn(`the trigger of ${start.run.flowName} on ${event.type}`, err);
+            }
+        }
+        return kept;
+    }
+
     /** The starts whose flow holds the permission their event's data needs (a start without such a need is kept as is). */
     private async permitted(starts: PendingStart[], strict = false): Promise<PendingStart[]> {
         if (!starts.some((s) => s.needs)) return starts;
@@ -527,26 +630,8 @@ export class FlowTriggers {
                 kept.push(start);
                 continue;
             }
-            const key = `${start.run.flowId}:${start.run.flowVersion}`;
-            let held = this.permissionCache.get(key);
-            if (!held) {
-                // A failed read is not remembered (contract 21.4): the batch handler throws (the event is delivered again), the writer asks again next time
-                let read: string[] | undefined;
-                let failed: unknown;
-                try {
-                    read = await this.options.permissionsOf?.(start.run.flowId, start.run.flowVersion);
-                } catch (err) {
-                    failed = err;
-                }
-                if (failed !== undefined) {
-                    if (strict) throw failed;
-                    this.warn(`reading the permissions of ${start.run.flowName}`, failed);
-                    continue;
-                }
-                held = read ?? [];
-                if (this.permissionCache.size > 1000) this.permissionCache.clear();
-                this.permissionCache.set(key, held);
-            }
+            const held = await this.held(start.run.flowId, start.run.flowVersion, strict, start.run.flowName);
+            if (!held) continue;
             if (hasCliPermission(held, start.needs)) kept.push(start);
             else {
                 // Never started: the counters are released below with the rest of the batch

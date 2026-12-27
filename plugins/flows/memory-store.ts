@@ -650,10 +650,18 @@ export class MemoryFlowsStore implements FlowsStore {
         return [...counts.values()].sort((a, b) => (a.flowName < b.flowName ? -1 : a.flowName > b.flowName ? 1 : a.type < b.type ? -1 : a.type > b.type ? 1 : 0)).slice(0, limit);
     }
 
-    async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number> {
+    async insertEventWaits(rows: readonly FlowEventWaitRow[]): Promise<void> {
+        if (!rows.length) return;
+        const first = rows[0];
+        for (const [id, w] of this.eventWaits) if (w.runId === first.runId && w.stepId === first.stepId && w.tokenId === first.tokenId) this.eventWaits.delete(id);
+        for (const row of rows) this.eventWaits.set(row.id, { ...row });
+    }
+
+    async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; stepId?: string; tokenId?: string; createdBefore?: string }): Promise<number> {
         let n = 0;
         for (const [id, w] of [...this.eventWaits]) {
-            if ((by.ids && by.ids.includes(id)) || (by.runId !== undefined && w.runId === by.runId) || (by.createdBefore !== undefined && w.createdAt < by.createdBefore)) {
+            const visit = by.runId !== undefined && w.runId === by.runId && (by.stepId === undefined || w.stepId === by.stepId) && (by.tokenId === undefined || w.tokenId === by.tokenId);
+            if ((by.ids && by.ids.includes(id)) || visit || (by.createdBefore !== undefined && w.createdAt < by.createdBefore)) {
                 this.eventWaits.delete(id);
                 n++;
             }

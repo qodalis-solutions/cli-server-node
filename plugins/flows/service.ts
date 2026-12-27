@@ -243,6 +243,16 @@ export class FlowsService {
         this.bus = cliEventBusWithSource(options.eventBus, 'flows');
     }
 
+    /** The names of the flows with these ids (what other plugins show: who did what, the members of a project); a flow that does not exist is left out. */
+    async flowNames(ids: string[]): Promise<Record<string, string>> {
+        const out: Record<string, string> = {};
+        for (const id of new Set(ids)) {
+            const flow = await this.store.getFlow(id);
+            if (flow && flow.id === id) out[id] = flow.name;
+        }
+        return out;
+    }
+
     registerStep(step: FlowStepType, pluginId: string): void {
         this.registry.register(step, pluginId);
     }

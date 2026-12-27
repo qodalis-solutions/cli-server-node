@@ -1453,6 +1453,15 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
+    async insertEventWaits(rows: readonly FlowEventWaitRow[]): Promise<void> {
+        if (!rows.length) return;
+        const first = rows[0];
+        await this.tx(async (db, t, q) => {
+            await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('RunId')} = ? AND ${q('StepId')} = ? AND ${q('TokenId')} = ?`, [first.runId, first.stepId, first.tokenId]);
+            for (const row of rows) await db.query(`INSERT INTO ${t('FlowEventWaits')} (${['Id', 'RunId', 'StepId', 'TokenId', 'Type', 'MatchJson', 'CreatedAt'].map(q).join(', ')}) VALUES (?, ?, ?, ?, ?, ?, ?)`, [row.id, row.runId, row.stepId, row.tokenId, row.type, row.matchJson, row.createdAt]);
+        });
+    }
+
     async eventWaitsOfTypes(types: readonly string[]): Promise<FlowEventWaitRow[]> {
         if (types.length === 0) return [];
         return this.session(async (db, t, q) =>
@@ -1481,14 +1490,17 @@ export class SqlFlowsStore implements FlowsStore {
         });
     }
 
-    async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; createdBefore?: string }): Promise<number> {
+    async deleteEventWaits(by: { ids?: readonly string[]; runId?: string; stepId?: string; tokenId?: string; createdBefore?: string }): Promise<number> {
         let n = 0;
         await this.tx(async (db, t, q) => {
             if (by.ids?.length) {
                 await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('Id')} IN (${marks(by.ids.length)})`, [...by.ids]);
                 n += by.ids.length;
             }
-            if (by.runId !== undefined) await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('RunId')} = ?`, [by.runId]);
+            if (by.runId !== undefined) {
+                const where = [`${q('RunId')} = ?`, ...(by.stepId !== undefined ? [`${q('StepId')} = ?`] : []), ...(by.tokenId !== undefined ? [`${q('TokenId')} = ?`] : [])];
+                await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${where.join(' AND ')}`, [by.runId, ...(by.stepId !== undefined ? [by.stepId] : []), ...(by.tokenId !== undefined ? [by.tokenId] : [])]);
+            }
             if (by.createdBefore !== undefined) await db.query(`DELETE FROM ${t('FlowEventWaits')} WHERE ${q('CreatedAt')} < ?`, [by.createdBefore]);
         });
         return n;
