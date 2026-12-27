@@ -44,7 +44,7 @@ import {
 } from './model';
 import { MyWorkRegistry, type MyWorkItem } from './my-work';
 import { DEFAULT_NOTIFY_SETTINGS, NOTIFY_KINDS, REMINDERS_KEY_PREFIX, TasksNotifier, bulkNotificationInput, notificationInput, reminderDigestInput, reminderKey, type NotifyContent, type NotifyKind, type NotifySettings, type NotifySituation, type NotifyTaskRef } from './notifications';
-import { dayBounds, reminderKind, reminderWindows, serverTimeZone, SOON_DAYS } from './when';
+import { dayBounds, parseDueText, reminderKind, reminderWindows, serverTimeZone, SOON_DAYS } from './when';
 import {
     KeyTakenError,
     StatusGoneError,
@@ -373,11 +373,18 @@ export class TasksService {
         return v;
     }
 
-    /** A due date: a calendar day, from `YYYY-MM-DD` or an ISO date-time (only its date part counts), stored as `YYYY-MM-DDT00:00:00.000Z`. */
-    private dueDay(value: unknown, field: string): string | null {
+    /**
+     * A due date (spec sections 17 and 18), the one place that reads it: `YYYY-MM-DD`, an ISO date-time (only its date part counts) or a word
+     * (`today`, `tomorrow`, `yesterday`, a weekday, `+3d`, `-2d`, `+2w`) counted from today in the tasks time zone at the service's clock; `null`
+     * clears. Answers the stored day `YYYY-MM-DDT00:00:00.000Z`. `none`, `clear` and `-` are not dates here (they are a command-line convenience).
+     */
+    resolveDueAt(value: unknown, field = 'dueAt'): string | null {
         if (value === null) return null;
-        const day = typeof value === 'string' ? parseDueDay(value) : null;
-        if (day === null) throw TasksError.invalidField(field, `${field} must be a date (2026-12-30) or an ISO 8601 date-time, or null`);
+        if (typeof value !== 'string') throw TasksError.invalidField(field, `${field} must be a date (2026-12-30), a word (today, tomorrow, fri, +3d) or null`);
+        const parsed = parseDueText(value, this.now(), { timeZone: this.timeZone });
+        if (!parsed.ok) throw TasksError.invalidField(field, parsed.message);
+        const day = parsed.value === null ? null : parseDueDay(parsed.value);
+        if (day === null) throw TasksError.invalidField(field, `${field} must be a date (2026-12-30), a word (today, tomorrow, fri, +3d) or null`);
         return day;
     }
 
@@ -986,7 +993,7 @@ export class TasksService {
         if (body.title !== undefined) out.title = this.text(body.title, 'title', LIMITS.title, { min: 1 });
         if (body.description !== undefined) out.description = this.text(body.description, 'description', LIMITS.description, { trim: false });
         if (body.priority !== undefined) out.priority = this.oneOf(body.priority, 'priority', PRIORITIES);
-        if (body.dueAt !== undefined) out.dueAt = this.dueDay(body.dueAt, 'dueAt');
+        if (body.dueAt !== undefined) out.dueAt = this.resolveDueAt(body.dueAt, 'dueAt');
         if (body.startAt !== undefined) out.startAt = this.date(body.startAt, 'startAt');
         const start = out.startAt !== undefined ? out.startAt : (task?.startAt ?? null);
         const due = out.dueAt !== undefined ? out.dueAt : (task?.dueAt ?? null);
@@ -1272,7 +1279,8 @@ export class TasksService {
         if (!allowed.some((key) => set[key] !== undefined)) throw TasksError.invalidField('set', 'set must name at least one change');
         // The shape of the change is checked once, whatever the tasks
         if (set.priority !== undefined) this.oneOf(set.priority, 'set.priority', PRIORITIES);
-        if (set.dueAt !== undefined) this.dueDay(set.dueAt, 'set.dueAt');
+        // Resolved once for the whole request, so every task gets the same day even across midnight
+        const dueAt = set.dueAt !== undefined ? this.resolveDueAt(set.dueAt, 'set.dueAt') : undefined;
         if (set.statusId !== undefined && typeof set.statusId !== 'string') throw TasksError.invalidField('set.statusId', 'statusId must be a status id');
         for (const f of ['addAssignees', 'removeAssignees', 'addLabels', 'removeLabels']) {
             if (set[f] !== undefined && (!Array.isArray(set[f]) || (set[f] as unknown[]).some((x) => typeof x !== 'string'))) throw TasksError.invalidField(`set.${f}`, `${f} must be a list`);
@@ -1287,7 +1295,7 @@ export class TasksService {
                 const patch: Record<string, unknown> = { ...(await this.relativeLists(set, ctx)) };
                 if (set.statusId !== undefined) patch.statusId = set.statusId;
                 if (set.priority !== undefined) patch.priority = set.priority;
-                if (set.dueAt !== undefined) patch.dueAt = set.dueAt;
+                if (dueAt !== undefined) patch.dueAt = dueAt;
                 const fields = await this.updateInput(patch, ctx, ctx.task);
                 const done = await this.applyUpdate(access, ctx, fields, ctx.task.version, notes);
                 results.push({ ref, ok: true, task: await this.taskView(done) });
@@ -1596,6 +1604,8 @@ export class TasksService {
      */
     async myWorkCount(caller: TasksCaller) {
         const access = await this.access(caller);
+        // The day is not cached: it must not be yesterday's after midnight
+        const day = () => ({ timeZone: this.timeZone, today: dayBounds(this.now(), this.timeZone).today });
         const run = async () => {
             const q = this.myWorkQuery(access, 0);
             const [own, provided] = await Promise.all([access.userId ? this.store.myWorkCounts(q) : Promise.resolve({ assigned: 0, due: 0, mentioned: 0, watching: 0 }), this.myWork.counts(caller)]);
@@ -1604,8 +1614,9 @@ export class TasksService {
             return { total: waiting, totals, unavailable: provided.unavailable };
         };
         const cache = this.cache;
-        if (!cache) return run();
-        return cache.getOrCreate(`mywork-count:${access.userId ?? 'system'}|${access.identity}`, run, { ttl: LIST_CACHE_SECONDS, tags: ['lists', ...(access.userId ? [`mywork:${access.userId}`] : [])] });
+        if (!cache) return { ...(await run()), ...day() };
+        const counts = await cache.getOrCreate(`mywork-count:${access.userId ?? 'system'}|${access.identity}`, run, { ttl: LIST_CACHE_SECONDS, tags: ['lists', ...(access.userId ? [`mywork:${access.userId}`] : [])] });
+        return { ...counts, ...day() };
     }
 
     /**

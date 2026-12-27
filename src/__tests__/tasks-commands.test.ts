@@ -210,7 +210,7 @@ describe.each(['memory', 'sql'] as const)('todo commands (%s)', (store) => {
         const text = await run(w, 'todo add "Write the docs" -p rb');
         expect(text.exitCode).toBe(0);
         expect(text.text).toBe('Created RB-6: Write the docs');
-        expect((await run(w, 'todo add five --due someday')).text).toMatch(/^Error: .*someday is not a date.* \(due\)$/);
+        expect((await run(w, 'todo add five --due someday')).text).toMatch(/^Error: .*someday is not a date.* \(dueAt\)$/);
         expect((await run(w, 'todo add six -l nolabel')).text).toMatch(/nolabel is not a label of this project \(labels\)/);
         expect((await run(w, 'todo add')).text).toBe('Error: give a title: todo add "title"');
         expect((await run(w, 'todo add seven --priority huge')).text).toMatch(/priority must be one of/);
@@ -219,6 +219,19 @@ describe.each(['memory', 'sql'] as const)('todo commands (%s)', (store) => {
         expect((await run(w, 'todo add eight')).text).toBe('Error: name the project with -p KEY (OT, RB)');
         expect((await asJson(w, 'todo add eight -p OT --json')).ref).toBe('OT-1');
         expect((await run(w, 'todo add nine -p NOPE')).text).toBe('Error: not found');
+    });
+
+    it('--due passes the text to the service (words, ISO); none, clear and - are the command line\'s words for no date', async () => {
+        const w = await start(store, () => new Date('2026-12-27T10:00:00.000Z'));
+        const spy = vi.spyOn(w.tasks.service, 'resolveDueAt');
+        expect((await asJson(w, 'todo add a --due Fri --json')).dueAt).toBe('2027-01-01T00:00:00.000Z');
+        expect(spy).toHaveBeenCalledWith('Fri', 'dueAt');
+        expect((await asJson(w, 'todo add b --due none --json')).dueAt).toBeNull();
+        for (const word of ['none', 'CLEAR', '-']) {
+            await asJson(w, 'todo edit RB-1 --due +1w --json');
+            expect((await asJson(w, `todo edit RB-1 --due ${word} --json`)).dueAt, word).toBeNull();
+        }
+        expect((await run(w, 'todo edit RB-1 --due 2026-02-31')).text).toMatch(/\(dueAt\)$/);
     });
 
     it('edit: the title, --due (also none), --priority, labels and people added with + and removed with -, all in one write', async () => {

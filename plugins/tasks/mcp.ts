@@ -6,7 +6,7 @@ import { LIMITS, PRIORITIES } from './model';
 import type { TasksCaller } from './service';
 
 // The server's MCP tool shapes, repeated here so the plugin does not depend on the server package
-type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object'; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[]; [keyword: string]: unknown };
+type PropertySchema = { type: 'string' | 'integer' | 'boolean' | 'array' | 'object' | Array<'string' | 'null'>; description?: string; default?: unknown; items?: { type: 'string' }; enum?: string[]; [keyword: string]: unknown };
 type ToolResult = { text: string; structured?: Record<string, unknown>; isError: boolean };
 type ToolContext = { auth?: { userId?: string; userName?: string; permissions?: string[] } };
 
@@ -30,7 +30,7 @@ const list = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter(
 
 const ref: PropertySchema = { type: 'string', description: 'The task: its ref (RB-42) or id', maxLength: 64 };
 const priority: PropertySchema = { type: 'string', enum: [...PRIORITIES], description: 'none, low, medium, high or urgent' };
-const dateText = (what: string): PropertySchema => ({ type: 'string', description: `${what}: an ISO date or time (2026-12-30, 2026-12-30T08:15Z), today, tomorrow, a weekday (fri) or +3d`, maxLength: 40 });
+const dateText = (what: string): PropertySchema => ({ type: 'string', description: `${what}: an ISO date or time (2026-12-30, 2026-12-30T08:15Z), today, tomorrow, a weekday (fri), +3d, -2d or +2w`, maxLength: 40 });
 
 /**
  * The tasks tools: the same service as the routes and the `todo` commands, with the same permissions and project roles (the service
@@ -139,7 +139,7 @@ export class TasksMcpToolProvider {
                         description: { type: 'string', maxLength: LIMITS.description },
                         status: { type: 'string', description: 'A status of the project (name or id)' },
                         priority,
-                        dueAt: dateText('The due date, or none to clear it'),
+                        dueAt: { ...dateText('The due date, or null to clear it'), type: ['string', 'null'] },
                         assignees: { type: 'array', items: { type: 'string' }, description: 'Replace the assignees (user names)', maxItems: LIMITS.assigneesPerTask },
                         addAssignees: { type: 'array', items: { type: 'string' }, maxItems: LIMITS.assigneesPerTask },
                         removeAssignees: { type: 'array', items: { type: 'string' }, maxItems: LIMITS.assigneesPerTask },
@@ -157,7 +157,7 @@ export class TasksMcpToolProvider {
                         const r = normalizeRef(String(args.ref));
                         const body: Record<string, unknown> = { expectedVersion: args.expectedVersion };
                         for (const key of ['title', 'description', 'priority', 'assignees', 'addAssignees', 'removeAssignees', 'addLabels', 'removeLabels']) if (args[key] !== undefined && args[key] !== null) body[key] = args[key];
-                        if (str(args.dueAt)) body.dueAt = a.due(String(args.dueAt), 'dueAt');
+                        if (args.dueAt === null || str(args.dueAt)) body.dueAt = args.dueAt;
                         if (str(args.status)) body.statusId = (await a.statusOf(caller, await a.projectOf(caller, r), String(args.status))).id;
                         return ok(await s.updateTask(caller, r, body));
                     }
@@ -167,7 +167,7 @@ export class TasksMcpToolProvider {
                             description: typeof args.description === 'string' ? args.description : undefined,
                             status: str(args.status),
                             priority: str(args.priority),
-                            due: str(args.dueAt),
+                            due: args.dueAt === null ? null : str(args.dueAt),
                             assignees: list(args.assignees),
                             addAssignees: list(args.addAssignees),
                             removeAssignees: list(args.removeAssignees),

@@ -9,6 +9,7 @@ import { disposeWorlds, makeProject, makeTask, startWorld } from './tasks-api-he
 
 afterEach(disposeWorlds);
 
+const DAY = { timeZone: expect.any(String), today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) };
 const USERS = { ann: ['tasks:use'], bob: ['tasks:use'], none: [] as string[] };
 
 async function start(store: 'memory' | 'sql') {
@@ -22,11 +23,11 @@ const count = async (w: Awaited<ReturnType<typeof start>>, who: string) => (awai
 describe.each(['memory', 'sql'] as const)('My work count and mentions (%s)', (store) => {
     it('answers the counts per kind and the total that is waiting on the person: assigned and mentioned (due is a part of assigned, watching is for information)', async () => {
         const w = await start(store);
-        expect(await count(w, 'bob')).toEqual({ total: 0, totals: { assigned: 0, due: 0, mentioned: 0, watching: 0 }, unavailable: [] });
+        expect(await count(w, 'bob')).toEqual({ total: 0, totals: { assigned: 0, due: 0, mentioned: 0, watching: 0 }, unavailable: [], ...DAY });
         await makeTask(w, 'ann', 'RB', { title: 'One', assignees: ['bob'], dueAt: new Date(Date.now() + 86_400_000).toISOString() });
         await makeTask(w, 'ann', 'RB', { title: 'Two', description: 'ping @bob' });
         await makeTask(w, 'bob', 'RB', { title: 'Three' });
-        expect(await count(w, 'bob')).toEqual({ total: 2, totals: { assigned: 1, due: 1, mentioned: 1, watching: 2 }, unavailable: [] });
+        expect(await count(w, 'bob')).toEqual({ total: 2, totals: { assigned: 1, due: 1, mentioned: 1, watching: 2 }, unavailable: [], ...DAY });
         expect((await count(w, 'ann')).totals).toEqual({ assigned: 0, due: 0, mentioned: 0, watching: 2 });
         expect((await w.api('get', '/my-work/count', 'none')).status).toBe(403);
         expect((await w.api('get', '/my-work/count')).status).toBe(401);
@@ -115,7 +116,7 @@ describe.each(['memory', 'sql'] as const)('My work count and mentions (%s)', (st
         expect(tasks).toBe(w.tasks.service);
         const provider: MyWorkProvider = { source: 'flows', kinds: ['approval'], list: async () => [], count: async () => ({ approval: 3 }) };
         const off = tasks!.myWork.register(provider);
-        expect(await count(w, 'bob')).toEqual({ total: 3, totals: { assigned: 0, due: 0, mentioned: 0, watching: 0, approval: 3 }, unavailable: [] });
+        expect(await count(w, 'bob')).toEqual({ total: 3, totals: { assigned: 0, due: 0, mentioned: 0, watching: 0, approval: 3 }, unavailable: [], ...DAY });
         off();
         const w2 = await startWorld({ store, users: USERS, configure: (b) => b.setMyWorkTimeout(50) });
         w2.cli.builder.pluginServices.get<TasksService>('tasks')!.myWork.register({ source: 'slow', kinds: ['slow'], list: async () => [], count: () => new Promise(() => undefined) });

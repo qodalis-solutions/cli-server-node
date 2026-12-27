@@ -99,7 +99,7 @@ describe('tasks MCP tools', () => {
         expect(commented.structuredContent).toMatchObject({ body: 'hello @ann', author: { name: 'mem' } });
         expect((await call('tasks_get', { ref: 'RB-1' }, 'ann')).structuredContent.comments.total).toBe(1);
 
-        const updated = await call('tasks_update', { ref: 'RB-1', title: 'Fix login', dueAt: 'none', addAssignees: ['ann'], removeAssignees: ['mem'], removeLabels: ['bug'], priority: 'low' }, 'mem');
+        const updated = await call('tasks_update', { ref: 'RB-1', title: 'Fix login', dueAt: null, addAssignees: ['ann'], removeAssignees: ['mem'], removeLabels: ['bug'], priority: 'low' }, 'mem');
         expect(updated.isError).toBe(false);
         expect(updated.structuredContent).toMatchObject({ title: 'Fix login', dueAt: null, priority: 'low', assignees: [{ name: 'ann' }], labels: [], version: 2 });
         const stale = await call('tasks_update', { ref: 'RB-1', title: 'Stale', expectedVersion: 1 }, 'mem');
@@ -172,7 +172,7 @@ describe('tasks MCP tools', () => {
         const many = await call('tasks_create', { project: 'RB', title: 'y', assignees: Array.from({ length: 21 }, (_, i) => `u${i}`) }, 'ann');
         expect(many.structuredContent).toMatchObject({ error: 'invalid_field', field: 'assignees' });
         expect((await call('tasks_comment', { ref: 'RB-1', body: 'z'.repeat(50_001) }, 'ann')).structuredContent).toMatchObject({ error: 'invalid_field', field: 'body' });
-        expect((await call('tasks_create', { project: 'RB', title: 'd', dueAt: 'someday' }, 'ann')).structuredContent).toMatchObject({ error: 'invalid_field', field: 'due' });
+        expect((await call('tasks_create', { project: 'RB', title: 'd', dueAt: 'someday' }, 'ann')).structuredContent).toMatchObject({ error: 'invalid_field', field: 'dueAt' });
         expect((await call('tasks_list', { size: 500 }, 'ann')).structuredContent).toMatchObject({ error: 'invalid_field', field: 'size' });
         expect((await call('tasks_update', { ref: 'RB-1' }, 'ann')).structuredContent).toMatchObject({ error: 'invalid_request' });
         expect((await call('tasks_move', { ref: 'RB-1', status: 'nowhere' }, 'ann')).structuredContent).toMatchObject({ error: 'invalid_field', field: 'status' });

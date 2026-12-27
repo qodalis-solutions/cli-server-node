@@ -43,6 +43,9 @@ const flagParam = (name: string, description: string, aliases?: string[]) => par
 const pageParams = () => [param('page', 'Page, from 1', undefined, 'number'), param('size', 'Rows per page (1-100)', undefined, 'number')];
 
 /** The short forms the commands know: `-p KEY`, `-a @user`, `-l label`, `-d date`. */
+/** The command line's words for no date: the API takes `null` for it. */
+const isClearWord = (text: string): boolean => ['none', 'clear', '-'].includes(text.trim().toLowerCase());
+
 const SHORT = { p: 'project', a: 'assignee', l: 'label', d: 'due' } as const;
 
 const LIST_SPEC: LineSpec = {
@@ -211,7 +214,7 @@ class AddProcessor extends TodoProcessor {
             priority: v.priority,
             assignees: splitList(line.lists.assignee),
             labels: splitList(line.lists.label),
-            due: v.due,
+            due: v.due !== undefined && isClearWord(v.due) ? undefined : v.due,
             start: v.start,
             parent: v.parent,
         });
@@ -245,7 +248,7 @@ class EditProcessor extends TodoProcessor {
         const task = await this.actions.edit(caller, ref, {
             title: title || undefined,
             description: v.description,
-            due: v.due,
+            due: v.due === undefined ? undefined : isClearWord(v.due) ? null : v.due,
             priority: v.priority,
             status: v.status,
             addLabels: labels.add,

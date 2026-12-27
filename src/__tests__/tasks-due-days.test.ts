@@ -42,14 +42,14 @@ describe.each(['memory', 'sql'] as const)('a due date is a calendar day (%s)', (
         expect((await w.api('get', '/tasks?sort=due', 'bob')).body.items.map((t: { dueAt: string }) => t.dueAt)).toEqual([stored, stored, stored]);
     });
 
-    it('a date that is not real, or a word, is refused by the routes; null clears; startAt after the due day is refused by day', async () => {
+    it('a date that is not real is refused by the routes; null clears; startAt after the due day is refused by day', async () => {
         const { w } = await start('2026-12-28T10:00:00.000Z');
-        for (const dueAt of ['2026-02-31', '2026-12-30T24:00', 'tomorrow', '30/12/2026', 5]) {
+        for (const dueAt of ['2026-02-31', '2026-12-30T24:00', 'someday', '30/12/2026', 5]) {
             const res = await w.api('post', '/tasks', 'ann', { project: 'RB', title: 'x', dueAt });
             expect(res.status, String(dueAt)).toBe(400);
             expect(res.body).toMatchObject({ error: 'invalid_field', field: 'dueAt' });
         }
-        expect((await w.api('post', '/tasks/bulk', 'ann', { refs: ['RB-1'], set: { dueAt: 'tomorrow' } })).body).toMatchObject({ error: 'invalid_field', field: 'set.dueAt' });
+        expect((await w.api('post', '/tasks/bulk', 'ann', { refs: ['RB-1'], set: { dueAt: 'someday' } })).body).toMatchObject({ error: 'invalid_field', field: 'set.dueAt' });
         const t = await makeTask(w, 'ann', 'RB', { title: 'x', dueAt: '2026-12-30' });
         expect((await w.api('put', `/tasks/${t.ref}`, 'ann', { expectedVersion: t.version, dueAt: null }).expect(200)).body.dueAt).toBeNull();
         // the start of the 30th (any time of it) is not after the 30th

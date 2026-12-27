@@ -102,6 +102,7 @@ export interface CreateInput {
     priority?: string;
     assignees?: string[];
     labels?: string[];
+    /** The text as typed; the service resolves it (words, ISO). */
     due?: string;
     start?: string;
     parent?: string;
@@ -110,8 +111,8 @@ export interface CreateInput {
 export interface EditInput {
     title?: string;
     description?: string;
-    /** A date text, or `none` to clear it. */
-    due?: string;
+    /** The text as typed (the service resolves it), or `null` to clear it. */
+    due?: string | null;
     priority?: string;
     status?: string;
     addAssignees?: string[];
@@ -129,10 +130,10 @@ export class TasksActions {
         private readonly timeZone: () => string = serverTimeZone,
     ) {}
 
-    /** A due text as the API's `dueAt`: a date, a time or `null` (cleared). */
-    due(text: string, field = 'due'): string | null {
+    /** A start text as the API's `startAt`: a date or time, or `null` (cleared). Words are counted here; the due date's are resolved by the service. */
+    start(text: string): string | null {
         const parsed = parseDueText(text, this.clock(), { timeZone: this.timeZone(), allowClear: true });
-        if (!parsed.ok) throw TasksError.invalidField(field, parsed.message);
+        if (!parsed.ok) throw TasksError.invalidField('start', parsed.message);
         return parsed.value;
     }
 
@@ -198,8 +199,8 @@ export class TasksActions {
         if (input.assignees?.length) body.assignees = input.assignees.map(personName);
         if (input.labels?.length) body.labels = await this.labelIds(caller, project, input.labels);
         if (input.status) body.statusId = (await this.statusOf(caller, project, input.status)).id;
-        if (input.due) body.dueAt = this.due(input.due);
-        if (input.start) body.startAt = this.due(input.start, 'start');
+        if (input.due) body.dueAt = input.due;
+        if (input.start) body.startAt = this.start(input.start);
         if (input.parent) body.parentId = normalizeRef(input.parent);
         return this.service.createTask(caller, body);
     }
@@ -210,7 +211,7 @@ export class TasksActions {
         if (input.title !== undefined) body.title = input.title;
         if (input.description !== undefined) body.description = input.description;
         if (input.priority) body.priority = this.priority(input.priority);
-        if (input.due !== undefined) body.dueAt = this.due(input.due);
+        if (input.due !== undefined) body.dueAt = input.due;
         if (input.assignees) body.assignees = input.assignees.map(personName);
         if (input.addAssignees?.length) body.addAssignees = input.addAssignees.map(personName);
         if (input.removeAssignees?.length) body.removeAssignees = input.removeAssignees.map(personName);

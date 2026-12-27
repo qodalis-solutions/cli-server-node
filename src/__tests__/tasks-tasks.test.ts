@@ -91,7 +91,7 @@ describe.each(['memory', 'sql'] as const)('tasks (%s)', (store) => {
             expect((await post({ assignees: crowd })).body).toMatchObject({ error: 'invalid_field', field: 'assignees' });
             expect((await post({ assignees: ['bob', 'bob', 'ann'] })).body.assignees).toHaveLength(2);
             expect((await post({ priority: 'asap' })).body).toMatchObject({ field: 'priority' });
-            expect((await post({ dueAt: 'tomorrow' })).body).toMatchObject({ field: 'dueAt' });
+            expect((await post({ dueAt: 'someday' })).body).toMatchObject({ field: 'dueAt' });
             expect((await post({ dueAt: '2026-02-31T00:00:00Z' })).body).toMatchObject({ field: 'dueAt' });
             expect((await post({ startAt: '2026-12-30', dueAt: '2026-12-29' })).body).toMatchObject({ field: 'startAt' });
             expect((await post({ statusId: 'nope' })).body).toMatchObject({ field: 'statusId' });
