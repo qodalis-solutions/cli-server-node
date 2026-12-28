@@ -30,6 +30,11 @@ export interface CliConfigChoicesDeclaration {
 export interface CliChoiceProviderOptions {
     /** The caller must hold any one of these permissions; without it the answer is an empty list (not an error), so a form degrades to free text. */
     permission?: string | string[];
+    /**
+     * Whether the provider offers exactly this value (for the caller of the request): how a setting's value is validated. Optional: without it the
+     * registry scans the provider's whole answer, but a provider that filters by `q` and cuts its answer should have it.
+     */
+    has?: (value: string, request: CliConfigChoiceRequest) => boolean | Promise<boolean>;
     /** Replaces a provider of the same id (a plugin that starts again). */
     replace?: boolean;
 }
