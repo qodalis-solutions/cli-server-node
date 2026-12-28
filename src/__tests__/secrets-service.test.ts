@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { InMemoryConfigStore, SecretNoKeyError, SecretScopeError, SecretValueError, type CliPluginLogger } from '@qodalis/cli-server-abstractions';
 import { CliSecrets } from '../secrets/cli-secrets';
-import { loadSecretKeys, type CliSecretKeys } from '../secrets/secret-key';
+import { generateSecretKey, loadSecretKeys, type CliSecretKeys } from '../secrets/secret-key';
 import { ConfigStoreSecretStore, JsonFileSecretStore } from '../secrets/secret-stores';
 
 const logger = (): CliPluginLogger & { warnings: string[] } => {
@@ -187,11 +187,84 @@ describe('CliSecrets', () => {
         local.stop();
     });
 
-    it('a service without any key is not writable either', async () => {
-        const s = make({ keys: loadSecretKeys({ env: {}, dataDir: dir, allowGenerated: false }) });
+    it('a shared store without any key is not writable and writes are refused', async () => {
+        const s = make({ store: new ConfigStoreSecretStore(new InMemoryConfigStore()), keys: loadSecretKeys({ env: {}, dataDir: dir, allowGenerated: false }), generateKey: () => generateSecretKey(dir) });
         await s.start();
         expect(s.status()).toMatchObject({ keySource: 'none', writable: false });
         await expect(s.set('a', 'b')).rejects.toBeInstanceOf(SecretNoKeyError);
+        expect(fs.existsSync(path.join(dir, 'secrets.key'))).toBe(false);
+        s.stop();
+        const bare = make({ keys: loadSecretKeys({ env: {}, dataDir: dir, allowGenerated: false }) });
+        await bare.start();
+        await expect(bare.set('a', 'b')).rejects.toBeInstanceOf(SecretNoKeyError);
+        bare.stop();
+    });
+
+    it('the key file is created on the first write, not at start', async () => {
+        const log = logger();
+        const keyFile = path.join(dir, 'secrets.key');
+        const s = make({ keys: loadSecretKeys({ env: {}, dataDir: dir, allowGenerated: false }), generateKey: () => generateSecretKey(dir), logger: log });
+        await s.start();
+        expect(fs.existsSync(keyFile)).toBe(false);
+        expect(s.status()).toMatchObject({ keySource: 'none', writable: true, kid: undefined });
+        expect(log.warnings).toEqual([]);
+        await s.set('a', 'value one');
+        expect(fs.statSync(keyFile).mode & 0o777).toBe(0o600);
+        expect(s.status()).toMatchObject({ keySource: 'generated', writable: true });
+        expect(s.status().kid).toHaveLength(16);
+        expect(log.warnings.filter((w) => w.includes('generated'))).toHaveLength(1);
+        const kid = s.status().kid;
+        await s.set('b', 'value two');
+        expect(s.status().kid).toBe(kid);
+        expect(log.warnings.filter((w) => w.includes('generated'))).toHaveLength(1);
+        s.stop();
+        // a later start finds the file
+        const next = make({ keys: loadSecretKeys({ env: {}, dataDir: dir, allowGenerated: false }), generateKey: () => generateSecretKey(dir) });
+        await next.start();
+        expect(next.getSync('a')).toBe('value one');
+        expect(next.status().keySource).toBe('generated');
+        next.stop();
+    });
+
+    it('generateSecretKey reads the file when another process created it first', () => {
+        const first = generateSecretKey(dir);
+        const second = generateSecretKey(dir);
+        expect(second.current).toEqual(first.current);
+        expect(second.source).toBe('generated');
+        expect(fs.readdirSync(dir)).toEqual(['secrets.key']);
+    });
+
+    it('a scoped view never sees, creates or overwrites managed secrets, and cannot use reserved names', async () => {
+        const s = make();
+        await s.start();
+        await s.set('config:p:k', 'managed-value', { managed: true, owner: null });
+        await s.set('connection:c:password', 'conn-value', { managed: true, owner: 'p' });
+        await s.set('shared', 'S');
+        const p = s.scoped('p');
+        const q = s.scoped('q');
+        expect(p.getSync('config:p:k')).toBeUndefined();
+        expect(q.getSync('config:p:k')).toBeUndefined();
+        expect(p.getSync('connection:c:password')).toBe('conn-value'); // its own managed secret
+        expect(q.getSync('connection:c:password')).toBeUndefined();
+        expect(await p.resolve('secret://config:p:k')).toBeUndefined();
+        expect(q.resolveSync('secret://connection:c:password')).toBeUndefined();
+        expect(await p.describe('config:p:k')).toBeUndefined();
+        expect((await p.list()).items.map((i) => i.name)).toEqual(['connection:c:password', 'shared']);
+        expect((await q.list()).items.map((i) => i.name)).toEqual(['shared']);
+        await expect(p.set('config:p:new', 'x', { managed: true })).rejects.toBeInstanceOf(SecretValueError);
+        await expect(p.set('connection:p:new', 'x')).rejects.toBeInstanceOf(SecretValueError);
+        await expect(p.set('connection:c:password', 'x')).rejects.toBeInstanceOf(SecretScopeError);
+        await expect(p.set('config:p:k', 'x')).rejects.toBeInstanceOf(SecretScopeError);
+        await expect(p.delete('connection:c:password')).rejects.toBeInstanceOf(SecretScopeError);
+        const own = await p.set('own', 'mine', { managed: true });
+        expect(own.managed).toBe(false);
+        const seen: string[] = [];
+        p.onChange((n) => void seen.push(n));
+        await s.set('config:p:k', 'again', { managed: true });
+        await s.set('shared', 'S2');
+        await s.set('connection:c:password', 'again', { managed: true });
+        expect(seen).toEqual(['shared', 'connection:c:password']);
+        expect(s.getSync('config:p:k')).toBe('again');
         s.stop();
     });
 
