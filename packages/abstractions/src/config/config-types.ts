@@ -189,7 +189,7 @@ export interface CliConfigSection {
 /** Who reads or changes the configuration, and what they may do. */
 export interface CliConfigContext {
     /** The signed-in caller; undefined on a server without authentication. */
-    caller?: { userId?: string; userName?: string; permissions?: readonly string[] };
+    caller?: { userId?: string; userName?: string; permissions?: readonly string[]; groups?: readonly string[]; tokenId?: string };
     /** True when the caller holds the permission (always true on a server without authentication). */
     hasPermission(permission: string): boolean;
     /** Where the request comes from: the HTTP API, the terminal (`config` command) or MCP. */

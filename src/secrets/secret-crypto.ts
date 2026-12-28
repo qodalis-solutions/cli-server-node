@@ -39,7 +39,7 @@ function decrypt(text: string, key: Buffer, aad: Buffer): Buffer | undefined {
     }
 }
 
-/** Seals a value: a random data key wrapped under the master key, the value under the data key. */
+/** Seals a value: a random data key wrapped under the master key, the value under the data key. `name` is the record's key (`name@environment` for an environment record). */
 export function sealSecret(
     name: string,
     version: number,
@@ -52,13 +52,16 @@ export function sealSecret(
     return { kid: secretKid(masterKey), wrappedKey, value: encrypt(Buffer.from(value, 'utf8'), dataKey, valueAad(name, version), random(IV_BYTES)) };
 }
 
-type Sealed = Pick<CliSecretRecord, 'name' | 'version' | 'kid' | 'wrappedKey' | 'value'>;
+type Sealed = Pick<CliSecretRecord, 'name' | 'version' | 'kid' | 'wrappedKey' | 'value'> & { environment?: string };
+
+/** The name in the AAD of a record: its key, so an environment record never opens as the base or as another environment (spec 1b.6). */
+const aadName = (record: Sealed): string => (record.environment ? `${record.name}@${record.environment}` : record.name);
 
 /** The data key of a record; throws {@link SecretUnreadableError}. */
 function unwrap(record: Sealed, keys: ReadonlyMap<string, Buffer>): Buffer {
     const master = keys.get(record.kid);
     if (!master) throw new SecretUnreadableError('unknown_key', record.kid);
-    const dataKey = decrypt(record.wrappedKey, master, wrapAad(record.name));
+    const dataKey = decrypt(record.wrappedKey, master, wrapAad(aadName(record)));
     if (!dataKey || dataKey.length !== 32) throw new SecretUnreadableError('tampered', record.kid);
     return dataKey;
 }
@@ -66,7 +69,7 @@ function unwrap(record: Sealed, keys: ReadonlyMap<string, Buffer>): Buffer {
 /** Opens a record with the keys known (by kid); throws {@link SecretUnreadableError}. */
 export function openSecret(record: Sealed, keys: ReadonlyMap<string, Buffer>): string {
     const dataKey = unwrap(record, keys);
-    const plain = decrypt(record.value, dataKey, valueAad(record.name, record.version));
+    const plain = decrypt(record.value, dataKey, valueAad(aadName(record), record.version));
     if (!plain) throw new SecretUnreadableError('tampered', record.kid);
     return plain.toString('utf8');
 }
@@ -79,5 +82,5 @@ export function rewrapSecret(
     random: SecretRandom = crypto.randomBytes,
 ): CliSecretRecord {
     const dataKey = unwrap(record, keys);
-    return { ...record, kid: secretKid(masterKey), wrappedKey: encrypt(dataKey, masterKey, wrapAad(record.name), random(IV_BYTES)) };
+    return { ...record, kid: secretKid(masterKey), wrappedKey: encrypt(dataKey, masterKey, wrapAad(aadName(record)), random(IV_BYTES)) };
 }

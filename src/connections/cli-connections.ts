@@ -577,6 +577,45 @@ export class CliConnections implements ICliConnections {
         return true;
     }
 
+    /**
+     * Points the connections that refer to a renamed shared secret at its new name (a folder of secrets was renamed). Does not wait for the
+     * write queue: the vault holds its own while it calls this. `undo` puts the records back.
+     */
+    async rewriteSecretRefs(renames: ReadonlyMap<string, string>): Promise<{ updated: number; undo: () => Promise<void> }> {
+        const changed: Array<{ before: CliStoredConnection; after: CliStoredConnection }> = [];
+        const rollback = async (): Promise<void> => {
+            for (const { before, after } of changed.reverse()) {
+                const back: CliStoredConnection = { ...before, version: after.version + 1 };
+                await this.options.store.putItem(back, after.version).catch(() => undefined);
+                this.stored.set(back.name, back);
+                this.resolveRecord(back.name);
+                this.changed(back.name, 'updated');
+            }
+        };
+        try {
+            for (const rec of [...this.stored.values()]) {
+                const secrets: Record<string, { secretRef?: string }> = {};
+                let touched = false;
+                for (const [key, own] of Object.entries(rec.secrets)) {
+                    const to = own.secretRef ? renames.get(own.secretRef) : undefined;
+                    secrets[key] = to ? { secretRef: to } : own;
+                    if (to) touched = true;
+                }
+                if (!touched) continue;
+                const after: CliStoredConnection = { ...rec, secrets, version: rec.version + 1, updatedAt: this.stamp() };
+                await this.options.store.putItem(after, rec.version);
+                this.stored.set(rec.name, after);
+                this.resolveRecord(rec.name);
+                this.changed(rec.name, 'updated');
+                changed.push({ before: rec, after });
+            }
+        } catch (err) {
+            await rollback();
+            throw err;
+        }
+        return { updated: changed.length, undo: rollback };
+    }
+
     async update(name: string, input: Pick<CliConnectionInput, 'description' | 'settings'>, expectedVersion: number): Promise<{ record: CliConnectionRecord; restartNeeded: CliConnectionUse[] }> {
         return this.write(async () => {
             if (this.externals.has(name)) throw new CliConnectionError('read_only_origin', `${name} is declared in code or by a plugin and cannot be changed here`);

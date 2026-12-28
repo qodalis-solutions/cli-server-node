@@ -42,6 +42,52 @@ export function secretLeafOf(name: string): string {
     return name.slice(name.lastIndexOf('/') + 1);
 }
 
+/** An environment's name (spec 1b.6): lower case letters, digits and `-`, 1 to 32 characters. */
+export const CLI_SECRET_ENVIRONMENT_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** Whether a string is an environment name. */
+export function isValidSecretEnvironment(env: unknown): env is string {
+    return typeof env === 'string' && CLI_SECRET_ENVIRONMENT_PATTERN.test(env);
+}
+
+/**
+ * The key a record is stored under: the name for the base, `<name>@<environment>` for a value of an environment (`@` is no character of a
+ * name, so keys never collide). The vault's methods take a key wherever they take a name.
+ */
+export function secretKey(name: string, environment?: string | null): string {
+    return environment ? `${name}@${environment}` : name;
+}
+
+/** A key taken apart: the name and, for an environment record, its environment. */
+export function splitSecretKey(key: string): { name: string; environment?: string } {
+    const at = key.lastIndexOf('@');
+    return at < 0 ? { name: key } : { name: key.slice(0, at), environment: key.slice(at + 1) };
+}
+
+/** Who a rule is for. */
+export type CliSecretSubjectKind = 'user' | 'group' | 'plugin' | 'flow' | 'token';
+export const CLI_SECRET_SUBJECT_KINDS: readonly CliSecretSubjectKind[] = ['user', 'group', 'plugin', 'flow', 'token'];
+/** What a rule can give: `use` (resolve at run time), `read` (see it listed), `reveal`, `write`, `admin` (rules and deletion). */
+export type CliSecretAction = 'use' | 'read' | 'reveal' | 'write' | 'admin';
+export const CLI_SECRET_ACTIONS: readonly CliSecretAction[] = ['use', 'read', 'reveal', 'write', 'admin'];
+
+/** One rule of a folder or a secret. */
+export interface CliSecretRule {
+    subject: { kind: CliSecretSubjectKind; id: string };
+    actions: CliSecretAction[];
+}
+
+/** A folder with a record of its own (a path prefix; spec 1b.4): a description and the rules of everything below it. */
+export interface CliSecretFolderRecord {
+    path: string;
+    description?: string;
+    rules: CliSecretRule[];
+    /** False: the rules of the folders above are ignored for what is below. Default true. */
+    inherit: boolean;
+    createdAt?: string;
+    updatedAt?: string;
+}
+
 /** What a secret holds: one text, or fields (`login`, `keyvalue`, `certificate`, `file`), or a JSON document. */
 export type CliSecretType = 'text' | 'login' | 'keyvalue' | 'json' | 'certificate' | 'file';
 export const CLI_SECRET_TYPES: readonly CliSecretType[] = ['text', 'login', 'keyvalue', 'json', 'certificate', 'file'];
@@ -109,6 +155,10 @@ export interface CliSecretInfo {
     status: CliSecretStatus;
     /** The last time anything used it (from the usage counters, 90 days back). */
     lastUsedAt?: string;
+    /** The environments that have a value of their own besides the base (a base record only). */
+    environments?: string[];
+    /** The environment this record is the value of (an environment record only; `name` is the secret's name). */
+    environment?: string;
 }
 
 /** What an expired secret does. */
@@ -137,8 +187,12 @@ export interface CliSecretHistoryEntry {
 }
 
 /** A secret as stored: the envelope, never the plain value. A record of the first round has none of the optional fields. */
-export interface CliSecretRecord extends Omit<CliSecretInfo, 'readable' | 'type' | 'fields' | 'onExpiry' | 'status' | 'rotationDueAt' | 'lastUsedAt'> {
+export interface CliSecretRecord extends Omit<CliSecretInfo, 'readable' | 'type' | 'fields' | 'onExpiry' | 'status' | 'rotationDueAt' | 'lastUsedAt' | 'environments'> {
     onExpiry?: CliSecretOnExpiry;
+    /** The access rules of the secret (a base record only; managed secrets take none). */
+    rules?: CliSecretRule[];
+    /** False: the rules of the folders above are ignored for this secret. */
+    inherit?: boolean;
     /** `base64(iv12 | ciphertext | tag16)` of the data key under the master key. */
     wrappedKey: string;
     /** `base64(iv12 | ciphertext | tag16)` of the value under the data key. */
@@ -186,6 +240,8 @@ export interface CliSecretFilter {
     status?: CliSecretStatus;
     /** Only the secrets nothing used in the last 90 days. */
     neverUsed?: boolean;
+    /** Lists the values of this environment (each with its own state) instead of the base values. */
+    environment?: string;
     sort?: 'name' | 'updatedAt' | 'lastUsedAt' | 'expiresAt';
     dir?: 'asc' | 'desc';
 }
@@ -246,11 +302,17 @@ export interface ICliSecrets {
 export interface ICliSecretStore {
     /** True when several copies of a server see the same records. */
     readonly shared: boolean;
+    /** Every record, the environment ones too (see {@link secretKey}). */
     list(): Promise<CliSecretRecord[]>;
-    get(name: string): Promise<CliSecretRecord | undefined>;
+    /** By key: the name for a base record, `<name>@<environment>` for an environment one. */
+    get(key: string): Promise<CliSecretRecord | undefined>;
     /** `expectedVersion`: the version the stored record must have now (0: it must not exist); else {@link SecretConflictError}. */
     put(record: CliSecretRecord, expectedVersion?: number): Promise<void>;
-    delete(name: string): Promise<boolean>;
+    delete(key: string): Promise<boolean>;
+    /** The folder records (rules and descriptions). A store without these three cannot keep folders: rules on folders are then refused. */
+    listFolders?(): Promise<CliSecretFolderRecord[]>;
+    putFolder?(folder: CliSecretFolderRecord): Promise<void>;
+    deleteFolder?(path: string): Promise<boolean>;
 }
 
 /** Why a vault call failed (`code` is what the API answers with). */
@@ -330,6 +392,13 @@ export class SecretTypeChangeError extends CliSecretError {
 export class SecretVersionConflictError extends CliSecretError {
     constructor(name: string, expected: number, actual: number) {
         super('version_conflict', `the secret ${name} is at version ${actual}, not ${expected}`);
+    }
+}
+
+/** The rules give the caller no right to do this (code `forbidden`; a secret the caller may not read answers `not_found`). */
+export class SecretForbiddenError extends CliSecretError {
+    constructor(message: string) {
+        super('forbidden', message);
     }
 }
 
