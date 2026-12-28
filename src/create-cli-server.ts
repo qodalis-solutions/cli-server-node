@@ -1787,6 +1787,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     if (ctx && serverAuth) return authHasPermission(serverAuth, ctx, permission);
                     return !anonymousRefusal([permission]);
                 },
+                allowAnonymous: (permission) => !anonymousRefusal([permission]),
             };
             secretsRouter = createSecretsRouter(secretsApi);
 
@@ -1826,6 +1827,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
                 },
                 can: secretsApi.can,
+                allowAnonymous: secretsApi.allowAnonymous,
             };
             connectionsRouter = createConnectionsRouter(connectionsApi);
 
@@ -1842,6 +1844,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 types: () => [...builder.dataExplorerSourceTypes],
                 policy: () => builder.pluginServices.get<DataExplorerManagerPolicy>(DATA_EXPLORER_POLICY_SERVICE),
                 cancelRunning: (source) => void sharedExecutor?.running.cancelSource(source),
+                allowAnonymous: (permission) => !anonymousRefusal([permission]),
                 logger: createLogger('DataExplorer'),
             });
             restart.onShutdown('data-explorer sources', () => sourceManager?.stop());

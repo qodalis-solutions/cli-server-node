@@ -7,7 +7,6 @@ import {
     CliSecretError,
     col,
     getPositionals,
-    hasCliPermission,
     isSecretReference,
     secretReferenceName,
     type CliConfigValue,
@@ -17,6 +16,7 @@ import {
     type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import { getCliCaller } from '../auth/cli-caller';
+import { commandPermissionRefusal } from '../auth/command-permission';
 import { CONNECTIONS_READ, CONNECTIONS_WRITE, connectionAuditEntry, type CliConnectionsApiOptions } from './connections-controller';
 
 const fail = (out: ICliOutput, message: string): number => {
@@ -25,10 +25,6 @@ const fail = (out: ICliOutput, message: string): number => {
 };
 const text = (command: CliProcessCommand, name: string): string | undefined => (typeof command.args?.[name] === 'string' && command.args[name] ? (command.args[name] as string) : undefined);
 const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
-const holds = (permission: string): boolean => {
-    const caller = getCliCaller();
-    return !caller || hasCliPermission(caller.permissions, permission);
-};
 const audit = (options: CliConnectionsApiOptions, event: string, details: string): void => {
     void options.audit?.(connectionAuditEntry(event, getCliCaller()?.userName ?? 'anonymous', details));
 };
@@ -79,6 +75,9 @@ abstract class ConnectionsProcessor extends CliCommandProcessor {
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const options = this.service();
         if (!options) return fail(out, 'the connections service is not started yet');
+        // The rule of the route, also when nothing ran the executor's check first (a terminal)
+        const refusal = commandPermissionRefusal(this.requiredPermissions?.[0], options.allowAnonymous);
+        if (refusal) return fail(out, refusal);
         return this.run(command, out, options);
     }
 
@@ -348,7 +347,6 @@ export class CliConnectionsCommandProcessor extends CliCommandProcessor {
 
     /** Without a sub-command: the list (the root has no permission of its own, so it is checked here). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        if (!holds(CONNECTIONS_READ)) return fail(out, `forbidden: missing permission ${CONNECTIONS_READ}`);
         return this.list.handleOutputAsync(command, out);
     }
 }

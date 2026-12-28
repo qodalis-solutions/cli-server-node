@@ -476,8 +476,10 @@ class DataLeaf extends CliCommandProcessor {
 /** Runs a sources administration call: needs `data:admin`; a refusal of the manager is its message (and the fields it names), exit code 1. */
 async function adminSources(env: Env, run: (manager: DataExplorerSourceManager) => Promise<unknown>, render: (data: any) => void): Promise<number> {
     const check = env.call.caller?.hasPermission;
-    if (check && !check(DATA_ADMIN_PERMISSION)) return failAdmin(env, `forbidden: missing permission ${DATA_ADMIN_PERMISSION}`, 'forbidden');
     const manager = env.sources();
+    // The rule of the routes: a signed-in caller needs the permission, an anonymous one the host's opt-in
+    const allowed = check ? check(DATA_ADMIN_PERMISSION) : !manager || manager.allowsAnonymous(DATA_ADMIN_PERMISSION);
+    if (!allowed) return failAdmin(env, `forbidden: missing permission ${DATA_ADMIN_PERMISSION}`, 'forbidden');
     if (!manager) return failAdmin(env, 'The data sources are not available on this server.', 'not_ready');
     try {
         const data = wire(await run(manager));
