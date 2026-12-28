@@ -5,7 +5,7 @@
  * server could otherwise install a plugin, which runs code in the server, or rewrite its settings. `events:operate` stops every flow and job
  * (pause) and loses events (purge, discard), so it is on the list too (contract 30).
  */
-export const ANONYMOUS_ADMIN_PERMISSIONS: readonly string[] = ['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart', 'cache:manage', 'events:operate', 'secrets:write', 'secrets:reveal', 'secrets:admin'];
+export const ANONYMOUS_ADMIN_PERMISSIONS: readonly string[] = ['plugins:install', 'console:install', 'dashboard:install', 'config:write', 'server:restart', 'cache:manage', 'events:operate', 'secrets:write', 'secrets:reveal', 'secrets:admin', 'connections:write', 'data:admin'];
 
 /** The option of `createCliServer` that lets anonymous callers use {@link ANONYMOUS_ADMIN_PERMISSIONS}. */
 export const ALLOW_ANONYMOUS_ADMIN_OPTION = 'allowAnonymousAdmin';
