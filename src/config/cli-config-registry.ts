@@ -1,4 +1,4 @@
-import { CLI_CONFIG_PROVIDER_ID, InMemoryConfigStore, type ICliConfigProvider, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
+import { CLI_CONFIG_PROVIDER_ID, InMemoryConfigStore, type CliConfigSecretResolver, type ICliConfigProvider, type ICliConfigStore } from '@qodalis/cli-server-abstractions';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('Config');
@@ -11,6 +11,15 @@ interface StoreAttachable {
     attachStore(store: ICliConfigStore): Promise<void>;
     /** The provider's own store, used unless the host set one for its id. */
     readonly ownStore?: ICliConfigStore;
+}
+
+/** A provider that keeps its `secret` settings in the vault (a `CliStoredConfigProvider`; duck-typed, a plugin holds its own copy of the class). */
+interface SecretResolvable {
+    setSecretResolver(resolver: CliConfigSecretResolver | undefined): unknown;
+}
+
+function isSecretResolvable(provider: unknown): provider is SecretResolvable {
+    return typeof (provider as Partial<SecretResolvable>)?.setSecretResolver === 'function';
 }
 
 function isStoreAttachable(provider: unknown): provider is StoreAttachable {
@@ -45,6 +54,7 @@ export class CliConfigRegistry {
     private readonly _stores = new Map<string, ICliConfigStore>();
     private readonly _attached = new Map<string, ICliConfigStore>();
     private _started = false;
+    private _secretResolver?: CliConfigSecretResolver;
     private readonly _loading: Promise<void>[] = [];
 
     /** Registers a provider. Throws `invalid config provider: <id>` or `config provider already registered: <id>`. */
@@ -174,6 +184,20 @@ export class CliConfigRegistry {
         return this._started;
     }
 
+    /** The resolver that keeps the `secret` settings in the vault (undefined before the vault exists). */
+    get secretResolver(): CliConfigSecretResolver | undefined {
+        return this._secretResolver;
+    }
+
+    /**
+     * Gives every stored provider the resolver of the secrets vault: those registered so far now (they re-apply the references they hold),
+     * those registered later when they are added.
+     */
+    setSecretResolver(resolver: CliConfigSecretResolver): void {
+        this._secretResolver = resolver;
+        for (const provider of this._providers) if (isSecretResolvable(provider)) provider.setSecretResolver(resolver);
+    }
+
     /** Resolves when every provider has loaded and applied its stored settings, from every store; rejects with the first failure. */
     async ready(): Promise<void> {
         await Promise.all([...this.stores.map(storeReady), ...this._loading]);
@@ -182,6 +206,8 @@ export class CliConfigRegistry {
     private attach(provider: ICliConfigProvider): void {
         if (!isStoreAttachable(provider)) return;
         const store = this.resolve(provider);
+        // Before the stored values are applied, so a reference is resolved the first time
+        if (this._secretResolver && isSecretResolvable(provider)) provider.setSecretResolver(this._secretResolver);
         this._attached.set(provider.id, store);
         const loading = provider.attachStore(store);
         // Surfaced by ready() (and every config request); never an unhandled rejection

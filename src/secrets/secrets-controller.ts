@@ -7,30 +7,16 @@ import {
     type AuditEntry,
     type CliSecretInfo,
 } from '@qodalis/cli-server-abstractions';
-import type { CliSecrets } from './cli-secrets';
+import type { CliPlainTextSetting, CliSecretUse, CliSecrets } from './cli-secrets';
 
-/** Where a secret is used: a setting (`provider/section/key`) or a connection. */
-export interface CliSecretUse {
-    kind: 'setting' | 'connection';
-    provider?: string;
-    section?: string;
-    key?: string;
-    connection?: string;
-}
-
-/** A secret setting that still holds its value as plain text in a settings store (Task A3 finds them). */
-export interface CliPlainTextSetting {
-    provider: string;
-    section: string;
-    key: string;
-}
+export type { CliPlainTextSetting, CliSecretUse };
 
 /** What the API and the `secrets` command share. */
 export interface CliSecretsApiOptions {
     secrets: CliSecrets;
     /** Where the vault keeps its records, as `status` says it: `file`, `settings-store` or `custom`. */
     backend?: string;
-    /** The settings and connections that refer to a secret (Tasks A3 and A5; none until then). */
+    /** The settings and connections that refer to a secret (`CliSecrets.usages`). */
     usedBy: (name: string) => CliSecretUse[];
     /** Writes an audit entry (set, metadata change, delete, reveal, migrate, rekey); never carries a value. */
     audit?: (entry: AuditEntry & { timestamp?: number }) => Promise<void>;
@@ -68,8 +54,12 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     const router = Router();
     const { secrets } = options;
     const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';
+    /** Writes the entry and waits; throws when the audit store does. */
+    const auditNow = async (req: Request, event: string, details: string): Promise<void> => {
+        await options.audit?.(secretAuditEntry(event, actorOf(req), details));
+    };
     const audit = (req: Request, event: string, details: string): void => {
-        void options.audit?.(secretAuditEntry(event, actorOf(req), details));
+        void auditNow(req, event, details).catch(() => undefined);
     };
     const need = (req: Request, res: Response, permission: string): boolean => {
         if (!options.can || options.can(req, permission)) return true;
@@ -128,7 +118,7 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             unreadable: status.unreadable,
             needsRekey: status.needsRekey,
             writable: status.writable,
-            plainTextSettings: plain.length,
+            plainTextSettings: plain,
         });
     });
 
@@ -227,7 +217,12 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         if (!info) return bad(res, `no secret ${name}`, 'not_found', 404);
         const value = await secrets.get(name);
         if (value === undefined) return bad(res, `${name} cannot be read with this server's keys (it needs ${info.kid})`, 'unreadable', 409);
-        audit(req, 'secrets.reveal', `${name}: ${reason}`);
+        // The value leaves only when the reveal is on record
+        try {
+            await auditNow(req, 'secrets.reveal', `${name}: ${reason}`);
+        } catch {
+            return bad(res, 'the reveal could not be audited, so the value is not returned', 'audit_failed', 500);
+        }
         res.json({ value });
     });
 

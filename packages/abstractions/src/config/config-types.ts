@@ -119,6 +119,30 @@ export interface CliConfigEntry {
     required?: boolean;
     /** A hint for a richer input: `tags`, `cron`, `code`, `origins`, `textarea`, ... */
     editor?: string;
+    /** A secret setting that points at a shared secret of the vault (`secret://<name>`): its name. Never set for a managed one. */
+    secretRef?: string;
+}
+
+/** What a secret setting is written with to point it at a shared secret of the vault: `{ "secretRef": "<name>" }`. */
+export interface CliConfigSecretRefValue {
+    secretRef: string;
+}
+
+/**
+ * How a stored provider keeps its `secret` settings in the vault (the server sets it once the vault exists, see
+ * `CliStoredConfigProvider.setSecretResolver`): the config store holds `secret://<name>`, never the value.
+ */
+export interface CliConfigSecretResolver {
+    /** The value a stored string stands for: a reference gives the secret's value (undefined when missing or unreadable), anything else itself. */
+    resolve(stored: string): string | undefined;
+    /**
+     * What the config store keeps for a write: a literal goes into the vault as the managed secret `config:<provider>:<section>:<key>` (the
+     * reference to it is returned; the literal itself where the vault cannot take it), `{ secretRef }` gives the reference to that shared
+     * secret, `null` or `''` deletes the managed secret and gives `null` / `''`.
+     */
+    store(provider: string, section: string, key: string, value: string | CliConfigSecretRefValue | null): Promise<string | null>;
+    /** The reason a setting may not point at this secret (missing, unreadable, managed, owned by a plugin), or undefined. */
+    check(name: string): string | undefined;
 }
 
 /** A group of settings of a provider, changed together (one version). */
@@ -274,6 +298,8 @@ export interface CliConfigEntryView {
     /** Present (true) when a plugin needs a value to run. */
     required?: boolean;
     editor?: string;
+    /** A secret setting that points at a shared secret: its name. */
+    secretRef?: string;
 }
 
 /** A section as the API returns it. */

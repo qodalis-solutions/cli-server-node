@@ -22,6 +22,22 @@ import type { CliSecretKeySource, CliSecretKeys } from './secret-key';
 
 export { SecretNoKeyError, SecretScopeError };
 
+/** Where a secret is used: a setting (`provider/section/key`) or a connection. */
+export interface CliSecretUse {
+    kind: 'setting' | 'connection';
+    provider?: string;
+    section?: string;
+    key?: string;
+    connection?: string;
+}
+
+/** A secret setting that still holds its value as plain text in a settings store. */
+export interface CliPlainTextSetting {
+    provider: string;
+    section: string;
+    key: string;
+}
+
 /** Values shorter than this are not passed to `redact` (they would mask ordinary text). */
 const REDACT_MIN_LENGTH = 8;
 const RESERVED_PREFIXES = ['config:', 'connection:'];
@@ -65,6 +81,7 @@ export class CliSecrets implements ICliSecrets {
     private queue: Promise<unknown> = Promise.resolve();
     private readonly redacted = new Set<string>();
     private keys: CliSecretKeys;
+    private readonly usageProviders: Array<(name: string) => CliSecretUse[]> = [];
 
     constructor(private readonly options: CliSecretsOptions) {
         this.keys = options.keys;
@@ -182,6 +199,23 @@ export class CliSecrets implements ICliSecrets {
 
     resolveSync(valueOrReference: string): string | undefined {
         return isSecretReference(valueOrReference) ? this.getSync(secretReferenceName(valueOrReference)) : valueOrReference;
+    }
+
+    /** {@link describe} without waiting (the records are in memory). */
+    describeSync(name: string): CliSecretInfo | undefined {
+        const record = this.records.get(name);
+        return record ? this.info(record) : undefined;
+    }
+
+    /** Adds a source of "who uses this secret": the settings (core) and the connections (a later task) each add theirs. Returns a function that removes it. */
+    addUsageProvider(provider: (name: string) => CliSecretUse[]): () => void {
+        this.usageProviders.push(provider);
+        return () => void this.usageProviders.splice(this.usageProviders.indexOf(provider) >>> 0, 1);
+    }
+
+    /** The settings and connections that refer to the secret. */
+    usages(name: string): CliSecretUse[] {
+        return this.usageProviders.flatMap((p) => p(name));
     }
 
     async describe(name: string): Promise<CliSecretInfo | undefined> {
