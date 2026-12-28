@@ -123,6 +123,9 @@ export class PostgresDataExplorerProvider implements IDataExplorerProvider {
         this.connectionOptions = connectionOptions;
     }
 
+    /** Nothing is kept open between requests (each one opens its own connection and closes it), so there is nothing to close. */
+    async disposeAsync(): Promise<void> {}
+
     /** A name quoted for PostgreSQL, for the server's case fixing of names a query wrote without quotes. */
     quoteName(name: string): string {
         return quoteIdent(name);

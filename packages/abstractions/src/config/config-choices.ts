@@ -67,6 +67,8 @@ export interface CliConnectionLegacy {
     nameDefault?: string;
     /** Old key to connection field (a MongoDB database, an Elasticsearch node). */
     extra?: Record<string, string>;
+    /** Connection fields the old plugin filled in itself when its settings held nothing for them (SQLite's `data.db`): used when the plugin had other settings stored. */
+    fieldDefaults?: Record<string, string>;
     /** What an empty old value resolved to: `none`, `default`, or a fixed connection name (written only when that connection exists). */
     emptyMeans?: 'none' | 'default' | string;
 }

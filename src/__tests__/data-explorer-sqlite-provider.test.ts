@@ -683,7 +683,7 @@ describe('the plugin entry', () => {
         expect(warn.mock.calls[0][0]).toContain(pkg);
         expect(warn.mock.calls[0][0]).toContain("'old'");
         expect(warn.mock.calls[0][0]).not.toContain('postgres://');
-        expect(sqlEntry.settings.find((x) => x.key === 'type')!.validation!.options).toEqual(['sqlite']);
+        expect(sqlEntry.legacySettings.find((x) => x.key === 'type')!.validation!.options).toEqual(['sqlite']);
     });
 
     it('adds a sqlite source and ends its worker at shutdown', async () => {

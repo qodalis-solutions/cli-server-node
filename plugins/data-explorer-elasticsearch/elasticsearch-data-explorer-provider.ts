@@ -50,6 +50,11 @@ import {
 export interface ElasticsearchConnectionOptions {
     /** Elasticsearch node URL (e.g. 'http://localhost:9200'). */
     node: string;
+    /** Basic authentication (a connection's own fields; a node URL may carry them instead). */
+    username?: string;
+    password?: string;
+    /** An API key (wins over a user name). */
+    apiKey?: string;
 }
 
 interface CatIndexRecord {
@@ -137,7 +142,13 @@ export class ElasticsearchDataExplorerProvider implements IDataExplorerProvider 
     private readonly client: Client;
 
     constructor(connectionOptions: ElasticsearchConnectionOptions) {
-        this.client = new Client({ node: connectionOptions.node, Serializer: BigIntegerSerializer, maxResponseSize: MAX_RESPONSE_BYTES, maxCompressedResponseSize: MAX_RESPONSE_BYTES });
+        const auth = connectionOptions.apiKey ? { apiKey: connectionOptions.apiKey } : connectionOptions.username ? { username: connectionOptions.username, password: connectionOptions.password ?? '' } : undefined;
+        this.client = new Client({ node: connectionOptions.node, ...(auth ? { auth } : {}), Serializer: BigIntegerSerializer, maxResponseSize: MAX_RESPONSE_BYTES, maxCompressedResponseSize: MAX_RESPONSE_BYTES });
+    }
+
+    /** Closes the client (the server calls it when the source is changed or removed, and at shutdown). */
+    async disposeAsync(): Promise<void> {
+        await this.client.close().catch(() => undefined);
     }
 
     async executeAsync(context: DataExplorerExecutionContext): Promise<DataExplorerResult> {

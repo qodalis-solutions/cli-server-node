@@ -88,6 +88,8 @@ export interface DataExplorerParameterDescriptor {
 
 /** Configuration options that define a data explorer provider's identity and capabilities. */
 export interface DataExplorerProviderOptions {
+    /** Set to `code` by a plugin that registers the source its host's code options described: the server then keeps it `code` instead of marking it `plugin`. */
+    origin?: 'code';
     /** Unique provider name (e.g. "postgres", "mongodb"). */
     name: string;
     /** Human-readable description of the data source. */

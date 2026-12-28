@@ -57,6 +57,11 @@ const tableRows = (res: { body: any }): unknown[][] => outputs(res).find((o) => 
 /** The declared options of every sub-command, identical on the three servers (a name with its aliases in brackets). */
 const DECLARED: Record<string, string> = {
     sources: 'json',
+    'sources add': 'connection,description,json,max-rows,read-only,read-write,timeout,type',
+    'sources list': 'json,page,q,size',
+    'sources rm': 'json',
+    'sources set': 'connection,description,json,max-rows,read-only,read-write,timeout,type',
+    'sources types': 'json',
     schema: 'json',
     objects: 'cursor,json,kind,namespace,page,search(q),size',
     describe: 'json',
@@ -85,7 +90,8 @@ describe('the declared options of the 18 sub-commands', () => {
             (p.parameters ?? []).map((x: any) => `${x.name}${x.aliases?.length ? `(${[...x.aliases].sort().join('|')})` : ''}`).sort().join(',');
         for (const p of data.processors) {
             if (p.processors?.length) for (const s of p.processors) declared[`${p.command} ${s.command}`] = options(s);
-            else declared[p.command] = options(p);
+            // `data sources` lists the usable sources itself and also holds the administration sub-commands (data:admin)
+            if (!p.processors?.length || p.command === 'sources') declared[p.command] = options(p);
         }
         expect(declared).toEqual(DECLARED);
     });

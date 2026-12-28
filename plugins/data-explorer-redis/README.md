@@ -36,6 +36,17 @@ const executor = new DataExplorerExecutor(deBuilder.registry);
 app.use('/api/v1/qcli/data-explorer', createDataExplorerController(deBuilder.registry, executor));
 ```
 
+## Source type and connections
+
+As a server plugin it registers the source type `redis` and a connection tester for `redis` connections, and has no settings of its own. A source is made in the
+Console (Data explorer, Sources) or with `data sources add <name> --connection <connection>` and names a **connection** (Connections page, `connections add`), which
+holds the address and the credential; the source holds neither (read-only unless `--read-write`, `--max-rows`, `--timeout`). `data sources types|list|set|rm` manage them
+and `POST /api/qcli/data-explorer/admin/sources` is the same API (permission `data:admin`).
+
+The one source the older settings of this plugin described (Redis) is converted once, at the first start, into a connection and a stored source of the same name. Options given in
+code (`builder.addPlugin(entry, { ... })`) still work: they become a connection of origin `code` and a read-only source of origin `code`, with a deprecation warning; declare a
+connection with `builder.addConnection(...)` instead. A server without the connections service keeps reading the old settings as before.
+
 ## Configuration
 
 | Option | Type | Description |

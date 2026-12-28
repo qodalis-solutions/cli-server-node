@@ -68,6 +68,11 @@ export class SqlDataExplorerProvider implements IDataExplorerProvider {
         this.runner.dispose();
     }
 
+    /** The same, for the server when the source is changed or removed. */
+    async disposeAsync(): Promise<void> {
+        this.dispose();
+    }
+
     async executeAsync(context: DataExplorerExecutionContext): Promise<DataExplorerResult> {
         const startTime = Date.now();
         try {

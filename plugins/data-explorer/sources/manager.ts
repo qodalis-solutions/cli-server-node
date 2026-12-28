@@ -121,6 +121,12 @@ export class DataExplorerSourceManager {
         this.stopListening?.();
         this.stopListening = undefined;
         this.started = false;
+        // The providers close what they hold (a worker thread, a client); the records stay
+        for (const slot of this.slots.values()) {
+            const provider = slot.provider;
+            slot.provider = undefined;
+            if (provider) this.dispose(slot.record.name, provider);
+        }
     }
 
     /** True when there is a stored source (the data explorer's routes are mounted for it). */
@@ -320,6 +326,11 @@ export class DataExplorerSourceManager {
         const size = filter.size && filter.size > 0 ? filter.size : matching.length || 1;
         const skip = ((filter.page && filter.page > 0 ? filter.page : 1) - 1) * size;
         return { items: matching.slice(skip, skip + size), total: matching.length };
+    }
+
+    /** The installed source types as `GET /source-types` shows them. */
+    typeInfos(): Array<Pick<DataExplorerSourceType, 'type' | 'title' | 'connectionTypes' | 'language' | 'dialect' | 'kind'>> {
+        return this.options.types().map((t) => ({ type: t.type, title: t.title, connectionTypes: t.connectionTypes, language: t.language, ...(t.dialect ? { dialect: t.dialect } : {}), ...(t.kind ? { kind: t.kind } : {}) }));
     }
 
     get(name: string): DataExplorerSourceState | undefined {

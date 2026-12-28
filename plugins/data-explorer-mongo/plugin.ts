@@ -3,7 +3,12 @@
  * data explorer (`/api/qcli/data-explorer`, the Console's Data explorer page, the `data_*` MCP tools), its
  * connection as settings (the connection string a `secret` setting: kept server-side, never returned). Read-only
  * by default. Nothing is added until it is configured (then a restart).
+ *
+ * It registers a source type and a connection tester. The sources themselves are made in the Console or with `data sources add`, each on a
+ * connection by name; the settings it had (one source) are converted once into a connection and a stored source of the same name. A server
+ * without connections still reads the old settings (`legacySettings`).
  */
+import { dataExplorerConnectionTester, probeDataExplorerObjects, probeDataExplorerProvider, registerCodeOptionsSource, type CliResolvedConnection, type DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, DataExplorerLanguage, DataExplorerOutputFormat } from '@qodalis/cli-server-abstractions';
 import { MongoDataExplorerProvider } from './mongo-data-explorer-provider';
 
@@ -17,7 +22,7 @@ export const plugin: CliPluginEntryInfo = { id: 'data-explorer-mongo', package: 
 export const order = 70;
 
 /** Its settings (also `qodalis.config` of its package.json; code options of the same keys are their defaults). */
-export const settings: CliConfigSettingDefinition[] = [
+export const legacySettings: CliConfigSettingDefinition[] = [
     { key: 'name', label: 'Source name', description: 'Shown in the data explorer', type: 'string', default: 'mongo', requiresRestart: true, validation: { required: true, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' } },
     { key: 'description', label: 'Description', type: 'string', default: 'MongoDB database', requiresRestart: true },
     { key: 'connectionString', label: 'Connection string', description: 'e.g. mongodb://user:password@host:27017 (kept as a secret, never returned)', type: 'secret', required: true, requiresRestart: true },
@@ -27,11 +32,11 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'maxRows', label: 'Rows at most', type: 'number', default: 1000, requiresRestart: true, validation: { min: 1, max: 100000 } },
 ];
 
-export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+async function createLegacyPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
     const provider = await context.settings({
         title: 'Data explorer: MongoDB',
         description: 'A MongoDB source of the data explorer',
-        settings,
+        settings: legacySettings,
     });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const secret = text;
@@ -47,4 +52,44 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         timeout: Number(provider.value('settings', 'timeoutMs') ?? 30000),
         maxRows: Number(provider.value('settings', 'maxRows') ?? 1000),
     });
+}
+
+/** Its settings: none. A source is made in the Console or with `data sources add` and names a connection. */
+export const settings: CliConfigSettingDefinition[] = [];
+
+/** The connection string of a connection, or an error that says what is missing (a live object has none). */
+function connectionStringOf(connection: CliResolvedConnection): string {
+    if (!connection.connectionString) throw new Error(`the connection ${connection.name} has no connection string to open`);
+    return connection.connectionString;
+}
+
+/** What opens a source on a MongoDB connection. */
+export const sourceType: DataExplorerSourceType = {
+    type: 'mongodb',
+    title: 'MongoDB',
+    connectionTypes: ['mongodb'],
+    language: 'json' as DataExplorerLanguage,
+    kind: 'document',
+    defaultOutputFormat: 'json' as DataExplorerOutputFormat,
+    create: (connection) => new MongoDataExplorerProvider({ connectionString: connectionStringOf(connection), database: String(connection.settings.database ?? '') }),
+    check: async (provider) => await probeDataExplorerObjects(provider, sourceType),
+};
+
+export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
+    // A server without connections (or older than source types) serves the one source of the old settings, as before
+    if (!context.connections || !context.builder.addDataExplorerSourceType) return createLegacyPlugin(context);
+    context.builder.addDataExplorerSourceType(sourceType);
+    try {
+        context.builder.addConnectionTester?.('mongodb', dataExplorerConnectionTester(sourceType));
+    } catch {
+        // another plugin already tests this type (cache-redis tests Redis): its tester stays
+    }
+    await context.settings({
+        title: 'Data explorer: MongoDB',
+        description: 'A MongoDB source type of the data explorer',
+        settings,
+        legacySource: { nameFrom: 'name', nameDefault: 'mongo', descriptionFrom: 'description', options: { readOnly: 'readOnly', timeoutMs: 'timeoutMs', maxRows: 'maxRows' }, connection: { from: 'connectionString', type: 'mongodb', nameFrom: 'name', extra: { database: 'database' } } },
+    });
+    // Options in code under the old keys: the step made their connection string a code connection; the source they described is served as before
+    registerCodeOptionsSource(context, sourceType, { name: 'mongo', description: 'MongoDB database' });
 }
