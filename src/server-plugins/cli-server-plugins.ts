@@ -49,6 +49,10 @@ import {
     type ICliPluginServices,
     type ICliNotifications,
     type ICliSecrets,
+    type ICliConnections,
+    type CliConfigConnectionDeclaration,
+    type CliResolvedConnection,
+    type CliPluginConnections,
     cliEventBusWithSource,
 } from '@qodalis/cli-server-abstractions';
 import { createLogger } from '../utils/logger';
@@ -163,6 +167,7 @@ export interface CliServerPluginsHost {
         readonly cacheBackend?: string;
         readonly notifications?: ICliNotifications;
         readonly secrets?: { scoped(pluginId: string): ICliSecrets };
+        readonly connections?: ICliConnections & { resolveDeclared(declaration: CliConfigConnectionDeclaration, value: string): CliResolvedConnection | undefined };
         readonly configRegistry: {
             readonly hasDefaultStore: boolean;
             readonly providerStores: ReadonlyMap<string, unknown>;
@@ -738,6 +743,8 @@ export class CliServerPlugins implements ICliServerPlugins {
         mkdirSync(dataDir, { recursive: true });
         const logger = createLogger(`plugin:${candidate.name}`) as CliPluginLogger;
         let missing: string[] | undefined;
+        /** The settings providers this plugin registered: `connections.forSetting` reads their `connection` settings. */
+        const ownProviders: CliStoredConfigProvider[] = [];
         const context: CliPluginContext = {
             pluginId: candidate.name,
             packageName: candidate.package,
@@ -763,6 +770,7 @@ export class CliServerPlugins implements ICliServerPlugins {
             restart: host.restart,
             ...(host.builder.notifications ? { notifications: host.builder.notifications } : {}),
             ...(host.builder.secrets ? { secrets: host.builder.secrets.scoped(candidate.name) } : {}),
+            ...(host.builder.connections ? { connections: pluginConnections(host.builder.connections, ownProviders) } : {}),
             source: candidate.source,
             options: Object.freeze({ ...candidate.options }),
             services: host.builder.pluginServices,
@@ -792,6 +800,7 @@ export class CliServerPlugins implements ICliServerPlugins {
                     sections: withCodeDefaults(sections, candidate.options),
                 });
                 host.builder.addConfigProvider(provider);
+                ownProviders.push(provider);
                 state.settings = id;
                 await provider.ready();
                 return provider;
@@ -865,3 +874,23 @@ export class CliServerPlugins implements ICliServerPlugins {
 
 /** A plugin left out on purpose (the host installed the same package). */
 class SkippedError extends Error {}
+
+/** What a plugin gets of the connections: reads, and its own `connection` settings resolved. */
+function pluginConnections(
+    connections: ICliConnections & { resolveDeclared(declaration: CliConfigConnectionDeclaration, value: string): CliResolvedConnection | undefined },
+    providers: CliStoredConfigProvider[],
+): CliPluginConnections {
+    return {
+        resolve: (name, options) => connections.resolve(name, options),
+        get: (name) => connections.get(name),
+        defaultOf: (kind) => connections.defaultOf(kind),
+        onChange: (listener) => connections.onChange(listener),
+        forSetting(key, section) {
+            for (const provider of providers) {
+                const setting = provider.connectionSettings().find((s) => s.key === key && (section === undefined || s.section === section));
+                if (setting) return connections.resolveDeclared(setting.connection, setting.value);
+            }
+            return undefined;
+        },
+    };
+}

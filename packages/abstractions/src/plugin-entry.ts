@@ -1,5 +1,6 @@
 import type { ICliCache } from './cache/cli-cache';
 import type { ICliSecrets } from './secrets';
+import type { CliConnectionTester, CliConnectionTypeDescriptor, CliPluginConnections } from './connections';
 import type { CliEventRelay } from './events/cli-event-transport';
 
 /** What a plugin gets of an outbox: `enqueue(session, type, data?, audience?, options?)` answers the event id. */
@@ -204,6 +205,15 @@ export interface CliPluginBuilder {
      * the method. Throws when the id is taken.
      */
     addChoiceProvider?(id: string, provider: CliConfigChoiceProvider): unknown;
+    /** Adds a connection type (a form and a connection string composer; the kind may be a new string). Servers before connections lack the method. Throws when the id is taken. */
+    addConnectionType?(descriptor: CliConnectionTypeDescriptor): unknown;
+    /** Registers what tries a connection of the type (`{ ok, message?, serverVersion?, latencyMs? }`); without one the core only checks that the host answers. */
+    addConnectionTester?(type: string, tester: CliConnectionTester): unknown;
+    /**
+     * Declares a connection in code (origin `code`: shown, not editable; kept in memory only). Secret fields as text or `{ secretRef }`;
+     * `default: true` fixes the default of its kind; `opaque` ones have no fields (a live object the `databases` plugin holds).
+     */
+    addConnection?(name: string, options: { type: string; kind?: string; settings?: Record<string, CliConfigValue | { secretRef: string }>; description?: string; default?: boolean; opaque?: boolean }): unknown;
     /** Adds a page to the Qodalis Console (`CliBuilder.addConsoleExtension`). */
     addConsoleExtension(extension: CliConsoleExtension): unknown;
     /** @deprecated Use `addConsoleExtension`; the same method under its old name. */
@@ -297,6 +307,11 @@ export interface CliPluginContext {
      * before the settings store settled (load order 20 and earlier) and on servers before it.
      */
     readonly secrets?: ICliSecrets;
+    /**
+     * The connections: resolve a named one, read the default of a kind and `forSetting(key)` for the plugin's own `connection` settings. Undefined for a
+     * plugin that loads before the settings store settled (load order 20 and earlier) and on servers before it.
+     */
+    readonly connections?: CliPluginConnections;
     /**
      * Registers the plugin's settings as a config provider (a {@link CliStoredConfigProvider}: defaults, validation,
      * values kept in the config store) and resolves once its stored values are loaded: read them with

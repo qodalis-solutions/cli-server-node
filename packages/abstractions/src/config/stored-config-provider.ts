@@ -260,6 +260,19 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         return found;
     }
 
+    /** The `connection` settings and the connection each names now (`''`: the default of its kind), for usage scans and `forSetting`. */
+    connectionSettings(): Array<{ section: string; key: string; value: string; connection: CliConfigConnectionDeclaration; requiresRestart: boolean }> {
+        const found: Array<{ section: string; key: string; value: string; connection: CliConfigConnectionDeclaration; requiresRestart: boolean }> = [];
+        for (const section of this.sections) {
+            for (const setting of section.settings) {
+                if (setting.type !== 'connection') continue;
+                const value = this.value(section.id, setting.key);
+                found.push({ section: section.id, key: setting.key, value: typeof value === 'string' ? value : '', connection: setting.connection ?? {}, requiresRestart: setting.requiresRestart === true });
+            }
+        }
+        return found;
+    }
+
     /** Resolves once the stored values are loaded and applied. */
     ready(): Promise<void> {
         return this.loading ?? Promise.resolve();

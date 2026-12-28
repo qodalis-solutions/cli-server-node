@@ -200,7 +200,7 @@ export class CliConfigService implements ICliConfigService {
         const hook = this.options.connections?.();
         if (!hook) return section;
         for (const entry of section.entries) {
-            if (entry.type === 'connection' && typeof entry.value === 'string') entry.resolved = hook.resolve(entry.connection ?? {}, entry.value);
+            if (entry.type === 'connection') entry.resolved = hook.resolve(entry.connection ?? {}, typeof entry.value === 'string' ? entry.value : '');
         }
         return section;
     }

@@ -117,6 +117,8 @@ import {
 } from './notifications';
 import { describeEventTransport, describeCacheStore } from './health/start-descriptions';
 import { HEALTH_SERVICE, describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
+import { CLI_CONNECTIONS_CHANGED_EVENT, CLI_CONNECTIONS_SERVICE, type ICliConnectionStore } from '@qodalis/cli-server-abstractions';
+import { CliConnections, ConfigStoreConnectionStore, JsonFileConnectionStore, createConnectionHook, settingsUsingConnection } from './connections';
 import { CLI_SECRETS_CHANGED_EVENT, CLI_SECRETS_SERVICE, registerSecretRedaction, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
@@ -411,6 +413,11 @@ export interface CliServerOptions {
      * or into the default settings store when that one is shared (Redis, database), or into the host's `store`.
      */
     secrets?: { key?: string | Buffer; previousKeys?: Array<string | Buffer>; store?: ICliSecretStore; file?: string };
+    /**
+     * Connections (named, typed ways to reach a database, Redis, a broker; one default per kind). Records go to `file` (`QCLI_CONNECTIONS_FILE`, default
+     * `<dataDir>/connections.json`) or, when the default settings store is a shared one, into it; `store` is a host's own. Secret fields live in the vault.
+     */
+    connections?: { store?: ICliConnectionStore; file?: string; testTimeoutMs?: number };
     /**
      * Server plugins installed at runtime from the marketplace (the admin plugin installs them): loaded at startup
      * from `<dataDir>/server-plugins` (`dir` to keep them elsewhere); `false` loads none.
@@ -1013,6 +1020,22 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     );
     builder.choices.add('cache-namespaces', async () => (await cache.statistics()).namespaces.map((n) => ({ value: n.name })));
     builder.choices.add('time-zones', () => (typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : ['UTC']).map((value) => ({ value })));
+    // The connections a `connection` setting or a picker offers: `kind` and `types` (comma separated) narrow the list
+    builder.choices.add('connections', ({ params }) => {
+        const connections = builder.connections;
+        if (!connections) return [];
+        const types = params.types ? params.types.split(',').map((t) => t.trim()).filter(Boolean) : undefined;
+        return connections
+            .list({ ...(params.kind ? { kind: params.kind } : {}) })
+            .items.filter((c) => !types?.length || types.includes(c.type))
+            .map((c) => ({
+                value: c.name,
+                label: c.name,
+                description: [connections.types().find((t) => t.id === c.type)?.title ?? c.type, c.description].filter(Boolean).join(' · '),
+                group: c.kind,
+                ...(c.isDefault ? { badge: 'default' } : {}),
+            }));
+    });
     // Shared secrets to point a secret setting at; the names are secrets:read business
     builder.choices.add('secrets', async ({ caller }) => {
         const secrets = builder.secrets;
@@ -1707,6 +1730,36 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 },
             };
             secretsRouter = createSecretsRouter(secretsApi);
+
+            // Connections: on the same settled store, after the vault (secret fields are its managed secrets)
+            const connectionStore: ICliConnectionStore =
+                options.connections?.store ??
+                (sharedStore
+                    ? new ConfigStoreConnectionStore(builder.config.registry.defaultStore)
+                    : new JsonFileConnectionStore(options.connections?.file ?? process.env.QCLI_CONNECTIONS_FILE?.trim() ?? join(dataDir, 'connections.json'), createLogger('Connections')));
+            const connectionsBus = eventBus.systemView('core');
+            const connections = new CliConnections({
+                store: connectionStore,
+                secrets,
+                logger: createLogger('Connections'),
+                dataDir,
+                ...(options.connections?.testTimeoutMs ? { testTimeoutMs: options.connections.testTimeoutMs } : {}),
+                publish: (name, change) => void Promise.resolve(connectionsBus.publish(CLI_CONNECTIONS_CHANGED_EVENT, { name, change, origin: instanceId })).catch(() => undefined),
+            });
+            await connections.start();
+            connectionsBus.subscribe(
+                CLI_CONNECTIONS_CHANGED_EVENT,
+                (event) => {
+                    if (event.data.origin !== instanceId) void connections.refresh().catch(() => undefined);
+                },
+                { title: 'Reads the connections again after another copy changed them', system: true },
+            );
+            restart.onShutdown('connections', () => connections.stop());
+            builder.setConnections(connections);
+            builder.pluginServices.set(CLI_CONNECTIONS_SERVICE, connections);
+            builder.connectionHook = createConnectionHook(connections);
+            connections.addUsageProvider((name) => settingsUsingConnection(builder.configRegistry, connections, name));
+            secrets.addUsageProvider((name) => connections.secretUsage(name));
         },
     });
     // Plugins that failed to load or need configuration, once this start loaded them (after the host's mounts)
