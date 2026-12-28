@@ -27,7 +27,14 @@ export const plugin: CliPluginEntryInfo = {
 export const order = 60;
 
 export const settings: CliConfigSettingDefinition[] = [
-    { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps flows and runs; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    {
+        key: 'database',
+        label: 'Database',
+        description: 'The database that keeps flows and runs; empty: the default SQL connection; None: in memory (lost on a restart)',
+        type: 'connection',
+        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        requiresRestart: true,
+    },
     { key: 'definitionFiles', label: 'Definition files', description: 'Paths or globs (*, **) of *.flow.yaml files, relative to the server data directory; flows are reloaded when the files change', type: 'string[]', default: [], validation: { max: 100 } },
     { key: 'definitionDirectory', label: 'Definition directory', description: 'A directory whose *.flow.yaml files are flows (relative to the server data directory); empty: none', type: 'string', default: '', validation: { max: 500 } },
     { key: 'definitionMode', label: 'Definition mode', description: 'code: the flows of these files are read-only and follow the file; seed: new flows are imported once as editable flows', type: 'enum', default: 'code', validation: { options: ['code', 'seed'] } },
@@ -41,11 +48,14 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'maxParallelRuns', label: 'Parallel runs', description: 'Runs one server instance advances at a time', type: 'number', default: 10, validation: { min: 1, max: 100 } },
 ];
 
+/** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
+export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps flows and runs; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
     // A change of a definition setting rebuilds the sources made from the settings (set once the plugin is built)
     let onDefinitionSettings: (() => void) | undefined;
     const apply = () => onDefinitionSettings?.();
-    const withApply = settings.map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
+    const withApply = (context.connections ? settings : legacySettings).map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
     const provider = await context.settings({ title: 'Flows', description: 'Automations: triggers, commands, HTTP calls, events and notifications', settings: withApply });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const number = (key: string, fallback: number) => {
@@ -57,10 +67,16 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         return (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
     };
     const builder = new CliFlowsBuilder();
-    const database = text('database');
-    if (database) {
-        const databases = context.services.get<CliDatabases>('databases');
-        if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before flows, or empty the database setting');
+    // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
+    const named = text('database');
+    const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
+    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    if (chosen && !databases) {
+        if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before flows, or empty the database setting');
+        context.logger.warn('flows: the databases plugin is not loaded: flows stay in memory');
+    }
+    const database = databases ? chosen : '';
+    if (database && databases) {
         builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
     } else {
         builder.useMemory();

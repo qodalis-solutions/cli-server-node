@@ -64,13 +64,17 @@
                 {
                     "key": "database",
                     "label": "Database",
-                    "description": "The name of a database of the databases plugin that keeps definitions, runs, schedules and favorites; empty: in memory (lost on a restart)",
-                    "type": "string",
-                    "default": "",
-                    "validation": {
-                        "max": 64
-                    },
-                    "requiresRestart": true
+                    "description": "The database that keeps definitions, runs, schedules and favorites; empty: the default SQL connection; None: in memory (lost on a restart)",
+                    "type": "connection",
+                    "default": null,
+                    "requiresRestart": true,
+                    "connection": {
+                        "kind": "sql",
+                        "optional": true,
+                        "legacy": {
+                            "emptyMeans": "none"
+                        }
+                    }
                 },
                 {
                     "key": "maxRows",

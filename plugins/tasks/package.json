@@ -65,13 +65,16 @@
                 {
                     "key": "database",
                     "label": "Database",
-                    "description": "The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)",
-                    "type": "string",
-                    "default": "",
-                    "validation": {
-                        "max": 64
-                    },
-                    "requiresRestart": true
+                    "description": "The database that keeps projects and tasks; empty: the default SQL connection. Without a database the tasks are kept in memory (lost on a restart)",
+                    "type": "connection",
+                    "default": null,
+                    "requiresRestart": true,
+                    "connection": {
+                        "kind": "sql",
+                        "legacy": {
+                            "emptyMeans": "main"
+                        }
+                    }
                 },
                 {
                     "key": "timeZone",

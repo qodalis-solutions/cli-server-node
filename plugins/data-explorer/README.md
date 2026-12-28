@@ -397,7 +397,7 @@ hold it; no other default group does. Setting `savedQueries` of the plugin picks
 
 | Value | Store |
 |---|---|
-| `auto` (default) | `database` when the setting `database` names a database of the databases plugin, else `json` |
+| `auto` (default) | `database` when the setting `database` resolves to a SQL connection (a name, or empty with a default SQL connection), else `json`; `none` keeps the file |
 | `json` | one file, `<plugin data dir>/saved-queries.json`, rewritten through a temp file and a rename after each change; one server process owns it; a corrupt file is renamed to `saved-queries.corrupt-<timestamp>.json` and the store starts empty (one warning) |
 | `database` | a table of the named database (`QcliDataExplorerSavedQueries`, made by the databases plugin's migrations, source `qcli-data-explorer`; PostgreSQL, MySQL, SQL Server, SQLite); an update is `UPDATE ... WHERE Id = ? AND Version = ?`, so a lost race is a conflict |
 | `memory` | in memory, lost on a restart |

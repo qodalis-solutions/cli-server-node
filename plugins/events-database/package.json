@@ -52,15 +52,17 @@
                 {
                     "key": "database",
                     "label": "Database",
-                    "description": "The name of a database of the databases plugin that keeps the events, groups and deliveries",
-                    "type": "string",
-                    "default": "main",
-                    "validation": {
-                        "required": true,
-                        "max": 64
-                    },
+                    "description": "The database that keeps the events, groups and deliveries; empty: the default SQL connection",
+                    "type": "connection",
+                    "default": null,
                     "required": true,
-                    "requiresRestart": true
+                    "requiresRestart": true,
+                    "connection": {
+                        "kind": "sql",
+                        "legacy": {
+                            "emptyMeans": "main"
+                        }
+                    }
                 },
                 {
                     "key": "pollMs",
@@ -86,7 +88,8 @@
                     },
                     "requiresRestart": true
                 }
-            ]
+            ],
+            "needsConfiguration": true
         }
     }
 }

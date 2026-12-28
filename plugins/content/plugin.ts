@@ -19,7 +19,14 @@ export const order = 60;
 
 /** Its settings (code options of the same keys are their defaults; `configure` and `sources` are read from code only). */
 export const settings: CliConfigSettingDefinition[] = [
-    { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the content; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    {
+        key: 'database',
+        label: 'Database',
+        description: 'The database that keeps the content; empty: the default SQL connection; None: in memory (lost on a restart)',
+        type: 'connection',
+        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        requiresRestart: true,
+    },
     { key: 'publicBaseUrl', label: 'Public base URL', description: 'https://example.com/blog: an article link in the feeds and the sitemap is this + / + slug', type: 'string', default: '', validation: { max: 500 } },
     { key: 'publicApiBaseUrl', label: 'Public API base URL', description: 'https://api.example.com: the feeds\' rel="self" link is this + the endpoint path; empty: built from the request', type: 'string', default: '', validation: { max: 500 } },
     { key: 'feedTitle', label: 'Feed title', description: 'Title of the RSS and Atom feeds', type: 'string', default: 'Articles', validation: { max: 200 } },
@@ -27,14 +34,23 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'cacheSeconds', label: 'Cache seconds', description: 'Cache-Control max-age of the public API', type: 'number', default: 60, validation: { min: 0, max: 86400 } },
 ];
 
+/** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
+export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the content; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const provider = await context.settings({ title: 'Content', description: 'Articles, news links, feed importers and comments', settings });
+    const provider = await context.settings({ title: 'Content', description: 'Articles, news links, feed importers and comments', settings: context.connections ? settings : legacySettings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const builder = new CliContentBuilder();
-    const database = text('database');
-    if (database) {
-        const databases = context.services.get<CliDatabases>('databases');
-        if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before content, or empty the database setting');
+    // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
+    const named = text('database');
+    const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
+    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    if (chosen && !databases) {
+        if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before content, or empty the database setting');
+        context.logger.warn('content: the databases plugin is not loaded: the content stays in memory');
+    }
+    const database = databases ? chosen : '';
+    if (database && databases) {
         builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
     }
     const baseUrl = text('publicBaseUrl');

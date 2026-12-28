@@ -16,17 +16,27 @@ import { registerJobsReports, type ShippedReports } from './reports';
 export const plugin: CliPluginEntryInfo = { id: 'jobs', package: '@qodalis/cli-server-plugin-jobs', title: 'Jobs', icon: '⏱️', optional: { databases: '*' } };
 
 export const settings: CliConfigSettingDefinition[] = [
-    { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the definitions of jobs defined at runtime; empty: a JSON file in the server data directory', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    {
+        key: 'database',
+        label: 'Database',
+        description: 'The database that keeps the definitions of jobs defined at runtime; empty: the default SQL connection; None: a JSON file in the server data directory',
+        type: 'connection',
+        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        requiresRestart: true,
+    },
     { key: 'definitionFiles', label: 'Definition files', description: 'Paths or globs (*, **) of *.job.yaml files, relative to the server data directory; jobs are reloaded when the files change', type: 'string[]', default: [], validation: { max: 100 } },
     { key: 'definitionDirectory', label: 'Definition directory', description: 'A directory whose *.job.yaml files are jobs (relative to the server data directory); empty: none', type: 'string', default: '', validation: { max: 500 } },
     { key: 'httpAllowedHosts', label: 'HTTP allowed hosts', description: 'Host names an HTTP job may call (entries may start with *.); empty: any public host', type: 'string[]', default: [], validation: { max: 100 } },
 ];
 
+/** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
+export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the definitions of jobs defined at runtime; empty: a JSON file in the server data directory', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
     // A change of a definition setting rebuilds the sources made from the settings (set once the plugin is built)
     let onDefinitionSettings: (() => void) | undefined;
     const apply = () => onDefinitionSettings?.();
-    const withApply = settings.map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
+    const withApply = (context.connections ? settings : legacySettings).map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
     const provider = await context.settings({ id: 'jobs-definitions', title: 'Job definitions', description: 'Jobs defined at runtime: where they are kept, job files and HTTP hosts', settings: withApply });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const list = (key: string): string[] => {
@@ -34,10 +44,16 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         return (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
     };
     const builder = new CliJobsBuilder().setLogger(context.logger).setHttpAllowedHosts(() => list('httpAllowedHosts')).setAudit((entry) => context.audit(entry));
-    const database = text('database');
-    if (database) {
-        const databases = context.services.get<CliDatabases>('databases');
-        if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before jobs, or empty the database setting');
+    // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
+    const named = text('database');
+    const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
+    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    if (chosen && !databases) {
+        if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before jobs, or empty the database setting');
+        context.logger.warn('jobs: the databases plugin is not loaded: job definitions stay in a file');
+    }
+    const database = databases ? chosen : '';
+    if (database && databases) {
         builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
     } else {
         builder.setDataDir(context.serverDataDir);

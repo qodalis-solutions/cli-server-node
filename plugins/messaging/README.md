@@ -46,7 +46,7 @@ builder.addPlugin(smtpEntry); // registers the provider type smtp (likewise rese
 
 | Setting (`messaging.settings.<key>`) | Default | Meaning |
 |---|---|---|
-| `database` | empty | A database of the databases plugin (tables `QcliMessage*`, migration source `qcli-messaging`); empty: in memory |
+| `database` | empty | A SQL connection (see the connections of the server, kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory (tables `QcliMessage*`, migration source `qcli-messaging`) |
 | `secret` | empty | Encrypts the secrets of stored providers (AES-256-GCM) and signs unsubscribe links; keep it across restarts. Without it, secrets are stored as given and links stop working after a restart |
 | `publicUrl` | empty | The server's public URL: marketing email carries `List-Unsubscribe` and `List-Unsubscribe-Post` with a signed link under it |
 | `perRecipientPerHour` | 20 | Per channel and address; transactional `high` priority is exempt; 0 turns it off |

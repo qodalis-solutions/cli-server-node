@@ -43,7 +43,7 @@ mountPlugin(
 
 | Setting (`reports.settings.<key>`) | Default | Meaning |
 |---|---|---|
-| `database` | `""` | A database of the databases plugin for definitions, runs, schedules and favorites (`QcliReport*` tables, migration source `qcli-reports`); empty: in memory (lost on a restart) |
+| `database` | empty | A SQL connection (kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory (lost on a restart). It keeps definitions, runs, schedules and favorites (`QcliReport*` tables, migration source `qcli-reports`). A server without the connections service reads a database name of the databases plugin; empty: in memory |
 | `maxRows` | `50000` | Rows per dataset; more and the dataset is `truncated` |
 | `timeoutSeconds` | `60` | Per run (every dataset shares it) |
 | `runRetentionDays` | `30` | Stored runs and their files are deleted after this many days (at start and every hour) |
