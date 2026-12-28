@@ -45,14 +45,20 @@
         "config": {
             "entries": [
                 {
-                    "key": "url",
-                    "label": "Redis URL",
-                    "description": "redis://[:password@]host:6379/0 (rediss:// for TLS); kept as a secret, never returned. Default: the environment variable QCLI_CACHE_REDIS_URL",
-                    "type": "secret",
+                    "key": "connection",
+                    "label": "Redis",
+                    "description": "The Redis connection (kind redis). Empty: the environment variable QCLI_CACHE_REDIS_URL, else the default Redis connection",
+                    "type": "connection",
                     "default": null,
                     "required": true,
                     "requiresRestart": true,
-                    "sensitive": true
+                    "connection": {
+                        "kind": "redis",
+                        "legacy": {
+                            "from": "url",
+                            "type": "redis"
+                        }
+                    }
                 },
                 {
                     "key": "keyPrefix",

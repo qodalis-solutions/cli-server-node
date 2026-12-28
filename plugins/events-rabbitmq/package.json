@@ -52,14 +52,20 @@
         "config": {
             "entries": [
                 {
-                    "key": "url",
-                    "label": "Broker URL",
-                    "description": "amqp://user:password@host:5672 (amqps:// for TLS); kept as a secret, never returned. Default: the environment variable QCLI_RABBITMQ_URL",
-                    "type": "secret",
+                    "key": "connection",
+                    "label": "Broker",
+                    "description": "The RabbitMQ connection (kind rabbitmq). Empty: the environment variable QCLI_RABBITMQ_URL, else the default RabbitMQ connection",
+                    "type": "connection",
                     "default": null,
                     "required": true,
                     "requiresRestart": true,
-                    "sensitive": true
+                    "connection": {
+                        "kind": "rabbitmq",
+                        "legacy": {
+                            "from": "url",
+                            "type": "rabbitmq"
+                        }
+                    }
                 },
                 {
                     "key": "secret",
@@ -85,13 +91,17 @@
                 {
                     "key": "scheduleDatabase",
                     "label": "Database for delayed events",
-                    "description": "The name of a database of the databases plugin where delayed events (publish with a delay) wait until they are due. Without one, a delayed publish is refused (409 delay_needs_database)",
-                    "type": "string",
-                    "default": "",
-                    "validation": {
-                        "max": 64
-                    },
-                    "requiresRestart": true
+                    "description": "The database where delayed events (publish with a delay) wait until they are due; empty: the default SQL connection; None: a delayed publish is refused (409 delay_needs_database)",
+                    "type": "connection",
+                    "default": null,
+                    "requiresRestart": true,
+                    "connection": {
+                        "kind": "sql",
+                        "optional": true,
+                        "legacy": {
+                            "emptyMeans": "none"
+                        }
+                    }
                 },
                 {
                     "key": "prefetch",

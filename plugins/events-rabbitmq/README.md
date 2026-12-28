@@ -12,10 +12,10 @@ builder.addPlugin(eventsRabbitmqPluginEntry, { url: 'amqp://user:password@host:5
 
 | Setting | Default | |
 |---|---|---|
-| `url` (secret) | `QCLI_RABBITMQ_URL` | `amqp://` or `amqps://` |
+| `connection` | `QCLI_RABBITMQ_URL` | a RabbitMQ connection (kind `rabbitmq`). Order: the connection named here; else the environment variable (`amqp://` or `amqps://`); else the default RabbitMQ connection. The old setting `url` is moved into a connection named `events-rabbitmq` the first time the plugin starts; a server without the connections service keeps reading `url`. The plugin registers the tester of RabbitMQ connections (connect and close) |
 | `secret` (secret) | `QCLI_EVENTS_SECRET` | signs every message (HMAC-SHA256); at least 32 characters, the same on every copy |
 | `exchange` | `qcli.events.<id>` (the deployment id is `default` when not set) | the topic exchange, and the prefix of the queues |
-| `scheduleDatabase` | none | a database of the `databases` plugin where delayed events wait (`QcliScheduledEvents`); without it a delayed publish is 409 `delay_needs_database` (there is no broker-side delay) |
+| `scheduleDatabase` | empty | a SQL connection where delayed events wait (`QcliScheduledEvents`); empty: the default SQL connection; `none`: a delayed publish is 409 `delay_needs_database` (there is no broker-side delay) |
 | `prefetch` | 10 | deliveries of a group one copy handles at once when the group sets no `parallel` |
 
 Pause, resume, purge and the rate limit of a group (`ratePerSecond`) work as the server README says: a paused group's consumer is cancelled and what it

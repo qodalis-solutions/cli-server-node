@@ -13,7 +13,7 @@ Two modes:
   learn nothing and their memory is stale for up to 30 seconds.
 - **`redis`**: Redis only; every read goes to Redis.
 
-Without a Redis url the plugin reports `needs-configuration` and the cache stays in memory.
+Without a Redis connection the plugin reports `needs-configuration` and the cache stays in memory.
 
 ```ts
 builder.addPlugin(cacheRedisPluginEntry, { url: 'redis://localhost:6379' });
@@ -22,7 +22,7 @@ builder.addPlugin(cacheRedisPluginEntry, { url: 'redis://localhost:6379' });
 
 | Setting | Default | |
 |---|---|---|
-| `url` (secret) | `QCLI_CACHE_REDIS_URL` | `redis://[:password@]host:6379/0`, `rediss://` for TLS |
+| `connection` | `QCLI_CACHE_REDIS_URL` | a Redis connection (kind `redis`). Order: the connection named here; else the environment variable (`redis://[:password@]host:6379/0`, `rediss://` for TLS); else the default Redis connection. The old setting `url` is moved into a connection named `cache-redis` the first time the plugin starts (nothing else changes); a server without the connections service keeps reading `url`. The plugin registers the tester of Redis connections (PING and the server version) |
 | `keyPrefix` | `qcli:cache:<id>:` (the deployment id is `default` when not set) | prepended to every key |
 | `mode` | `hybrid` | `hybrid` or `redis` (`QCLI_CACHE_BACKEND` overrides it) |
 
