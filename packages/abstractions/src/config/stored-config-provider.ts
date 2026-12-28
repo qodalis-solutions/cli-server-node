@@ -173,7 +173,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                 keys.add(setting.key);
             }
         }
-        this.sections = options.sections;
+        this.sections = [...options.sections];
         this._ownStore = options.store;
     }
 
@@ -291,11 +291,11 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
 
     /** The default of a setting for this run only (nothing is stored): the old code options a plugin turned into a code connection. */
     setRuntimeDefault(sectionId: string, key: string, value: CliConfigValue): this {
-        const setting = this.section(sectionId)?.settings.find((s) => s.key === key);
-        if (setting) {
-            setting.default = value;
-            setting.source = 'code';
-        }
+        const si = this.sections.findIndex((s) => s.id === sectionId);
+        const section = this.sections[si];
+        if (!section || !section.settings.some((s) => s.key === key)) return this;
+        // A copy: the definitions may be the plugin's module-level array, shared by every provider built from it
+        this.sections[si] = { ...section, settings: section.settings.map((s) => (s.key === key ? { ...s, default: value, source: 'code' as const } : s)) };
         return this;
     }
 

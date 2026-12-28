@@ -1,4 +1,15 @@
-import { registerPluginHealth, type CliEventRelay, type CliPluginHealthHandle, type ICliAuditStore, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import {
+    registerPluginHealth,
+    type CliConnectionChange,
+    type CliConnectionRecord,
+    type CliEventRelay,
+    type CliPluginHealthHandle,
+    type CliResolvedConnection,
+    type ICliAuditStore,
+    type ICliEventBus,
+} from '@qodalis/cli-server-abstractions';
+import type { CliSqlConnection } from './connection';
+import type { CliMigrationSource } from './sources';
 import { CliEventOutbox, type CliEventOutboxOptions } from './outbox';
 import { CliMigrationError, CliMigrationRunner, type CliMigrationRun, type CliMigrationRunOptions } from './runner';
 import { collectDatabaseStats, databaseSizeOn, type CliDatabaseStats } from './stats';
@@ -17,6 +28,31 @@ export interface CliDatabaseSummary {
     sizeBytes?: number;
     /** Set when the database could not be read (down, wrong credentials). */
     error?: string;
+    /** False for a SQL connection nobody looked into yet: it is listed by name, its migration counts are not read (it is opened when someone opens it). */
+    opened?: boolean;
+}
+
+/** What the plugin needs of the server's connections (`context.connections` plus `list` and `registerExternal`). */
+export interface CliDatabasesConnections {
+    resolve(name?: string, options?: { kind?: string; types?: string[] }): CliResolvedConnection | undefined;
+    defaultOf(kind: string): CliConnectionRecord | undefined;
+    list(filter?: { kind?: string }): { items: CliConnectionRecord[]; total: number };
+    onChange(listener: (name: string, change: CliConnectionChange) => void): () => void;
+    registerExternal(record: { name: string; type: string; kind: string; origin: 'code' | 'plugin'; opaque?: boolean }): void;
+}
+
+/** Opens a stored connection with its driver (the plugin's `openConnection`, synchronous: a pool connects when first used). */
+export type CliDatabasesOpener = (resolved: CliResolvedConnection) => { connection: CliSqlConnection; close: () => Promise<unknown> };
+
+/** A SQL connection as the list shows it. */
+export interface CliSqlConnectionListing {
+    name: string;
+    dialect: string;
+    /** Registered as a live object in code. */
+    opaque: boolean;
+    /** A runner exists (registered, or opened by a first call). */
+    opened: boolean;
+    isDefault: boolean;
 }
 
 /** The event published after every migration run (audience `databases:read`). */
@@ -33,11 +69,117 @@ export class CliDatabases {
     private eventRelay?: CliEventRelay;
     private readonly outboxes = new Map<string, CliEventOutbox>();
     private logWarn?: (message: string, error?: unknown) => void;
+    private connections?: CliDatabasesConnections;
+    private opener?: CliDatabasesOpener;
+    private healthServices?: { get<T = unknown>(name: string): T | undefined };
+    /** The runners opened from stored connections: how to close them. */
+    private readonly opened = new Map<string, () => Promise<unknown>>();
+    /** Migration sources a stored connection's runner gets whenever it is (re)opened. */
+    private readonly pendingSources = new Map<string, CliMigrationSource[]>();
+    private unsubscribe?: () => void;
 
     add(runner: CliMigrationRunner): void {
         if (this.runners.has(runner.name)) throw new Error(`migration database already added: ${runner.name}`);
         this.runners.set(runner.name, runner);
         this.watch(runner);
+        if (this.healthServices) this.registerHealth(runner);
+        this.announce(runner);
+    }
+
+    /** A database added in code is listed as an opaque `sql` connection of its dialect (no fields: it is a live object). */
+    private announce(runner: CliMigrationRunner): void {
+        if (!this.connections || this.opened.has(runner.name)) return;
+        try {
+            this.connections.registerExternal({ name: runner.name, type: runner.dialect, kind: 'sql', origin: 'code', opaque: true });
+        } catch (err) {
+            this.logWarn?.(`the database ${runner.name} could not be listed as a connection`, err);
+        }
+    }
+
+    /**
+     * Opens the server's SQL connections through this service: `database(name)` opens a stored one on first use with `open` and keeps it,
+     * a change of the connection closes it (the next call opens it again), and the databases added in code are announced as opaque connections.
+     */
+    useConnections(connections: CliDatabasesConnections, open: CliDatabasesOpener): void {
+        this.unsubscribe?.();
+        this.connections = connections;
+        this.opener = open;
+        for (const runner of this.runners.values()) this.announce(runner);
+        this.unsubscribe = connections.onChange((name, change) => {
+            if ((change === 'updated' || change === 'deleted') && this.opened.has(name)) void this.closeOpened(name);
+        });
+    }
+
+    /** Sources a stored connection's runner gets when it is opened (and now, when it already is). */
+    setSources(name: string, sources: CliMigrationSource[]): void {
+        this.pendingSources.set(name, sources);
+        const runner = this.opened.has(name) ? this.runners.get(name) : undefined;
+        if (runner) for (const source of sources) if (!runner.sourceNames.includes(source.name)) runner.addSource(source);
+    }
+
+    private registerHealth(runner: CliMigrationRunner): void {
+        if (this.healthHandles.has(runner.name) || !this.healthServices) return;
+        this.healthHandles.set(runner.name, registerPluginHealth(this.healthServices, `databases:${runner.name}`, `Database: ${runner.name}`, DIALECT_LABELS[runner.dialect] ?? runner.dialect));
+    }
+
+    /** Drops the runner opened for a stored connection that changed or went away (its pool is closed). */
+    private async closeOpened(name: string): Promise<void> {
+        const close = this.opened.get(name);
+        this.opened.delete(name);
+        this.runners.delete(name);
+        this.healthHandles.get(name)?.unregister();
+        this.healthHandles.delete(name);
+        this.outboxes.get(name)?.stop();
+        this.outboxes.delete(name);
+        try {
+            await close?.();
+        } catch (err) {
+            this.logWarn?.(`closing the database ${name} failed`, err);
+        }
+    }
+
+    /** The runner of a stored connection, opened now. Undefined when the connection is not a stored SQL one; throws when the driver fails to open it. */
+    private open(name: string): CliMigrationRunner | undefined {
+        if (!this.connections || !this.opener) return undefined;
+        const resolved = this.connections.resolve(name, { kind: 'sql' });
+        if (!resolved || resolved.opaque) return undefined;
+        if (!resolved.connectionString) throw new CliMigrationError(`the connection ${name} has no connection string to open`, 500);
+        let opened: ReturnType<CliDatabasesOpener>;
+        try {
+            opened = this.opener(resolved);
+        } catch (err) {
+            throw new CliMigrationError(`could not open the database ${name}: ${err instanceof Error ? err.message : String(err)}`, 500);
+        }
+        const runner = new CliMigrationRunner(name, { connection: opened.connection });
+        for (const source of this.pendingSources.get(name) ?? []) runner.addSource(source);
+        this.runners.set(name, runner);
+        this.opened.set(name, opened.close);
+        this.watch(runner);
+        this.registerHealth(runner);
+        return runner;
+    }
+
+    /** The name of the default SQL connection; without one, the only database there is. */
+    defaultName(): string | undefined {
+        const fromConnections = this.connections?.defaultOf('sql')?.name;
+        if (fromConnections) return fromConnections;
+        const names = this.sqlConnections().map((c) => c.name);
+        return names.length === 1 ? names[0] : undefined;
+    }
+
+    /** Every SQL connection by name, without opening any: stored ones, the ones registered in code and the runners added directly. */
+    sqlConnections(): CliSqlConnectionListing[] {
+        const records = new Map((this.connections?.list({ kind: 'sql' }).items ?? []).map((r) => [r.name, r]));
+        const out = new Map<string, CliSqlConnectionListing>();
+        // The databases added in code first, in the order they were added; then the stored connections by name
+        for (const runner of this.runners.values()) {
+            if (this.opened.has(runner.name)) continue;
+            out.set(runner.name, { name: runner.name, dialect: runner.dialect, opaque: true, opened: true, isDefault: records.get(runner.name)?.isDefault === true });
+        }
+        for (const rec of records.values()) {
+            if (!out.has(rec.name)) out.set(rec.name, { name: rec.name, dialect: rec.type, opaque: rec.opaque === true, opened: this.runners.has(rec.name), isDefault: rec.isDefault });
+        }
+        return [...out.values()];
     }
 
     /**
@@ -45,10 +187,8 @@ export class CliDatabases {
      * was opened, `failing` when opening one failed (the connection, not a query that went wrong inside a session).
      */
     setHealthServices(services: { get<T = unknown>(name: string): T | undefined }): void {
-        for (const runner of this.runners.values()) {
-            if (this.healthHandles.has(runner.name)) continue;
-            this.healthHandles.set(runner.name, registerPluginHealth(services, `databases:${runner.name}`, `Database: ${runner.name}`, DIALECT_LABELS[runner.dialect] ?? runner.dialect));
-        }
+        this.healthServices = services;
+        for (const runner of this.runners.values()) this.registerHealth(runner);
     }
 
     /**
@@ -81,10 +221,17 @@ export class CliDatabases {
         this.healthHandles.clear();
     }
 
-    database(name: string): CliMigrationRunner | undefined {
-        return this.runners.get(name);
+    /**
+     * The migration runner of a database: one added in code, or a stored SQL connection opened now (on first call, then kept). No name: the
+     * default SQL connection. Undefined for an unknown name; throws when the connection's driver cannot open it.
+     */
+    database(name?: string): CliMigrationRunner | undefined {
+        const target = name ?? this.defaultName();
+        if (!target) return undefined;
+        return this.runners.get(target) ?? this.open(target);
     }
 
+    /** The runners there are now: the ones added in code and the stored connections opened so far (see {@link sqlConnections} for all). */
     get databases(): CliMigrationRunner[] {
         return [...this.runners.values()];
     }
@@ -130,12 +277,21 @@ export class CliDatabases {
 
     /** Stops the relays (the server is shutting down). */
     dispose(): void {
+        this.unsubscribe?.();
+        this.unsubscribe = undefined;
         this.clearHealth();
         for (const outbox of this.outboxes.values()) outbox.stop();
+        for (const name of [...this.opened.keys()]) void this.closeOpened(name);
     }
 
+    /** Every SQL connection: the opened ones with their migration counts, the others by name only. */
     async overview(): Promise<CliDatabaseSummary[]> {
-        return Promise.all(this.databases.map((db) => this.summary(db)));
+        return Promise.all(
+            this.sqlConnections().map(async (c) => {
+                const runner = this.runners.get(c.name);
+                return runner ? this.summary(runner) : ({ name: c.name, dialect: c.dialect, sources: [], applied: 0, pending: 0, problems: 0, opened: false } as CliDatabaseSummary);
+            }),
+        );
     }
 
     /** A database's stats: size, connections, load counters, largest tables. */

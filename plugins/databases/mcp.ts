@@ -51,7 +51,7 @@ export class DatabasesMcpToolProvider {
                 }
             };
         const runner = (args: Record<string, unknown>) => {
-            const db = m.database(String(args.database ?? ''));
+            const db = m.database(String(args.database ?? '') || undefined);
             if (!db) throw new CliMigrationError(`unknown database: ${String(args.database ?? '')}`, 404);
             return db;
         };

@@ -94,7 +94,7 @@ With the server's MCP endpoint on, AI clients get `databases_list`, `databases_s
 
 ## Terminal commands
 
-`databases` (alias `db`), registered by `mountPlugin`. The database name may be left out when there is only one.
+`databases` (alias `db`), registered by `mountPlugin`. The database name may be left out: it is the default SQL connection (or the only database there is). The list shows every SQL connection of the server by name; one is opened (and its counts read) when you look inside it.
 
 | Command | Permission | Does |
 |---|---|---|
@@ -189,21 +189,23 @@ previous release's table and its columns to the new names, keeping the data) wor
 Installable at runtime from the Qodalis Console's Plugin store tab (Server plugins) or `admin plugins install databases`
 ([admin plugin](../admin/README.md#server-plugins-from-the-plugin-store)): the server installs the npm package into
 `<dataDir>/server-plugins` and loads it at the next start ([runtime plugins](../../README.md#server-plugins-installed-at-runtime)).
-Its entry (`qodalis.entry`, `dist/plugin.js`) brings one database from its settings with its size, load, largest tables and migrations (the Console, `databases`, MCP, `/api/v1/qcli/databases`). The driver (`pg`, `mysql2`, `mssql`, `better-sqlite3`) comes from the plugin's folder or the server's. Load order: `CORE` (30): before the plugins that keep data in it; shared as the `databases` service.
+Its entry (`qodalis.entry`, `dist/plugin.js`) brings the server's SQL connections with their size, load, largest tables and migrations (the Console, `databases`, MCP, `/api/v1/qcli/databases`). The driver (`pg`, `mysql2`, `mssql`, `better-sqlite3`) comes from the plugin's folder or the server's. Load order: `CORE` (30): before the plugins that keep data in it; shared as the `databases` service.
+
+**Connections.** Any `sql` [connection](../../README.md) (PostgreSQL, MySQL, SQL Server, SQLite; a person adds them on the Connections page) can be migrated and inspected: `databases.database(name?)` gives its migration runner, opened with the driver on the first call and kept; changing or deleting the connection closes it and the next call opens it again. No name: the default SQL connection. Databases added in code (`configure(builder)`, `addDatabase`) are listed as opaque connections of their dialect (no fields, no connection string) and `database(name)` returns the runner you registered. `databases.sqlConnections()` lists every SQL connection by name without opening any. The plugin registers a tester for each dialect (opens the connection, runs `SELECT 1` and the version query; `the <driver> package is not installed` when the driver is missing).
 
 | Setting | Type | Default | | |
 |---|---|---|---|---|
-| `name` | string | `main` | required | The database in the API, the terminal and the Console |
-| `dialect` | enum | `postgres` |  |  |
-| `connectionString` | secret | — | required | A connection string (postgres://, mysql://, mssql: Server=...), or the SQLite file (relative: the plugin data folder); kept as a secret |
+| `connection` | connection (`sql`) | the default SQL connection | | The database the migrations folder and "apply on startup" apply to |
 | `migrationsFolder` | string | — |  | NNNN_name.up.sql / .down.sql files (relative: the plugin data folder); empty: none |
 | `applyOnStartup` | boolean | `false` |  | Pending migrations run when the server starts |
 
 Every setting needs a restart. Set them on the Config page or with `config set databases.settings.<key> <value>`, then
-restart. Without a connection (or `configure` in code) it is `needs-configuration`. A plugin waiting for a required setting is `needs-configuration`: it registers nothing, is listed
+restart. The plugin needs no connection to load: with none it lists nothing until one is added. A plugin waiting for a required setting is `needs-configuration`: it registers nothing, is listed
 with that status and its `missing` settings (installed.json, `GET /api/v1/qcli/server/marketplace/installed`, the
 installed plugins), and runs once they are saved and the server restarts. Secrets are kept by the config store
 (`<dataDir>/plugin-settings.json` while the server keeps its settings in memory), never returned (`isSet` only).
+
+**Upgrade from the old settings.** An install that had the settings `name`, `dialect` and `connectionString` is converted once when this version loads: a stored connection named after `name` (default `main`; `-2`, `-3` on a clash; an existing stored connection with the same connection string is reused) holds the connection string (the vault keeps the secret), `connection` is set to it, and the old keys are removed. A SQLite file stays the same file (a relative one is made absolute against the plugin data folder). If that fails, the old settings stay stored and the plugin keeps using them for that run; the next start tries again. Options in code under the old keys (`addPlugin(entry, { connectionString, dialect })`) keep working: they become a code connection and a deprecation warning is logged. A host that loads the plugin before the connections service exists gets the old three settings and the single database as before.
 The plugin store reads these settings from `qodalis.config` of the package.json (`npm run sync:plugin-config`).
 
 ## Install in code
@@ -216,7 +218,7 @@ saved setting overrides them at the next start. Read from code only: `configure(
 import { databasesPluginEntry } from '@qodalis/cli-server-plugin-databases';
 
 const cli = createCliServer({
-    configure: (builder) => builder.addPlugin(databasesPluginEntry, { dialect: 'postgres', connectionString: process.env.DATABASE_URL, applyOnStartup: true }),
+    configure: (builder) => builder.addPlugin(databasesPluginEntry, { applyOnStartup: true }),
 });
 await cli.serverPlugins.ready(); // before listening
 ```

@@ -56,7 +56,7 @@ export interface CliMigrationRunOptions {
 export class CliMigrationError extends Error {
     constructor(
         message: string,
-        readonly status: 400 | 404 | 409,
+        readonly status: 400 | 404 | 409 | 500,
     ) {
         super(message);
         this.name = 'CliMigrationError';

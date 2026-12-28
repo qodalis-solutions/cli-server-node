@@ -278,24 +278,23 @@ describe('every official plugin installs from its entry point with settings', ()
 });
 
 describe('needs-configuration, then the setting saved and a restart', () => {
-    it('databases from code: needs-configuration, startup goes on; the saved connection runs it after the restart', async () => {
+    it('databases from code: loads without a connection; a SQL connection added later is listed and opened on the first look after the restart', async () => {
         const dir = dataDir();
         const first = await start(dir, { configure: (b) => b.addPlugin(databasesEntry, { dialect: 'sqlite' }) });
-        expect(first.serverPlugins.states()[0]).toMatchObject({ status: 'needs-configuration', missing: ['settings.connectionString'] });
+        expect(first.serverPlugins.states()[0]).toMatchObject({ name: 'databases', status: 'loaded' });
         expect((await request(first.app).get('/api/qcli/versions')).status).toBe(200);
-        expect((await request(first.app).get(`${V1}/databases`)).status).not.toBe(200);
-        const set = await runCommand(first, 'config set databases.settings.connectionString app.db');
-        expect(set.status).toBe(200);
-        expect(set.text).toContain('Restart the server');
-        expect(first.restart.status().pending.map((p) => p.id)).toContain('config:databases.settings.connectionString');
-        // the secret is kept in the plugins' settings file (the server keeps its own settings in memory), never returned
-        expect(existsSync(join(dir, 'plugin-settings.json'))).toBe(true);
-        expect((await entryOf(first, 'databases', 'connectionString'))).toMatchObject({ value: null, isSet: true, origin: 'setting' });
+        const none = await request(first.app).get(`${V1}/databases`);
+        expect(none.status).toBe(200);
+        expect(none.body.databases).toEqual([]);
+        await first.builder.connections!.create({ name: 'main', type: 'sqlite', settings: { file: 'app.db' } });
+        const listed = await request(first.app).get(`${V1}/databases`);
+        expect(listed.body.databases.map((d: { name: string; opened?: boolean }) => [d.name, d.opened])).toEqual([['main', false]]);
+        expect(existsSync(join(dir, 'connections', 'app.db'))).toBe(false);
 
         const second = await start(dir, { configure: (b) => b.addPlugin(databasesEntry, { dialect: 'sqlite' }) });
         expect(second.serverPlugins.states()[0]).toMatchObject({ status: 'loaded' });
-        expect((await request(second.app).get(`${V1}/databases`)).status).toBe(200);
-        expect(existsSync(join(dir, 'plugin-data', 'databases', 'app.db'))).toBe(true);
+        expect((await request(second.app).get(`${V1}/databases/main`)).status).toBe(200);
+        expect(existsSync(join(dir, 'connections', 'app.db'))).toBe(true);
     });
 
     it('a package installed from the marketplace: needs-configuration in installed.json and the installed list, then loaded', async () => {
@@ -496,8 +495,8 @@ describe('package.json qodalis blocks', () => {
 
     it('needsConfiguration for plugins with a required setting without default (users-postgres, config-redis, data explorer sources)', () => {
         const flag = (name: string) => JSON.parse(readFileSync(join(ROOT, 'plugins', name, 'package.json'), 'utf8')).qodalis.config?.needsConfiguration === true;
-        for (const name of ['users-postgres', 'config-redis', 'databases', 'data-explorer-postgres', 'filesystem-s3']) expect(flag(name), name).toBe(true);
-        for (const name of ['users', 'weather', 'docs', 'data-explorer', 'filesystem-sqlite']) expect(flag(name), name).toBe(false);
+        for (const name of ['users-postgres', 'config-redis', 'data-explorer-postgres', 'filesystem-s3']) expect(flag(name), name).toBe(true);
+        for (const name of ['users', 'weather', 'docs', 'data-explorer', 'filesystem-sqlite', 'databases']) expect(flag(name), name).toBe(false);
         const pg = JSON.parse(readFileSync(join(ROOT, 'plugins', 'users-postgres', 'package.json'), 'utf8')).qodalis.config.entries[0];
         expect(pg).toEqual(expect.objectContaining({ key: 'connectionString', type: 'secret', default: null, required: true, sensitive: true }));
     });
