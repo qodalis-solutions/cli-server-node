@@ -39,7 +39,7 @@ builder.addPlugin(contentEntry, { database: 'main', publicBaseUrl: 'https://exam
 
 | Setting (`content.settings.<key>`) | Default | Meaning |
 |---|---|---|
-| `database` | empty | A database of the databases plugin; empty keeps everything in memory (lost on a restart) |
+| `database` | empty | A SQL connection (see the connections of the server, kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory (lost on a restart). A server without the connections service reads it as the name of a database of the databases plugin, empty: in memory |
 | `publicBaseUrl` | empty | `https://example.com/blog`: an article's link in the feeds and the sitemap is this + `/` + slug (without it: the request's origin) |
 | `feedTitle`, `feedDescription` | `Articles`, empty | The feeds' title and description |
 | `cacheSeconds` | 60 | `Cache-Control: public, max-age` of the public API |

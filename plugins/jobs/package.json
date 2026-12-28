@@ -57,13 +57,17 @@
                 {
                     "key": "database",
                     "label": "Database",
-                    "description": "The name of a database of the databases plugin that keeps the definitions of jobs defined at runtime; empty: a JSON file in the server data directory",
-                    "type": "string",
-                    "default": "",
-                    "validation": {
-                        "max": 64
-                    },
-                    "requiresRestart": true
+                    "description": "The database that keeps the definitions of jobs defined at runtime; empty: the default SQL connection; None: a JSON file in the server data directory",
+                    "type": "connection",
+                    "default": null,
+                    "requiresRestart": true,
+                    "connection": {
+                        "kind": "sql",
+                        "optional": true,
+                        "legacy": {
+                            "emptyMeans": "none"
+                        }
+                    }
                 },
                 {
                     "key": "definitionFiles",

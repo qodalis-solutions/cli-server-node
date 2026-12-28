@@ -39,7 +39,14 @@ const NOTIFY_LABELS: Record<NotifyKind, [string, string]> = {
 };
 
 export const settings: CliConfigSettingDefinition[] = [
-    { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    {
+        key: 'database',
+        label: 'Database',
+        description: 'The database that keeps projects and tasks; empty: the default SQL connection. Without a database the tasks are kept in memory (lost on a restart)',
+        type: 'connection',
+        connection: { kind: 'sql', legacy: { emptyMeans: 'main' } },
+        requiresRestart: true,
+    },
     { key: 'timeZone', label: 'Time zone', description: 'The IANA time zone (Europe/Chisinau) whose calendar days decide what is overdue, due today or this week, My work and the daily reminders (08:00 in this zone); empty: the time zone of the server', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
     { key: 'allowProjectCreation', label: 'Who may create projects', description: 'everyone: every account with tasks:use; admins: only tasks:admin', type: 'enum', default: 'everyone', validation: { options: ['everyone', 'admins'] } },
     { key: 'deletedTaskDays', label: 'Deleted task days', description: 'A deleted task is kept this many days, then removed for good by the daily cleanup', type: 'number', default: 30, validation: { min: 1, max: 3650 } },
@@ -55,8 +62,11 @@ export const settings: CliConfigSettingDefinition[] = [
     ...NOTIFY_KINDS.map((kind): CliConfigSettingDefinition => ({ key: NOTIFY_SETTING_KEYS[kind], label: NOTIFY_LABELS[kind][0], description: NOTIFY_LABELS[kind][1], type: 'boolean', default: DEFAULT_NOTIFY_SETTINGS[kind] })),
 ];
 
+/** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
+export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps projects and tasks; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
+
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const provider = await context.settings({ title: 'Tasks', description: 'Projects, tasks, a board and My work', settings });
+    const provider = await context.settings({ title: 'Tasks', description: 'Projects, tasks, a board and My work', settings: context.connections ? settings : legacySettings });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const count = (key: string, fallback: number): number => {
         const value = Number(provider.value('settings', key));
@@ -80,10 +90,16 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         };
     };
     const builder = new CliTasksBuilder();
-    const database = text('database');
-    if (database) {
-        const databases = context.services.get<CliDatabases>('databases');
-        if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before tasks, or empty the database setting');
+    // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
+    const named = text('database');
+    const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
+    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    if (chosen && !databases) {
+        if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before tasks, or empty the database setting');
+        context.logger.warn('tasks: the databases plugin is not loaded: tasks stay in memory');
+    }
+    const database = databases ? chosen : '';
+    if (database && databases) {
         builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
     } else {
         builder.useMemory();

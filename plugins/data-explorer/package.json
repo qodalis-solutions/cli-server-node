@@ -126,13 +126,17 @@
                 {
                     "key": "database",
                     "label": "Database",
-                    "description": "The name of a database of the databases plugin that keeps the saved queries (savedQueries: auto or database)",
-                    "type": "string",
-                    "default": "",
-                    "validation": {
-                        "max": 64
-                    },
-                    "requiresRestart": true
+                    "description": "The database that keeps the saved queries (savedQueries: auto or database); empty: the default SQL connection; None: a file in the plugin data directory",
+                    "type": "connection",
+                    "default": null,
+                    "requiresRestart": true,
+                    "connection": {
+                        "kind": "sql",
+                        "optional": true,
+                        "legacy": {
+                            "emptyMeans": "none"
+                        }
+                    }
                 }
             ]
         }

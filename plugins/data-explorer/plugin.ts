@@ -55,8 +55,18 @@ export const settings: CliConfigSettingDefinition[] = [
         requiresRestart: true,
         validation: { options: ['auto', 'memory', 'json', 'database', 'off'] },
     },
-    { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the saved queries (savedQueries: auto or database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    {
+        key: 'database',
+        label: 'Database',
+        description: 'The database that keeps the saved queries (savedQueries: auto or database); empty: the default SQL connection; None: a file in the plugin data directory',
+        type: 'connection',
+        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        requiresRestart: true,
+    },
 ];
+
+/** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
+export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the saved queries (savedQueries: auto or database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
 /**
  * A database store that opens when first used: the databases plugin may load after this one (both are `order` 30), so
@@ -140,7 +150,7 @@ function savedQueryStore(context: CliPluginContext, mode: string, database: stri
 }
 
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const provider = await context.settings({ title: 'Data explorer', description: 'Rules every data explorer source follows', settings });
+    const provider = await context.settings({ title: 'Data explorer', description: 'Rules every data explorer source follows', settings: context.connections ? settings : legacySettings });
     const num = (key: string) => Number(provider.value('settings', key) ?? 0) || 0;
     const queries = Math.floor(num('rateLimitQueries'));
     context.services.set(DATA_EXPLORER_POLICY_SERVICE, {
@@ -149,7 +159,10 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         confirmationSecret: String(provider.value('settings', 'confirmationSecret') ?? ''),
         ...(queries > 0 ? { rateLimit: { maxQueries: queries, windowSeconds: Math.max(1, Math.floor(num('rateLimitWindowSeconds') || 60)) } } : {}),
     });
-    const store = savedQueryStore(context, String(provider.value('settings', 'savedQueries') ?? 'auto'), String(provider.value('settings', 'database') ?? '').trim());
+    // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
+    const named = String(provider.value('settings', 'database') ?? '').trim();
+    const database = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
+    const store = savedQueryStore(context, String(provider.value('settings', 'savedQueries') ?? 'auto'), database);
     if (store) context.services.set(DATA_EXPLORER_SAVED_QUERIES_SERVICE, store);
     // The `data` server command, over the facade the server shares (read when the command runs: sources load later)
     const module: ICliModule = {

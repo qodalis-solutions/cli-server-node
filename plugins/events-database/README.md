@@ -12,7 +12,7 @@ builder.addPlugin(eventsDatabasePluginEntry, { database: 'main' });   // QCLI_EV
 
 | Setting | Default | |
 |---|---|---|
-| `database` | `main` | the databases plugin's database that keeps the events |
+| `database` | empty | the SQL connection that keeps the events; empty: the default SQL connection (an install from before connections that stored nothing keeps `main`); a server without the connections service reads a database name, default `main` |
 | `pollMs` | 1000 | how often a copy looks for events to deliver (a publish in the same process is delivered at once) |
 | `retentionHours` | 72 | events older than this that no group still has to deliver are deleted hourly |
 

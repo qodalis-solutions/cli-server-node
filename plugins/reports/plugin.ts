@@ -32,7 +32,14 @@ export const order = 70;
 
 /** Its settings (code options of the same keys are their defaults). */
 export const settings: CliConfigSettingDefinition[] = [
-    { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps definitions, runs, schedules and favorites; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } },
+    {
+        key: 'database',
+        label: 'Database',
+        description: 'The database that keeps definitions, runs, schedules and favorites; empty: the default SQL connection; None: in memory (lost on a restart)',
+        type: 'connection',
+        connection: { kind: 'sql', optional: true, legacy: { emptyMeans: 'none' } },
+        requiresRestart: true,
+    },
     { key: 'maxRows', label: 'Max rows', description: 'Rows per dataset; more and the dataset is marked truncated', type: 'number', default: 50000, validation: { min: 1, max: 1000000 } },
     { key: 'timeoutSeconds', label: 'Timeout seconds', description: 'Time limit of one run (every dataset shares it)', type: 'number', default: 60, validation: { min: 1, max: 3600 } },
     { key: 'runRetentionDays', label: 'Run retention days', description: 'Stored runs and their files are deleted after this many days', type: 'number', default: 30, validation: { min: 1, max: 3650 } },
@@ -44,6 +51,9 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'definitionMode', label: 'Definition mode', description: 'code: the reports of these sources are read-only and follow the source; seed: new ids are imported once as editable reports', type: 'enum', default: 'code', validation: { options: ['code', 'seed'] } },
     { key: 'linkSecret', label: 'Link secret', description: 'HMAC key of download links; empty: generated once and kept in the plugin state', type: 'string', default: '', sensitive: true, validation: { max: 200 } },
 ];
+
+/** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
+export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps definitions, runs, schedules and favorites; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 
 /** The HMAC key kept in the plugin's own data directory (generated once). */
 function storedSecret(dir: string): string {
@@ -66,7 +76,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
     // A change of a definition setting rebuilds the sources (set once the service exists)
     let onDefinitionSettings: (() => void) | undefined;
     const apply = () => onDefinitionSettings?.();
-    const withApply = settings.map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
+    const withApply = (context.connections ? settings : legacySettings).map((s) => (s.key.startsWith('definition') ? { ...s, apply } : s));
     const provider = await context.settings({ title: 'Reports', description: 'Reports: data, parameters, charts, exports and schedules', settings: withApply });
     const text = (key: string) => String(provider.value('settings', key) ?? '').trim();
     const number = (key: string, fallback: number) => {
@@ -103,10 +113,16 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         return { signature: JSON.stringify([files, dir, urls, token, mode]), sources };
     };
     const builder = new CliReportsBuilder().stateDir(context.dataDir).useSettingsSources(settingsSources);
-    const database = text('database');
-    if (database) {
-        const databases = context.services.get<CliDatabases>('databases');
-        if (!databases) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before reports, or empty the database setting');
+    // The connection the setting names (empty: the default SQL one; none: no database); a server without connections reads the old name
+    const named = text('database');
+    const chosen = named === 'none' ? '' : (context.connections?.forSetting('database')?.name ?? named);
+    const databases = chosen ? context.services.get<CliDatabases>('databases') : undefined;
+    if (chosen && !databases) {
+        if (named) throw new Error('the databases plugin is not loaded: add it (builder.addPlugin) before reports, or empty the database setting');
+        context.logger.warn('reports: the databases plugin is not loaded: reports stay in memory');
+    }
+    const database = databases ? chosen : '';
+    if (database && databases) {
         builder.useDatabase(databases, database, { ...(context.options.tablePrefix ? { tablePrefix: String(context.options.tablePrefix) } : {}) });
     }
     // Configured, else the database store shares one between the processes; the in-memory store keeps one in the state directory

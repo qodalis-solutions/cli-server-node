@@ -28,7 +28,7 @@ store). Add the jobs plugin before it to run schedule triggers and the daily pru
 
 | Key | Default | What it does |
 |---|---|---|
-| `database` | empty | A database of the databases plugin keeping flows and runs (tables `QcliFlow*`, migration source `qcli-flows`); empty: in memory, lost on a restart (the Console shows a notice) |
+| `database` | empty | A SQL connection (see the connections of the server, kind `sql`); empty: the default SQL connection, also on a fresh install; `none`: in memory, lost on a restart (tables `QcliFlow*`, migration source `qcli-flows`). A server without the connections service reads a database name of the databases plugin; empty: in memory |
 | `definitionFiles`, `definitionDirectory`, `definitionMode` | empty, empty, `code` | Flows from `*.flow.yaml` files and folders (see "Flows from files and code") |
 | `httpAllowedHosts` | empty | Hosts the HTTP step may call (`*.example.com` allowed); empty: any public host |
 | `cacheNamespaces` | empty | Cache namespaces besides `flows.steps` that a `cache.invalidate` step may name (see "More blocks"); empty: only `flows.steps` |

@@ -82,7 +82,7 @@ describe('tasks plugin entry', () => {
         const view = await cli.config.get('tasks', { hasPermission: () => true, via: 'api' } as never);
         const keys = view.sections.flatMap((s) => s.entries).map((e) => [e.key, e.value]);
         expect(keys.map((k) => k[0])).toEqual(['database', 'timeZone', 'allowProjectCreation', 'deletedTaskDays', 'defaultStatuses', 'flowTasksPerRun', 'flowTasksPerHour', 'notifyAssigned', 'notifyMentioned', 'notifyComments', 'notifyStatus', 'notifyDue', 'notifyOverdue']);
-        expect(keys.slice(0, 4)).toEqual([['database', ''], ['timeZone', ''], ['allowProjectCreation', 'everyone'], ['deletedTaskDays', 30]]);
+        expect(keys.slice(0, 4)).toEqual([['database', null], ['timeZone', ''], ['allowProjectCreation', 'everyone'], ['deletedTaskDays', 30]]);
         // one switch per kind of notification, all on
         expect(keys.slice(7)).toEqual([['notifyAssigned', true], ['notifyMentioned', true], ['notifyComments', true], ['notifyStatus', true], ['notifyDue', true], ['notifyOverdue', true]]);
         const manifest = JSON.parse(readFileSync(join(ROOT, 'plugins', 'tasks', 'package.json'), 'utf8')).qodalis.config.entries as Array<{ key: string; default: unknown }>;
