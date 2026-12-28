@@ -83,6 +83,8 @@ export {
     CliConfigVisibleWhen,
     CliConfigItems,
     CliConfigConnectionDeclaration,
+    CliConnectionLegacy,
+    CliLegacySourceDeclaration,
     CliConfigConnectionHook,
     CLI_CONFIG_CHOICE_PROVIDER_ID,
     CLI_CONNECTION_NAME_PATTERN,

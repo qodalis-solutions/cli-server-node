@@ -53,7 +53,7 @@ import type { DataExplorerProviderOptions } from './data-explorer-types';
 import type { CliInstalledPlugin } from './installed-plugin';
 import type { ICliConfigProvider, ICliConfigService } from './config/config-types';
 import { cliConfigSettingData, type CliConfigSectionDefinition, type CliConfigSettingDefinition, type CliStoredConfigProvider } from './config/stored-config-provider';
-import type { CliConfigChoiceProvider, CliConfigChoicesDeclaration, CliConfigConnectionDeclaration, CliConfigItems, CliConfigVisibleWhen } from './config/config-choices';
+import type { CliConfigChoiceProvider, CliConfigChoicesDeclaration, CliConfigConnectionDeclaration, CliLegacySourceDeclaration, CliConfigItems, CliConfigVisibleWhen } from './config/config-choices';
 import type { ICliConfigStore } from './config/config-store';
 import type { CliEventSubscribersRegistrar, ICliEventBus } from './events';
 import type { CliConfigEntryType, CliConfigValidation, CliConfigValue } from './config/config-types';
@@ -251,6 +251,8 @@ export interface CliPluginSettingsOptions {
     sections?: CliConfigSectionDefinition[];
     /** Its own store (the host's store for the provider id still wins, else the server's default store). */
     store?: ICliConfigStore;
+    /** The old settings that become a stored data explorer source (the upgrade step, with the `connection` settings' `legacy`). */
+    legacySource?: CliLegacySourceDeclaration;
 }
 
 /** What the server hands a plugin's `createPlugin`. */
