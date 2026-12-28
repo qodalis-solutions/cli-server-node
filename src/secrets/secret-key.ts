@@ -24,6 +24,24 @@ function keyOf(value: string | Buffer): Buffer {
     return value;
 }
 
+/**
+ * Creates `<dataDir>/secrets.key` with a new key (flag `wx`, mode 0600), or reads it when another process created it
+ * first. Called on the first write of a vault that has no key.
+ */
+export function generateSecretKey(dataDir: string): CliSecretKeys {
+    const file = path.join(dataDir, 'secrets.key');
+    fs.mkdirSync(dataDir, { recursive: true });
+    let key: Buffer = crypto.randomBytes(32);
+    try {
+        fs.writeFileSync(file, `${key.toString('base64')}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        fs.chmodSync(file, 0o600);
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        key = parseSecretKey(fs.readFileSync(file, 'utf8'));
+    }
+    return { current: key, source: 'generated', keys: new Map([[secretKid(key), key]]) };
+}
+
 export interface CliSecretKeys {
     current?: Buffer;
     source: CliSecretKeySource;

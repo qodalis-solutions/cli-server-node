@@ -39,6 +39,8 @@ export interface CliSecretsOptions {
     refreshMs?: number;
     /** Gets every value of 8+ characters, so the server can mask it in logs and output. */
     redact?: (value: string) => void;
+    /** Creates the master key on the first write of a vault that has none (file store only); its result replaces `keys`. */
+    generateKey?: () => CliSecretKeys;
 }
 
 export interface CliSecretsStatus {
@@ -58,31 +60,30 @@ export interface CliSecretsStatus {
 export class CliSecrets implements ICliSecrets {
     private records = new Map<string, CliSecretRecord>();
     private values = new Map<string, string>();
-    private readonly listeners = new Set<(name: string, change: Change, owner: string | null) => void>();
+    private readonly listeners = new Set<(name: string, change: Change, owner: string | null, managed: boolean) => void>();
     private timer?: ReturnType<typeof setInterval>;
     private queue: Promise<unknown> = Promise.resolve();
     private readonly redacted = new Set<string>();
+    private keys: CliSecretKeys;
 
-    constructor(private readonly options: CliSecretsOptions) {}
+    constructor(private readonly options: CliSecretsOptions) {
+        this.keys = options.keys;
+    }
 
     private get current(): Buffer | undefined {
-        return this.options.keys.current;
+        return this.keys.current;
     }
 
     private get writable(): boolean {
-        return !!this.current && !(this.options.store.shared && this.options.keys.source === 'generated');
+        if (this.options.store.shared) return !!this.current && this.keys.source !== 'generated';
+        return !!this.current || !!this.options.generateKey;
     }
 
     /** Loads every record and decrypts the readable ones into memory; a shared store is then read again every `refreshMs`. */
     async start(): Promise<void> {
-        const { keys, store, logger } = this.options;
-        if (keys.source === 'generated') {
-            logger.warn(
-                store.shared
-                    ? 'secrets: the master key was generated and sits in the data folder, which copies sharing this settings store do not share: set QCLI_SECRETS_KEY; the vault is read-only until then'
-                    : 'secrets: the master key was generated and is kept in secrets.key next to the data it protects (it guards a leaked settings file, not a leaked data folder): set QCLI_SECRETS_KEY to keep it elsewhere',
-            );
-        } else if (keys.source === 'none') {
+        const { store, logger } = this.options;
+        if (this.keys.source === 'generated') this.warnGenerated();
+        else if (this.keys.source === 'none' && store.shared) {
             logger.warn('secrets: no master key (QCLI_SECRETS_KEY): the vault holds nothing and writes to it are refused');
         }
         await this.load(false);
@@ -93,6 +94,14 @@ export class CliSecrets implements ICliSecrets {
             }, this.options.refreshMs ?? 30000);
             this.timer.unref();
         }
+    }
+
+    private warnGenerated(): void {
+        this.options.logger.warn(
+            this.options.store.shared
+                ? 'secrets: the master key was generated and sits in the data folder, which copies sharing this settings store do not share: set QCLI_SECRETS_KEY; the vault is read-only until then'
+                : 'secrets: the master key was generated and is kept in secrets.key next to the data it protects (it guards a leaked settings file, not a leaked data folder): set QCLI_SECRETS_KEY to keep it elsewhere',
+        );
     }
 
     /** Reads the store again (writes of other copies) and fires `onChange` for what differs. */
@@ -113,7 +122,7 @@ export class CliSecrets implements ICliSecrets {
         for (const record of stored) {
             records.set(record.name, record);
             try {
-                values.set(record.name, openSecret(record, this.options.keys.keys));
+                values.set(record.name, openSecret(record, this.keys.keys));
             } catch (err) {
                 if (!(err instanceof SecretUnreadableError)) throw err;
                 if (!this.records.has(record.name) || this.records.get(record.name)!.version !== record.version || notify === false) {
@@ -131,8 +140,8 @@ export class CliSecrets implements ICliSecrets {
         for (const value of values.values()) this.redact(value);
         if (!notify) return;
         const same = (a?: CliSecretRecord, b?: CliSecretRecord): boolean => !!a && !!b && a.version === b.version && a.kid === b.kid && a.value === b.value && a.wrappedKey === b.wrappedKey;
-        for (const [name, record] of records) if (!same(before.get(name), record)) this.emit(name, 'set', record.owner);
-        for (const [name, record] of before) if (!records.has(name)) this.emit(name, 'deleted', record.owner);
+        for (const [name, record] of records) if (!same(before.get(name), record)) this.emit(name, 'set', record.owner, record.managed);
+        for (const [name, record] of before) if (!records.has(name)) this.emit(name, 'deleted', record.owner, record.managed);
     }
 
     private redact(value: string): void {
@@ -142,10 +151,10 @@ export class CliSecrets implements ICliSecrets {
         }
     }
 
-    private emit(name: string, change: Change, owner: string | null): void {
+    private emit(name: string, change: Change, owner: string | null, managed: boolean): void {
         for (const listener of [...this.listeners]) {
             try {
-                listener(name, change, owner);
+                listener(name, change, owner, managed);
             } catch (err) {
                 this.options.logger.warn(`secrets: a change listener failed: ${(err as Error).message}`);
             }
@@ -224,6 +233,10 @@ export class CliSecrets implements ICliSecrets {
         if (!managed && RESERVED_PREFIXES.some((p) => name.startsWith(p))) {
             throw new SecretValueError(`names starting with ${RESERVED_PREFIXES.join(' or ')} are reserved for managed secrets`);
         }
+        if (!this.current && !this.options.store.shared && this.options.generateKey) {
+            this.keys = this.options.generateKey();
+            this.warnGenerated();
+        }
         const key = this.current;
         if (!key) throw new SecretNoKeyError();
         if (!this.writable) throw new SecretNoKeyError('the secrets vault is read-only: the master key was generated on this copy; set QCLI_SECRETS_KEY (the same on every copy)');
@@ -244,7 +257,7 @@ export class CliSecrets implements ICliSecrets {
         this.records.set(name, record);
         this.values.set(name, value);
         this.redact(value);
-        this.emit(name, 'set', record.owner);
+        this.emit(name, 'set', record.owner, record.managed);
         this.options.publish?.(name, 'set');
         return this.info(record);
     }
@@ -255,7 +268,7 @@ export class CliSecrets implements ICliSecrets {
         this.records.delete(name);
         this.values.delete(name);
         if (deleted || existing) {
-            this.emit(name, 'deleted', existing?.owner ?? null);
+            this.emit(name, 'deleted', existing?.owner ?? null, existing?.managed ?? false);
             this.options.publish?.(name, 'deleted');
         }
         return deleted || !!existing;
@@ -277,9 +290,9 @@ export class CliSecrets implements ICliSecrets {
             else if (kid !== undefined && record.kid !== kid) needsRekey++;
         }
         return {
-            keySource: this.options.keys.source,
+            keySource: this.keys.source,
             kid,
-            previousKids: [...this.options.keys.keys.keys()].filter((k) => k !== kid),
+            previousKids: [...this.keys.keys.keys()].filter((k) => k !== kid),
             unreadable,
             needsRekey,
             writable: this.writable,
@@ -300,7 +313,7 @@ export class CliSecrets implements ICliSecrets {
                     continue;
                 }
                 if (record.kid === kid) continue;
-                const next = rewrapSecret(record, this.options.keys.keys, key);
+                const next = rewrapSecret(record, this.keys.keys, key);
                 await this.options.store.put(next, record.version);
                 this.records.set(record.name, next);
                 rewrapped++;
@@ -311,7 +324,8 @@ export class CliSecrets implements ICliSecrets {
 
     /** A view for one plugin: reads shared secrets and its own, writes and deletes its own only. */
     scoped(pluginId: string): ICliSecrets {
-        const mine = (record: CliSecretRecord | undefined): record is CliSecretRecord => !!record && (record.owner === null || record.owner === pluginId);
+        const mine = (record: CliSecretRecord | undefined): record is CliSecretRecord =>
+            !!record && (record.owner === pluginId || (record.owner === null && !record.managed));
         return {
             get: async (name) => (mine(this.records.get(name)) ? this.getSync(name) : undefined),
             getSync: (name) => (mine(this.records.get(name)) ? this.getSync(name) : undefined),
@@ -325,19 +339,19 @@ export class CliSecrets implements ICliSecrets {
             set: (name, value, options = {}) =>
                 this.write(async () => {
                     const existing = this.records.get(name);
-                    if (existing && existing.owner !== pluginId) throw new SecretScopeError(name);
-                    return this.setNow(name, value, { ...options, owner: pluginId });
+                    if (existing && (existing.owner !== pluginId || existing.managed)) throw new SecretScopeError(name);
+                    return this.setNow(name, value, { ...options, owner: pluginId, managed: false });
                 }),
             delete: (name) =>
                 this.write(async () => {
                     const existing = this.records.get(name);
                     if (!existing) return false;
-                    if (existing.owner !== pluginId) throw new SecretScopeError(name);
+                    if (existing.owner !== pluginId || existing.managed) throw new SecretScopeError(name);
                     return this.deleteNow(name);
                 }),
             onChange: (listener) => {
-                const wrapped = (name: string, change: Change, owner: string | null): void => {
-                    if (owner === null || owner === pluginId) listener(name, change);
+                const wrapped = (name: string, change: Change, owner: string | null, managed: boolean): void => {
+                    if (owner === pluginId || (owner === null && !managed)) listener(name, change);
                 };
                 this.listeners.add(wrapped);
                 return () => void this.listeners.delete(wrapped);
