@@ -1,4 +1,5 @@
 import {
+    CLI_SECRET_ON_EXPIRY,
     CLI_SECRET_RESERVED_NAMES,
     CLI_SECRET_TYPES,
     SecretFieldsError,
@@ -19,6 +20,7 @@ import {
     type CliSecretFilter,
     type CliSecretHistoryEntry,
     type CliSecretInfo,
+    type CliSecretOnExpiry,
     type CliSecretPut,
     type CliSecretRecord,
     type CliSecretSetOptions,
@@ -30,6 +32,9 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import { openSecret, rewrapSecret, sealSecret, secretKid } from './secret-crypto';
 import type { CliSecretKeySource, CliSecretKeys } from './secret-key';
+import { DEFAULT_DUE_SOON_DAYS, secretStatusOf } from './secret-expiry';
+import { generateSecret, type SecretGenerateOptions, type SecretRandom } from './secret-generate';
+import type { SecretUsageRow, SecretUsageStore } from './secret-usage';
 import { buildSecretContent, canonicalJson, fieldsOfSealed, readSecretField, type SecretContent } from './secret-types';
 
 export { SecretNoKeyError, SecretScopeError };
@@ -54,6 +59,7 @@ export interface CliPlainTextSetting {
 const REDACT_MIN_LENGTH = 8;
 const RESERVED_PREFIXES = ['config:', 'connection:'];
 const DEFAULT_KEEP_VERSIONS = 10;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 const NAME_MESSAGE = 'a secret name is a path of 1 to 8 segments of letters, digits and _ . - (at most 64 characters each, 200 in all), or a first-round name with letters, digits and _ . : -';
 
 type Change = 'set' | 'deleted';
@@ -73,6 +79,24 @@ export interface CliSecretsOptions {
     generateKey?: () => CliSecretKeys;
     /** How many replaced versions a secret keeps (the setting `secrets.keepVersions`; default 10, clamped to 0 to 50). */
     keepVersions?: () => number;
+    /** The window of `due_soon` in days (the setting `secrets.dueSoonDays`; default 14). */
+    dueSoonDays?: () => number;
+    /** The clock (ms); tests move it. */
+    now?: () => number;
+    /** Counts the run-time use of the secrets (see {@link CliSecrets.use}). */
+    usage?: SecretUsageStore;
+    /** Where the generator of {@link CliSecrets.rotate} takes randomness (default node:crypto). */
+    random?: SecretRandom;
+}
+
+/** The body of {@link CliSecrets.rotate}: a new value, generated here or given. */
+export interface CliSecretRotate {
+    generate?: SecretGenerateOptions;
+    /** The field to change in a login (default `password`) or keyvalue secret. */
+    field?: string;
+    value?: string;
+    comment?: string;
+    by?: string;
 }
 
 export interface CliSecretsStatus {
@@ -196,9 +220,50 @@ export class CliSecrets implements ICliSecrets {
         }
     }
 
+    private nowMs(): number {
+        return this.options.now?.() ?? Date.now();
+    }
+
+    private dueSoon(): number {
+        const n = Number(this.options.dueSoonDays?.() ?? DEFAULT_DUE_SOON_DAYS);
+        return Number.isFinite(n) && n >= 0 ? n : DEFAULT_DUE_SOON_DAYS;
+    }
+
+    /** The expiry date that counts: the secret's own, else a certificate's `notAfter`. */
+    private expiresOf(record: CliSecretRecord): string | undefined {
+        return record.expiresAt ?? record.certificate?.notAfter;
+    }
+
+    private statusOf(record: CliSecretRecord): CliSecretStatus {
+        return this.dated(record).status;
+    }
+
+    private dated(record: CliSecretRecord): { status: CliSecretStatus; rotationDueAt?: string } {
+        return secretStatusOf({ now: this.nowMs(), rotatedAt: record.rotatedAt, expiresAt: this.expiresOf(record), rotateEveryDays: record.rotateEveryDays, dueSoonDays: this.dueSoon() });
+    }
+
     private info(record: CliSecretRecord): CliSecretInfo {
-        const { wrappedKey: _wrapped, value: _value, history: _history, format: _format, versionBy: _by, versionComment: _comment, ...info } = record;
-        return { ...info, type: record.type ?? 'text', fields: record.fields ?? [], readable: this.values.has(record.name) };
+        const { wrappedKey: _wrapped, value: _value, history: _history, format: _format, versionBy: _by, versionComment: _comment, onExpiry, ...info } = record;
+        const { status, rotationDueAt } = this.dated(record);
+        const expiresAt = this.expiresOf(record);
+        const lastUsedAt = this.options.usage?.lastUsedAt(record.name);
+        return {
+            ...info,
+            type: record.type ?? 'text',
+            fields: record.fields ?? [],
+            readable: this.values.has(record.name),
+            ...(expiresAt ? { expiresAt } : {}),
+            onExpiry: onExpiry ?? 'warn',
+            status,
+            ...(rotationDueAt ? { rotationDueAt } : {}),
+            ...(lastUsedAt ? { lastUsedAt } : {}),
+        };
+    }
+
+    /** True when the secret expired and is set to `block`: it is then unresolved. */
+    private blocked(name: string): boolean {
+        const record = this.records.get(name);
+        return record?.onExpiry === 'block' && this.statusOf(record) === 'expired';
     }
 
     /** The values a record's text holds that must never be printed: the text, or every string inside the fields. */
@@ -221,7 +286,7 @@ export class CliSecrets implements ICliSecrets {
 
     getSync(name: string, field?: string): string | undefined {
         const sealed = this.values.get(name);
-        if (sealed === undefined) return undefined;
+        if (sealed === undefined || this.blocked(name)) return undefined;
         const type = this.records.get(name)?.type ?? 'text';
         return type === 'text' ? (field === undefined ? sealed : undefined) : readSecretField(type, sealed, field);
     }
@@ -252,6 +317,59 @@ export class CliSecrets implements ICliSecrets {
         return this.usageProviders.flatMap((p) => p(name));
     }
 
+    /** A view for one consumer (`flow:<name>`, `setting:...`, `connection:<name>`, `plugin:<id>`): reads like the service and counts each use. */
+    use(consumer: string): { getSync(name: string, field?: string): string | undefined; resolveSync(valueOrReference: string): string | undefined } {
+        return {
+            getSync: (name, field) => this.counted(name, field, consumer),
+            resolveSync: (value) => {
+                const ref = parseSecretReference(value);
+                return ref ? this.counted(ref.name, ref.field, consumer) : value;
+            },
+        };
+    }
+
+    private counted(name: string, field: string | undefined, consumer: string): string | undefined {
+        const value = this.getSync(name, field);
+        if (value !== undefined) this.options.usage?.record(name, consumer);
+        return value;
+    }
+
+    /** The consumers that used the secret in the last 90 days, the most recent first. */
+    usageOf(name: string): SecretUsageRow[] {
+        return this.options.usage?.consumers(name) ?? [];
+    }
+
+    /** Every record as the list shows it (unpaged; the expiry check reads this). */
+    listSync(): CliSecretInfo[] {
+        return [...this.records.values()].map((r) => this.info(r));
+    }
+
+    /** The counts of the page header (managed secrets are not counted: they belong to settings and connections). */
+    overview(): {
+        total: number;
+        byType: Record<CliSecretType, number>;
+        byStatus: Record<CliSecretStatus, number>;
+        unreadable: number;
+        neverUsed: number;
+        key: { keySource: CliSecretKeySource; kid?: string; needsRekey: number };
+    } {
+        const byType = Object.fromEntries(CLI_SECRET_TYPES.map((t) => [t, 0])) as Record<CliSecretType, number>;
+        const byStatus: Record<CliSecretStatus, number> = { ok: 0, due_soon: 0, overdue: 0, expired: 0 };
+        let total = 0;
+        let unreadable = 0;
+        let neverUsed = 0;
+        for (const record of this.records.values()) {
+            if (record.managed) continue;
+            total++;
+            byType[record.type ?? 'text']++;
+            byStatus[this.statusOf(record)]++;
+            if (!this.values.has(record.name)) unreadable++;
+            if (this.lastUsed(record.name) === undefined) neverUsed++;
+        }
+        const status = this.status();
+        return { total, byType, byStatus, unreadable, neverUsed, key: { keySource: status.keySource, ...(status.kid ? { kid: status.kid } : {}), needsRekey: status.needsRekey } };
+    }
+
     async describe(name: string): Promise<CliSecretInfo | undefined> {
         const record = this.records.get(name);
         return record ? this.info(record) : undefined;
@@ -262,20 +380,16 @@ export class CliSecrets implements ICliSecrets {
     }
 
     /** The key a list is sorted on (a text, so dates sort as they read); undefined sorts last. */
-    protected sortKey(record: CliSecretRecord, key: NonNullable<CliSecretFilter['sort']>): string | undefined {
+    private sortKey(record: CliSecretRecord, key: NonNullable<CliSecretFilter['sort']>): string | undefined {
         if (key === 'updatedAt') return record.updatedAt;
         if (key === 'name') return record.name;
-        return undefined;
+        if (key === 'expiresAt') return this.expiresOf(record);
+        return this.lastUsed(record.name);
     }
 
-    /** Where the secret stands against its dates (expiry arrives with the second round's next task: every secret is `ok` until then). */
-    protected statusOf(_record: CliSecretRecord): CliSecretStatus {
-        return 'ok';
-    }
-
-    /** When the secret was last used (usage is counted from the next task on). */
-    protected lastUsed(_name: string): string | undefined {
-        return undefined;
+    /** When the secret was last used (the usage counters, 90 days back). */
+    private lastUsed(name: string): string | undefined {
+        return this.options.usage?.lastUsedAt(name);
     }
 
     private passes(record: CliSecretRecord, filter: CliSecretFilter): boolean {
@@ -436,12 +550,28 @@ export class CliSecrets implements ICliSecrets {
     private async commit(name: string, existing: CliSecretRecord | undefined, type: CliSecretType, managed: boolean, input: CliSecretSetOptions, content: SecretContent | undefined): Promise<CliSecretInfo> {
         const description = input.description !== undefined ? input.description || undefined : existing?.description;
         const owner = input.owner !== undefined ? input.owner : (existing?.owner ?? null);
-        if (existing && !content && description === existing.description && owner === existing.owner && managed === existing.managed) return this.info(existing);
+        const dates = this.datesOf(input, existing);
+        if (
+            existing &&
+            !content &&
+            description === existing.description &&
+            owner === existing.owner &&
+            managed === existing.managed &&
+            dates.expiresAt === existing.expiresAt &&
+            dates.rotateEveryDays === existing.rotateEveryDays &&
+            dates.onExpiry === existing.onExpiry
+        ) {
+            return this.info(existing);
+        }
         const key = this.sealingKey();
-        const now = new Date().toISOString();
+        const now = new Date(this.nowMs()).toISOString();
         const base: CliSecretRecord = { ...(existing ?? ({} as CliSecretRecord)), name, owner, managed, createdAt: existing?.createdAt ?? now, updatedAt: now, format: 2, type };
         if (description !== undefined) base.description = description;
         else delete base.description;
+        for (const key of ['expiresAt', 'rotateEveryDays', 'onExpiry'] as const) {
+            if (dates[key] !== undefined) (base as unknown as Record<string, unknown>)[key] = dates[key];
+            else delete base[key];
+        }
         let record: CliSecretRecord;
         if (content) {
             const version = (existing?.version ?? 0) + 1;
@@ -473,6 +603,56 @@ export class CliSecrets implements ICliSecrets {
         return this.info(record);
     }
 
+    /** The dates of a write: what it gives, else what the record had; `null` removes one. Throws {@link SecretFieldsError} for a bad one. */
+    private datesOf(input: CliSecretSetOptions, existing: CliSecretRecord | undefined): { expiresAt?: string; rotateEveryDays?: number; onExpiry?: CliSecretOnExpiry } {
+        const problems: Record<string, string> = {};
+        let expiresAt = existing?.expiresAt;
+        if (input.expiresAt === null) expiresAt = undefined;
+        else if (input.expiresAt !== undefined) {
+            const text = input.expiresAt;
+            const ms = typeof text === 'string' && DATE_PATTERN.test(text) ? Date.parse(/Z|[+-]\d{2}:?\d{2}$/.test(text) || text.length <= 10 ? text : `${text}Z`) : NaN;
+            if (Number.isNaN(ms)) problems.expiresAt = 'must be a date in ISO 8601 form (2027-01-31 or 2027-01-31T12:00:00Z)';
+            else expiresAt = new Date(ms).toISOString();
+        }
+        let rotateEveryDays = existing?.rotateEveryDays;
+        if (input.rotateEveryDays === null) rotateEveryDays = undefined;
+        else if (input.rotateEveryDays !== undefined) {
+            if (!Number.isInteger(input.rotateEveryDays) || input.rotateEveryDays < 1 || input.rotateEveryDays > 3650) problems.rotateEveryDays = 'must be a whole number of days from 1 to 3650';
+            else rotateEveryDays = input.rotateEveryDays;
+        }
+        let onExpiry = existing?.onExpiry;
+        if (input.onExpiry !== undefined) {
+            if (!CLI_SECRET_ON_EXPIRY.includes(input.onExpiry)) problems.onExpiry = `must be one of ${CLI_SECRET_ON_EXPIRY.join(', ')}`;
+            else onExpiry = input.onExpiry === 'warn' ? undefined : input.onExpiry;
+        }
+        if (Object.keys(problems).length) throw new SecretFieldsError(problems);
+        return { expiresAt, rotateEveryDays, onExpiry };
+    }
+
+    /** A new version with a value made here (`generate`) or given (`value`); the value is not returned. */
+    async rotate(name: string, input: CliSecretRotate): Promise<CliSecretInfo> {
+        const record = this.records.get(name);
+        if (!record) throw new SecretNotFoundError(`no secret ${name}`);
+        const bad = (fields: Record<string, string>): never => {
+            throw new SecretFieldsError(fields);
+        };
+        if ((input.generate === undefined) === (input.value === undefined)) bad({ generate: 'give either generate (the options of a generated value) or value' });
+        if (input.value !== undefined && (typeof input.value !== 'string' || input.value === '')) bad({ value: 'must be a text' });
+        const type = record.type ?? 'text';
+        const value = input.value ?? generateSecret(input.generate!, this.options.random).value;
+        const meta = { by: input.by, comment: input.comment ?? 'rotated' };
+        if (type === 'text') {
+            if (input.field !== undefined) bad({ field: 'a text secret has no fields' });
+            return this.put(name, { value, ...meta });
+        }
+        if (type === 'login' || type === 'keyvalue') {
+            const field = input.field ?? (type === 'login' ? 'password' : undefined);
+            if (!field) return bad({ field: 'name the field to rotate' });
+            return this.put(name, { fields: { [field]: value }, ...meta });
+        }
+        return bad({ field: `a ${type} secret cannot be rotated here: replace its content` });
+    }
+
     /** The envelope of the current version as a history entry. */
     private historyEntryOf(record: CliSecretRecord): CliSecretHistoryEntry {
         return {
@@ -493,6 +673,7 @@ export class CliSecrets implements ICliSecrets {
         this.records.delete(name);
         this.values.delete(name);
         this.fieldCache.delete(name);
+        this.options.usage?.forget(name);
         if (deleted || existing) {
             this.emit(name, 'deleted', existing?.owner ?? null, existing?.managed ?? false);
             this.options.publish?.(name, 'deleted');
@@ -679,10 +860,10 @@ export class CliSecrets implements ICliSecrets {
             if (existing && (existing.owner !== pluginId || existing.managed)) throw new SecretScopeError(name);
         };
         return {
-            get: async (name, field) => (own(name) ? this.getSync(name, field) : undefined),
-            getSync: (name, field) => (own(name) ? this.getSync(name, field) : undefined),
-            resolve: async (v) => this.scopedResolve(v, own),
-            resolveSync: (v) => this.scopedResolve(v, own),
+            get: async (name, field) => (own(name) ? this.counted(name, field, `plugin:${pluginId}`) : undefined),
+            getSync: (name, field) => (own(name) ? this.counted(name, field, `plugin:${pluginId}`) : undefined),
+            resolve: async (v) => this.scopedResolve(v, own, pluginId),
+            resolveSync: (v) => this.scopedResolve(v, own, pluginId),
             describe: async (name) => {
                 const record = own(name);
                 return record ? this.info(record) : undefined;
@@ -733,10 +914,10 @@ export class CliSecrets implements ICliSecrets {
         };
     }
 
-    private scopedResolve(value: string, own: (name: string) => CliSecretRecord | undefined): string | undefined {
+    private scopedResolve(value: string, own: (name: string) => CliSecretRecord | undefined, pluginId: string): string | undefined {
         const ref = parseSecretReference(value);
         if (!ref) return value;
-        return own(ref.name) ? this.getSync(ref.name, ref.field) : undefined;
+        return own(ref.name) ? this.counted(ref.name, ref.field, `plugin:${pluginId}`) : undefined;
     }
 }
 

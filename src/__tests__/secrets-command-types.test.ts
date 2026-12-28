@@ -15,7 +15,7 @@ async function rig() {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qcli-secrets-cmd2-'));
     const cli = createCliServer({ dataDir });
     const audit: Array<Record<string, unknown>> = [];
-    cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never) } as never);
+    cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never), getEntries: async () => [...audit].reverse() } as never);
     const { plugin, tokens } = await protect(cli, {
         reader: ['secrets:read', 'commands:execute'],
         writer: ['secrets:read', 'secrets:write', 'commands:execute'],
@@ -131,5 +131,79 @@ describe('the secrets command: types, versions and restore', () => {
         expect(JSON.stringify(audit)).not.toContain(VALUE);
         const status = await runCommand(cli, 'secrets status --json', tokens.reader);
         expect(JSON.parse(status.text)).toMatchObject({ backend: 'file', writable: true });
+    });
+});
+
+
+describe('the secrets command: rotate, generate, activity, status filters', () => {
+    it('declares the permission of each', async () => {
+        const { cli } = await rig();
+        expect(subPermissions(cli, 'secrets')).toMatchObject({ rotate: ['secrets:write'], generate: ['secrets:write'], activity: ['secrets:read'] });
+    });
+
+    it('generate prints a value and its entropy (--json: value and entropyBits), stores nothing and refuses a bad option', async () => {
+        const { cli, tokens } = await rig();
+        const plain = await runCommand(cli, 'secrets generate password --length 16 --symbols false', tokens.writer);
+        expect(plain.exitCode).toBe(0);
+        expect(plain.text).toMatch(/[A-Za-z0-9]{16}/);
+        const json = JSON.parse((await runCommand(cli, 'secrets generate passphrase --words 4 --json', tokens.writer)).text);
+        expect(json.value.split('-')).toHaveLength(4);
+        expect(json.entropyBits).toBe(44);
+        expect((await runCommand(cli, 'secrets generate password --length 2', tokens.writer)).exitCode).toBe(1);
+        expect((await runCommand(cli, 'secrets generate bogus', tokens.writer)).exitCode).toBe(1);
+        expect((await runCommand(cli, 'secrets generate hex', tokens.reader)).exitCode).not.toBe(0);
+        expect((await cli.builder.secrets!.list()).total).toBe(0);
+    });
+
+    it('rotate --generate makes a new version without printing the value; --file or a prompt gives a value by hand; an argument never does', async () => {
+        const { cli, tokens, dataDir } = await rig();
+        const s = cli.builder.secrets!;
+        await s.put('prod/db', { type: 'login', fields: { username: 'ann', password: VALUE } });
+        const gen = await runCommand(cli, 'secrets rotate prod/db --generate token --comment quarterly --json', tokens.writer);
+        expect(gen.exitCode).toBe(0);
+        expect(JSON.parse(gen.text)).toMatchObject({ name: 'prod/db', version: 2 });
+        expect(gen.text).not.toContain(s.getSync('prod/db')!);
+        expect(s.getSync('prod/db')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        fs.mkdirSync(path.join(dataDir, 'secrets-input'), { recursive: true });
+        fs.writeFileSync(path.join(dataDir, 'secrets-input', 'new.txt'), 'from-a-file-123');
+        expect((await runCommand(cli, 'secrets rotate prod/db --file new.txt', tokens.writer)).exitCode).toBe(0);
+        expect(s.getSync('prod/db')).toBe('from-a-file-123');
+        const asked = await runInteractive(cli, 'secrets rotate prod/db', () => ({ value: 'typed-value-123' }));
+        expect(asked.exitCode).toBe(0);
+        expect(asked.prompts.every((p) => p.kind === 'password')).toBe(true);
+        expect(s.getSync('prod/db')).toBe('typed-value-123');
+        const none = await runCommand(cli, 'secrets rotate prod/db', tokens.writer);
+        expect(none.exitCode).toBe(1);
+        expect((await runCommand(cli, 'secrets rotate nope --generate hex', tokens.writer)).exitCode).toBe(1);
+        expect((await runCommand(cli, 'secrets rotate prod/db --generate token', tokens.reader)).exitCode).not.toBe(0);
+    });
+
+    it('activity prints the audit entries and the usage of a secret; list takes --status and --never-used; set takes --expires, --rotate-every-days and --on-expiry', async () => {
+        const { cli, tokens } = await rig();
+        const s = cli.builder.secrets!;
+        await s.set('a/one', 'one-value-1111');
+        await s.set('a/two', 'two-value-1111', { expiresAt: new Date(Date.now() - 86_400_000).toISOString() } as never);
+        s.use('flow:nightly').getSync('a/one');
+        const act = JSON.parse((await runCommand(cli, 'secrets activity a/one --json', tokens.reader)).text);
+        expect(act.items.some((i: any) => i.kind === 'usage' && i.consumer === 'flow:nightly')).toBe(true);
+        expect((await runCommand(cli, 'secrets activity a/one', tokens.reader)).text).toContain('flow:nightly');
+        expect((await runCommand(cli, 'secrets activity nope', tokens.reader)).exitCode).toBe(1);
+        expect(JSON.parse((await runCommand(cli, 'secrets list --status expired --json', tokens.reader)).text).items.map((i: any) => i.name)).toEqual(['a/two']);
+        expect(JSON.parse((await runCommand(cli, 'secrets list --never-used --json', tokens.reader)).text).items.map((i: any) => i.name)).toEqual(['a/two']);
+    });
+
+    it('set takes --expires, --rotate-every-days and --on-expiry (a value of none clears the date), and refuses a bad one', async () => {
+        const { cli, tokens, dataDir } = await rig();
+        fs.mkdirSync(path.join(dataDir, 'secrets-input'), { recursive: true });
+        fs.writeFileSync(path.join(dataDir, 'secrets-input', 'v.txt'), 'value-from-file-1');
+        const in10 = new Date(Date.now() + 10 * 86_400_000).toISOString();
+        const set = await runCommand(cli, `secrets set e/one --file v.txt --expires ${in10} --rotate-every-days 30 --on-expiry block --json`, tokens.writer);
+        expect(set.exitCode).toBe(0);
+        expect(JSON.parse(set.text)).toMatchObject({ expiresAt: in10, rotateEveryDays: 30, onExpiry: 'block', status: 'due_soon' });
+        expect((await runCommand(cli, 'secrets set e/one --expires none --rotate-every-days none', tokens.writer)).exitCode).toBe(0);
+        expect(await cli.builder.secrets!.describe('e/one')).toMatchObject({ status: 'ok', version: 1 });
+        expect((await runCommand(cli, 'secrets set e/one --expires yesterday', tokens.writer)).exitCode).toBe(1);
+        expect((await runCommand(cli, 'secrets set e/one --rotate-every-days 0', tokens.writer)).exitCode).toBe(1);
+        expect((await runCommand(cli, 'secrets set e/one --on-expiry maybe', tokens.writer)).exitCode).toBe(1);
     });
 });

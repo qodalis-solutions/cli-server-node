@@ -50,7 +50,7 @@ async function mcpCall(app: any, method: string, params: Record<string, unknown>
 describe('built-in providers', () => {
     it('registered on every server, in order; filesystem only with a filesystem', async () => {
         const plain = createCliServer({});
-        expect(plain.builder.configProviders.map((p) => p.id)).toEqual(['server', 'host', 'cors', 'mcp', 'custom']);
+        expect(plain.builder.configProviders.map((p) => p.id)).toEqual(['server', 'host', 'cors', 'secrets', 'mcp', 'custom']);
         const withFs = createCliServer({ configure: (b) => b.setFileStorageProvider(new InMemoryFileStorageProvider()) });
         expect(withFs.builder.configProviders.map((p) => p.id)).toContain('filesystem');
         expect(plain.config).toBe(plain.builder.config);

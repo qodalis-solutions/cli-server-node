@@ -13,7 +13,7 @@ import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
 import { createCliCacheController } from './controllers/cli-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
-import { CliSecrets, CliSecretsCommandProcessor, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
+import { CliSecrets, CliSecretsCommandProcessor, DEFAULT_SECRET_SETTINGS, SECRET_EXPIRY_HEALTH_ID, SECRET_EXPIRING_EVENT, SecretExpiryMonitor, SecretUsageStore, createSecretsConfigProvider, type SecretSettings, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
 import { CliCache, CliCachePluginService } from './cache/cli-cache';
 import { CONFIG_RELOAD_HEALTH_ID, CONFIG_RELOAD_TITLE, ConfigReloader } from './config/config-reloader';
 import { MemoryCacheStore } from './cache/memory-cache-store';
@@ -668,6 +668,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // The secrets vault starts when the default settings store has settled (plugins of load order 20 are done); its routes and command exist from now on
     let secretsApi: CliSecretsApiOptions | undefined;
     let secretsRouter: ReturnType<typeof createSecretsRouter> | undefined;
+    /** The live values of the settings `secrets.keepVersions` and `secrets.dueSoonDays`. */
+    const secretSettings: SecretSettings = { ...DEFAULT_SECRET_SETTINGS };
     let connectionsApi: CliConnectionsApiOptions | undefined;
     let connectionsRouter: ReturnType<typeof createConnectionsRouter> | undefined;
 
@@ -1380,6 +1382,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         );
     }
     addBuiltInConfig(createCustomConfigProvider());
+    addBuiltInConfig(createSecretsConfigProvider(secretSettings));
     builder.attachConfigServices({
         // The auth provider's audit log (the users plugin's), unless `builder.setConfigAuditStore` set one
         audit: () => {
@@ -1747,6 +1750,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     ? new ConfigStoreSecretStore(builder.config.registry.defaultStore)
                     : new JsonFileSecretStore(options.secrets?.file ?? process.env.QCLI_SECRETS_FILE?.trim() ?? join(dataDir, 'secrets.json'), createLogger('Secrets')));
             const secretsBus = eventBus.systemView('core');
+            // Run-time use is counted in memory and flushed every minute and at stop
+            const usage = new SecretUsageStore({ file: join(dataDir, 'secrets-usage.json') });
+            usage.load();
+            restart.onShutdown('secrets-usage', () => usage.stop());
             const secrets = new CliSecrets({
                 store,
                 keys: secretKeys,
@@ -1754,6 +1761,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 // The key file is created on the first write, never before, and only where this copy alone uses it
                 ...(store.shared ? {} : { generateKey: () => generateSecretKey(dataDir) }),
                 redact: registerSecretRedaction,
+                keepVersions: () => secretSettings.keepVersions,
+                dueSoonDays: () => secretSettings.dueSoonDays,
+                usage,
                 publish: (name, change) => void Promise.resolve(secretsBus.publish(CLI_SECRETS_CHANGED_EVENT, { name, change, origin: instanceId })).catch(() => undefined),
             });
             await secrets.start();
@@ -1766,10 +1776,36 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 { title: 'Reads the secrets vault again after another copy changed it', system: true },
             );
             restart.onShutdown('secrets', () => secrets.stop());
+            // The expiry check: at start and every hour (a notification and an event for each change of state, one health entry)
+            const expiry = new SecretExpiryMonitor({
+                secrets,
+                notifications: builder.notifications,
+                publish: (event) => void Promise.resolve(secretsBus.publish(SECRET_EXPIRING_EVENT, { ...event })).catch(() => undefined),
+                health: {
+                    // The entry exists only while a secret is expired or overdue
+                    ok: () => builder.serviceHealth.unregister(SECRET_EXPIRY_HEALTH_ID),
+                    failing: (message) => {
+                        builder.serviceHealth.register(SECRET_EXPIRY_HEALTH_ID, 'Secrets');
+                        builder.serviceHealth.reportFailure(SECRET_EXPIRY_HEALTH_ID, message);
+                    },
+                },
+            });
+            expiry.start();
+            // A change of a secret (a new date, a rotation, a delete) is seen at once, not at the next hour
+            let checkQueued = false;
+            secrets.onChange(() => {
+                if (checkQueued) return;
+                checkQueued = true;
+                queueMicrotask(() => {
+                    checkQueued = false;
+                    expiry.check();
+                });
+            });
+            restart.onShutdown('secrets-expiry', () => expiry.stop());
             builder.setSecrets(secrets);
             builder.pluginServices.set(CLI_SECRETS_SERVICE, secrets);
             // `{{ secrets.NAME }}` in flows resolves from the vault after the host's map and QCLI_FLOW_SECRET_<NAME> (unless a host set the service)
-            if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string) => secrets.resolveSync(`secret://${name}`) ?? null });
+            if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string) => secrets.use('flow').resolveSync(`secret://${name}`) ?? null });
             // Secret settings: stored providers keep them in the vault as references (those registered before the vault get the resolver now)
             builder.configRegistry.setSecretResolver(createConfigSecretResolver(secrets));
             secrets.addUsageProvider((name) => settingsUsing(builder.configRegistry, name));
@@ -1790,6 +1826,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 allowAnonymous: (permission) => !anonymousRefusal([permission]),
                 ...(options.secrets?.revealRateLimit ? { revealRateLimit: options.secrets.revealRateLimit } : {}),
                 inputDir: join(dataDir, 'secrets-input'),
+                auditEntries: async (name) => (await builder.auditReader?.({ q: name, limit: 500 })) ?? [],
             };
             secretsRouter = createSecretsRouter(secretsApi);
 

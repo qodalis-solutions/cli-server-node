@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import {
+    CLI_SECRET_ON_EXPIRY,
     CLI_SECRET_STATUSES,
     CLI_SECRET_TYPES,
     CliSecretError,
@@ -17,6 +18,7 @@ import {
     type CliSecretType,
 } from '@qodalis/cli-server-abstractions';
 import { ActorRateLimit } from '../connections/rate-limit';
+import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateOptions } from './secret-generate';
 import type { CliPlainTextSetting, CliSecretUse, CliSecrets } from './cli-secrets';
 
 export type { CliPlainTextSetting, CliSecretUse };
@@ -42,6 +44,8 @@ export interface CliSecretsApiOptions {
     revealRateLimit?: { max: number; windowMs: number };
     /** The folder the commands read `--file` from (`<dataDir>/secrets-input`). */
     inputDir?: string;
+    /** The audit entries about a secret (its name in the details), newest first; without it the activity has no audit part. */
+    auditEntries?: (name: string) => Promise<AuditEntry[]>;
 }
 
 export const SECRETS_READ = 'secrets:read';
@@ -59,8 +63,6 @@ const bad = (res: Response, message: string, code = 'invalid_request', status = 
 /** A secret as the list shows it: metadata, `readable`, its state and how many settings and connections use it. */
 function listItem(info: CliSecretInfo, uses: CliSecretUse[]) {
     return {
-        onExpiry: 'warn',
-        status: 'ok',
         ...info,
         usedBy: { settings: uses.filter((u) => u.kind === 'setting').length, connections: uses.filter((u) => u.kind === 'connection').length },
     };
@@ -184,6 +186,24 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         ]);
     });
 
+    router.get('/overview', async (req, res) => {
+        if (!need(req, res, SECRETS_READ)) return;
+        const plain = await options.plainTextSettings();
+        res.json({ ...secrets.overview(), plainTextSettings: plain.length, mounts: [] });
+    });
+
+    router.post('/generate', async (req, res) => {
+        if (!need(req, res, SECRETS_WRITE)) return;
+        const body = req.body;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return bad(res, `kind is one of ${SECRET_GENERATE_KINDS.join(', ')}`, 'invalid', 400, { fields: { kind: `must be one of ${SECRET_GENERATE_KINDS.join(', ')}` } });
+        try {
+            // Nothing is stored or logged: the value goes to the caller only
+            res.json(generateSecret(body as SecretGenerateOptions));
+        } catch (err) {
+            fail(res, err);
+        }
+    });
+
     router.post('/migrate', async (req, res) => {
         if (!need(req, res, SECRETS_ADMIN)) return;
         try {
@@ -229,6 +249,18 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         if (body.owner !== undefined) {
             if (body.owner !== null && (typeof body.owner !== 'string' || !body.owner)) return void bad(res, 'owner is a plugin id or null');
             input.owner = body.owner as string | null;
+        }
+        if (body.expiresAt !== undefined) {
+            if (body.expiresAt !== null && typeof body.expiresAt !== 'string') return void bad(res, 'expiresAt is a date or null', 'invalid', 400, { fields: { expiresAt: 'must be a date or null' } });
+            input.expiresAt = body.expiresAt as string | null;
+        }
+        if (body.rotateEveryDays !== undefined) {
+            if (body.rotateEveryDays !== null && typeof body.rotateEveryDays !== 'number') return void bad(res, 'rotateEveryDays is a number or null', 'invalid', 400, { fields: { rotateEveryDays: 'must be a number or null' } });
+            input.rotateEveryDays = body.rotateEveryDays as number | null;
+        }
+        if (body.onExpiry !== undefined) {
+            if (typeof body.onExpiry !== 'string' || !CLI_SECRET_ON_EXPIRY.includes(body.onExpiry as never)) return void bad(res, 'onExpiry is warn or block', 'invalid', 400, { fields: { onExpiry: `must be one of ${CLI_SECRET_ON_EXPIRY.join(', ')}` } });
+            input.onExpiry = body.onExpiry as 'warn' | 'block';
         }
         if (body.comment !== undefined) {
             if (typeof body.comment !== 'string' || body.comment.length > 200) return void bad(res, 'comment is text of at most 200 characters');
@@ -332,6 +364,54 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             // The actions behind /-/
             const [verb] = action;
             if (verb === 'reveal' && action.length === 1 && method === 'POST') return await reveal(req, res, name, undefined, legacyReveal);
+            if (verb === 'rotate' && action.length === 1 && method === 'POST') {
+                if (!need(req, res, SECRETS_WRITE)) return;
+                const body = (req.body ?? {}) as Record<string, unknown>;
+                const existing = await secrets.describe(name);
+                if (!existing) return bad(res, `no secret ${name}`, 'not_found', 404);
+                if (existing.managed) return bad(res, `${name} is managed by the server`, 'managed', 409);
+                if (body.comment !== undefined && (typeof body.comment !== 'string' || body.comment.length > 200)) return bad(res, 'comment is text of at most 200 characters', 'invalid', 400, { fields: { comment: 'at most 200 characters' } });
+                if (body.field !== undefined && typeof body.field !== 'string') return bad(res, 'field is the name of a field', 'invalid', 400, { fields: { field: 'must be text' } });
+                if (body.generate !== undefined && (typeof body.generate !== 'object' || body.generate === null || Array.isArray(body.generate))) return bad(res, 'generate is an object', 'invalid', 400, { fields: { generate: 'must be an object' } });
+                if (body.value !== undefined && typeof body.value !== 'string') return bad(res, 'value is text', 'invalid', 400, { fields: { value: 'must be text' } });
+                const info = await secrets.rotate(name, {
+                    ...(body.generate !== undefined ? { generate: body.generate as SecretGenerateOptions } : {}),
+                    ...(body.value !== undefined ? { value: body.value as string } : {}),
+                    ...(body.field !== undefined ? { field: body.field as string } : {}),
+                    ...(body.comment !== undefined ? { comment: body.comment as string } : {}),
+                    by: actorOf(req),
+                });
+                audit(req, 'secrets.rotate', name);
+                // Never a value: a generated one is in the vault only
+                return void res.json(listItem(info, []));
+            }
+            if (verb === 'activity' && action.length === 1 && method === 'GET') {
+                if (!need(req, res, SECRETS_READ)) return;
+                const kind = req.query.kind;
+                if (kind !== undefined && kind !== 'audit' && kind !== 'usage') return bad(res, 'kind is audit or usage');
+                let paging;
+                try {
+                    paging = pagingOf(req.query);
+                } catch (err) {
+                    if (sendPagingError(err, res)) return;
+                    throw err;
+                }
+                if (!(await secrets.describe(name))) return bad(res, `no secret ${name}`, 'not_found', 404);
+                const items: Array<Record<string, unknown>> = [];
+                if (kind !== 'audit') {
+                    for (const u of secrets.usageOf(name)) items.push({ kind: 'usage', at: u.lastUsedAt, consumer: u.consumer, firstUsedAt: u.firstUsedAt, lastUsedAt: u.lastUsedAt, count: u.count });
+                }
+                if (kind !== 'usage' && options.auditEntries) {
+                    for (const e of await options.auditEntries(name)) {
+                        const details = String(e.details ?? '');
+                        if (details !== name && !details.startsWith(`${name} `) && !details.startsWith(`${name}#`) && !details.startsWith(`${name}:`)) continue;
+                        items.push({ kind: 'audit', at: new Date(e.timestamp ?? Date.now()).toISOString(), event: e.event, actor: e.actor ?? e.username, details });
+                    }
+                }
+                items.sort((a, b) => (a.at! < b.at! ? 1 : a.at! > b.at! ? -1 : 0));
+                const start = (paging.page - 1) * paging.size;
+                return void res.json({ items: items.slice(start, start + paging.size), total: items.length });
+            }
             if (verb === 'versions') {
                 if (action.length === 1 && method === 'GET') {
                     if (!need(req, res, SECRETS_READ)) return;
