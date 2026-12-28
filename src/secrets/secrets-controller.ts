@@ -26,6 +26,8 @@ export interface CliSecretsApiOptions {
     migrate: () => Promise<{ moved: number; failed: number }>;
     /** Whether the caller of a request holds the permission (every one on a server without sign-in, except the admin ones for an anonymous caller). */
     can?: (req: Request, permission: string) => boolean;
+    /** The same rule for a caller with no request (the commands): may an anonymous caller use the permission? */
+    allowAnonymous?: (permission: string) => boolean;
 }
 
 export const SECRETS_READ = 'secrets:read';

@@ -6,12 +6,12 @@ import {
     CliPromptUnavailableError,
     col,
     getPositionals,
-    hasCliPermission,
     type CliProcessCommand,
     type ICliCommandProcessor,
     type ICliOutput,
 } from '@qodalis/cli-server-abstractions';
 import { getCliCaller } from '../auth/cli-caller';
+import { commandPermissionRefusal } from '../auth/command-permission';
 import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, secretAuditEntry, type CliSecretsApiOptions } from './secrets-controller';
 
 const fail = (out: ICliOutput, message: string): number => {
@@ -25,10 +25,6 @@ const intArg = (command: CliProcessCommand, name: string, fallback: number, max:
     return Number.isInteger(n) && n >= 1 && n <= max ? n : fallback;
 };
 const printable = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
-const holds = (permission: string): boolean => {
-    const caller = getCliCaller();
-    return !caller || hasCliPermission(caller.permissions, permission);
-};
 const audit = (options: CliSecretsApiOptions, event: string, details: string): void => {
     void options.audit?.(secretAuditEntry(event, getCliCaller()?.userName ?? 'anonymous', details));
 };
@@ -62,6 +58,9 @@ abstract class SecretsProcessor extends CliCommandProcessor {
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
         const options = this.vault();
         if (!options) return fail(out, 'the secrets vault is not started yet');
+        // The rule of the route, also when nothing ran the executor's check first (a terminal)
+        const refusal = commandPermissionRefusal(this.requiredPermissions?.[0], options.allowAnonymous);
+        if (refusal) return fail(out, refusal);
         return this.run(command, out, options);
     }
 
@@ -263,7 +262,6 @@ export class CliSecretsCommandProcessor extends CliCommandProcessor {
 
     /** Without a sub-command: the status (the root has no permission of its own, so it is checked here). */
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {
-        if (!holds(SECRETS_READ)) return fail(out, `forbidden: missing permission ${SECRETS_READ}`);
         return this.status.handleOutputAsync(command, out);
     }
 }

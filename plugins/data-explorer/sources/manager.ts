@@ -55,6 +55,8 @@ export interface DataExplorerSourceManagerOptions {
     policy: () => DataExplorerSourcePolicy | undefined;
     /** Stops the running requests of a source (it is changed or removed). */
     cancelRunning: (source: string) => void;
+    /** May a caller who is not signed in use the permission (the rule of the routes, for the commands)? Unset: yes. */
+    allowAnonymous?: (permission: string) => boolean;
     logger: CliPluginLogger;
 }
 
@@ -85,6 +87,11 @@ export class DataExplorerSourceManager {
 
     constructor(private readonly options: DataExplorerSourceManagerOptions) {
         options.connections.addUsageProvider((name) => this.usageOf(name));
+    }
+
+    /** Whether a caller who is not signed in may use the permission: the administrator ones need the host's opt-in on a server without sign-in. */
+    allowsAnonymous(permission: string): boolean {
+        return !this.options.allowAnonymous || this.options.allowAnonymous(permission);
     }
 
     // Start
