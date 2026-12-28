@@ -16,6 +16,9 @@ import {
     type AuditEntry,
     type CliConfigChoiceProvider,
     type CliConfigConnectionHook,
+    type CliConfigValue,
+    type CliConnectionTester,
+    type CliConnectionTypeDescriptor,
     type ICliAuditStore,
     type ICliConfigProvider,
     type ICliEventBus,
@@ -30,6 +33,8 @@ import { RecoveryPing } from '../health-recovery';
 import { CliServerRestart } from '../restart/cli-server-restart';
 import { CliNotificationService } from '../notifications/cli-notification-service';
 import type { CliSecrets } from '../secrets/cli-secrets';
+import type { CliConnections } from '../connections/cli-connections';
+import { createLogger } from '../utils/logger';
 import { CliServiceHealth } from '../health/service-health';
 import { CliAttentionService, serviceAttentionProvider } from '../health/attention-service';
 import { resolveAppInfo } from '../health/app-info';
@@ -171,6 +176,33 @@ export class CliBuilder {
     /** Set by the server when the vault started. */
     setSecrets(secrets: CliSecrets): void {
         this._secrets = secrets;
+    }
+
+    private _connections?: CliConnections;
+    private pendingConnections: Array<(connections: CliConnections) => void> = [];
+    /**
+     * The connections service (types, stored and declared connections, defaults). Undefined before the settings store has settled; what
+     * `addConnectionType`, `addConnectionTester` and `addConnection` were given until then is applied when it starts.
+     */
+    get connections(): CliConnections | undefined {
+        return this._connections;
+    }
+
+    /** Set by the server when the connections service started; applies what was registered before. */
+    setConnections(connections: CliConnections): void {
+        this._connections = connections;
+        for (const apply of this.pendingConnections.splice(0)) {
+            try {
+                apply(connections);
+            } catch (err) {
+                createLogger('Connections').warn(`a connection registration was refused: ${(err as Error).message}`);
+            }
+        }
+    }
+
+    private withConnections(apply: (connections: CliConnections) => void): void {
+        if (this._connections) apply(this._connections);
+        else this.pendingConnections.push(apply);
     }
 
     /** The app's name, version and build time (`GET /status` -> `app`); `createCliServer({ app })` sets it. */
@@ -483,6 +515,34 @@ export class CliBuilder {
      */
     addChoiceProvider(id: string, provider: CliConfigChoiceProvider): CliBuilder {
         this.choices.add(id, provider);
+        return this;
+    }
+
+    /** Adds a connection type (a form and a way to build the driver's connection string); the kind may be a new string. */
+    addConnectionType(descriptor: CliConnectionTypeDescriptor): CliBuilder {
+        this.withConnections((c) => c.addType(descriptor));
+        return this;
+    }
+
+    /** Registers what tries a connection of the type; without one the core only checks that the host answers. */
+    addConnectionTester(type: string, tester: CliConnectionTester): CliBuilder {
+        this.withConnections((c) => c.addTester(type, tester));
+        return this;
+    }
+
+    /**
+     * Declares a connection in code (origin `code`: listed, read-only, kept in memory). `default: true` fixes the default of its kind. The kind comes from
+     * the type; an `opaque` connection (a live object, no fields) may name one.
+     */
+    addConnection(
+        name: string,
+        options: { type: string; kind?: string; settings?: Record<string, CliConfigValue | { secretRef: string }>; description?: string; default?: boolean; opaque?: boolean },
+    ): CliBuilder {
+        this.withConnections((c) => {
+            const kind = options.kind ?? c.types().find((t) => t.id === options.type)?.kind ?? (options.opaque ? 'sql' : undefined);
+            if (!kind) throw new Error(`connection ${name}: unknown type ${options.type}`);
+            c.registerExternal({ name, type: options.type, kind, origin: 'code', ...(options.opaque ? { opaque: true } : {}), ...(options.settings ? { settings: options.settings } : {}), ...(options.description ? { description: options.description } : {}), ...(options.default ? { default: true } : {}) });
+        });
         return this;
     }
 

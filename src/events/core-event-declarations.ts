@@ -45,6 +45,15 @@ export const CORE_EVENT_DECLARATIONS: readonly CliEventDeclaration[] = [
         sample: { name: 'db:password', change: 'set', origin: 'instance-1' },
     },
     {
+        type: 'connections:changed',
+        description: 'A connection was created, changed, deleted or became the default: the other copies read the connections again (the name, never a value)',
+        group: 'Connections',
+        audience: 'internal',
+        triggers: false,
+        history: false,
+        sample: { name: 'main', change: 'updated', origin: 'instance-1' },
+    },
+    {
         type: 'server:heartbeat',
         description: 'A copy of the server says what it runs, its health and its event numbers (every 15 seconds, on a shared transport): the other copies keep the last one for 2 minutes',
         group: 'Server',
