@@ -167,6 +167,8 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (body.value === undefined) {
                 // Metadata only: the same value, sealed again at the next version
                 if (!existing) return bad(res, 'value is required to create a secret');
+                // Nothing to change (the same description and owner): the secret is not sealed again and keeps its version
+                if ((body.description === undefined || body.description === (existing.description ?? '')) && (body.owner === undefined || body.owner === existing.owner)) return void res.json(existing);
                 const current = await secrets.get(name);
                 if (current === undefined) return bad(res, `${name} cannot be read with this server's keys (it needs ${existing.kid})`, 'unreadable', 409);
                 const info = await secrets.set(name, current, {

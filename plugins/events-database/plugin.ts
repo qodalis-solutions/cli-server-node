@@ -5,7 +5,7 @@
  * database) it is `needs-configuration` and the server stays on the memory transport.
  */
 import { Router } from 'express';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { DatabaseEventTransport } from './database-event-transport';
 
@@ -29,6 +29,11 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'retentionHours', label: 'Retention (hours)', description: 'Events older than this that no group still has to deliver are deleted hourly', type: 'number', default: 72, requiresRestart: true, validation: { min: 1, max: 8760 } },
 ];
 
+/** Form of the settings: units (keys and stored values unchanged). */
+addConfigHints(settings, {
+    pollMs: { unit: 'ms' },
+    retentionHours: { unit: 'hours' },
+});
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the events, groups and deliveries', type: 'string', default: 'main', required: true, requiresRestart: true, validation: { required: true, max: 64 } } : s));
 

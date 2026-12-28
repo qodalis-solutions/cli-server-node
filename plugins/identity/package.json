@@ -69,7 +69,10 @@
                     "type": "string[]",
                     "default": [
                         "users"
-                    ]
+                    ],
+                    "choices": {
+                        "provider": "groups"
+                    }
                 },
                 {
                     "key": "linkByEmail",
@@ -83,7 +86,8 @@
                     "label": "Allowed email domains",
                     "description": "Sign-up only for these email domains (example.com); empty: any",
                     "type": "string[]",
-                    "default": []
+                    "default": [],
+                    "placeholder": "example.com"
                 },
                 {
                     "key": "passwordSignIn",

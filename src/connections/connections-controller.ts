@@ -12,6 +12,7 @@ import {
     type CliConnectionUse,
 } from '@qodalis/cli-server-abstractions';
 import type { CliConnections } from './cli-connections';
+import { ActorRateLimit } from './rate-limit';
 
 /** What the API and the `connections` command share. */
 export interface CliConnectionsApiOptions {
@@ -71,7 +72,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
     const router = Router();
     const { connections } = options;
     const limit = options.rateLimit ?? { max: 10, windowMs: 60_000 };
-    const calls = new Map<string, number[]>();
+    const calls = new ActorRateLimit(limit.max, limit.windowMs);
     const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';
     const audit = (req: Request, event: string, details: string): void => {
         void options.audit?.(connectionAuditEntry(event, actorOf(req), details))?.catch?.(() => undefined);
@@ -99,19 +100,6 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
             return undefined;
         }
         return name;
-    };
-    /** True while the caller may test again; counts the call. */
-    const underLimit = (req: Request): boolean => {
-        const key = actorOf(req);
-        const now = Date.now();
-        const recent = (calls.get(key) ?? []).filter((t) => now - t < limit.windowMs);
-        if (recent.length >= limit.max) {
-            calls.set(key, recent);
-            return false;
-        }
-        recent.push(now);
-        calls.set(key, recent);
-        return true;
     };
     const uses = (name: string): CliConnectionUse[] => connections.usedBy(name);
     const withUsage = (record: CliConnectionRecord) => {
@@ -176,12 +164,15 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
         if (typeof body.type !== 'string') return bad(res, 'type is required', 'invalid', 400, { fields: { type: 'is required' } });
         if (body.settings !== undefined && !isObject(body.settings)) return bad(res, 'settings is an object', 'invalid', 400, { fields: { settings: 'must be an object' } });
         if (body.name !== undefined && typeof body.name !== 'string') return bad(res, 'name is text', 'invalid', 400, { fields: { name: 'must be text' } });
-        if (!underLimit(req)) return bad(res, 'too many tests: try again in a minute', 'rate_limited', 429);
+        const slot = calls.reserve(actorOf(req));
+        if (slot === undefined) return bad(res, 'too many tests: try again in a minute', 'rate_limited', 429);
         try {
             const result = await connections.test({ type: body.type, settings: (body.settings ?? {}) as never, ...(typeof body.name === 'string' ? { name: body.name } : {}) });
             audit(req, 'connections.test', typeof body.name === 'string' ? body.name : `(unsaved ${body.type})`);
             res.json(result);
         } catch (err) {
+            // Settings that fail validation ran nothing: the slot is given back
+            if (err instanceof CliConnectionError && err.code === 'invalid') calls.release(actorOf(req), slot);
             fail(res, err);
         }
     });
@@ -273,7 +264,7 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
         const name = nameOf(req, res);
         if (!name) return;
         if (!connections.get(name)) return bad(res, `no connection ${name}`, 'not_found', 404);
-        if (!underLimit(req)) return bad(res, 'too many tests: try again in a minute', 'rate_limited', 429);
+        if (calls.reserve(actorOf(req)) === undefined) return bad(res, 'too many tests: try again in a minute', 'rate_limited', 429);
         try {
             const result = await connections.test(name);
             audit(req, 'connections.test', name);

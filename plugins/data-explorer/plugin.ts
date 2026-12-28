@@ -9,7 +9,7 @@
  * sub-command per operation of the `data_*` MCP tools) over the `data-explorer.facade` service the server shares.
  */
 import { join } from 'path';
-import { DATA_EXPLORER_SOURCES_SERVICE, scrubSecrets } from '@qodalis/cli-server-abstractions';
+import { DATA_EXPLORER_SOURCES_SERVICE, addConfigHints, scrubSecrets } from '@qodalis/cli-server-abstractions';
 import { DefaultLibraryAuthor } from '@qodalis/cli-server-abstractions';
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliModule } from '@qodalis/cli-server-abstractions';
 import { DataCommandProcessor } from './data-command';
@@ -66,6 +66,13 @@ export const settings: CliConfigSettingDefinition[] = [
     },
 ];
 
+/** Form of the settings: the database only where saved queries use one, units on the limits (keys and stored values unchanged). */
+addConfigHints(settings, {
+    maxRows: { unit: 'rows' },
+    rateLimitQueries: { unit: 'queries' },
+    rateLimitWindowSeconds: { unit: 'seconds' },
+    database: { visibleWhen: { key: 'savedQueries', in: ['auto', 'database'] } },
+});
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the saved queries (savedQueries: auto or database)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 

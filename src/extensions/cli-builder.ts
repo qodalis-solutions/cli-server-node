@@ -14,6 +14,7 @@ import {
     readInstalledPlugin,
     validateConsoleExtension,
     type AuditEntry,
+    type CliChoiceProviderOptions,
     type CliConfigChoiceProvider,
     type CliConfigConnectionHook,
     type CliConfigValue,
@@ -512,10 +513,11 @@ export class CliBuilder {
 
     /**
      * Registers a choice provider: the options a setting with `choices: { provider: id }` picks its value from
-     * (`GET /api/v1/qcli/config/choices/{id}`; the provider answers for the caller, `request.caller`). Throws when the id is taken.
+     * (`GET /api/v1/qcli/choices/{id}`, also `/config/choices/{id}`; the provider answers for the caller, `request.caller`). With `options.permission` a caller
+     * without it gets an empty list. Throws when the id is taken (unless `options.replace`).
      */
-    addChoiceProvider(id: string, provider: CliConfigChoiceProvider): CliBuilder {
-        this.choices.add(id, provider);
+    addChoiceProvider(id: string, provider: CliConfigChoiceProvider, options?: CliChoiceProviderOptions): CliBuilder {
+        this.choices.add(id, provider, options);
         return this;
     }
 

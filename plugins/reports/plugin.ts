@@ -9,7 +9,7 @@
 import { randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { isAbsolute, join, resolve } from 'path';
-import { DATA_EXPLORER_SERVICE, type CliConfigSettingDefinition, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
+import { DATA_EXPLORER_SERVICE, addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type ICliDataExplorerService } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { CliReportsBuilder, REPORTS_DEFINITIONS_PREFIX, REPORTS_DEFINITION_SOURCES_PREFIX, REPORTS_PROVIDERS_PREFIX } from './builder';
 import { definitionDirectory, definitionFiles, definitionUrl, sanitizeSourceId } from './definition-sources';
@@ -52,6 +52,23 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'linkSecret', label: 'Link secret', description: 'HMAC key of download links; empty: generated once and kept in the plugin state', type: 'string', default: '', sensitive: true, validation: { max: 200 } },
 ];
 
+/** Form of the settings: groups, the token with the definition URLs, the mode with any definition source, units and placeholders (keys and stored values unchanged). */
+addConfigHints(settings, {
+    database: { group: 'Storage' },
+    maxRows: { group: 'Storage', unit: 'rows' },
+    timeoutSeconds: { group: 'Storage', unit: 'seconds' },
+    runRetentionDays: { group: 'Storage', unit: 'days' },
+    filesDir: { group: 'Storage', placeholder: '/var/data/reports' },
+    definitionFiles: { group: 'Definitions', placeholder: 'reports/*.json' },
+    definitionDirectory: { group: 'Definitions', placeholder: 'reports' },
+    definitionUrls: { group: 'Definitions', placeholder: 'https://example.com/reports/sales.json' },
+    definitionUrlToken: { group: 'Definitions', visibleWhen: { key: 'definitionUrls', notEmpty: true } },
+    definitionMode: {
+        group: 'Definitions',
+        visibleWhen: { key: 'definitionFiles', anyOf: [{ key: 'definitionFiles', notEmpty: true }, { key: 'definitionDirectory', notEmpty: true }, { key: 'definitionUrls', notEmpty: true }] },
+    },
+    linkSecret: { group: 'Links' },
+});
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps definitions, runs, schedules and favorites; empty: in memory (lost on a restart)', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 

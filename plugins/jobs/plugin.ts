@@ -6,7 +6,7 @@
  * the Console and files; run history is in memory (a storage provider needs the host's code).
  */
 import { isAbsolute, resolve } from 'path';
-import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, type CliConfigSettingDefinition, type CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { CliJobsBuilder } from './cli-jobs-builder';
 import { jobDirectory, jobFiles, type IJobDefinitionSource } from './definitions/files';
@@ -29,6 +29,13 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'httpAllowedHosts', label: 'HTTP allowed hosts', description: 'Host names an HTTP job may call (entries may start with *.); empty: any public host', type: 'string[]', default: [], validation: { max: 100 } },
 ];
 
+/** Form of the settings: groups and placeholders (keys and stored values unchanged). */
+addConfigHints(settings, {
+    database: { group: 'Storage' },
+    definitionFiles: { group: 'Definitions', placeholder: 'jobs/*.job.yaml' },
+    definitionDirectory: { group: 'Definitions', placeholder: 'jobs' },
+    httpAllowedHosts: { group: 'Limits', placeholder: '*.example.com' },
+});
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a name. */
 export const legacySettings: CliConfigSettingDefinition[] = settings.map((s) => (s.key === 'database' ? { key: 'database', label: 'Database', description: 'The name of a database of the databases plugin that keeps the definitions of jobs defined at runtime; empty: a JSON file in the server data directory', type: 'string', default: '', requiresRestart: true, validation: { max: 64 } } : s));
 

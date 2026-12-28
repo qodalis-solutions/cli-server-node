@@ -19,6 +19,25 @@ export interface CliConfigChoicesDeclaration {
     params?: Record<string, string | number | boolean>;
     /** The list is a suggestion: a value that is not in it is accepted (patterns and names that do not exist yet). */
     allowCustom?: boolean;
+    /**
+     * For a flow step input, a job input or a parameter: takes a provider parameter from another input of the same form
+     * (`{ project: 'project' }`: the provider's `project` is what the input `project` holds). The client resolves it; the server only carries it.
+     */
+    paramsFrom?: Record<string, string>;
+}
+
+/** How a provider is registered. */
+export interface CliChoiceProviderOptions {
+    /** The caller must hold any one of these permissions; without it the answer is an empty list (not an error), so a form degrades to free text. */
+    permission?: string | string[];
+    /** Replaces a provider of the same id (a plugin that starts again). */
+    replace?: boolean;
+}
+
+/** A provider a plugin brings: registered when the plugin is mounted. */
+export interface CliChoiceRegistration extends CliChoiceProviderOptions {
+    id: string;
+    provider: CliConfigChoiceProvider;
 }
 
 /** What a choice provider is asked. */
@@ -43,6 +62,21 @@ export interface CliConfigVisibleWhen {
     equals?: CliConfigValue;
     in?: CliConfigValue[];
     notEmpty?: boolean;
+    /** The text starts with one of these (`tcp://`, `https://`). A Console that does not know it shows the setting whenever the other conditions hold. */
+    startsWith?: string[];
+    /** Holds when any one of these holds (each on its own setting): for a setting several others switch on. A Console that does not know it shows the setting. */
+    anyOf?: CliConfigVisibleWhen[];
+}
+
+/** Whether a `visibleWhen` condition holds, given the value of a setting of the section. */
+export function cliConfigConditionHolds(when: CliConfigVisibleWhen, valueOf: (key: string) => CliConfigValue | undefined): boolean {
+    const value = valueOf(when.key) ?? null;
+    if (when.equals !== undefined && JSON.stringify(value) !== JSON.stringify(when.equals)) return false;
+    if (when.in !== undefined && !when.in.some((v) => JSON.stringify(v) === JSON.stringify(value))) return false;
+    if (when.notEmpty === true && (value === null || value === '' || (Array.isArray(value) && value.length === 0))) return false;
+    if (when.startsWith !== undefined && !(typeof value === 'string' && when.startsWith.some((prefix) => value.startsWith(prefix)))) return false;
+    if (when.anyOf !== undefined && !when.anyOf.some((c) => cliConfigConditionHolds(c, valueOf))) return false;
+    return true;
 }
 
 /** A `json` setting edited as rows: one input per field; the stored value stays the same JSON (an array, or with `keyField` an object keyed by that field). */
@@ -109,4 +143,22 @@ export interface CliConfigConnectionHook {
     check(declaration: CliConfigConnectionDeclaration, value: string): string | undefined | Promise<string | undefined>;
     /** What the stored value stands for (`''` is the default of the kind, `none` nothing). */
     resolve(declaration: CliConfigConnectionDeclaration, value: string): { name: string; type: string; isDefault: boolean } | null;
+}
+
+/** The hints a form takes besides the setting itself: how it is drawn and where its choices come from (never the key, type, default or meaning). */
+export type CliConfigHints = Partial<
+    Pick<CliConfigSettingDefinition, 'label' | 'description' | 'placeholder' | 'unit' | 'group' | 'advanced' | 'visibleWhen' | 'choices' | 'items' | 'editor' | 'validate'>
+>;
+
+/**
+ * Adds form hints to the settings of a plugin, in place and by key (so the definitions stay as they were and the hints read as one table). Throws on a
+ * key the settings do not have, so a typo or a renamed setting fails at load.
+ */
+export function addConfigHints(settings: CliConfigSettingDefinition[], hints: Record<string, CliConfigHints>): CliConfigSettingDefinition[] {
+    for (const [key, hint] of Object.entries(hints)) {
+        const setting = settings.find((s) => s.key === key);
+        if (!setting) throw new Error(`no setting ${key} to add hints to`);
+        Object.assign(setting, hint);
+    }
+    return settings;
 }

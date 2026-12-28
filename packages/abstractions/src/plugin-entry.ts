@@ -54,7 +54,7 @@ import type { DataExplorerSourceType } from './data-explorer-sources';
 import type { CliInstalledPlugin } from './installed-plugin';
 import type { ICliConfigProvider, ICliConfigService } from './config/config-types';
 import { cliConfigSettingData, type CliConfigSectionDefinition, type CliConfigSettingDefinition, type CliStoredConfigProvider } from './config/stored-config-provider';
-import type { CliConfigChoiceProvider, CliConfigChoicesDeclaration, CliConfigConnectionDeclaration, CliLegacySourceDeclaration, CliConfigItems, CliConfigVisibleWhen } from './config/config-choices';
+import type { CliChoiceProviderOptions, CliConfigChoiceProvider, CliConfigChoicesDeclaration, CliConfigConnectionDeclaration, CliLegacySourceDeclaration, CliConfigItems, CliConfigVisibleWhen } from './config/config-choices';
 import type { ICliConfigStore } from './config/config-store';
 import type { CliEventSubscribersRegistrar, ICliEventBus } from './events';
 import type { CliConfigEntryType, CliConfigValidation, CliConfigValue } from './config/config-types';
@@ -203,9 +203,9 @@ export interface CliPluginBuilder {
     addConfigProvider(provider: ICliConfigProvider): unknown;
     /**
      * Registers a choice provider (`choices: { provider: id }` of a setting; `GET /api/v1/qcli/config/choices/{id}`). Servers before it lack
-     * the method. Throws when the id is taken.
+     * the method. Throws when the id is taken (unless `options.replace`). A provider with `options.permission` answers an empty list to a caller without it.
      */
-    addChoiceProvider?(id: string, provider: CliConfigChoiceProvider): unknown;
+    addChoiceProvider?(id: string, provider: CliConfigChoiceProvider, options?: CliChoiceProviderOptions): unknown;
     /** Adds a connection type (a form and a connection string composer; the kind may be a new string). Servers before connections lack the method. Throws when the id is taken. */
     addConnectionType?(descriptor: CliConnectionTypeDescriptor): unknown;
     /** Registers what tries a connection of the type (`{ ok, message?, serverVersion?, latencyMs? }`); without one the core only checks that the host answers. */

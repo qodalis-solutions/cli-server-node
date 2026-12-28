@@ -1,5 +1,6 @@
 import type { Router } from 'express';
-import type { FlowStepType } from '@qodalis/cli-server-abstractions';
+import type { CliChoiceRegistration, FlowStepType } from '@qodalis/cli-server-abstractions';
+import { createDockerChoices } from './choices';
 import {
     CLI_INSTALLED_PLUGIN,
     type AuditEntry,
@@ -42,6 +43,8 @@ export interface CliDockerPluginResult {
     events: CliEventDeclaration[];
     /** The Qodalis Console's Docker page and Overview card (`/qcli/modules/docker`), when a build is found. */
     consolePages: CliConsoleModulePage[];
+    /** The choice providers `docker.hosts` and `docker.containers` (registered by `mountPlugin`). */
+    choices: CliChoiceRegistration[];
     /** The `docker_*` MCP tools. */
     mcpProviders: DockerMcpToolProvider[];
     /** The exec WebSocket (`/ws/v1/qcli/docker/exec`). */
@@ -165,6 +168,7 @@ export class CliDockerBuilder {
             installedPlugin: dockerInstalledPlugin,
             events: DOCKER_EVENTS,
             consolePages: page ? [page] : [],
+            choices: createDockerChoices(service),
             mcpProviders: [new DockerMcpToolProvider(service)],
             sockets: [createExecSocket(service)],
             // only docker:admin sees the log and message of a compose operation: the other sockets get them blanked

@@ -72,7 +72,8 @@
                         "legacy": {
                             "emptyMeans": "none"
                         }
-                    }
+                    },
+                    "group": "Storage"
                 },
                 {
                     "key": "definitionFiles",
@@ -82,7 +83,9 @@
                     "default": [],
                     "validation": {
                         "max": 100
-                    }
+                    },
+                    "placeholder": "flows/*.flow.yaml",
+                    "group": "Definitions"
                 },
                 {
                     "key": "definitionDirectory",
@@ -92,7 +95,9 @@
                     "default": "",
                     "validation": {
                         "max": 500
-                    }
+                    },
+                    "placeholder": "flows",
+                    "group": "Definitions"
                 },
                 {
                     "key": "definitionMode",
@@ -105,6 +110,20 @@
                             "code",
                             "seed"
                         ]
+                    },
+                    "group": "Definitions",
+                    "visibleWhen": {
+                        "key": "definitionFiles",
+                        "anyOf": [
+                            {
+                                "key": "definitionFiles",
+                                "notEmpty": true
+                            },
+                            {
+                                "key": "definitionDirectory",
+                                "notEmpty": true
+                            }
+                        ]
                     }
                 },
                 {
@@ -115,7 +134,9 @@
                     "default": [],
                     "validation": {
                         "max": 100
-                    }
+                    },
+                    "placeholder": "*.example.com",
+                    "group": "Limits"
                 },
                 {
                     "key": "cacheNamespaces",
@@ -125,7 +146,13 @@
                     "default": [],
                     "validation": {
                         "max": 100
-                    }
+                    },
+                    "choices": {
+                        "provider": "cache-namespaces",
+                        "allowCustom": true
+                    },
+                    "placeholder": "billing.rates",
+                    "group": "Limits"
                 },
                 {
                     "key": "maxRunSeconds",
@@ -136,7 +163,9 @@
                     "validation": {
                         "min": 1,
                         "max": 31536000
-                    }
+                    },
+                    "unit": "seconds",
+                    "group": "Limits"
                 },
                 {
                     "key": "maxRunDays",
@@ -147,7 +176,9 @@
                     "validation": {
                         "min": 1,
                         "max": 365
-                    }
+                    },
+                    "unit": "days",
+                    "group": "Limits"
                 },
                 {
                     "key": "maxRunSteps",
@@ -158,7 +189,9 @@
                     "validation": {
                         "min": 10,
                         "max": 100000
-                    }
+                    },
+                    "unit": "steps",
+                    "group": "Limits"
                 },
                 {
                     "key": "runRetentionDays",
@@ -169,7 +202,9 @@
                     "validation": {
                         "min": 1,
                         "max": 3650
-                    }
+                    },
+                    "unit": "days",
+                    "group": "Limits"
                 },
                 {
                     "key": "workerIntervalMs",
@@ -180,7 +215,9 @@
                     "validation": {
                         "min": 200,
                         "max": 60000
-                    }
+                    },
+                    "unit": "ms",
+                    "group": "Limits"
                 },
                 {
                     "key": "maxParallelRuns",
@@ -191,7 +228,9 @@
                     "validation": {
                         "min": 1,
                         "max": 100
-                    }
+                    },
+                    "unit": "runs",
+                    "group": "Limits"
                 }
             ]
         }

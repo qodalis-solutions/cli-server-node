@@ -10,6 +10,7 @@ import { Router } from 'express';
 import Redis from 'ioredis';
 import {
     MemoryCacheStore,
+    addConfigHints,
     type CliConfigSettingDefinition,
     type CliConnectionTester,
     type CliEventDeclaration,
@@ -38,6 +39,11 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'keyPrefix', label: 'Key prefix', description: 'Prepended to every key: <prefix><key>. Default qcli:cache:<id>: (the deployment id, QCLI_DEPLOYMENT_ID, is `default` when not set). Every deployment that shares this Redis needs its own', type: 'string', default: DEFAULT_REDIS_CACHE_KEY_PREFIX, requiresRestart: true, validation: { max: 200 } },
     { key: 'mode', label: 'Mode', description: "`hybrid`: Redis with a small memory in front (other copies empty it through the event cache:invalidated); `redis`: Redis only. QCLI_CACHE_BACKEND overrides it", type: 'enum', default: 'hybrid', requiresRestart: true, validation: { options: ['hybrid', 'redis'] } },
 ];
+
+/** Form of the settings: placeholders (keys and stored values unchanged). */
+addConfigHints(settings, {
+    keyPrefix: { placeholder: 'qcli:cache:app:' },
+});
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): the Redis is a secret url. */
 export const legacySettings: CliConfigSettingDefinition[] = [

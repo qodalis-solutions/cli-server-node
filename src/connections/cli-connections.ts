@@ -428,7 +428,7 @@ export class CliConnections implements ICliConnections {
         const settings: Record<string, CliConfigValue> = { ...existing?.settings };
         const secrets: Record<string, { secretRef?: string }> = { ...existing?.secrets };
         const ops: SecretOp[] = [];
-        for (const [key, raw] of Object.entries(patch ?? {})) {
+        for (const [key, raw] of Object.entries((d.normalize ? d.normalize(patch ?? {}) : patch) ?? {})) {
             const f = d.fields.find((x) => x.key === key);
             if (!f) {
                 errors[key] = 'unknown field';
@@ -647,7 +647,7 @@ export class CliConnections implements ICliConnections {
         const settings: Record<string, CliConfigValue> = {};
         const secrets: Record<string, string | { secretRef: string }> = {};
         if (!record.opaque) {
-            for (const [key, value] of Object.entries(record.settings ?? {})) {
+            for (const [key, value] of Object.entries((d?.normalize ? d.normalize(record.settings ?? {}) : record.settings) ?? {})) {
                 if (value === null || value === undefined || value === '') continue;
                 if (secretKeys.has(key) || isCliConfigSecretRef(value)) secrets[key] = isCliConfigSecretRef(value) ? { secretRef: value.secretRef } : text(value);
                 else settings[key] = value as CliConfigValue;

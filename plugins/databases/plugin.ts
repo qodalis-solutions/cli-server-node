@@ -12,6 +12,7 @@ import { createRequire } from 'module';
 import { mkdirSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import {
+    addConfigHints,
     type CliConfigSettingDefinition,
     type CliConnectionTester,
     type CliPluginContext,
@@ -44,6 +45,11 @@ export const settings: CliConfigSettingDefinition[] = [
     { key: 'migrationsFolder', label: 'Migrations folder', description: 'NNNN_name.up.sql / .down.sql files (relative: the plugin data folder); empty: none', type: 'string', default: '', requiresRestart: true, validation: { max: 500 } },
     { key: 'applyOnStartup', label: 'Apply on startup', description: 'Pending migrations run when the server starts', type: 'boolean', default: false, requiresRestart: true },
 ];
+
+/** Form of the settings: placeholders (keys and stored values unchanged). */
+addConfigHints(settings, {
+    migrationsFolder: { placeholder: 'migrations' },
+});
 
 /** The settings of a server without connections (a host that loads the plugin before the connections service exists): one database. */
 export const legacySettings: CliConfigSettingDefinition[] = [

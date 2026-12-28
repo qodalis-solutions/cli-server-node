@@ -79,7 +79,8 @@
                     "default": "",
                     "validation": {
                         "max": 500
-                    }
+                    },
+                    "placeholder": "https://example.com/blog"
                 },
                 {
                     "key": "publicApiBaseUrl",
@@ -89,7 +90,8 @@
                     "default": "",
                     "validation": {
                         "max": 500
-                    }
+                    },
+                    "placeholder": "https://api.example.com"
                 },
                 {
                     "key": "feedTitle",
@@ -119,7 +121,8 @@
                     "validation": {
                         "min": 0,
                         "max": 86400
-                    }
+                    },
+                    "unit": "seconds"
                 }
             ]
         }
