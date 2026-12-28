@@ -340,6 +340,10 @@ export interface DataExplorerSourceInfo {
     maxRows?: number;
     /** The effective masking mode, only when the source has mask or drop rules. */
     masking?: DataExplorerMaskingMode;
+    /** The source type that opens it (`postgres`), when it has one: stored sources and those of a provider plugin. */
+    type?: string;
+    /** Where the source comes from: `stored` (made at run time), `code` (the host declared it), `plugin` (a plugin's own settings). */
+    origin?: 'stored' | 'code' | 'plugin';
 }
 
 /** Describes a single column within a data explorer schema table. */

@@ -378,7 +378,7 @@ export class DataExplorerOperations {
             const limit = options.rateLimit!;
             return finish(failure(spec.source, `Too many queries: at most ${limit.maxQueries} per ${limit.windowSeconds} s`, 'rate_limited'));
         }
-        const ticket = this.host.running.start(spec.requestId, caller, run.signal);
+        const ticket = this.host.running.start(spec.requestId, caller, run.signal, spec.source);
         if (ticket.error) return finish(failure(spec.source, ticket.error, 'duplicate_request'));
 
         const guard = new OperationGuard(ticket.signal, timeoutOf(options, run));

@@ -74,9 +74,16 @@ export interface CliConnectionLegacy {
 /** A data explorer provider's old settings that become a stored source (needs the data explorer's source service). */
 export interface CliLegacySourceDeclaration {
     nameFrom: string;
+    /** The source's name when the old key holds nothing (the old setting's default: `postgres`). */
+    nameDefault?: string;
     descriptionFrom?: string;
     /** Old key to source field. */
     options: Record<string, string>;
+    /**
+     * How the old settings become the connection the source reads, for a plugin that has no `connection` setting of its own (a provider plugin: its source
+     * names the connection). The step writes the connection's name under the key `connection` of the plugin's first section.
+     */
+    connection?: CliConnectionLegacy & { types?: string[] };
 }
 
 /** A `connection` setting: which connection it takes (resolution, existence and kind checks come with the connections service). */

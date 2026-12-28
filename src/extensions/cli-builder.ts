@@ -38,7 +38,7 @@ import { createLogger } from '../utils/logger';
 import { CliServiceHealth } from '../health/service-health';
 import { CliAttentionService, serviceAttentionProvider } from '../health/attention-service';
 import { resolveAppInfo } from '../health/app-info';
-import type { CliAppInfo } from '@qodalis/cli-server-abstractions';
+import type { CliAppInfo, DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
 import { CliServerPlugins, resolveDataDir } from '../server-plugins/cli-server-plugins';
 import {
     CliPermissionCatalog,
@@ -112,6 +112,7 @@ export class CliBuilder {
     private _fileStorageProvider?: IFileStorageProvider;
     private _fileSystemApiOptions: FileSystemApiOptions = {};
     private _dataExplorerBuilder?: DataExplorerBuilder;
+    private readonly _dataExplorerSourceTypes: DataExplorerSourceType[] = [];
     private readonly _mcpToolProviders: McpToolProvider[] = [];
     private readonly _installedPlugins: CliInstalledPlugin[] = [];
     private readonly _consoleExtensions: CliConsoleExtension[] = [];
@@ -661,6 +662,22 @@ export class CliBuilder {
         this._addInstalledPluginOf(provider);
         this._dataExplorerBuilder.addProvider(provider, applyDataExplorerPolicy(options, this.pluginServices.get<DataExplorerSourcePolicy>(DATA_EXPLORER_POLICY_SERVICE)));
         return this;
+    }
+
+    /**
+     * Registers a data explorer source type: what a provider plugin brings so that sources made at run time (the Console, `data sources add`) can be
+     * opened on connections of its types. The data explorer's routes are served as soon as one exists. Throws when the id is taken.
+     */
+    addDataExplorerSourceType(type: DataExplorerSourceType): CliBuilder {
+        if (!type?.type || typeof type.create !== 'function' || !Array.isArray(type.connectionTypes) || type.connectionTypes.length === 0) throw new Error('a data explorer source type needs a type, connectionTypes and create');
+        if (this._dataExplorerSourceTypes.some((t) => t.type === type.type)) throw new Error(`data explorer source type already registered: ${type.type}`);
+        this._dataExplorerSourceTypes.push(type);
+        return this;
+    }
+
+    /** The data explorer source types registered so far. */
+    get dataExplorerSourceTypes(): ReadonlyArray<DataExplorerSourceType> {
+        return this._dataExplorerSourceTypes;
     }
 
     /**

@@ -12,6 +12,7 @@ import { scrubJsonErrors, scrubbedErrorHandler } from './data-explorer-scrub';
 import { canManageSavedQueries } from './saved-queries/service';
 import type { SavedQueryAuditEntry } from './saved-queries/service';
 import type { DataExplorerSavedQueryStore } from './saved-queries/store';
+import type { DataExplorerSourceType } from '@qodalis/cli-server-abstractions';
 
 /** Options of the data explorer routes. */
 export interface DataExplorerControllerOptions {
@@ -25,6 +26,10 @@ export interface DataExplorerControllerOptions {
         store: () => DataExplorerSavedQueryStore | undefined;
         audit?: () => ((entry: SavedQueryAuditEntry) => Promise<void>) | undefined;
     };
+    /** The installed source types, for `GET /source-types` (read on every request: provider plugins load later). */
+    sourceTypes?: () => DataExplorerSourceType[];
+    /** The routes under `/admin/sources` (the manager of stored sources, the permission check); without them the path is not served. */
+    sourcesAdmin?: () => Router | undefined;
 }
 
 export {
@@ -153,6 +158,26 @@ export function createDataExplorerController(
         const caller = callerOf(req);
         const hasStore = !!options.savedQueries?.store();
         res.json(registry.getSources(caller, { savedQueries: hasStore, manageSavedQueries: hasStore && canManageSavedQueries(caller) }));
+    });
+
+    router.get('/source-types', (_req: Request, res: Response) => {
+        res.json(
+            (options.sourceTypes?.() ?? []).map((t) => ({
+                type: t.type,
+                title: t.title,
+                connectionTypes: t.connectionTypes,
+                language: t.language,
+                ...(t.dialect ? { dialect: t.dialect } : {}),
+                ...(t.kind ? { kind: t.kind } : {}),
+                ...(t.settings?.length ? { settings: t.settings } : {}),
+            })),
+        );
+    });
+
+    router.use('/admin/sources', (req: Request, res: Response, next) => {
+        const admin = options.sourcesAdmin?.();
+        if (admin) admin(req, res, next);
+        else next();
     });
 
     if (options.savedQueries) {

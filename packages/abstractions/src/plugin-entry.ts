@@ -50,6 +50,7 @@ import type { ICliModule } from './cli-module';
 import type { CliConsoleExtension } from './console-extension';
 import type { IDataExplorerProvider } from './data-explorer-provider';
 import type { DataExplorerProviderOptions } from './data-explorer-types';
+import type { DataExplorerSourceType } from './data-explorer-sources';
 import type { CliInstalledPlugin } from './installed-plugin';
 import type { ICliConfigProvider, ICliConfigService } from './config/config-types';
 import { cliConfigSettingData, type CliConfigSectionDefinition, type CliConfigSettingDefinition, type CliStoredConfigProvider } from './config/stored-config-provider';
@@ -223,6 +224,8 @@ export interface CliPluginBuilder {
     setFileStorageProvider(provider: unknown, options?: { maxUploadBytes?: number }): unknown;
     /** Adds a data explorer source. */
     addDataExplorerProvider(provider: IDataExplorerProvider | (() => IDataExplorerProvider), options: DataExplorerProviderOptions): unknown;
+    /** Registers a data explorer source type: what opens sources on connections of its types (`DataExplorerSourceType`). Servers before connections lack the method. */
+    addDataExplorerSourceType?(type: DataExplorerSourceType): unknown;
     /** The packages installed so far (the host's and the plugins'). */
     readonly installedPlugins: ReadonlyArray<CliInstalledPlugin>;
     /** The filesystem API's storage, when one is set. */

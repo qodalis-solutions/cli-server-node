@@ -24,7 +24,9 @@ import { CliPluginCommandExecutorService } from './services/cli-plugin-command-e
 import { createCliVersionController } from './controllers/cli-version-controller';
 import { createFilesystemRouter } from './controllers/filesystem-controller';
 import { OsFileStorageProvider, createFilesystemFlowSteps, filesystemConsolePage } from '@qodalis/cli-server-plugin-filesystem';
-import { DATA_EXPLORER_FACADE_SERVICE, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, createDataExplorerController, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
+import { DATA_EXPLORER_FACADE_SERVICE, ConfigStoreDataExplorerSourceStore, DataExplorerExecutor, DataExplorerFacade, DataExplorerService, DataExplorerSourceManager, JsonFileDataExplorerSourceStore, createDataExplorerController, createSourcesAdminRouter, dataExplorerConsolePage } from '@qodalis/cli-server-plugin-data-explorer';
+import type { DataExplorerManagerPolicy } from '@qodalis/cli-server-plugin-data-explorer';
+import { DATA_EXPLORER_SOURCES_SERVICE, type DataExplorerSourceStore } from '@qodalis/cli-server-abstractions';
 import type { DataExplorerSavedQueryStore } from '@qodalis/cli-server-plugin-data-explorer';
 import { createLogger } from './utils/logger';
 import { CopiesService } from './events/copies';
@@ -418,6 +420,11 @@ export interface CliServerOptions {
      * `<dataDir>/connections.json`) or, when the default settings store is a shared one, into it; `store` is a host's own. Secret fields live in the vault.
      */
     connections?: { store?: ICliConnectionStore; file?: string; testTimeoutMs?: number; rateLimit?: { max: number; windowMs: number } };
+    /**
+     * Data explorer sources made at run time (the Console, `data sources add`). Records go to `file` (default `<dataDir>/data-explorer/sources.json`) or, when the
+     * default settings store is a shared one, into it; `store` is a host's own. A record names a connection and holds no credential.
+     */
+    dataExplorerSources?: { store?: DataExplorerSourceStore; file?: string };
     /**
      * Server plugins installed at runtime from the marketplace (the admin plugin installs them): loaded at startup
      * from `<dataDir>/server-plugins` (`dir` to keep them elsewhere); `false` loads none.
@@ -1080,6 +1087,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // are loaded (one of them may set the storage or add sources)
     let fsRouter: Router | undefined;
     let deRouter: Router | undefined;
+    // The manager of the stored data explorer sources (made once the connections service exists)
+    let sourceManager: DataExplorerSourceManager | undefined;
+    let sourcesRouter: Router | undefined;
     const wireFilesystem = (late = false) => {
         let fsProvider = builder.fileStorageProvider;
         if (!fsProvider && builder.fileSystemOptions) {
@@ -1176,9 +1186,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     const wireDataExplorer = () => {
         // The data-explorer plugin loaded (its rules shared): served with no source yet, its page then lists none
         const pluginLoaded = builder.pluginServices.has(DATA_EXPLORER_POLICY_SERVICE);
-        if (pluginLoaded) builder.enableDataExplorer();
+        // A source type or a stored source is enough to serve the routes: the Console then makes the first source
+        if (pluginLoaded || builder.dataExplorerSourceTypes.length > 0 || sourceManager?.hasStored) builder.enableDataExplorer();
         const deBuilder = builder.dataExplorerBuilder;
-        if (!deRouter && deBuilder && (deBuilder.registry.size > 0 || pluginLoaded)) {
+        if (!deRouter && deBuilder && (deBuilder.registry.size > 0 || pluginLoaded || builder.dataExplorerSourceTypes.length > 0 || sourceManager?.hasStored)) {
             const deExecutor = dataExecutor()!;
             deBuilder.registry.schemaCache = cache.namespace('data-explorer', { private: true });
             const dataCaller = dataCallerOf;
@@ -1186,6 +1197,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 caller: (req) => dataCaller(req.qcliServerAuth, clientAddress(req, trustProxy)),
                 // The data-explorer plugin's saved query store (read per request: the plugin may load after the routes)
                 savedQueries: { store: () => builder.pluginServices.get<DataExplorerSavedQueryStore>(DATA_EXPLORER_SAVED_QUERIES_SERVICE), audit: dataAudit },
+                sourceTypes: () => [...builder.dataExplorerSourceTypes],
+                sourcesAdmin: () => sourcesRouter,
             });
             mcpFeatureProviders.push(
                 new DataExplorerMcpToolProvider(
@@ -1684,6 +1697,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         },
         mount: (plugin) => mountInto(plugin as MountablePlugin, (path, handler) => lateRouter.use(path, handler)),
         afterLoad: () => {
+            // Stored sources open once the provider plugins registered their source types (and again after a plugin installed later)
+            void sourceManager?.start().then(() => {
+                if (cliRoutes) wireDataExplorer();
+            }).catch((err) => createLogger('DataExplorer').warn(`the stored data sources were not opened: ${(err as Error).message}`));
             if (!cliRoutes) return;
             wireFilesystem(true);
             wireDataExplorer();
@@ -1778,6 +1795,41 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 can: secretsApi.can,
             };
             connectionsRouter = createConnectionsRouter(connectionsApi);
+
+            // Data explorer sources made at run time: records name a connection, the provider plugins' source types open them
+            const sourceStore: DataExplorerSourceStore =
+                options.dataExplorerSources?.store ??
+                (sharedStore
+                    ? new ConfigStoreDataExplorerSourceStore(builder.config.registry.defaultStore)
+                    : new JsonFileDataExplorerSourceStore(options.dataExplorerSources?.file ?? join(dataDir, 'data-explorer', 'sources.json'), createLogger('DataExplorer')));
+            sourceManager = new DataExplorerSourceManager({
+                registry: () => builder.enableDataExplorer().dataExplorerBuilder!.registry,
+                store: sourceStore,
+                connections,
+                types: () => [...builder.dataExplorerSourceTypes],
+                policy: () => builder.pluginServices.get<DataExplorerManagerPolicy>(DATA_EXPLORER_POLICY_SERVICE),
+                cancelRunning: (source) => void sharedExecutor?.running.cancelSource(source),
+                logger: createLogger('DataExplorer'),
+            });
+            restart.onShutdown('data-explorer sources', () => sourceManager?.stop());
+            builder.pluginServices.set(DATA_EXPLORER_SOURCES_SERVICE, sourceManager);
+            sourcesRouter = createSourcesAdminRouter({
+                manager: () => sourceManager,
+                can: (req, permission) => {
+                    const ctx = req.qcliServerAuth;
+                    if (ctx && serverAuth) return authHasPermission(serverAuth, ctx, permission);
+                    return !anonymousRefusal([permission]);
+                },
+                audit: (req, event, details) => {
+                    const actor = req.qcliServerAuth?.userName ?? 'anonymous';
+                    void builder.auditSink?.({ timestamp: Date.now(), event, username: actor, actor, details });
+                },
+            });
+            // The sources a person may pick (for a setting, a flow step or a report): those of the explorer the caller may query or manage
+            builder.choices.add('data-sources', ({ caller }) => {
+                if (caller && !(caller.hasPermission('data:admin') || caller.hasPermission('data:query'))) return [];
+                return (sourceManager?.list({}).items ?? []).map((s) => ({ value: s.name, ...(s.description ? { description: s.description } : {}), ...(s.type ? { badge: s.type } : {}), ...(s.state === 'error' ? { disabled: true } : {}) }));
+            });
         },
     });
     // Plugins that failed to load or need configuration, once this start loaded them (after the host's mounts)

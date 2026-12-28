@@ -110,3 +110,9 @@ export {
 } from './console-page';
 /** The plugin's entry point (`builder.addPlugin(dataExplorerPluginEntry, options)`; what the marketplace loads). */
 export * as dataExplorerPluginEntry from './plugin';
+export { DataExplorerSourceManager, DATA_EXPLORER_SOURCE_NAME, SOURCE_DEFAULTS } from './sources/manager';
+export type { DataExplorerSourceInput, DataExplorerSourceManagerOptions, DataExplorerSourcePolicy as DataExplorerManagerPolicy } from './sources/manager';
+export { createSourcesAdminRouter, DATA_ADMIN_PERMISSION } from './sources/controller';
+export type { DataExplorerSourcesRouterOptions } from './sources/controller';
+export { JsonFileDataExplorerSourceStore } from './sources/json-store';
+export { ConfigStoreDataExplorerSourceStore } from './sources/config-store';

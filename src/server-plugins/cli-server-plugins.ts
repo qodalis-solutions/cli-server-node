@@ -173,6 +173,8 @@ export interface CliServerPluginsHost {
             upgraded(): string[];
             markUpgraded(id: string): Promise<void>;
         };
+        /** The data explorer's builder once it exists: what a plugin adds to its registry is marked as the plugin's own. */
+        readonly dataExplorerBuilder?: { readonly registry: { names(): string[]; setOrigin(name: string, origin: 'plugin'): void } };
         readonly configRegistry: {
             readonly hasDefaultStore: boolean;
             readonly providerStores: ReadonlyMap<string, unknown>;
@@ -843,8 +845,12 @@ export class CliServerPlugins implements ICliServerPlugins {
                 return undefined;
             },
         };
+        // What the plugin adds to the data explorer from its own settings is listed with origin `plugin` (read-only in the Console)
+        const sourcesBefore = new Set(host.builder.dataExplorerBuilder?.registry.names());
         try {
             const result = (await candidate.createPlugin(context)) as unknown;
+            const sources = host.builder.dataExplorerBuilder?.registry;
+            for (const name of sources?.names() ?? []) if (!sourcesBefore.has(name)) sources!.setOrigin(name, 'plugin');
             this.completeInfo(host, candidate, state, result);
             // A plugin waiting for its settings registers nothing, whatever it returned
             if (!missing) this.register(host, result);
