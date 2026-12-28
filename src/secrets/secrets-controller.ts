@@ -1,12 +1,22 @@
 import { Router, type Request, type Response } from 'express';
 import {
-    CLI_SECRET_NAME_PATTERN,
+    CLI_SECRET_STATUSES,
+    CLI_SECRET_TYPES,
     CliSecretError,
+    SecretFieldsError,
+    SecretNotFoundError,
+    SecretUnreadableError,
+    isValidSecretName,
     pagingOf,
     sendPagingError,
     type AuditEntry,
+    type CliSecretFilter,
     type CliSecretInfo,
+    type CliSecretPut,
+    type CliSecretStatus,
+    type CliSecretType,
 } from '@qodalis/cli-server-abstractions';
+import { ActorRateLimit } from '../connections/rate-limit';
 import type { CliPlainTextSetting, CliSecretUse, CliSecrets } from './cli-secrets';
 
 export type { CliPlainTextSetting, CliSecretUse };
@@ -28,6 +38,10 @@ export interface CliSecretsApiOptions {
     can?: (req: Request, permission: string) => boolean;
     /** The same rule for a caller with no request (the commands): may an anonymous caller use the permission? */
     allowAnonymous?: (permission: string) => boolean;
+    /** The limit of the reveal routes per caller (default 30 a minute). */
+    revealRateLimit?: { max: number; windowMs: number };
+    /** The folder the commands read `--file` from (`<dataDir>/secrets-input`). */
+    inputDir?: string;
 }
 
 export const SECRETS_READ = 'secrets:read';
@@ -40,21 +54,33 @@ export function secretAuditEntry(event: string, actor: string, details: string):
     return { timestamp: Date.now(), event, username: actor, actor, details } as AuditEntry & { timestamp: number };
 }
 
-const bad = (res: Response, message: string, code = 'invalid_request', status = 400): void => void res.status(status).json({ error: message, code });
+const bad = (res: Response, message: string, code = 'invalid_request', status = 400, extra: object = {}): void => void res.status(status).json({ error: message, code, ...extra });
 
-/** A secret as the list shows it: metadata, `readable` and how many settings and connections use it. */
+/** A secret as the list shows it: metadata, `readable`, its state and how many settings and connections use it. */
 function listItem(info: CliSecretInfo, uses: CliSecretUse[]) {
-    return { ...info, usedBy: { settings: uses.filter((u) => u.kind === 'setting').length, connections: uses.filter((u) => u.kind === 'connection').length } };
+    return {
+        onExpiry: 'warn',
+        status: 'ok',
+        ...info,
+        usedBy: { settings: uses.filter((u) => u.kind === 'setting').length, connections: uses.filter((u) => u.kind === 'connection').length },
+    };
 }
 
+const SORTS = ['name', 'updatedAt', 'lastUsedAt', 'expiresAt'] as const;
+const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/** What a reveal's audit entry says: the name, the field and version asked for and the reason, never a value. */
+const revealDetails = (name: string, field: string | undefined, version: number | undefined, reason: string | undefined): string =>
+    `${name}${version !== undefined ? ` v${version}` : ''}${field ? `#${field}` : ''}${reason ? `: ${reason}` : ''}`;
+
 /**
- * `/api/v1/qcli/secrets` (the gate requires `secrets:read`; each route checks its own permission): the vault's secrets, its status,
- * writing, deleting, revealing one value (with a reason, audited), moving plain-text settings in and re-wrapping the keys. A value is
- * in no answer except `POST /{name}/reveal`.
+ * `/api/v1/qcli/secrets` (the gate requires `secrets:read`; each route checks its own permission). A secret's name is a path, so its
+ * own actions sit behind `/-/` (`GET /prod/db/-/versions`). Values are in no answer except the reveal routes.
  */
 export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     const router = Router();
     const { secrets } = options;
+    const reveals = new ActorRateLimit(options.revealRateLimit?.max ?? 30, options.revealRateLimit?.windowMs ?? 60_000);
     const actorOf = (req: Request): string => req.qcliServerAuth?.userName ?? 'anonymous';
     /** Writes the entry and waits; throws when the audit store does. */
     const auditNow = async (req: Request, event: string, details: string): Promise<void> => {
@@ -70,19 +96,22 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
     };
     /** The error of the vault as the API answers it. */
     const fail = (res: Response, err: unknown): void => {
+        if (err instanceof SecretUnreadableError) return bad(res, err.message, 'unreadable', 409);
+        if (err instanceof SecretFieldsError) return bad(res, err.message, 'invalid', 400, { fields: err.fields });
         if (err instanceof CliSecretError) {
-            const status = err.code === 'invalid' ? 400 : err.code === 'scope' ? 403 : 409;
+            const status = err.code === 'invalid' ? 400 : err.code === 'scope' ? 403 : err.code === 'too_large' ? 413 : err.code === 'not_found' ? 404 : 409;
             return bad(res, err.message, err.code, status);
         }
         throw err;
     };
-    const nameOf = (req: Request, res: Response): string | undefined => {
-        const name = String(req.params.name ?? '');
-        if (!CLI_SECRET_NAME_PATTERN.test(name)) {
-            bad(res, 'not a valid secret name', 'invalid_name');
-            return undefined;
-        }
-        return name;
+    /** Takes a slot of the reveal limit; answers 429 when the caller has none. */
+    const slot = (req: Request, res: Response): boolean => {
+        const key = actorOf(req);
+        if (reveals.reserve(key) !== undefined) return true;
+        const retryAfterSeconds = Math.max(1, Math.ceil(reveals.retryAfterMs(key) / 1000));
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        bad(res, 'too many reveals: wait a moment', 'rate_limited', 429, { retryAfterSeconds });
+        return false;
     };
 
     router.use((_req, res, next) => {
@@ -99,11 +128,32 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             if (sendPagingError(err, res)) return;
             throw err;
         }
-        const filter: { page: number; size: number; q?: string; owner?: string | null; managed?: boolean } = { page: paging.page, size: paging.size };
-        if (typeof req.query.q === 'string' && req.query.q) filter.q = req.query.q;
+        const q = req.query;
+        const filter: CliSecretFilter = { page: paging.page, size: paging.size };
+        if (typeof q.q === 'string' && q.q) filter.q = q.q;
         // `owner=` (empty) or `owner=none`: the shared secrets
-        if (typeof req.query.owner === 'string') filter.owner = req.query.owner === '' || req.query.owner === 'none' ? null : req.query.owner;
-        if (req.query.managed === 'true' || req.query.managed === 'false') filter.managed = req.query.managed === 'true';
+        if (typeof q.owner === 'string') filter.owner = q.owner === '' || q.owner === 'none' ? null : q.owner;
+        if (q.managed === 'true' || q.managed === 'false') filter.managed = q.managed === 'true';
+        if (typeof q.folder === 'string') filter.folder = q.folder.replace(/^\/+|\/+$/g, '');
+        if (q.direct === 'true') filter.direct = true;
+        if (q.type !== undefined) {
+            if (typeof q.type !== 'string' || !CLI_SECRET_TYPES.includes(q.type as CliSecretType)) return bad(res, `type is one of ${CLI_SECRET_TYPES.join(', ')}`);
+            filter.type = q.type as CliSecretType;
+        }
+        if (q.status !== undefined) {
+            if (typeof q.status !== 'string' || !CLI_SECRET_STATUSES.includes(q.status as CliSecretStatus)) return bad(res, `status is one of ${CLI_SECRET_STATUSES.join(', ')}`);
+            filter.status = q.status as CliSecretStatus;
+        }
+        if (q.readable === 'true' || q.readable === 'false') filter.readable = q.readable === 'true';
+        if (q.neverUsed === 'true') filter.neverUsed = true;
+        if (q.sort !== undefined) {
+            if (typeof q.sort !== 'string' || !(SORTS as readonly string[]).includes(q.sort)) return bad(res, `sort is one of ${SORTS.join(', ')}`);
+            filter.sort = q.sort as (typeof SORTS)[number];
+        }
+        if (q.dir !== undefined) {
+            if (q.dir !== 'asc' && q.dir !== 'desc') return bad(res, 'dir is asc or desc');
+            filter.dir = q.dir;
+        }
         const result = await secrets.list(filter);
         res.json({ items: result.items.map((i) => listItem(i, options.usedBy(i.name))), total: result.total });
     });
@@ -122,6 +172,16 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
             writable: status.writable,
             plainTextSettings: plain,
         });
+    });
+
+    router.get('/folders', async (req, res) => {
+        if (!need(req, res, SECRETS_READ)) return;
+        const managed = secrets.managedCounts();
+        res.json([
+            ...secrets.folders(),
+            { path: '$settings', count: managed.settings, builtin: 'settings' },
+            { path: '$connections', count: managed.connections, builtin: 'connections' },
+        ]);
     });
 
     router.post('/migrate', async (req, res) => {
@@ -146,88 +206,166 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
         }
     });
 
-    router.get('/:name', async (req, res) => {
-        if (!need(req, res, SECRETS_READ)) return;
-        const name = nameOf(req, res);
-        if (!name) return;
+    /** The write body, checked: `value` or `fields` for the content, the metadata, `expectedVersion` and `comment`. */
+    const putOf = (req: Request, res: Response, by: string): CliSecretPut | undefined => {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const input: CliSecretPut = { by };
+        if (body.value !== undefined) {
+            if (typeof body.value !== 'string') return void bad(res, 'value is text', 'invalid', 400, { fields: { value: 'must be text' } });
+            input.value = body.value;
+        }
+        if (body.fields !== undefined) {
+            if (!body.fields || typeof body.fields !== 'object' || Array.isArray(body.fields)) return void bad(res, 'fields is an object', 'invalid', 400, { fields: { fields: 'must be an object' } });
+            input.fields = body.fields as Record<string, unknown>;
+        }
+        if (body.type !== undefined) {
+            if (typeof body.type !== 'string') return void bad(res, 'type is text');
+            input.type = body.type as CliSecretType;
+        }
+        if (body.description !== undefined) {
+            if (typeof body.description !== 'string') return void bad(res, 'description is text');
+            input.description = body.description;
+        }
+        if (body.owner !== undefined) {
+            if (body.owner !== null && (typeof body.owner !== 'string' || !body.owner)) return void bad(res, 'owner is a plugin id or null');
+            input.owner = body.owner as string | null;
+        }
+        if (body.comment !== undefined) {
+            if (typeof body.comment !== 'string' || body.comment.length > 200) return void bad(res, 'comment is text of at most 200 characters');
+            input.comment = body.comment;
+        }
+        if (body.expectedVersion !== undefined) {
+            if (!Number.isInteger(body.expectedVersion) || (body.expectedVersion as number) < 0) return void bad(res, 'expectedVersion is a whole number');
+            input.expectedVersion = body.expectedVersion as number;
+        }
+        return input;
+    };
+
+    /** Reveals a value (the current one, or a version) when the reveal is on record; the value is withheld if it cannot be audited. */
+    const reveal = async (req: Request, res: Response, name: string, version: number | undefined, legacy: boolean): Promise<void> => {
+        if (!need(req, res, SECRETS_REVEAL)) return;
+        const body = (req.body ?? {}) as { reason?: unknown; field?: unknown };
+        const reasonGiven = body.reason !== undefined && body.reason !== null;
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+        if ((legacy || reasonGiven) && (reason.length < 3 || reason.length > 200)) return bad(res, 'reason is required: 3 to 200 characters');
+        if (body.field !== undefined && (typeof body.field !== 'string' || body.field === '')) return bad(res, 'field is the name of a field');
+        const field = text(body.field);
         const info = await secrets.describe(name);
         if (!info) return bad(res, `no secret ${name}`, 'not_found', 404);
-        res.json({ ...info, usedBy: options.usedBy(name) });
-    });
-
-    router.put('/:name', async (req, res) => {
-        if (!need(req, res, SECRETS_WRITE)) return;
-        const name = nameOf(req, res);
-        if (!name) return;
-        const body = (req.body ?? {}) as { value?: unknown; description?: unknown; owner?: unknown };
-        if (body.value !== undefined && typeof body.value !== 'string') return bad(res, 'value is text');
-        if (body.description !== undefined && typeof body.description !== 'string') return bad(res, 'description is text');
-        if (body.owner !== undefined && body.owner !== null && (typeof body.owner !== 'string' || !body.owner)) return bad(res, 'owner is a plugin id or null');
-        const existing = await secrets.describe(name);
-        if (existing?.managed) return bad(res, `${name} is managed by the server: change the setting or connection it belongs to`, 'managed', 409);
+        if (!slot(req, res)) return;
+        let value: string;
         try {
-            if (body.value === undefined) {
-                // Metadata only: the same value, sealed again at the next version
-                if (!existing) return bad(res, 'value is required to create a secret');
-                // Nothing to change (the same description and owner): the secret is not sealed again and keeps its version
-                if ((body.description === undefined || body.description === (existing.description ?? '')) && (body.owner === undefined || body.owner === existing.owner)) return void res.json(existing);
-                const current = await secrets.get(name);
-                if (current === undefined) return bad(res, `${name} cannot be read with this server's keys (it needs ${existing.kid})`, 'unreadable', 409);
-                const info = await secrets.set(name, current, {
-                    ...(body.description !== undefined ? { description: body.description as string } : {}),
-                    ...(body.owner !== undefined ? { owner: body.owner as string | null } : {}),
-                });
-                audit(req, 'secrets.update', name);
-                return void res.json(info);
-            }
-            const info = await secrets.set(name, body.value, {
-                ...(body.description !== undefined ? { description: body.description as string } : {}),
-                ...(body.owner !== undefined ? { owner: body.owner as string | null } : {}),
-            });
-            audit(req, existing ? 'secrets.set' : 'secrets.create', name);
-            res.status(existing ? 200 : 201).json(info);
-        } catch (err) {
-            fail(res, err);
-        }
-    });
-
-    router.delete('/:name', async (req, res) => {
-        if (!need(req, res, SECRETS_WRITE)) return;
-        const name = nameOf(req, res);
-        if (!name) return;
-        const existing = await secrets.describe(name);
-        if (!existing) return bad(res, `no secret ${name}`, 'not_found', 404);
-        if (existing.managed) return bad(res, `${name} is managed by the server: it is removed with the setting or connection it belongs to`, 'managed', 409);
-        const uses = options.usedBy(name);
-        if (uses.length && req.query.force !== 'true') {
-            return void res.status(409).json({ error: `${name} is used by ${uses.length} setting(s) or connection(s)`, code: 'in_use', usedBy: uses });
-        }
-        try {
-            await secrets.delete(name);
+            value = version === undefined ? await revealCurrent(name, field, info) : await secrets.revealVersion(name, version, field);
         } catch (err) {
             return fail(res, err);
         }
-        audit(req, 'secrets.delete', uses.length ? `${name} (forced, used by ${uses.length})` : name);
-        res.json({ deleted: true });
-    });
-
-    router.post('/:name/reveal', async (req, res) => {
-        if (!need(req, res, SECRETS_REVEAL)) return;
-        const name = nameOf(req, res);
-        if (!name) return;
-        const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-        if (reason.length < 3 || reason.length > 200) return bad(res, 'reason is required: 3 to 200 characters');
-        const info = await secrets.describe(name);
-        if (!info) return bad(res, `no secret ${name}`, 'not_found', 404);
-        const value = await secrets.get(name);
-        if (value === undefined) return bad(res, `${name} cannot be read with this server's keys (it needs ${info.kid})`, 'unreadable', 409);
         // The value leaves only when the reveal is on record
         try {
-            await auditNow(req, 'secrets.reveal', `${name}: ${reason}`);
+            await auditNow(req, 'secrets.reveal', revealDetails(name, field, version, reason || undefined));
         } catch {
             return bad(res, 'the reveal could not be audited, so the value is not returned', 'audit_failed', 500);
         }
         res.json({ value });
+    };
+    const revealCurrent = async (name: string, field: string | undefined, info: CliSecretInfo): Promise<string> => {
+        const value = await secrets.get(name, field);
+        if (value !== undefined) return value;
+        if (!info.readable) throw new SecretUnreadableError('unknown_key', info.kid);
+        throw new SecretNotFoundError(`${name} has no field ${field}`);
+    };
+
+    router.all('/*', async (req, res) => {
+        const segments = String((req.params as Record<string, string>)[0] ?? '').split('/');
+        const dash = segments.indexOf('-');
+        let nameParts = dash < 0 ? segments : segments.slice(0, dash);
+        let action = dash < 0 ? [] : segments.slice(dash + 1);
+        let legacyReveal = false;
+        // The first-round form: POST /secrets/<name>/reveal with a reason
+        if (dash < 0 && req.method === 'POST' && segments.length >= 2 && segments[segments.length - 1] === 'reveal') {
+            nameParts = segments.slice(0, -1);
+            action = ['reveal'];
+            legacyReveal = true;
+        }
+        const name = nameParts.join('/');
+        const method = req.method;
+        const known = action.length === 0 ? ['GET', 'PUT', 'DELETE'].includes(method) : true;
+        if (!known) return bad(res, 'no such route', 'not_found', 404);
+        if (!isValidSecretName(name)) return bad(res, 'not a valid secret name', 'invalid_name');
+        const version = action[0] === 'versions' && action.length >= 2 ? Number(action[1]) : undefined;
+        if (action[0] === 'versions' && action.length >= 2 && !(Number.isInteger(version) && (version as number) >= 1)) return bad(res, 'a version is a whole number from 1', 'invalid_request');
+
+        try {
+            // The secret itself
+            if (action.length === 0) {
+                if (method === 'GET') {
+                    if (!need(req, res, SECRETS_READ)) return;
+                    const info = await secrets.describe(name);
+                    if (!info) return bad(res, `no secret ${name}`, 'not_found', 404);
+                    return void res.json({ ...listItem(info, []), usedBy: options.usedBy(name) });
+                }
+                if (method === 'PUT') {
+                    if (!need(req, res, SECRETS_WRITE)) return;
+                    const input = putOf(req, res, actorOf(req));
+                    if (!input) return;
+                    const existing = await secrets.describe(name);
+                    if (existing?.managed) return bad(res, `${name} is managed by the server: change the setting or connection it belongs to`, 'managed', 409);
+                    const info = await secrets.put(name, input);
+                    if (!existing) audit(req, 'secrets.create', name);
+                    else if (info.version !== existing.version) audit(req, 'secrets.set', name);
+                    else if (info.updatedAt !== existing.updatedAt) audit(req, 'secrets.update', name);
+                    return void res.status(existing ? 200 : 201).json(listItem(info, []));
+                }
+                // DELETE
+                if (!need(req, res, SECRETS_WRITE)) return;
+                const existing = await secrets.describe(name);
+                if (!existing) return bad(res, `no secret ${name}`, 'not_found', 404);
+                if (existing.managed) return bad(res, `${name} is managed by the server: it is removed with the setting or connection it belongs to`, 'managed', 409);
+                const uses = options.usedBy(name);
+                if (uses.length && req.query.force !== 'true') {
+                    return void res.status(409).json({ error: `${name} is used by ${uses.length} setting(s) or connection(s)`, code: 'in_use', usedBy: uses });
+                }
+                await secrets.delete(name);
+                audit(req, 'secrets.delete', uses.length ? `${name} (forced, used by ${uses.length})` : name);
+                return void res.json({ deleted: true });
+            }
+
+            // The actions behind /-/
+            const [verb] = action;
+            if (verb === 'reveal' && action.length === 1 && method === 'POST') return await reveal(req, res, name, undefined, legacyReveal);
+            if (verb === 'versions') {
+                if (action.length === 1 && method === 'GET') {
+                    if (!need(req, res, SECRETS_READ)) return;
+                    let paging;
+                    try {
+                        paging = pagingOf(req.query);
+                    } catch (err) {
+                        if (sendPagingError(err, res)) return;
+                        throw err;
+                    }
+                    const result = await secrets.versions(name, { page: paging.page, size: paging.size });
+                    return void res.json(result);
+                }
+                if (action.length === 3 && action[2] === 'reveal' && method === 'POST') return await reveal(req, res, name, version, false);
+                if (action.length === 3 && action[2] === 'restore' && method === 'POST') {
+                    if (!need(req, res, SECRETS_WRITE)) return;
+                    const existing = await secrets.describe(name);
+                    if (!existing) return bad(res, `no secret ${name}`, 'not_found', 404);
+                    if (existing.managed) return bad(res, `${name} is managed by the server`, 'managed', 409);
+                    const info = await secrets.restore(name, version as number, { by: actorOf(req) });
+                    audit(req, 'secrets.restore', `${name} v${version}`);
+                    return void res.json(listItem(info, []));
+                }
+                if (action.length === 2 && method === 'DELETE') {
+                    if (!need(req, res, SECRETS_ADMIN)) return;
+                    await secrets.deleteVersion(name, version as number);
+                    audit(req, 'secrets.version.delete', `${name} v${version}`);
+                    return void res.json({ deleted: true });
+                }
+            }
+            return bad(res, 'no such route', 'not_found', 404);
+        } catch (err) {
+            fail(res, err);
+        }
     });
 
     return router;

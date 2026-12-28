@@ -120,8 +120,8 @@ describe('PUT /secrets/{name} that changes nothing', () => {
         expect((await put({}).expect(200)).body.version).toBe(1);
         expect((await put({ description: 'the db' }).expect(200)).body.version).toBe(1);
         expect((await put({ owner: null }).expect(200)).body.version).toBe(1);
-        expect((await put({ description: 'other' }).expect(200)).body).toMatchObject({ version: 2, description: 'other' });
-        expect((await put({ value: 'v2' }).expect(200)).body.version).toBe(3);
+        expect((await put({ description: 'other' }).expect(200)).body).toMatchObject({ version: 1, description: 'other' }); // metadata makes no version (second round)
+        expect((await put({ value: 'v2' }).expect(200)).body.version).toBe(2);
         const reveal = await request(cli.app).post(`${V1}/secrets/db:pw/reveal`).set(bearer(tokens.writer)).send({ reason: 'checking' });
         expect([200, 403]).toContain(reveal.status);
     });

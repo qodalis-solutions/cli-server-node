@@ -35,7 +35,9 @@ export function managedSettingSecretName(provider: string, section: string, key:
 export function createConfigSecretResolver(secrets: CliSecrets): CliConfigSecretResolver {
     return {
         resolve: (stored) => secrets.resolveSync(stored),
-        check(name) {
+        check(reference) {
+            // A setting may point at one field of a typed secret: `prod/db#password`
+            const name = reference.includes('#') ? reference.slice(0, reference.indexOf('#')) : reference;
             const info = secrets.describeSync(name);
             if (!info) return `there is no secret ${name}`;
             if (info.managed) return `${name} is managed by the server and cannot be used by another setting`;
@@ -80,9 +82,8 @@ function stored(registry: CliConfigRegistry): Array<{ provider: StoredSecretProv
 
 /** The settings whose store holds a reference to the secret. */
 export function settingsUsing(registry: CliConfigRegistry, name: string): CliSecretUse[] {
-    const reference = secretReference(name);
     return stored(registry)
-        .filter((s) => s.stored === reference)
+        .filter((s) => isSecretReference(s.stored) && secretReferenceName(s.stored) === name)
         .map((s) => ({ kind: 'setting' as const, provider: s.provider.id, section: s.section, key: s.key }));
 }
 

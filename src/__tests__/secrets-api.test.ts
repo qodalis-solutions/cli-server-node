@@ -87,7 +87,8 @@ describe('the secrets API', () => {
         await put('k', { value: SECRET }).expect(201);
         const before = (await request(cli.app).get(`${V1}/secrets/k`).set(bearer(tokens.writer))).body;
         const meta = await put('k', { description: 'now described' }).expect(200);
-        expect(meta.body).toMatchObject({ description: 'now described', version: 2, rotatedAt: before.rotatedAt });
+        // A change of the metadata makes no version (second round: only a change of the value does)
+        expect(meta.body).toMatchObject({ description: 'now described', version: 1, rotatedAt: before.rotatedAt });
         expect((await put('new', { description: 'x' })).status).toBe(400);
         expect((await put('k', { value: 5 })).status).toBe(400);
         expect((await put('config:x:y:z', { value: 'v' })).body).toMatchObject({ code: 'invalid' });

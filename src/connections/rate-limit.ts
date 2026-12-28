@@ -31,6 +31,14 @@ export class ActorRateLimit {
         return slot;
     }
 
+    /** Milliseconds until the actor has a slot again (0 when it has one now). */
+    retryAfterMs(key: string): number {
+        const now = this.now();
+        const recent = (this.calls.get(key) ?? []).filter((t) => now - t < this.windowMs);
+        if (recent.length < this.max) return 0;
+        return Math.max(0, recent[0] + this.windowMs - now);
+    }
+
     /** Gives a slot back (the call was refused for its input and did not run anything). */
     release(key: string, slot: number): void {
         const left = (this.calls.get(key) ?? []).filter((t) => t !== slot);
