@@ -51,7 +51,8 @@ import type { IDataExplorerProvider } from './data-explorer-provider';
 import type { DataExplorerProviderOptions } from './data-explorer-types';
 import type { CliInstalledPlugin } from './installed-plugin';
 import type { ICliConfigProvider, ICliConfigService } from './config/config-types';
-import type { CliConfigSectionDefinition, CliConfigSettingDefinition, CliStoredConfigProvider } from './config/stored-config-provider';
+import { cliConfigSettingData, type CliConfigSectionDefinition, type CliConfigSettingDefinition, type CliStoredConfigProvider } from './config/stored-config-provider';
+import type { CliConfigChoiceProvider, CliConfigChoicesDeclaration, CliConfigConnectionDeclaration, CliConfigItems, CliConfigVisibleWhen } from './config/config-choices';
 import type { ICliConfigStore } from './config/config-store';
 import type { CliEventSubscribersRegistrar, ICliEventBus } from './events';
 import type { CliConfigEntryType, CliConfigValidation, CliConfigValue } from './config/config-types';
@@ -113,6 +114,16 @@ export interface CliPluginConfigManifestEntry {
     requiresRestart?: boolean;
     /** True for a `secret` (and a `sensitive` setting): its value is never returned. */
     sensitive?: boolean;
+    /** Form hints as the entry declares them (an older server or Console ignores them): the install dialog shows the same inputs. */
+    editor?: string;
+    choices?: CliConfigChoicesDeclaration;
+    connection?: CliConfigConnectionDeclaration;
+    placeholder?: string;
+    unit?: string;
+    group?: string;
+    advanced?: boolean;
+    visibleWhen?: CliConfigVisibleWhen;
+    items?: CliConfigItems;
 }
 
 /** The `qodalis.config` block of a server plugin's package.json. */
@@ -123,7 +134,8 @@ export interface CliPluginConfigManifest {
 }
 
 /** A setting as an entry declares it (the data of a `CliConfigSettingDefinition`). */
-type CliPluginSettingLike = Pick<CliConfigSettingDefinition, 'key' | 'label' | 'description' | 'type' | 'default' | 'validation' | 'required' | 'requiresRestart' | 'sensitive'>;
+type CliPluginSettingLike = Pick<CliConfigSettingDefinition, 'key' | 'label' | 'description' | 'type' | 'default' | 'validation' | 'required' | 'requiresRestart' | 'sensitive'> &
+    Partial<Pick<CliConfigSettingDefinition, 'editor' | 'choices' | 'connection' | 'placeholder' | 'unit' | 'group' | 'advanced' | 'visibleWhen' | 'items'>>;
 
 /** The `qodalis.config` block of a package from the settings its entry asks for (one section). */
 export function cliPluginConfigManifest(settings: readonly CliPluginSettingLike[]): CliPluginConfigManifest {
@@ -139,6 +151,15 @@ export function cliPluginConfigManifest(settings: readonly CliPluginSettingLike[
             ...(s.required || s.validation?.required ? { required: true } : {}),
             ...(s.requiresRestart ? { requiresRestart: true } : {}),
             ...(sensitive ? { sensitive: true } : {}),
+            ...(s.editor ? { editor: s.editor } : {}),
+            ...(s.choices ? { choices: JSON.parse(JSON.stringify(s.choices)) } : {}),
+            ...(s.connection ? { connection: JSON.parse(JSON.stringify(s.connection)) } : {}),
+            ...(s.placeholder !== undefined ? { placeholder: s.placeholder } : {}),
+            ...(s.unit !== undefined ? { unit: s.unit } : {}),
+            ...(s.group !== undefined ? { group: s.group } : {}),
+            ...(s.advanced ? { advanced: true } : {}),
+            ...(s.visibleWhen ? { visibleWhen: JSON.parse(JSON.stringify(s.visibleWhen)) } : {}),
+            ...(s.items ? { items: { fields: s.items.fields.map((f) => cliConfigSettingData(f) as CliConfigSettingDefinition), ...(s.items.keyField ? { keyField: s.items.keyField } : {}) } } : {}),
         };
     });
     const empty = (v: CliConfigValue) => v === null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && v.length === 0);
@@ -178,6 +199,11 @@ export interface CliPluginBuilder {
     addProcessor(processor: ICliCommandProcessor): unknown;
     addModule(module: ICliModule): unknown;
     addConfigProvider(provider: ICliConfigProvider): unknown;
+    /**
+     * Registers a choice provider (`choices: { provider: id }` of a setting; `GET /api/v1/qcli/config/choices/{id}`). Servers before it lack
+     * the method. Throws when the id is taken.
+     */
+    addChoiceProvider?(id: string, provider: CliConfigChoiceProvider): unknown;
     /** Adds a page to the Qodalis Console (`CliBuilder.addConsoleExtension`). */
     addConsoleExtension(extension: CliConsoleExtension): unknown;
     /** @deprecated Use `addConsoleExtension`; the same method under its old name. */

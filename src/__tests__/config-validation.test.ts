@@ -99,7 +99,7 @@ describe('validateCliConfigValue: types', () => {
     });
 
     it('covers every entry type', () => {
-        expect(CLI_CONFIG_ENTRY_TYPES).toEqual(['string', 'number', 'boolean', 'string[]', 'enum', 'secret', 'json', 'duration', 'url']);
+        expect(CLI_CONFIG_ENTRY_TYPES).toEqual(['string', 'number', 'boolean', 'string[]', 'enum', 'secret', 'json', 'duration', 'url', 'connection']);
     });
 });
 

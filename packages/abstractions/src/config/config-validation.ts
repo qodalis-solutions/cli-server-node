@@ -1,4 +1,5 @@
 import { CLI_SECRET_NAME_PATTERN } from '../secrets';
+import { CLI_CONNECTION_NAME_PATTERN } from './config-choices';
 import type { CliConfigEntry, CliConfigEntryType, CliConfigSecretRefValue, CliConfigValue } from './config-types';
 
 const DURATION = /^(\d+)(ms|s|m|h|d)$/;
@@ -69,10 +70,12 @@ function matches(pattern: string, value: string): boolean {
  * - `enum`: one of `options`.
  * - `string[]`: an array of strings; `min`/`max` the item count, `pattern` and `options` each item.
  * - `duration`: `<integer><ms|s|m|h|d>`; `min`/`max` in milliseconds.
- * - `json`: any JSON value.
+ * - `json`: any JSON value; with `items`, rows (see {@link validateCliConfigItems}).
+ * - `connection`: `''` (the default connection), a connection name, or `none` when the setting is `connection.optional`; whether the
+ *   connection exists is the connections service's check.
  * - `required`: not `''`, not `[]`.
  */
-export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'validation' | 'default'>, value: unknown): string | undefined {
+export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'validation' | 'default' | 'connection' | 'items'>, value: unknown): string | undefined {
     const rules = entry.validation ?? {};
     if (value === null || value === undefined) {
         return rules.required && isEmpty(entry.default) ? 'is required' : undefined;
@@ -144,10 +147,59 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
             return undefined;
         }
         case 'json':
-            return isJson(value) ? undefined : 'must be a JSON value';
+            if (!isJson(value)) return 'must be a JSON value';
+            return entry.items ? validateCliConfigItems(entry.items, value) : undefined;
+        case 'connection': {
+            if (typeof value !== 'string') return 'must be a connection name';
+            if (value === '') return undefined;
+            if (value === 'none') return entry.connection?.optional ? undefined : 'a connection is required';
+            if (value === 'default') return 'must be a connection name, or empty for the default one';
+            return CLI_CONNECTION_NAME_PATTERN.test(value) ? undefined : 'must be a connection name: letters, digits, _, . and - (at most 64 characters)';
+        }
         default:
             return `unknown type ${String(entry.type)}`;
     }
+}
+
+/**
+ * Checks the rows of a `json` setting declared with `items`: an array of objects (with `keyField`: an object of objects keyed by that
+ * field, a row's own `keyField` value, when present, equal to its key). Every field is checked with its type and rules; a missing
+ * `required` field and a field the declaration does not know are errors. The message names the row and the field: `[2].name: is required`
+ * (the index counts from 0; with `keyField` the row's key stands in its place: `[main].endpoint: ...`).
+ */
+export function validateCliConfigItems(items: NonNullable<CliConfigEntry['items']>, value: unknown): string | undefined {
+    const rows: Array<[string, unknown]> = [];
+    if (items.keyField) {
+        if (!isPlainObject(value)) return `must be an object keyed by ${items.keyField}`;
+        for (const [k, row] of Object.entries(value)) rows.push([k, row]);
+    } else {
+        if (!Array.isArray(value)) return 'must be a list of rows';
+        value.forEach((row, i) => rows.push([String(i), row]));
+    }
+    const known = new Set(items.fields.map((f) => f.key));
+    for (const [id, row] of rows) {
+        const at = `[${id}]`;
+        if (!isPlainObject(row)) return `${at}: must be an object`;
+        if (items.keyField) {
+            const own = row[items.keyField];
+            if (own !== undefined && own !== id) return `${at}.${items.keyField}: must equal the key '${id}'`;
+            const keyDefinition = items.fields.find((f) => f.key === items.keyField);
+            if (keyDefinition) {
+                const error = validateCliConfigValue(keyDefinition, id);
+                if (error) return `${at}.${items.keyField}: ${error}`;
+            }
+        }
+        for (const key of Object.keys(row)) if (!known.has(key)) return `${at}.${key}: unknown field`;
+        for (const field of items.fields) {
+            if (field.key === items.keyField && row[field.key] === undefined) continue;
+            const present = row[field.key];
+            if ((present === undefined || present === null || present === '') && (field.required || field.validation?.required) && isEmpty(field.default)) return `${at}.${field.key}: is required`;
+            if (present === undefined) continue;
+            const error = validateCliConfigValue(field, present);
+            if (error) return `${at}.${field.key}: ${error}`;
+        }
+    }
+    return undefined;
 }
 
 const TRUE = new Set(['true', 'yes', 'on', '1']);

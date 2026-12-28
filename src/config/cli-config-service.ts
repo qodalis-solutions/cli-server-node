@@ -14,6 +14,8 @@ import {
     isCliConfigWriter,
     validateCliConfigValue,
     type AuditEntry,
+    type CliConfigChoice,
+    type CliConfigConnectionHook,
     type CliConfigContext,
     type CliConfigEntry,
     type CliConfigEntryView,
@@ -32,6 +34,7 @@ import {
     type ICliServerRestart,
 } from '@qodalis/cli-server-abstractions';
 import { CliConfigRegistry, DEFAULT_CONFIG_PROVIDER_ORDER } from './cli-config-registry';
+import type { CliConfigChoices } from './cli-config-choices';
 import { createLogger } from '../utils/logger';
 
 const logger = createLogger('Config');
@@ -48,6 +51,10 @@ export interface CliConfigServiceOptions {
     instanceId?: () => string | undefined;
     /** The restart service: a change to a `requiresRestart` entry is marked pending (`config:<provider>.<section>.<key>`). */
     restart?: () => ICliServerRestart | undefined;
+    /** The choice providers (`builder.choices`): a setting with `choices` is checked against its provider on write, `choices()` serves the lists. */
+    choices?: () => CliConfigChoices | undefined;
+    /** The connections service's part of the `connection` setting type (existence, kind, `resolved`); undefined until it exists: then the type is checked for syntax only. */
+    connections?: () => CliConfigConnectionHook | undefined;
     /** Called with the message when a request failed because a store could not be reached (503 `store_unavailable`): the host marks the `config` health entry failing and pings the stores until they answer (contract 40). */
     onStoreUnavailable?: (message: string) => void;
 }
@@ -84,6 +91,14 @@ export function toCliConfigEntryView(entry: CliConfigEntry, writable: boolean): 
         ...(entry.required ? { required: true } : {}),
         ...(entry.editor ? { editor: entry.editor } : {}),
         ...(sensitive && entry.secretRef ? { secretRef: entry.secretRef } : {}),
+        ...(entry.choices ? { choices: entry.choices } : {}),
+        ...(entry.connection ? { connection: entry.connection } : {}),
+        ...(entry.placeholder !== undefined ? { placeholder: entry.placeholder } : {}),
+        ...(entry.unit !== undefined ? { unit: entry.unit } : {}),
+        ...(entry.group !== undefined ? { group: entry.group } : {}),
+        ...(entry.advanced ? { advanced: true } : {}),
+        ...(entry.visibleWhen ? { visibleWhen: entry.visibleWhen } : {}),
+        ...(entry.items ? { items: entry.items } : {}),
     };
 }
 
@@ -176,8 +191,44 @@ export class CliConfigService implements ICliConfigService {
             writable: writer && context.hasPermission(CliConfigPermissions.Write),
             storage: cliConfigProviderStorageOf(provider),
             ...(store ? { store } : {}),
-            sections: (sections ?? []).map((s) => toCliConfigSectionView(s, writer)),
+            sections: (sections ?? []).map((s) => this.withResolved(toCliConfigSectionView(s, writer))),
         };
+    }
+
+    /** A `connection` entry gains `resolved` once the connections service exists (until then the entry is returned as stored). */
+    private withResolved(section: CliConfigSectionView): CliConfigSectionView {
+        const hook = this.options.connections?.();
+        if (!hook) return section;
+        for (const entry of section.entries) {
+            if (entry.type === 'connection' && typeof entry.value === 'string') entry.resolved = hook.resolve(entry.connection ?? {}, entry.value);
+        }
+        return section;
+    }
+
+    async choices(
+        providerId: string,
+        request: { q?: string; params: Record<string, string> },
+        context: CliConfigContext,
+    ): Promise<{ items: CliConfigChoice[]; total: number }> {
+        this.requirePermission(context, CliConfigPermissions.Read);
+        const choices = this.options.choices?.();
+        if (!choices?.has(providerId)) throw new CliConfigError(404, `unknown choice provider: ${providerId}`, undefined, undefined, 'unknown_choice_provider');
+        return choices.list(providerId, { ...(request.q ? { q: request.q } : {}), params: request.params ?? {}, caller: context });
+    }
+
+    /** The value(s) of a setting with `choices` that its provider does not offer (unless `allowCustom`): the message, or undefined. An unknown provider is not checked. */
+    private async checkChoices(entry: CliConfigEntryView, value: CliConfigValue, context: CliConfigContext): Promise<string | undefined> {
+        const declaration = entry.choices;
+        const choices = this.options.choices?.();
+        if (!declaration || declaration.allowCustom || !choices?.has(declaration.provider)) return undefined;
+        if (entry.type !== 'string' && entry.type !== 'string[]') return undefined;
+        const params = Object.fromEntries(Object.entries(declaration.params ?? {}).map(([k, v]) => [k, String(v)]));
+        for (const item of typeof value === 'string' ? [value] : Array.isArray(value) ? value : []) {
+            if (typeof item !== 'string' || item === '') continue;
+            const offered = await choices.list(declaration.provider, { q: item, params, caller: context });
+            if (!offered.items.some((c) => c.value === item && c.disabled !== true)) return `'${item}' is not one of the options of ${declaration.provider}`;
+        }
+        return undefined;
     }
 
     /** The store providers use unless they have their own: its own description (`custom` when it has none). */
@@ -266,6 +317,15 @@ export class CliConfigService implements ICliConfigService {
             }
             const error = validateCliConfigValue(entry, value);
             if (error) errors[key] = error;
+            else if (value !== null) {
+                const view = before.entries.find((e) => e.key === key)!;
+                const choiceError = await this.checkChoices(view, value, context);
+                if (choiceError) errors[key] = choiceError;
+                else if (entry.type === 'connection' && typeof value === 'string') {
+                    const connectionError = await this.options.connections?.()?.check(entry.connection ?? {}, value);
+                    if (connectionError) errors[key] = connectionError;
+                }
+            }
         }
         if (Object.keys(errors).length === 0) {
             Object.assign(errors, await provider.validate(sectionId, changes as Record<string, CliConfigValue>, context));
