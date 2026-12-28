@@ -225,8 +225,7 @@ export class CliConfigService implements ICliConfigService {
         const params = Object.fromEntries(Object.entries(declaration.params ?? {}).map(([k, v]) => [k, String(v)]));
         for (const item of typeof value === 'string' ? [value] : Array.isArray(value) ? value : []) {
             if (typeof item !== 'string' || item === '') continue;
-            const offered = await choices.list(declaration.provider, { q: item, params, caller: context });
-            if (!offered.items.some((c) => c.value === item && c.disabled !== true)) return `'${item}' is not one of the options of ${declaration.provider}`;
+            if (!(await choices.offers(declaration.provider, item, { params, caller: context }))) return `'${item}' is not one of the options of ${declaration.provider}`;
         }
         return undefined;
     }

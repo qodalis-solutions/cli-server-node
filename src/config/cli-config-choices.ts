@@ -9,7 +9,7 @@ export const CLI_CONFIG_CHOICES_MAX = 50;
  * `addChoiceProvider` (or the `choices` of their mountable result). A provider registered with a permission answers an empty list to a caller without it.
  */
 export class CliConfigChoices {
-    private readonly providers = new Map<string, { provider: CliConfigChoiceProvider; permissions: string[] }>();
+    private readonly providers = new Map<string, { provider: CliConfigChoiceProvider; permissions: string[]; has?: CliChoiceProviderOptions['has'] }>();
 
     /** Registers a provider. Throws on an invalid id or one already taken (unless `options.replace`). */
     add(id: string, provider: CliConfigChoiceProvider, options: CliChoiceProviderOptions = {}): void {
@@ -17,7 +17,22 @@ export class CliConfigChoices {
         if (typeof provider !== 'function') throw new Error(`invalid choice provider: ${id}`);
         if (this.providers.has(id) && options.replace !== true) throw new Error(`choice provider already registered: ${id}`);
         const permissions = (Array.isArray(options.permission) ? options.permission : options.permission ? [options.permission] : []).filter((p) => typeof p === 'string' && p);
-        this.providers.set(id, { provider, permissions });
+        this.providers.set(id, { provider, permissions, ...(typeof options.has === 'function' ? { has: options.has } : {}) });
+    }
+
+    /**
+     * Whether the provider offers exactly the value (an option that is not disabled): its own `has` when it has one, else its whole answer scanned
+     * without the cap of 50 (asked with the value as `q`, then without). A caller without the provider's permission gets false, as from `list`.
+     */
+    async offers(id: string, value: string, request: CliConfigChoiceRequest): Promise<boolean> {
+        const entry = this.providers.get(id);
+        if (!entry) throw new Error(`unknown choice provider: ${id}`);
+        const caller = request.caller;
+        if (entry.permissions.length && caller && !entry.permissions.some((p) => caller.hasPermission(p))) return false;
+        if (entry.has) return (await entry.has(value, { ...request, params: { ...request.params } })) === true;
+        const found = (all: CliConfigChoice[] | undefined): boolean => (all ?? []).some((c) => c && c.value === value && c.disabled !== true);
+        if (found(await entry.provider({ ...request, q: value, params: { ...request.params } }))) return true;
+        return found(await entry.provider({ ...request, q: undefined, params: { ...request.params } }));
     }
 
     /** The options of a provider for no caller in particular, unfiltered by permission and not capped: to name ids (labels), never to show a list. Empty for an unknown id. */
