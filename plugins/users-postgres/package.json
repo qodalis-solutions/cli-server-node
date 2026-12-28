@@ -51,14 +51,22 @@
         "config": {
             "entries": [
                 {
-                    "key": "connectionString",
-                    "label": "Connection string",
-                    "description": "postgres://user:password@host:5432/database (kept as a secret, never returned)",
-                    "type": "secret",
+                    "key": "connection",
+                    "label": "Database",
+                    "description": "The PostgreSQL connection that keeps the users; empty: the default SQL connection when it is a PostgreSQL one",
+                    "type": "connection",
                     "default": null,
                     "required": true,
                     "requiresRestart": true,
-                    "sensitive": true
+                    "connection": {
+                        "types": [
+                            "postgres"
+                        ],
+                        "legacy": {
+                            "from": "connectionString",
+                            "type": "postgres"
+                        }
+                    }
                 },
                 {
                     "key": "schema",
