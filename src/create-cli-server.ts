@@ -13,7 +13,7 @@ import { CliPromptStreams } from './services/cli-prompt-streams';
 import { createCliEventsController } from './controllers/cli-events-controller';
 import { createCliCacheController } from './controllers/cli-cache-controller';
 import { CliCacheCommandProcessor } from './processors/cli-cache-command-processor';
-import { CliSecrets, CliSecretsCommandProcessor, DEFAULT_SECRET_SETTINGS, SECRET_EXPIRY_HEALTH_ID, SECRET_EXPIRING_EVENT, SecretExpiryMonitor, SecretUsageStore, createSecretsConfigProvider, type SecretSettings, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
+import { CliSecrets, CliSecretsCommandProcessor, DEFAULT_SECRET_SETTINGS, SECRET_EXPIRY_HEALTH_ID, SECRET_EXPIRING_EVENT, SecretExpiryMonitor, SecretUsageStore, createSecretsConfigProvider, type SecretSettings, ConfigStoreSecretStore, JsonFileSecretStore, createConfigSecretResolver, createSecretsRouter, findPlainTextSettings, generateSecretKey, migratePlainTextSettings, settingsUsing, loadSecretKeys, parseKnownEnvironments, resolveSecretEnvironment, settingsRenameRewriter, type CliSecretKeys, type CliSecretsApiOptions } from './secrets';
 import { CliCache, CliCachePluginService } from './cache/cli-cache';
 import { CONFIG_RELOAD_HEALTH_ID, CONFIG_RELOAD_TITLE, ConfigReloader } from './config/config-reloader';
 import { MemoryCacheStore } from './cache/memory-cache-store';
@@ -417,6 +417,11 @@ export interface CliServerOptions {
      * older keys that still open records until `secrets rekey`. Records go to `file` (`QCLI_SECRETS_FILE`, default `<dataDir>/secrets.json`),
      * or into the default settings store when that one is shared (Redis, database), or into the host's `store`.
      */
+    /**
+     * The environment this server runs in (`dev`, `staging`, `prod`, lower case letters, digits and `-`; default `QCLI_ENVIRONMENT`, else none).
+     * A secret can have a value of its own per environment; this server reads its own environment's value, else the base value.
+     */
+    environment?: string;
     secrets?: { key?: string | Buffer; previousKeys?: Array<string | Buffer>; store?: ICliSecretStore; file?: string; revealRateLimit?: { max: number; windowMs: number } };
     /**
      * Connections (named, typed ways to reach a database, Redis, a broker; one default per kind). Records go to `file` (`QCLI_CONNECTIONS_FILE`, default
@@ -555,6 +560,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         code: { key: options.secrets?.key, previousKeys: options.secrets?.previousKeys },
         allowGenerated: false,
     });
+    // A wrong environment name stops the server before anything runs
+    const secretEnvironment = resolveSecretEnvironment(options.environment);
     const { basePath = '/api/qcli', cors: corsOption, configure, enableShell = false, shell, trustProxy = false } = options;
     // The live list of allowed origins (CORS, sockets, MCP, CSRF): the `cors` config provider changes its items
     const allowedOrigins: string[] = [...(options.allowedOrigins ?? [])];
@@ -1065,10 +1072,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             }));
     });
     // Shared secrets to point a secret setting at; the names are secrets:read business
-    builder.choices.add('secrets', async ({ caller }) => {
-        const secrets = builder.secrets;
+    builder.choices.add('secrets', async ({ caller: context }) => {
+        const secrets = builder.secrets as CliSecrets | undefined;
+        const caller = context;
         if (!secrets || (caller && !caller.hasPermission('secrets:read'))) return [];
-        return (await secrets.list({ owner: null, managed: false })).items.map((s) => ({ value: s.name, ...(s.description ? { description: s.description } : {}), ...(s.readable ? {} : { disabled: true, badge: 'unreadable' }) }));
+        // Only what the caller may read (the rules of the vault); a caller with no identity (no sign-in) sees all
+        const person = caller ? { kind: 'person' as const, ...(caller.caller?.userId ? { userId: caller.caller.userId } : {}), ...(caller.caller?.userName ? { userName: caller.caller.userName } : {}), ...(caller.caller?.groups ? { groups: caller.caller.groups } : {}), ...(caller.caller?.tokenId ? { tokenId: caller.caller.tokenId } : {}), admin: caller.hasPermission('secrets:admin') } : { kind: 'person' as const, admin: true };
+        return (await secrets.forCaller(person).list({ owner: null, managed: false })).items.map((s) => ({ value: s.name, ...(s.description ? { description: s.description } : {}), ...(s.readable ? {} : { disabled: true, badge: 'unreadable' }) }));
     });
     if (mcpOptions && cliRoutes) {
         mcpFeatureProviders.push(new NotificationsMcpToolProvider(notifications, notificationViewer));
@@ -1327,7 +1337,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 caller: (req) => {
                     const ctx = req.qcliServerAuth;
                     const hasPermission = (permission: string): boolean => (ctx && serverAuth ? authHasPermission(serverAuth, ctx, permission) : !anonymousRefusal([permission]));
-                    return { ...(ctx ? { caller: { userId: ctx.userId, userName: ctx.userName, permissions: [] } } : {}), via: 'api', hasPermission };
+                    return { ...(ctx ? { caller: { userId: ctx.userId, userName: ctx.userName, permissions: [], ...(ctx.groups ? { groups: ctx.groups } : {}), ...(ctx.tokenId ? { tokenId: ctx.tokenId } : {}) } } : {}), via: 'api', hasPermission };
                 },
             }),
         );
@@ -1767,6 +1777,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 redact: registerSecretRedaction,
                 keepVersions: () => secretSettings.keepVersions,
                 dueSoonDays: () => secretSettings.dueSoonDays,
+                ...(secretEnvironment ? { environment: secretEnvironment } : {}),
+                environments: () => parseKnownEnvironments(secretSettings.environments),
                 usage,
                 publish: (name, change) => void Promise.resolve(secretsBus.publish(CLI_SECRETS_CHANGED_EVENT, { name, change, origin: instanceId })).catch(() => undefined),
             });
@@ -1813,6 +1825,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             // Secret settings: stored providers keep them in the vault as references (those registered before the vault get the resolver now)
             builder.configRegistry.setSecretResolver(createConfigSecretResolver(secrets));
             secrets.addUsageProvider((name) => settingsUsing(builder.configRegistry, name));
+            secrets.addRenameRewriter(settingsRenameRewriter(builder.configRegistry));
             secretsApi = {
                 secrets,
                 backend: store instanceof JsonFileSecretStore ? 'file' : store instanceof ConfigStoreSecretStore ? 'settings-store' : 'custom',
@@ -1828,6 +1841,17 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     return !anonymousRefusal([permission]);
                 },
                 allowAnonymous: (permission) => !anonymousRefusal([permission]),
+                callerPerson: () => {
+                    const ctx = getCliCaller();
+                    return {
+                        kind: 'person' as const,
+                        ...(ctx?.userId ? { userId: ctx.userId } : {}),
+                        ...(ctx?.userName ? { userName: ctx.userName } : {}),
+                        ...(ctx?.groups ? { groups: ctx.groups } : {}),
+                        ...(ctx?.tokenId ? { tokenId: ctx.tokenId } : {}),
+                        admin: ctx && serverAuth ? authHasPermission(serverAuth, ctx, 'secrets:admin') : !anonymousRefusal(['secrets:admin']),
+                    };
+                },
                 ...(options.secrets?.revealRateLimit ? { revealRateLimit: options.secrets.revealRateLimit } : {}),
                 inputDir: join(dataDir, 'secrets-input'),
                 auditEntries: async (name) => {
@@ -1874,6 +1898,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.connectionHook = createConnectionHook(connections);
             connections.addUsageProvider((name) => settingsUsingConnection(builder.configRegistry, connections, name));
             secrets.addUsageProvider((name) => connections.secretUsage(name));
+            secrets.addRenameRewriter(async (renames) => ({ kind: 'connections' as const, ...(await connections.rewriteSecretRefs(renames)) }));
             connectionsApi = {
                 connections,
                 ...(options.connections?.rateLimit ? { rateLimit: options.connections.rateLimit } : {}),

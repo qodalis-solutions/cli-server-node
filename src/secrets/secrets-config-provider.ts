@@ -4,9 +4,11 @@ import { CliStoredConfigProvider } from '@qodalis/cli-server-abstractions';
 export interface SecretSettings {
     keepVersions: number;
     dueSoonDays: number;
+    /** The environments a secret can have a value for (spec 1b.6), comma separated. */
+    environments: string;
 }
 
-export const DEFAULT_SECRET_SETTINGS: Readonly<SecretSettings> = { keepVersions: 10, dueSoonDays: 14 };
+export const DEFAULT_SECRET_SETTINGS: Readonly<SecretSettings> = { keepVersions: 10, dueSoonDays: 14, environments: 'dev, staging, prod' };
 
 /** `secrets`: how many replaced versions a secret keeps and how early a secret counts as due soon (spec 1b.2, 1b.3). */
 export function createSecretsConfigProvider(live: SecretSettings): CliStoredConfigProvider {
@@ -46,6 +48,18 @@ export function createSecretsConfigProvider(live: SecretSettings): CliStoredConf
                         group: 'Expiry',
                         apply: (value) => {
                             live.dueSoonDays = typeof value === 'number' ? value : DEFAULT_SECRET_SETTINGS.dueSoonDays;
+                        },
+                    },
+                    {
+                        key: 'environments',
+                        label: 'Environments',
+                        description: 'The environments a secret can have its own value for (comma separated, lower case). The server runs in one of them (QCLI_ENVIRONMENT) and reads its value, else the base value',
+                        type: 'string',
+                        default: DEFAULT_SECRET_SETTINGS.environments,
+                        placeholder: 'dev, staging, prod',
+                        group: 'Environments',
+                        apply: (value) => {
+                            live.environments = typeof value === 'string' ? value : DEFAULT_SECRET_SETTINGS.environments;
                         },
                     },
                 ],

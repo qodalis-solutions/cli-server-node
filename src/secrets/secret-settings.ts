@@ -10,7 +10,7 @@ import {
     type ICliConfigProvider,
 } from '@qodalis/cli-server-abstractions';
 import type { CliConfigRegistry } from '../config/cli-config-registry';
-import type { CliPlainTextSetting, CliSecretUse, CliSecrets } from './cli-secrets';
+import type { CliPlainTextSetting, CliSecretUse, CliSecrets, SecretRenameRewriter } from './cli-secrets';
 
 /** A secret setting as a stored provider reports it (`CliStoredConfigProvider.storedSecrets`). */
 interface StoredSecretProvider extends ICliConfigProvider {
@@ -89,6 +89,37 @@ export function settingsUsing(registry: CliConfigRegistry, name: string): CliSec
     return stored(registry)
         .filter((s) => isSecretReference(s.stored) && secretReferenceName(s.stored) === name)
         .map((s) => ({ kind: 'setting' as const, provider: s.provider.id, section: s.section, key: s.key }));
+}
+
+/** Points the settings that refer to a renamed shared secret (`name` or `name#field`) at its new name; `undo` puts the old references back. */
+export function settingsRenameRewriter(registry: CliConfigRegistry): SecretRenameRewriter {
+    return async (renames) => {
+        await registry.ready().catch(() => undefined);
+        const done: Array<{ provider: StoredSecretProvider; section: string; key: string; before: string }> = [];
+        const write = async (provider: StoredSecretProvider, section: string, key: string, reference: string): Promise<void> => {
+            if (!isCliConfigWriter(provider)) throw new Error(`${provider.id} cannot be changed`);
+            await provider.update(section, { [key]: { secretRef: reference } } as never, undefined, { hasPermission: () => true });
+        };
+        const undo = async (): Promise<void> => {
+            for (const d of done.reverse()) await write(d.provider, d.section, d.key, secretReferenceName(d.before)).catch(() => undefined);
+        };
+        try {
+            for (const s of stored(registry)) {
+                if (!isSecretReference(s.stored)) continue;
+                const ref = secretReferenceName(s.stored);
+                const hash = ref.indexOf('#');
+                const base = hash < 0 ? ref : ref.slice(0, hash);
+                const to = renames.get(base);
+                if (!to) continue;
+                await write(s.provider, s.section, s.key, `${to}${hash < 0 ? '' : ref.slice(hash)}`);
+                done.push({ provider: s.provider, section: s.section, key: s.key, before: s.stored });
+            }
+        } catch (err) {
+            await undo();
+            throw err;
+        }
+        return { updated: done.length, kind: 'settings', undo };
+    };
 }
 
 /** The secret settings that hold a literal (not a reference) in their store. */

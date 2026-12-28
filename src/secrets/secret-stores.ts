@@ -3,6 +3,8 @@ import * as path from 'node:path';
 import {
     CliConfigConflictError,
     SecretConflictError,
+    secretKey,
+    type CliSecretFolderRecord,
     type CliPluginLogger,
     type CliSecretRecord,
     type ICliConfigStore,
@@ -10,6 +12,9 @@ import {
 } from '@qodalis/cli-server-abstractions';
 
 export { SecretConflictError };
+
+/** The key a record is stored under. */
+const keyOf = (record: CliSecretRecord): string => secretKey(record.name, record.environment);
 
 function checkVersion(name: string, current: CliSecretRecord | undefined, expectedVersion: number | undefined): void {
     if (expectedVersion !== undefined && (current?.version ?? 0) !== expectedVersion) throw new SecretConflictError(name);
@@ -22,6 +27,7 @@ function checkVersion(name: string, current: CliSecretRecord | undefined, expect
 export class JsonFileSecretStore implements ICliSecretStore {
     readonly shared = false;
     private items?: Map<string, CliSecretRecord>;
+    private folders?: Map<string, CliSecretFolderRecord>;
 
     constructor(
         readonly file: string,
@@ -31,29 +37,35 @@ export class JsonFileSecretStore implements ICliSecretStore {
     private load(): Map<string, CliSecretRecord> {
         if (this.items) return this.items;
         const items = new Map<string, CliSecretRecord>();
+        const folders = new Map<string, CliSecretFolderRecord>();
         if (fs.existsSync(this.file)) {
             const text = fs.readFileSync(this.file, 'utf8');
             try {
-                const parsed = text.trim() ? (JSON.parse(text) as { items?: unknown }) : {};
-                if (!parsed || typeof parsed !== 'object' || (parsed.items !== undefined && !Array.isArray(parsed.items))) throw new Error('not a secrets file');
+                const parsed = text.trim() ? (JSON.parse(text) as { items?: unknown; folders?: unknown }) : {};
+                if (!parsed || typeof parsed !== 'object' || (parsed.items !== undefined && !Array.isArray(parsed.items)) || (parsed.folders !== undefined && !Array.isArray(parsed.folders))) throw new Error('not a secrets file');
                 for (const item of (parsed.items ?? []) as CliSecretRecord[]) {
-                    if (item && typeof item.name === 'string') items.set(item.name, item);
+                    if (item && typeof item.name === 'string') items.set(keyOf(item), item);
+                }
+                for (const folder of (parsed.folders ?? []) as CliSecretFolderRecord[]) {
+                    if (folder && typeof folder.path === 'string') folders.set(folder.path, folder);
                 }
             } catch (err) {
                 const aside = `${this.file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
                 fs.renameSync(this.file, aside);
                 items.clear();
+                folders.clear();
                 this.logger?.warn(`secrets file ${this.file} is corrupt (${(err as Error).message}); moved to ${path.basename(aside)}, starting empty`);
             }
         }
         this.items = items;
+        this.folders = folders;
         return items;
     }
 
-    private save(items: Map<string, CliSecretRecord>): void {
+    private save(items: Map<string, CliSecretRecord>, folders: Map<string, CliSecretFolderRecord> = this.folders ?? new Map()): void {
         fs.mkdirSync(path.dirname(path.resolve(this.file)), { recursive: true });
         const temp = `${this.file}.${process.pid}.tmp`;
-        fs.writeFileSync(temp, `${JSON.stringify({ format: 1, items: [...items.values()] }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+        fs.writeFileSync(temp, `${JSON.stringify({ format: 1, items: [...items.values()], ...(folders.size ? { folders: [...folders.values()] } : {}) }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
         fs.chmodSync(temp, 0o600);
         fs.renameSync(temp, this.file);
     }
@@ -62,33 +74,58 @@ export class JsonFileSecretStore implements ICliSecretStore {
         return [...this.load().values()].map((r) => ({ ...r }));
     }
 
-    async get(name: string): Promise<CliSecretRecord | undefined> {
-        const r = this.load().get(name);
+    async get(key: string): Promise<CliSecretRecord | undefined> {
+        const r = this.load().get(key);
         return r ? { ...r } : undefined;
     }
 
     async put(record: CliSecretRecord, expectedVersion?: number): Promise<void> {
         const items = this.load();
-        checkVersion(record.name, items.get(record.name), expectedVersion);
+        const key = keyOf(record);
+        checkVersion(key, items.get(key), expectedVersion);
         const next = new Map(items);
-        next.set(record.name, { ...record });
+        next.set(key, { ...record });
         this.save(next);
         this.items = next;
     }
 
-    async delete(name: string): Promise<boolean> {
+    async delete(key: string): Promise<boolean> {
         const items = this.load();
-        if (!items.has(name)) return false;
+        if (!items.has(key)) return false;
         const next = new Map(items);
-        next.delete(name);
+        next.delete(key);
         this.save(next);
         this.items = next;
+        return true;
+    }
+
+    async listFolders(): Promise<CliSecretFolderRecord[]> {
+        this.load();
+        return [...this.folders!.values()].map((f) => ({ ...f, rules: f.rules.map((r) => ({ ...r })) }));
+    }
+
+    async putFolder(folder: CliSecretFolderRecord): Promise<void> {
+        const items = this.load();
+        const next = new Map(this.folders);
+        next.set(folder.path, { ...folder });
+        this.save(items, next);
+        this.folders = next;
+    }
+
+    async deleteFolder(path: string): Promise<boolean> {
+        const items = this.load();
+        if (!this.folders!.has(path)) return false;
+        const next = new Map(this.folders);
+        next.delete(path);
+        this.save(items, next);
+        this.folders = next;
         return true;
     }
 }
 
 const PROVIDER = 'qcli.secrets';
 const SECTION = 'items';
+const FOLDERS_SECTION = 'folders';
 
 /** Records in the server's settings store (provider `qcli.secrets`, section `items`, one key per name holding the record's JSON): copies of a server sharing the store share the records. */
 export class ConfigStoreSecretStore implements ICliSecretStore {
@@ -111,17 +148,18 @@ export class ConfigStoreSecretStore implements ICliSecretStore {
         return Object.values(values).map((v) => ConfigStoreSecretStore.parse(v)).filter((r): r is CliSecretRecord => !!r);
     }
 
-    async get(name: string): Promise<CliSecretRecord | undefined> {
+    async get(key: string): Promise<CliSecretRecord | undefined> {
         const { values } = await this.store.read(PROVIDER, SECTION);
-        return ConfigStoreSecretStore.parse(values[name]);
+        return ConfigStoreSecretStore.parse(values[key]);
     }
 
     async put(record: CliSecretRecord, expectedVersion?: number): Promise<void> {
+        const key = keyOf(record);
         for (let attempt = 0; ; attempt++) {
             const section = await this.store.read(PROVIDER, SECTION);
-            checkVersion(record.name, ConfigStoreSecretStore.parse(section.values[record.name]), expectedVersion);
+            checkVersion(key, ConfigStoreSecretStore.parse(section.values[key]), expectedVersion);
             try {
-                await this.store.write(PROVIDER, SECTION, { [record.name]: JSON.stringify(record) }, section.version);
+                await this.store.write(PROVIDER, SECTION, { [key]: JSON.stringify(record) }, section.version);
                 return;
             } catch (err) {
                 // Another copy wrote another name meanwhile: look again (the version check above still guards this name)
@@ -136,6 +174,45 @@ export class ConfigStoreSecretStore implements ICliSecretStore {
             if (!(name in section.values)) return false;
             try {
                 await this.store.write(PROVIDER, SECTION, { [name]: null }, section.version);
+                return true;
+            } catch (err) {
+                if (!(err instanceof CliConfigConflictError) || attempt >= 5) throw err;
+            }
+        }
+    }
+
+    async listFolders(): Promise<CliSecretFolderRecord[]> {
+        const { values } = await this.store.read(PROVIDER, FOLDERS_SECTION);
+        const out: CliSecretFolderRecord[] = [];
+        for (const v of Object.values(values)) {
+            try {
+                const f = typeof v === 'string' ? (JSON.parse(v) as CliSecretFolderRecord) : undefined;
+                if (f && typeof f.path === 'string') out.push(f);
+            } catch {
+                // a damaged folder record is skipped
+            }
+        }
+        return out;
+    }
+
+    async putFolder(folder: CliSecretFolderRecord): Promise<void> {
+        for (let attempt = 0; ; attempt++) {
+            const section = await this.store.read(PROVIDER, FOLDERS_SECTION);
+            try {
+                await this.store.write(PROVIDER, FOLDERS_SECTION, { [folder.path]: JSON.stringify(folder) }, section.version);
+                return;
+            } catch (err) {
+                if (!(err instanceof CliConfigConflictError) || attempt >= 5) throw err;
+            }
+        }
+    }
+
+    async deleteFolder(path: string): Promise<boolean> {
+        for (let attempt = 0; ; attempt++) {
+            const section = await this.store.read(PROVIDER, FOLDERS_SECTION);
+            if (!(path in section.values)) return false;
+            try {
+                await this.store.write(PROVIDER, FOLDERS_SECTION, { [path]: null }, section.version);
                 return true;
             } catch (err) {
                 if (!(err instanceof CliConfigConflictError) || attempt >= 5) throw err;

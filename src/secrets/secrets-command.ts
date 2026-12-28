@@ -12,8 +12,14 @@ import {
     SecretFieldsError,
     col,
     getPositionals,
+    isValidSecretEnvironment,
     isValidSecretName,
+    secretKey,
+    splitSecretKey,
+    CLI_SECRET_ACTIONS,
     type CliProcessCommand,
+    type CliSecretAction,
+    type CliSecretRule,
     type CliSecretInfo,
     type CliSecretPut,
     type CliSecretStatus,
@@ -25,6 +31,7 @@ import { SECRET_GENERATE_KINDS, generateSecret, type SecretGenerateKind, type Se
 import { getCliCaller } from '../auth/cli-caller';
 import { commandPermissionRefusal } from '../auth/command-permission';
 import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, secretAuditEntry, type CliSecretsApiOptions } from './secrets-controller';
+import type { SecretPerson } from './secret-access';
 
 const fail = (out: ICliOutput, message: string): number => {
     out.error(`Error: ${message}`);
@@ -56,8 +63,29 @@ const nameOf = (command: CliProcessCommand, out: ICliOutput, usage: string): str
         fail(out, `${printable(name)} is not a valid secret name`);
         return undefined;
     }
-    return name;
+    const env = envArg(command, out);
+    if (env === null) return undefined;
+    return secretKey(name, env);
 };
+/** `--env <name>`: undefined without it, null (after an error line) when it is not an environment name. */
+const envArg = (command: CliProcessCommand, out: ICliOutput): string | undefined | null => {
+    const raw = command.args?.env;
+    if (raw === undefined || raw === '' || raw === false) return undefined;
+    if (typeof raw !== 'string' || !isValidSecretEnvironment(raw)) {
+        fail(out, 'env is an environment name: lower case letters, digits and - (1 to 32 characters)');
+        return null;
+    }
+    return raw;
+};
+const envParam = new CliCommandParameterDescriptor('env', 'The value of this environment (dev, staging, prod, ...) instead of the base value', false, 'string');
+/** The caller of the command as the rules of the vault judge them. */
+const personOf = (options: CliSecretsApiOptions): SecretPerson => {
+    if (options.callerPerson) return options.callerPerson();
+    const caller = getCliCaller();
+    return { kind: 'person', ...(caller?.userId ? { userId: caller.userId } : {}), ...(caller?.userName ? { userName: caller.userName } : {}), ...(caller?.groups ? { groups: caller.groups } : {}), ...(caller?.tokenId ? { tokenId: caller.tokenId } : {}), admin: true };
+};
+/** The vault as the person of this command sees it. */
+const view = (options: CliSecretsApiOptions) => options.secrets.forCaller(personOf(options));
 const nameParam = new CliCommandParameterDescriptor('name', 'The secret name (a path such as prod/db/password)', true, 'string');
 const jsonParam = new CliCommandParameterDescriptor('json', 'Print the answer as JSON (what the API answers)', false, 'boolean');
 
@@ -123,6 +151,7 @@ class SecretsListProcessor extends SecretsProcessor {
     description = 'Lists the secrets: names, types, owners and state, never values';
     requiredPermissions = [SECRETS_READ];
     parameters = [
+        envParam,
         new CliCommandParameterDescriptor('folder', 'Only the secrets in this folder and below (`$settings` and `$connections`: the managed ones)', false, 'string'),
         new CliCommandParameterDescriptor('type', `Only secrets of this type (${CLI_SECRET_TYPES.join(', ')})`, false, 'string'),
         new CliCommandParameterDescriptor('owner', 'Only the secrets of this plugin (`none`: the shared ones)', false, 'string'),
@@ -140,7 +169,10 @@ class SecretsListProcessor extends SecretsProcessor {
         const status = text(command, 'status');
         if (status !== undefined && !CLI_SECRET_STATUSES.includes(status as CliSecretStatus)) return fail(out, `status is one of ${CLI_SECRET_STATUSES.join(', ')}`);
         const folder = typeof command.args?.folder === 'string' ? command.args.folder.replace(/^\/+|\/+$/g, '') : undefined;
-        const result = await options.secrets.list({
+        const env = envArg(command, out);
+        if (env === null) return 1;
+        const result = await view(options).list({
+            ...(env ? { environment: env } : {}),
             page: intArg(command, 'page', 1, 1_000_000),
             size: intArg(command, 'size', 20, 100),
             ...(text(command, 'q') ? { q: text(command, 'q') } : {}),
@@ -202,6 +234,7 @@ class SecretsSetProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
     parameters = [
+        envParam,
         nameParam,
         new CliCommandParameterDescriptor('type', `The type of a new secret: ${CLI_SECRET_TYPES.join(', ')} (default text)`, false, 'string'),
         new CliCommandParameterDescriptor('field', 'A field of a login, keyvalue or certificate secret: its name (asked without echo) or name=@file (a file of the secrets-input folder); several with commas', false, 'string'),
@@ -285,7 +318,7 @@ class SecretsSetProcessor extends SecretsProcessor {
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets set <name> [--type <type>] [--field <name>[,<name>]] [--file <name>] [--description <text>]');
         if (!name) return 1;
-        const existing = await options.secrets.describe(name);
+        const existing = await view(options).describe(name);
         if (existing?.managed) return fail(out, `${printable(name)} is managed by the server: change the setting or connection it belongs to`);
         try {
             const askedType = text(command, 'type');
@@ -306,7 +339,7 @@ class SecretsSetProcessor extends SecretsProcessor {
             const hasContent = command.args?.file !== undefined || command.args?.field !== undefined || command.args?.value !== undefined || !existing;
             const content = hasContent || !Object.keys(dates).length ? await this.content(command, out, options, name, type) : {};
             if (!content) return 1;
-            const info = await options.secrets.put(name, {
+            const info = await view(options).put(name, {
                 ...content,
                 ...dates,
                 ...(askedType !== undefined || !existing ? { type } : {}),
@@ -330,17 +363,17 @@ class SecretsRmProcessor extends SecretsProcessor {
     description = 'Deletes a secret (refused while a setting or connection uses it, unless --force)';
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
-    parameters = [nameParam, new CliCommandParameterDescriptor('force', 'Delete although it is used', false, 'boolean')];
+    parameters = [envParam, nameParam, new CliCommandParameterDescriptor('force', 'Delete although it is used', false, 'boolean')];
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets rm <name> [--force]');
         if (!name) return 1;
-        const existing = await options.secrets.describe(name);
+        const existing = await view(options).describe(name);
         if (!existing) return fail(out, `no secret ${printable(name)}`);
         if (existing.managed) return fail(out, `${printable(name)} is managed by the server: it is removed with the setting or connection it belongs to`);
         const uses = options.usedBy(name);
         if (uses.length && command.args?.force !== true) return fail(out, `${printable(name)} is used by ${uses.length} setting(s) or connection(s): add --force to delete it anyway`);
         try {
-            await options.secrets.delete(name);
+            await view(options).delete(name);
         } catch (err) {
             return vaultError(out, err);
         }
@@ -356,6 +389,7 @@ class SecretsRevealProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_REVEAL];
     acceptsValue = true;
     parameters = [
+        envParam,
         nameParam,
         new CliCommandParameterDescriptor('reason', 'Why the value is needed (3 to 200 characters)', true, 'string'),
         new CliCommandParameterDescriptor('field', 'One field of a typed secret (a json secret takes a dot path)', false, 'string'),
@@ -367,9 +401,9 @@ class SecretsRevealProcessor extends SecretsProcessor {
         const reason = (text(command, 'reason') ?? '').trim();
         if (reason.length < 3 || reason.length > 200) return fail(out, 'give --reason <text>: 3 to 200 characters');
         const field = text(command, 'field');
-        const info = await options.secrets.describe(name);
+        const info = await view(options).describe(name);
         if (!info) return fail(out, `no secret ${printable(name)}`);
-        const value = await options.secrets.get(name, field);
+        const value = await view(options).get(name, field, true);
         if (value === undefined) return fail(out, info.readable ? `${printable(name)} has no field ${printable(field)}` : `${printable(name)} cannot be read with this server's keys (it needs ${info.kid})`);
         audit(options, 'secrets.reveal', `${name}${field ? `#${field}` : ''}: ${reason}`);
         if (flag(command, 'json')) out.text(JSON.stringify({ value }));
@@ -383,12 +417,12 @@ class SecretsVersionsProcessor extends SecretsProcessor {
     description = 'Lists the versions of a secret: who changed it, when and which fields, never values';
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
-    parameters = [nameParam, new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1), new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20), jsonParam];
+    parameters = [envParam, nameParam, new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1), new CliCommandParameterDescriptor('size', 'Rows per page (1 to 100)', false, 'number', undefined, 20), jsonParam];
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets versions <name>');
         if (!name) return 1;
         try {
-            const result = await options.secrets.versions(name, { page: intArg(command, 'page', 1, 1_000_000), size: intArg(command, 'size', 20, 100) });
+            const result = await view(options).versions(name, { page: intArg(command, 'page', 1, 1_000_000), size: intArg(command, 'size', 20, 100) });
             if (flag(command, 'json')) {
                 out.text(JSON.stringify(result));
                 return 0;
@@ -410,18 +444,18 @@ class SecretsRestoreProcessor extends SecretsProcessor {
     description = 'Makes an old version of a secret the current one again, as a new version';
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
-    parameters = [nameParam, new CliCommandParameterDescriptor('version', 'The version to restore', true, 'number'), jsonParam];
+    parameters = [envParam, nameParam, new CliCommandParameterDescriptor('version', 'The version to restore', true, 'number'), jsonParam];
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets restore <name> --version <n>');
         if (!name) return 1;
         const raw = command.args?.version;
         const version = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
         if (!Number.isInteger(version) || version < 1) return fail(out, 'give --version <n>: the version to restore');
-        const existing = await options.secrets.describe(name);
+        const existing = await view(options).describe(name);
         if (!existing) return fail(out, `no secret ${printable(name)}`);
         if (existing.managed) return fail(out, `${printable(name)} is managed by the server`);
         try {
-            const info = await options.secrets.restore(name, version, { by: getCliCaller()?.userName ?? 'anonymous' });
+            const info = await view(options).restore(name, version, { by: getCliCaller()?.userName ?? 'anonymous' });
             audit(options, 'secrets.restore', `${name} v${version}`);
             if (flag(command, 'json')) out.text(JSON.stringify(infoJson(info, counts(options, name))));
             else out.success(`Restored ${printable(name)} from version ${version} as version ${info.version}.`);
@@ -491,6 +525,7 @@ class SecretsRotateProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_WRITE];
     acceptsValue = true;
     parameters = [
+        envParam,
         nameParam,
         new CliCommandParameterDescriptor('generate', `Generate the new value: ${SECRET_GENERATE_KINDS.join(', ')}`, false, 'string'),
         new CliCommandParameterDescriptor('length', 'Characters of a generated password, bytes of a token, hex or base64 value', false, 'number'),
@@ -503,7 +538,7 @@ class SecretsRotateProcessor extends SecretsProcessor {
     async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
         const name = nameOf(command, out, 'secrets rotate <name> [--generate <kind>] [--field <name>] [--file <name>] [--comment <text>]');
         if (!name) return 1;
-        const existing = await options.secrets.describe(name);
+        const existing = await view(options).describe(name);
         if (!existing) return fail(out, `no secret ${printable(name)}`);
         if (existing.managed) return fail(out, `${printable(name)} is managed by the server`);
         try {
@@ -515,7 +550,7 @@ class SecretsRotateProcessor extends SecretsProcessor {
                 else if (out.interactive) value = (await out.password(`New value of ${printable(name)}`)) || undefined;
                 if (!value) return fail(out, 'give the new value: --generate <kind>, --file <name> (a file of the secrets-input folder) or answer the prompt');
             }
-            const info = await options.secrets.rotate(name, {
+            const info = await view(options).rotate(name, {
                 ...(kind !== undefined ? { generate: generateOptions(command, kind) } : { value }),
                 ...(text(command, 'field') ? { field: text(command, 'field') } : {}),
                 ...(text(command, 'comment') ? { comment: text(command, 'comment') } : {}),
@@ -538,6 +573,7 @@ class SecretsActivityProcessor extends SecretsProcessor {
     requiredPermissions = [SECRETS_READ];
     acceptsValue = true;
     parameters = [
+        envParam,
         nameParam,
         new CliCommandParameterDescriptor('kind', 'Only audit entries or only usage (audit, usage)', false, 'string'),
         new CliCommandParameterDescriptor('page', 'Page, from 1', false, 'number', undefined, 1),
@@ -549,9 +585,9 @@ class SecretsActivityProcessor extends SecretsProcessor {
         if (!name) return 1;
         const kind = text(command, 'kind');
         if (kind !== undefined && kind !== 'audit' && kind !== 'usage') return fail(out, 'kind is audit or usage');
-        if (!(await options.secrets.describe(name))) return fail(out, `no secret ${printable(name)}`);
+        if (!(await view(options).describe(name))) return fail(out, `no secret ${printable(name)}`);
         const items: Array<Record<string, unknown>> = [];
-        if (kind !== 'audit') for (const u of options.secrets.usageOf(name)) items.push({ kind: 'usage', at: u.lastUsedAt, consumer: u.consumer, firstUsedAt: u.firstUsedAt, lastUsedAt: u.lastUsedAt, count: u.count });
+        if (kind !== 'audit') for (const u of options.secrets.usageOf(splitSecretKey(name).name)) items.push({ kind: 'usage', at: u.lastUsedAt, consumer: u.consumer, firstUsedAt: u.firstUsedAt, lastUsedAt: u.lastUsedAt, count: u.count });
         if (kind !== 'usage' && options.auditEntries) {
             for (const e of await options.auditEntries(name)) {
                 const details = String(e.details ?? '');
@@ -617,6 +653,261 @@ class SecretsRekeyProcessor extends SecretsProcessor {
  * `secrets`: list, status, set, rm, reveal, versions, restore, migrate and rekey. Each sub-command needs the permission of its API route; only
  * `reveal` prints a value. `set` asks for the value without echo when the terminal can; otherwise `--value` (the history keeps it).
  */
+/** `--rule user:ann=read,write` (repeatable): who and which actions. */
+function parseRules(command: CliProcessCommand, out: ICliOutput): CliSecretRule[] | undefined | null {
+    const raw = command.args?.rule;
+    const list = (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []).flatMap((v) => String(v).split(';')).map((v) => v.trim()).filter(Boolean);
+    if (!list.length) return undefined;
+    const rules: CliSecretRule[] = [];
+    for (const entry of list) {
+        const eq = entry.lastIndexOf('=');
+        const colon = entry.indexOf(':');
+        if (eq < 0 || colon < 1 || colon > eq) {
+            fail(out, `a rule is kind:id=action[,action] (for example user:ann=read,write), not ${printable(entry)}`);
+            return null;
+        }
+        rules.push({ subject: { kind: entry.slice(0, colon) as never, id: entry.slice(colon + 1, eq) }, actions: entry.slice(eq + 1).split(',').map((a) => a.trim()).filter(Boolean) as CliSecretAction[] });
+    }
+    return rules;
+}
+const ruleParams = [
+    new CliCommandParameterDescriptor('rule', `A rule kind:id=action[,action] (kind: user, group, token, plugin, flow; actions: ${CLI_SECRET_ACTIONS.join(', ')}); several separated by ; (or repeated); replaces the rules`, false, 'string'),
+    new CliCommandParameterDescriptor('clear', 'Remove all rules', false, 'boolean'),
+    new CliCommandParameterDescriptor('inherit', 'The rules of the folders above still count (default)', false, 'boolean'),
+    new CliCommandParameterDescriptor('no-inherit', 'Only these rules count: the rules above are cut off', false, 'boolean'),
+];
+const rulesText = (out: ICliOutput, access: { inherit: boolean; rules: Array<CliSecretRule & { source: { kind: string; path: string } }> }): void => {
+    if (!access.rules.length) out.info(access.inherit ? 'No rules apply: the permissions decide.' : 'No rules apply, and the rules above are cut off.');
+    else out.table(access.rules.map((r) => [`${r.subject.kind}:${printable(r.subject.id)}`, r.actions.join(', '), `${r.source.kind} ${printable(r.source.path)}`]), [col.code('Who'), col.text('Actions'), col.text('From')]);
+    if (!access.inherit) out.info('The rules of the folders above do not apply here.');
+};
+
+class SecretsFoldersProcessor extends SecretsProcessor {
+    command = 'folders';
+    description = 'Lists the folders: how many secrets each holds (only what you may read)';
+    requiredPermissions = [SECRETS_READ];
+    parameters = [jsonParam];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const managed = options.secrets.managedCounts();
+        const items = [...view(options).folders(), { path: '$settings', count: managed.settings, builtin: 'settings' }, { path: '$connections', count: managed.connections, builtin: 'connections' }];
+        if (flag(command, 'json')) {
+            out.text(JSON.stringify(items));
+            return 0;
+        }
+        out.table(items.map((f) => [printable(f.path), f.count, printable((f as { description?: string }).description ?? '')]), [col.code('Folder'), col.number('Secrets'), col.text('Description')]);
+        return 0;
+    }
+}
+
+/** What a folder is, as the API shows it. */
+const folderDetail = (options: CliSecretsApiOptions, path: string) => {
+    const record = options.secrets.folderRecords().find((f) => f.path === path);
+    const listed = view(options).folders().find((f) => f.path === path);
+    if (!record && !listed) return undefined;
+    if (record && !listed && !options.secrets.permitFolder(path, personOf(options), 'read').allowed) return undefined;
+    return { path, ...(record?.description ? { description: record.description } : {}), rules: record?.rules ?? [], inherit: record?.inherit !== false, count: listed?.count ?? 0, ...(record ? { explicit: true } : {}) };
+};
+
+class SecretsFolderProcessor extends SecretsProcessor {
+    command = 'folder';
+    description = 'Shows a folder: its description, rules and how many secrets it holds';
+    requiredPermissions = [SECRETS_READ];
+    acceptsValue = true;
+    /** True for `folder-set`, which changes the folder. */
+    protected readonly writes: boolean = false;
+    parameters = [
+        new CliCommandParameterDescriptor('path', 'The folder (a path such as prod/db)', true, 'string'),
+        new CliCommandParameterDescriptor('description', 'What the folder is for (none removes it)', false, 'string'),
+        ...ruleParams,
+        jsonParam,
+    ];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const path = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
+        if (!path) return fail(out, 'usage: secrets folder <path> [--description <text>] [--rule kind:id=actions] [--clear] [--no-inherit]');
+        const rules = parseRules(command, out);
+        if (rules === null) return 1;
+        const description = text(command, 'description');
+        const person = personOf(options);
+        const changesRules = rules !== undefined || flag(command, 'clear') || flag(command, 'no-inherit') || command.args?.inherit === true;
+        if (!this.writes && (description !== undefined || changesRules)) return fail(out, 'to change a folder use folder-set');
+        try {
+            if (!this.writes) {
+                const detail = folderDetail(options, path);
+                if (!detail) return fail(out, `no folder ${printable(path)}`);
+                if (flag(command, 'json')) out.text(JSON.stringify(detail));
+                else {
+                    out.info(`${printable(path)}${detail.description ? `: ${printable(detail.description)}` : ''} (${detail.count} secret(s))`);
+                    rulesText(out, { inherit: detail.inherit, rules: detail.rules.map((r) => ({ ...r, source: { kind: 'folder', path } })) });
+                }
+                return 0;
+            }
+            if (options.secrets.folderRecords().some((f) => f.path === path) && !options.secrets.permitFolder(path, person, 'read').allowed) return fail(out, `no folder ${printable(path)}`);
+            const allowed = changesRules ? options.secrets.explicitlyGranted(path, person, 'admin', true) : options.secrets.permitFolder(path, person, 'write').allowed;
+            if (!allowed) return fail(out, changesRules ? 'changing the rules of a folder needs secrets:admin or the admin right on it' : `you may not change the folder ${printable(path)}`);
+            await options.secrets.putFolder(path, {
+                ...(description !== undefined ? { description: description === 'none' ? null : description } : {}),
+                ...(rules !== undefined ? { rules } : flag(command, 'clear') ? { rules: [] } : {}),
+                ...(flag(command, 'no-inherit') ? { inherit: false } : command.args?.inherit === true ? { inherit: true } : {}),
+            });
+            audit(options, 'secrets.folder.put', changesRules ? `${path} (rules)` : path);
+            const detail = folderDetail(options, path);
+            if (flag(command, 'json')) out.text(JSON.stringify(detail));
+            else out.success(`Saved the folder ${printable(path)}.`);
+            return 0;
+        } catch (err) {
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsFolderSetProcessor extends SecretsFolderProcessor {
+    command = 'folder-set';
+    description = 'Makes or changes a folder: a description and the rules of everything below it (rules need secrets:admin or the admin right)';
+    requiredPermissions = [SECRETS_WRITE];
+    protected readonly writes: boolean = true;
+}
+
+class SecretsFolderRmProcessor extends SecretsProcessor {
+    command = 'folder-rm';
+    description = 'Deletes an empty folder (no secret and no folder below it)';
+    requiredPermissions = [SECRETS_WRITE];
+    acceptsValue = true;
+    parameters = [new CliCommandParameterDescriptor('path', 'The folder', true, 'string')];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const path = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
+        if (!path) return fail(out, 'usage: secrets folder-rm <path>');
+        const person = personOf(options);
+        if (!options.secrets.folderRecords().some((f) => f.path === path) || !options.secrets.permitFolder(path, person, 'read').allowed) return fail(out, `no folder ${printable(path)}`);
+        if (!options.secrets.permitFolder(path, person, 'admin').allowed) return fail(out, `you may not delete the folder ${printable(path)}`);
+        try {
+            await options.secrets.deleteFolder(path);
+        } catch (err) {
+            return vaultError(out, err);
+        }
+        audit(options, 'secrets.folder.delete', path);
+        out.success(`Deleted the folder ${printable(path)}.`);
+        return 0;
+    }
+}
+
+class SecretsFolderRenameProcessor extends SecretsProcessor {
+    command = 'folder-rename';
+    description = 'Renames a folder: its secrets move with it and the settings and connections that refer to them are rewritten';
+    requiredPermissions = [SECRETS_ADMIN];
+    acceptsValue = true;
+    parameters = [new CliCommandParameterDescriptor('path', 'The folder', true, 'string'), new CliCommandParameterDescriptor('to', 'The new path', true, 'string'), jsonParam];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const path = (text(command, 'path') ?? getPositionals(command)[0] ?? '').replace(/^\/+|\/+$/g, '');
+        const to = (text(command, 'to') ?? '').replace(/^\/+|\/+$/g, '');
+        if (!path || !to) return fail(out, 'usage: secrets folder-rename <path> --to <new path>');
+        try {
+            const result = await options.secrets.renameFolder(path, to);
+            audit(options, 'secrets.folder.rename', `${path} -> ${to} (${result.renamed} renamed)`);
+            if (flag(command, 'json')) out.text(JSON.stringify(result));
+            else {
+                out.success(`Renamed ${printable(path)} to ${printable(to)}: ${result.renamed} secret(s) moved, ${result.references.updated} reference(s) rewritten.`);
+                for (const u of result.unrewritten) out.info(`${u.kind} ${printable(u.name)} still mentions an old name: change it by hand.`);
+            }
+            return 0;
+        } catch (err) {
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsRulesProcessor extends SecretsProcessor {
+    command = 'rules';
+    description = 'Shows who may use, read, reveal, change and administer a secret';
+    requiredPermissions = [SECRETS_READ];
+    acceptsValue = true;
+    /** True for `rules-set`, which changes the rules. */
+    protected readonly writes: boolean = false;
+    parameters = [nameParam, ...ruleParams, jsonParam];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const name = nameOf(command, out, 'secrets rules <name> [--rule kind:id=actions] [--clear] [--no-inherit]');
+        if (!name) return 1;
+        const rules = parseRules(command, out);
+        if (rules === null) return 1;
+        const changes = rules !== undefined || flag(command, 'clear') || flag(command, 'no-inherit') || command.args?.inherit === true;
+        if (!this.writes && changes) return fail(out, 'to change the rules use rules-set');
+        if (this.writes && !changes) return fail(out, 'give --rule kind:id=actions, --clear or --no-inherit');
+        try {
+            const existing = await view(options).describe(name);
+            if (!existing) return fail(out, `no secret ${printable(name)}`);
+            if (changes) {
+                if (existing.managed) return fail(out, `${printable(name)} is managed by the server and takes no rules`);
+                if (!options.secrets.explicitlyGranted(name, personOf(options), 'admin', false)) return fail(out, 'changing the rules of a secret needs secrets:admin or the admin right on it');
+                await options.secrets.setRules(name, rules ?? [], flag(command, 'no-inherit') ? false : command.args?.inherit === true ? true : undefined);
+                audit(options, 'secrets.rules', `${name}: ${(rules ?? []).length} rule(s)${flag(command, 'no-inherit') ? ', not inherited' : ''}`);
+            }
+            const access = options.secrets.explainAccess(name);
+            if (flag(command, 'json')) out.text(JSON.stringify(access));
+            else rulesText(out, access);
+            return 0;
+        } catch (err) {
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsRulesSetProcessor extends SecretsRulesProcessor {
+    command = 'rules-set';
+    description = 'Sets who may use, read, reveal, change and administer a secret (needs secrets:admin or the admin right on it)';
+    requiredPermissions = [SECRETS_WRITE];
+    protected readonly writes: boolean = true;
+}
+
+class SecretsAccessProcessor extends SecretsProcessor {
+    command = 'access';
+    description = 'Who can do what with a secret: the rules that apply, or --check <kind:id> --action <action> for one subject';
+    requiredPermissions = [SECRETS_READ];
+    acceptsValue = true;
+    parameters = [
+        nameParam,
+        new CliCommandParameterDescriptor('check', 'Ask for one subject: user:ann, group:dev, token:<id>, plugin:<id>, flow:<id>', false, 'string'),
+        new CliCommandParameterDescriptor('action', `The action asked about: ${CLI_SECRET_ACTIONS.join(', ')} (default read)`, false, 'string'),
+        jsonParam,
+    ];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const name = nameOf(command, out, 'secrets access <name> [--check <kind:id>] [--action <action>]');
+        if (!name) return 1;
+        try {
+            if (options.secrets.describeSync(name) && !(await view(options).describe(name))) return fail(out, `no secret ${printable(name)}`);
+            const check = text(command, 'check');
+            if (check !== undefined) {
+                const action = text(command, 'action') ?? 'read';
+                if (!(CLI_SECRET_ACTIONS as readonly string[]).includes(action)) return fail(out, `action is one of ${CLI_SECRET_ACTIONS.join(', ')}`);
+                const answer = { name, action, ...options.secrets.checkSubject(name, check, action as CliSecretAction) };
+                if (flag(command, 'json')) out.text(JSON.stringify(answer));
+                else out.info(`${check} ${answer.allowed ? 'may' : 'may not'} ${action} ${printable(name)} (${answer.reason})`);
+                return 0;
+            }
+            const access = options.secrets.explainAccess(name);
+            if (flag(command, 'json')) out.text(JSON.stringify(access));
+            else rulesText(out, access);
+            return 0;
+        } catch (err) {
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsEnvsProcessor extends SecretsProcessor {
+    command = 'envs';
+    description = 'The environment this server runs in and the environments a secret can have a value for';
+    requiredPermissions = [SECRETS_READ];
+    parameters = [jsonParam];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const answer = { environment: options.secrets.environment ?? null, environments: options.secrets.knownEnvironments() };
+        if (flag(command, 'json')) out.text(JSON.stringify(answer));
+        else {
+            out.info(answer.environment ? `This server runs in ${answer.environment}.` : 'This server has no environment: it reads the base values.');
+            out.info(`Environments: ${answer.environments.join(', ') || '(none)'}`);
+        }
+        return 0;
+    }
+}
+
 export class CliSecretsCommandProcessor extends CliCommandProcessor {
     command = 'secrets';
     description = 'Encrypted secrets that settings and connections refer to (the secrets vault)';
@@ -639,6 +930,15 @@ export class CliSecretsCommandProcessor extends CliCommandProcessor {
             new SecretsRotateProcessor(options),
             new SecretsGenerateProcessor(options),
             new SecretsActivityProcessor(options),
+            new SecretsFoldersProcessor(options),
+            new SecretsFolderProcessor(options),
+            new SecretsFolderSetProcessor(options),
+            new SecretsFolderRmProcessor(options),
+            new SecretsFolderRenameProcessor(options),
+            new SecretsRulesProcessor(options),
+            new SecretsRulesSetProcessor(options),
+            new SecretsAccessProcessor(options),
+            new SecretsEnvsProcessor(options),
             new SecretsMigrateProcessor(options),
             new SecretsRekeyProcessor(options),
         ];

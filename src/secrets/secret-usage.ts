@@ -95,6 +95,15 @@ export class SecretUsageStore {
         return rows.length ? rows[0].lastUsedAt : undefined;
     }
 
+    /** The counters of a renamed secret move with it. */
+    rename(from: string, to: string): void {
+        const entry = this.data.get(from);
+        if (!entry) return;
+        this.data.delete(from);
+        this.data.set(to, entry);
+        this.dirty = true;
+    }
+
     forget(name: string): void {
         if (this.data.delete(name)) this.dirty = true;
     }

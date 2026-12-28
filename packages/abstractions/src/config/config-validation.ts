@@ -1,4 +1,4 @@
-import { CLI_SECRET_NAME_PATTERN } from '../secrets';
+import { isValidSecretName } from '../secrets';
 import { CLI_CONNECTION_NAME_PATTERN } from './config-choices';
 import type { CliConfigEntry, CliConfigEntryType, CliConfigSecretRefValue, CliConfigValue } from './config-types';
 
@@ -92,7 +92,7 @@ export function validateCliConfigValue(entry: Pick<CliConfigEntry, 'type' | 'val
         case 'secret': {
             if (entry.type === 'secret' && isPlainObject(value)) {
                 if (!isCliConfigSecretRef(value)) return 'must be a string or { "secretRef": "<name>" }';
-                return CLI_SECRET_NAME_PATTERN.test(value.secretRef) ? undefined : 'secretRef must be the name of a secret';
+                return isValidSecretName(value.secretRef.split('#')[0]) ? undefined : 'secretRef must be the name of a secret';
             }
             if (typeof value !== 'string') return 'must be a string';
             const error = lengthRules(value);
