@@ -126,7 +126,7 @@ describe('the connection setting', () => {
         await connections.create({ name: 'a', type: 'postgres', settings: { host: 'h', database: 'd' } });
         await connections.create({ name: 'b', type: 'postgres', settings: { host: 'h', database: 'd' } });
         // db is '' (the default, a)
-        expect(connections.usedBy('a')).toEqual([{ kind: 'setting', provider: 'probe', section: 'main', key: 'db', requiresRestart: true }]);
+        expect(connections.usedBy('a')).toEqual([{ kind: 'setting', provider: 'probe', section: 'main', key: 'db', requiresRestart: true, implicit: true }]);
         expect(connections.usedBy('b')).toEqual([]);
         await set(cli, { db: 'b' });
         expect(connections.usedBy('a')).toEqual([]);

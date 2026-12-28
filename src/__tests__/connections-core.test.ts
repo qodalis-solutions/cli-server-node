@@ -294,11 +294,12 @@ describe('records', () => {
         expect(connections.resolve('ghost')).toBeUndefined();
     });
 
-    it('the sqlite file resolves under <dataDir>/connections/ and the core creates nothing there', async () => {
+    it('the sqlite file resolves under <dataDir>/connections/; the core makes the folder (so the file can be opened) but never the file', async () => {
         const { connections } = await rig();
         await connections.create({ name: 'local', type: 'sqlite', settings: { file: 'app.db' } });
         expect(connections.resolve('local')!.connectionString).toBe(path.join(dir, 'connections', 'app.db'));
-        expect(fs.existsSync(path.join(dir, 'connections'))).toBe(false);
+        expect(fs.existsSync(path.join(dir, 'connections'))).toBe(true);
+        expect(fs.existsSync(path.join(dir, 'connections', 'app.db'))).toBe(false);
     });
 
     it('list filters by kind, type and text and pages', async () => {

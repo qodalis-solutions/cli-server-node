@@ -1,5 +1,5 @@
 import * as net from 'node:net';
-import { redactSecretValues, scrubSecrets, type CliConnectionTestResult, type CliConnectionTypeDescriptor, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
+import { describeConnectionError, redactSecretValues, scrubSecrets, type CliConnectionTestResult, type CliConnectionTypeDescriptor, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
 
 /** The message with every credential gone: the connection's own secret values (as typed and percent-encoded), then what `scrubSecrets` finds. */
 export function scrubMessage(message: string, secretValues: string[]): string {
@@ -51,8 +51,8 @@ export function testReachable(connection: CliResolvedConnection, descriptor: Cli
             socket.destroy();
             resolve(result);
         };
-        socket.setTimeout(timeoutMs, () => finish({ ok: false, message: `${target.host}:${target.port} did not answer in time` }));
+        socket.setTimeout(timeoutMs, () => finish({ ok: false, message: `timed out after ${Math.max(1, Math.round(timeoutMs / 1000))} s (${target.host}:${target.port})` }));
         socket.once('connect', () => finish({ ok: true, level: 'reachable', message: note }));
-        socket.once('error', (err) => finish({ ok: false, message: `${target.host}:${target.port}: ${err.message}` }));
+        socket.once('error', (err) => finish({ ok: false, message: describeConnectionError(err, target, Math.max(1, Math.round(timeoutMs / 1000))) }));
     });
 }

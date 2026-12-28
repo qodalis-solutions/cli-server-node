@@ -11,6 +11,9 @@ import Redis from 'ioredis';
 import {
     MemoryCacheStore,
     addConfigHints,
+    connectionTarget,
+    describeConnectionError,
+    preflightConnection,
     type CliConfigSettingDefinition,
     type CliConnectionTester,
     type CliEventDeclaration,
@@ -88,7 +91,7 @@ export function redisConnectionTester(load: () => typeof Redis = () => Redis): C
             return { ok: true, ...(version ? { serverVersion: version.trim() } : {}) };
         } catch (err) {
             if (isMissingModule(err)) return { ok: false, message: 'the ioredis package is not installed' };
-            return { ok: false, message: scrubbed(resolved, err instanceof Error ? err.message || err.name : String(err)) };
+            return { ok: false, message: scrubbed(resolved, (await preflightConnection(resolved)) ?? describeConnectionError(err, connectionTarget(resolved), 3)) };
         } finally {
             try {
                 client?.disconnect();

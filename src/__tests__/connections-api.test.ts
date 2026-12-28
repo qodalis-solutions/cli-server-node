@@ -73,6 +73,18 @@ describe('the connections API', () => {
         expect(res.body.find((t: { id: string }) => t.id === 'mongodb').dialect).toBeUndefined();
     });
 
+    it('implicit uses are listed in GET /{name} (implicit: true), left out of the list counts, and do not block DELETE without force', async () => {
+        const { tokens, call, connections } = await rig();
+        await call('post', '', tokens.writer, { name: 'main', type: 'sqlite', settings: { file: 'a.db' } });
+        await call('post', '', tokens.writer, { name: 'next', type: 'sqlite', settings: { file: 'b.db' } });
+        connections.addUsageProvider((n) => (n === 'main' ? [{ kind: 'setting', provider: 'data-explorer', section: 'settings', key: 'database', implicit: true }] : []));
+        const list = await call('get', '?q=main', tokens.reader);
+        expect(list.body.items[0].usedBy).toEqual({ total: 0, settings: 0, sources: 0 });
+        expect((await call('get', '/main', tokens.reader)).body.usedBy).toEqual([{ kind: 'setting', provider: 'data-explorer', section: 'settings', key: 'database', implicit: true }]);
+        expect((await call('delete', '/main', tokens.writer)).status).toBe(200);
+        expect((await call('get', '/next', tokens.reader)).body.isDefault).toBe(true);
+    });
+
     it('POST creates (201, the record, no secret value); GET / is paged with usedBy counts; GET /{name} has usedBy as an array', async () => {
         const { tokens, call, connections } = await rig();
         const created = await call('post', '', tokens.writer, { name: 'main', type: 'postgres', description: 'orders', settings: settings() });

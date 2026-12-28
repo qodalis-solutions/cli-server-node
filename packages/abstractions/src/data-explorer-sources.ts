@@ -2,6 +2,7 @@
 import type { CliConfigSettingDefinition } from './config/stored-config-provider';
 import type { CliPluginContext } from './plugin-entry';
 import type { CliConnectionTester, CliResolvedConnection } from './connections';
+import { connectionTarget, describeConnectionError, preflightConnection } from './connection-errors';
 import type { IDataExplorerProvider } from './data-explorer-provider';
 import type {
     DataExplorerDialect,
@@ -140,7 +141,8 @@ export function dataExplorerConnectionTester(type: DataExplorerSourceType): CliC
             const serverVersion = checked && typeof checked === 'object' ? checked.serverVersion : undefined;
             return { ok: true, ...(serverVersion ? { serverVersion } : {}) };
         } catch (err) {
-            return { ok: false, message: (err as Error)?.message || 'the connection could not be opened' };
+            // The provider's own error can be empty (a refused connection to localhost): when the host does not answer, say that
+            return { ok: false, message: (await preflightConnection(connection)) ?? describeConnectionError(err, connectionTarget(connection), 10) };
         } finally {
             try {
                 await provider?.disposeAsync?.();

@@ -7,7 +7,7 @@
  * before the connections service exists keeps the old setting `url`.
  */
 import { Router } from 'express';
-import { addConfigHints, type CliConfigSettingDefinition, type CliConnectionTester, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
+import { addConfigHints, connectionTarget, describeConnectionError, preflightConnection, type CliConfigSettingDefinition, type CliConnectionTester, type CliPluginContext, type CliPluginEntryInfo, type CliPluginEntryResult, type CliResolvedConnection } from '@qodalis/cli-server-abstractions';
 import { CliMigrationRunner, DatabaseScheduledEventStore, scheduledEventsMigrations, type CliDatabases } from '@qodalis/cli-server-plugin-databases';
 import { RabbitEventTransport, type AmqpDriver } from './rabbit-event-transport';
 
@@ -76,7 +76,7 @@ export function rabbitmqConnectionTester(driver?: AmqpDriver, load: () => AmqpDr
             return { ok: true, ...(typeof version === 'string' && version ? { serverVersion: version } : {}) };
         } catch (err) {
             if (isMissingModule(err)) return { ok: false, message: 'the amqplib package is not installed' };
-            return { ok: false, message: scrubbed(resolved, err instanceof Error ? err.message || err.name : String(err)) };
+            return { ok: false, message: scrubbed(resolved, (await preflightConnection(resolved)) ?? describeConnectionError(err, connectionTarget(resolved), 10)) };
         } finally {
             try {
                 await connection?.close();

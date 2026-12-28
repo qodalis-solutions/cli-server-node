@@ -103,7 +103,8 @@ export function createConnectionsRouter(options: CliConnectionsApiOptions): Rout
     };
     const uses = (name: string): CliConnectionUse[] => connections.usedBy(name);
     const withUsage = (record: CliConnectionRecord) => {
-        const list = uses(record.name);
+        // The counts are the settings and sources that name the connection; an empty setting that falls back to the default is listed in `usedBy` of one connection but not counted
+        const list = uses(record.name).filter((u) => !u.implicit);
         return {
             ...record,
             usedBy: { total: list.length, settings: list.filter((u) => u.kind === 'setting').length, sources: list.filter((u) => u.kind === 'source').length },

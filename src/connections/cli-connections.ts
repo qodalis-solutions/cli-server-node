@@ -25,6 +25,8 @@ import {
     type ICliConnections,
 } from '@qodalis/cli-server-abstractions';
 import type { CliSecrets, CliSecretUse } from '../secrets/cli-secrets';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { BUILTIN_CONNECTION_TYPES, composeConnectionString, withFieldDefaults } from './connection-types';
 import { scrubMessage, testReachable } from './connection-test';
 
@@ -376,7 +378,19 @@ export class CliConnections implements ICliConnections {
         const d = this.descriptor(type);
         const settings = { ...(d ? withFieldDefaults(d, plain) : plain), ...secretValues };
         const connectionString = d ? composeConnectionString(d, settings, { dataDir: this.options.dataDir }) : undefined;
+        this.ensureFolder(type, settings, connectionString);
         return { name, type, kind, settings, ...(connectionString ? { connectionString } : {}) };
+    }
+
+    /** A relative sqlite file lives under `<dataDir>/connections/`: its folder (0700) exists before anything opens the file. */
+    private ensureFolder(type: string, settings: Record<string, CliConfigValue>, connectionString: string | undefined): void {
+        const file = typeof settings.file === 'string' ? settings.file : '';
+        if (type !== 'sqlite' || !connectionString || !this.options.dataDir || !file || path.isAbsolute(file)) return;
+        try {
+            fs.mkdirSync(path.dirname(connectionString), { recursive: true, mode: 0o700 });
+        } catch (err) {
+            this.options.logger.warn(`connections: could not create ${path.dirname(connectionString)}: ${(err as Error).message}`);
+        }
     }
 
     // Usage
@@ -542,6 +556,8 @@ export class CliConnections implements ICliConnections {
                 throw err;
             }
             this.stored.set(record.name, record);
+            // resolving makes the folder of a relative sqlite file
+            this.resolveRecord(record.name);
             const defaultChange = await this.defaultAfterCreate(record, input.default === true);
             this.changed(record.name, 'created');
             if (defaultChange) this.changed(record.name, 'default');
@@ -586,6 +602,7 @@ export class CliConnections implements ICliConnections {
             await this.applyOps(name, plan.ops);
             await this.options.store.putItem(next, existing.version);
             this.stored.set(name, next);
+            this.resolveRecord(name);
             this.changed(name, 'updated');
             const restartNeeded = Object.keys(patch).length ? this.usedBy(name).filter((u) => u.requiresRestart) : [];
             return { record: this.recordOf(next), restartNeeded };
@@ -597,7 +614,8 @@ export class CliConnections implements ICliConnections {
             if (this.externals.has(name)) throw new CliConnectionError('read_only_origin', `${name} is declared in code or by a plugin and cannot be deleted here`);
             const existing = this.stored.get(name);
             if (!existing) return false;
-            const uses = this.usedBy(name);
+            // A setting that is empty and only falls back to the default does not name the connection: deleting it leaves that setting as it was before the connection existed
+            const uses = this.usedBy(name).filter((u) => !u.implicit);
             if (uses.length && !options.force) throw new CliConnectionError('in_use', `${name} is used by ${uses.length} setting(s) or source(s)`, { usedBy: uses });
             const vault = this.options.secrets;
             for (const key of Object.keys(existing.secrets)) {

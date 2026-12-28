@@ -13,6 +13,9 @@ import { mkdirSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import {
     addConfigHints,
+    connectionTarget,
+    describeConnectionError,
+    preflightConnection,
     type CliConfigSettingDefinition,
     type CliConnectionTester,
     type CliPluginContext,
@@ -159,7 +162,8 @@ export function sqlConnectionTester(dialect: CliSqlDialect, dataDir: string): Cl
             return { ok: true, ...(version ? { serverVersion: version } : {}) };
         } catch (err) {
             if (err instanceof CliDriverMissingError) return { ok: false, message: `the ${err.packageName} package is not installed` };
-            return { ok: false, message: scrub(err instanceof Error ? err.message || err.name : String(err)) };
+            // The driver's own error can be empty (a refused connection to localhost): when the host does not answer, say that
+            return { ok: false, message: scrub((await preflightConnection(resolved)) ?? describeConnectionError(err, connectionTarget(resolved), 10)) };
         } finally {
             try {
                 await opened?.close();
