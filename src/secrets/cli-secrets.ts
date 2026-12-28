@@ -119,6 +119,9 @@ export interface CliSecretsOptions {
     environments?: () => string[];
 }
 
+/** What a put did to the record. */
+export type CliSecretChange = 'created' | 'value' | 'metadata' | 'both' | 'none';
+
 /** What a put would do (see {@link CliSecrets.previewPut}); never a value. */
 export interface CliSecretPutPreview {
     action: 'create' | 'update' | 'same';
@@ -913,8 +916,10 @@ export class CliSecrets implements ICliSecrets {
             dates.rotateEveryDays === existing.rotateEveryDays &&
             dates.onExpiry === existing.onExpiry
         ) {
-            return this.info(existing);
+            return this.noted(this.info(existing), 'none');
         }
+        const metadataChanged =
+            !!existing && (description !== existing.description || owner !== existing.owner || managed !== existing.managed || dates.expiresAt !== existing.expiresAt || dates.rotateEveryDays !== existing.rotateEveryDays || dates.onExpiry !== existing.onExpiry);
         const sealKey = this.sealingKey();
         const now = new Date(this.nowMs()).toISOString();
         const base: CliSecretRecord = { ...(existing ?? ({} as CliSecretRecord)), name, ...(environment ? { environment } : {}), owner, managed, createdAt: existing?.createdAt ?? now, updatedAt: now, format: 2, type };
@@ -953,7 +958,20 @@ export class CliSecrets implements ICliSecrets {
         }
         this.emit(name, 'set', record.owner, record.managed);
         this.options.publish?.(name, 'set', content ? 'value' : 'metadata');
-        return this.info(record);
+        return this.noted(this.info(record), !existing ? 'created' : content ? (metadataChanged ? 'both' : 'value') : 'metadata');
+    }
+
+    /** What each answer of a put did (the answer object is the key), so a caller decides from what happened and never from timestamps. */
+    private readonly changes = new WeakMap<CliSecretInfo, CliSecretChange>();
+    private noted(info: CliSecretInfo, change: CliSecretChange): CliSecretInfo {
+        this.changes.set(info, change);
+        return info;
+    }
+
+    /** {@link put}, and what it did: `created`, `value` (a new version), `metadata`, `both`, or `none` (nothing differed). */
+    async putWithChange(name: string, input: CliSecretPut): Promise<{ info: CliSecretInfo; change: CliSecretChange }> {
+        const info = await this.put(name, input);
+        return { info, change: this.changes.get(info) ?? 'none' };
     }
 
     /** The dates of a write: what it gives, else what the record had; `null` removes one. Throws {@link SecretFieldsError} for a bad one. */
