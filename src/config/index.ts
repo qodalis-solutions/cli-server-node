@@ -18,3 +18,4 @@ export {
     invalidOrigin,
     CliCorsMode,
 } from './providers/runtime-config-providers';
+export * from './cli-config-choices';

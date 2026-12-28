@@ -63,6 +63,7 @@ import {
     MCP_SERVER_NAME,
     MCP_SERVER_VERSION,
     ServerMcpToolProvider,
+    collectMcpTools,
     createMcpController,
     createMcpPreGate,
     resolveMcpOptions,
@@ -1000,6 +1001,24 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // The `config` command is served by the config_* tools instead, and a command that says `exposeToMcp = false` (the tasks plugin's `todo`) by its own tools
     const commandsMcpProvider = new CommandsMcpToolProvider(registry, executor, eventBus, (root) => root instanceof CliConfigCommandProcessor || root.exposeToMcp === false);
     const mcpFeatures = new Set<string>(['commands']);
+    // The lists settings pick from (the core's; plugins add theirs with `addChoiceProvider`)
+    builder.choices.add('permissions', ({ caller }) =>
+        builder.permissions
+            .all()
+            .filter((p) => !caller || caller.hasPermission(p.name))
+            .map((p) => ({ value: p.name, description: p.description, group: p.group })),
+    );
+    builder.choices.add('mcp-tools', async () =>
+        (await collectMcpTools([...mcpFeatureProviders, ...builder.mcpToolProviders, commandsMcpProvider])).map((t) => ({ value: t.name, ...(t.description ? { description: t.description } : {}) })),
+    );
+    builder.choices.add('cache-namespaces', async () => (await cache.statistics()).namespaces.map((n) => ({ value: n.name })));
+    builder.choices.add('time-zones', () => (typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : ['UTC']).map((value) => ({ value })));
+    // Shared secrets to point a secret setting at; the names are secrets:read business
+    builder.choices.add('secrets', async ({ caller }) => {
+        const secrets = builder.secrets;
+        if (!secrets || (caller && !caller.hasPermission('secrets:read'))) return [];
+        return (await secrets.list({ owner: null, managed: false })).items.map((s) => ({ value: s.name, ...(s.description ? { description: s.description } : {}), ...(s.readable ? {} : { disabled: true, badge: 'unreadable' }) }));
+    });
     if (mcpOptions && cliRoutes) {
         mcpFeatureProviders.push(new NotificationsMcpToolProvider(notifications, notificationViewer));
         mcpFeatures.add('notifications');

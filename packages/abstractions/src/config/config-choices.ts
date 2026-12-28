@@ -1,0 +1,73 @@
+import type { CliConfigContext, CliConfigValue } from './config-types';
+import type { CliConfigSettingDefinition } from './stored-config-provider';
+
+/** One option a choice provider offers for a setting (the Console shows `label`, `description` and `badge`, stores `value`). */
+export interface CliConfigChoice {
+    value: string;
+    label?: string;
+    description?: string;
+    group?: string;
+    badge?: string;
+    disabled?: boolean;
+}
+
+/** A setting whose value is picked from a provider's list: `string` (one) or `string[]` (several). */
+export interface CliConfigChoicesDeclaration {
+    /** The id the provider was registered with (`builder.addChoiceProvider(id, ...)`): `connections`, `permissions`, `docker.hosts`. */
+    provider: string;
+    /** Passed to the provider as `params` (as text). */
+    params?: Record<string, string | number | boolean>;
+    /** The list is a suggestion: a value that is not in it is accepted (patterns and names that do not exist yet). */
+    allowCustom?: boolean;
+}
+
+/** What a choice provider is asked. */
+export interface CliConfigChoiceRequest {
+    /** The text the person typed; the registry filters the answer by it on `value` and `label`. */
+    q?: string;
+    params: Record<string, string>;
+    /** Who asks: a list never shows what the caller may not see or grant. */
+    caller?: CliConfigContext;
+}
+
+/** A choice provider: the options, for the caller. */
+export type CliConfigChoiceProvider = (request: CliConfigChoiceRequest) => Promise<CliConfigChoice[]> | CliConfigChoice[];
+
+/** The id of a choice provider: lower-case letters, digits, `_`, `-` and `.` (`docker.hosts`). */
+export const CLI_CONFIG_CHOICE_PROVIDER_ID = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+
+/** A setting that is shown only while another setting of the same section has a value (a hidden setting is not required and keeps its stored value). */
+export interface CliConfigVisibleWhen {
+    /** A setting of the same section. */
+    key: string;
+    equals?: CliConfigValue;
+    in?: CliConfigValue[];
+    notEmpty?: boolean;
+}
+
+/** A `json` setting edited as rows: one input per field; the stored value stays the same JSON (an array, or with `keyField` an object keyed by that field). */
+export interface CliConfigItems {
+    fields: CliConfigSettingDefinition[];
+    keyField?: string;
+}
+
+/** A `connection` setting: which connection it takes (resolution, existence and kind checks come with the connections service). */
+export interface CliConfigConnectionDeclaration {
+    /** The kind of connection (`sql`, `redis`, ...). */
+    kind?: string;
+    /** The connection types it accepts. */
+    types?: string[];
+    /** `none` (no connection) is a valid value. */
+    optional?: boolean;
+}
+
+/** A connection name: letters, digits, `_`, `.` and `-` (never `none` or `default`). */
+export const CLI_CONNECTION_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** What the connections service adds to the config API (set by the core once it exists; until then a `connection` setting is checked for syntax only). */
+export interface CliConfigConnectionHook {
+    /** The reason a name is not accepted by the declaration (it does not exist, wrong kind), or undefined. */
+    check(declaration: CliConfigConnectionDeclaration, value: string): string | undefined | Promise<string | undefined>;
+    /** What the stored value stands for (`''` is the default of the kind, `none` nothing). */
+    resolve(declaration: CliConfigConnectionDeclaration, value: string): { name: string; type: string; isDefault: boolean } | null;
+}

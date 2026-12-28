@@ -4,12 +4,19 @@
  * Node, .NET and Python servers (cli-server-dashboard#61, now qodalis-console).
  */
 import { canonicalCliPermission } from '../permission-aliases';
+import type {
+    CliConfigChoice,
+    CliConfigChoicesDeclaration,
+    CliConfigConnectionDeclaration,
+    CliConfigItems,
+    CliConfigVisibleWhen,
+} from './config-choices';
 
 /** The type of a setting; it decides the input the Console shows and how a value is validated. */
-export type CliConfigEntryType = 'string' | 'number' | 'boolean' | 'string[]' | 'enum' | 'secret' | 'json' | 'duration' | 'url';
+export type CliConfigEntryType = 'string' | 'number' | 'boolean' | 'string[]' | 'enum' | 'secret' | 'json' | 'duration' | 'url' | 'connection';
 
 /** Every entry type, in the order of {@link CliConfigEntryType}. */
-export const CLI_CONFIG_ENTRY_TYPES: readonly CliConfigEntryType[] = ['string', 'number', 'boolean', 'string[]', 'enum', 'secret', 'json', 'duration', 'url'];
+export const CLI_CONFIG_ENTRY_TYPES: readonly CliConfigEntryType[] = ['string', 'number', 'boolean', 'string[]', 'enum', 'secret', 'json', 'duration', 'url', 'connection'];
 
 /**
  * Where a setting's current value comes from: its `default`, a configuration `file`, an
@@ -121,6 +128,15 @@ export interface CliConfigEntry {
     editor?: string;
     /** A secret setting that points at a shared secret of the vault (`secret://<name>`): its name. Never set for a managed one. */
     secretRef?: string;
+    /** Form hints, carried as declared (a setting that declares none returns none of these keys). */
+    choices?: CliConfigChoicesDeclaration;
+    connection?: CliConfigConnectionDeclaration;
+    placeholder?: string;
+    unit?: string;
+    group?: string;
+    advanced?: boolean;
+    visibleWhen?: CliConfigVisibleWhen;
+    items?: CliConfigItems;
 }
 
 /** What a secret setting is written with to point it at a shared secret of the vault: `{ "secretRef": "<name>" }`. */
@@ -300,6 +316,17 @@ export interface CliConfigEntryView {
     editor?: string;
     /** A secret setting that points at a shared secret: its name. */
     secretRef?: string;
+    /** A `connection` setting: what its value stands for now (`null`: no connection, or none known). */
+    resolved?: { name: string; type: string; isDefault: boolean } | null;
+    /** Form hints, carried as declared (a setting that declares none returns none of these keys). */
+    choices?: CliConfigChoicesDeclaration;
+    connection?: CliConfigConnectionDeclaration;
+    placeholder?: string;
+    unit?: string;
+    group?: string;
+    advanced?: boolean;
+    visibleWhen?: CliConfigVisibleWhen;
+    items?: CliConfigItems;
 }
 
 /** A section as the API returns it. */
@@ -413,6 +440,8 @@ export interface ICliConfigService {
     get(providerId: string, context: CliConfigContext): Promise<CliConfigProviderView>;
     /** Changes a section. Throws {@link CliConfigError} 400 / 403 / 404 / 409, or 503 `store_unavailable` when the store cannot be reached. */
     update(providerId: string, sectionId: string, request: CliConfigUpdateRequest, context: CliConfigContext): Promise<CliConfigUpdateResponse>;
+    /** The options of a choice provider for the caller (`config:read`): at most 200, filtered by `q`, with how many matched. Throws {@link CliConfigError} 403 / 404 `unknown_choice_provider`. */
+    choices?(providerId: string, request: { q?: string; params: Record<string, string> }, context: CliConfigContext): Promise<{ items: CliConfigChoice[]; total: number }>;
 }
 
 /**

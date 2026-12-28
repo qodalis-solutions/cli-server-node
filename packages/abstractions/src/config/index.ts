@@ -51,6 +51,7 @@ export {
     cloneCliConfigValue,
     cliConfigValuesEqual,
     isCliConfigSecretRef,
+    validateCliConfigItems,
 } from './config-validation';
 export {
     ICliConfigStore,
@@ -74,3 +75,15 @@ export {
     createCustomConfigProvider,
 } from './stored-config-provider';
 export { CliSectionQueue } from './section-queue';
+export {
+    CliConfigChoice,
+    CliConfigChoicesDeclaration,
+    CliConfigChoiceRequest,
+    CliConfigChoiceProvider,
+    CliConfigVisibleWhen,
+    CliConfigItems,
+    CliConfigConnectionDeclaration,
+    CliConfigConnectionHook,
+    CLI_CONFIG_CHOICE_PROVIDER_ID,
+    CLI_CONNECTION_NAME_PATTERN,
+} from './config-choices';

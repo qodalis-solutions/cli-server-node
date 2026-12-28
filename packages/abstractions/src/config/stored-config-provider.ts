@@ -20,6 +20,7 @@ import {
 } from './config-types';
 import { CLI_CONFIG_STORE_STORAGE, InMemoryConfigStore, type CliConfigStoredSection, type ICliConfigStore } from './config-store';
 import { isSecretReference, secretReferenceName } from '../secrets';
+import type { CliConfigChoicesDeclaration, CliConfigConnectionDeclaration, CliConfigItems, CliConfigVisibleWhen } from './config-choices';
 import { cloneCliConfigValue, inferCliConfigEntryType, isCliConfigSecretRef } from './config-validation';
 import { CliSectionQueue } from './section-queue';
 
@@ -48,6 +49,22 @@ export interface CliConfigSettingDefinition {
      */
     required?: boolean;
     editor?: string;
+    /** The value is picked from a choice provider's list (`string` and `string[]`): the server refuses a value outside it unless `allowCustom`. */
+    choices?: CliConfigChoicesDeclaration;
+    /** The setting takes a connection by name (`type: 'connection'`). */
+    connection?: CliConfigConnectionDeclaration;
+    /** An example shown in the empty input. */
+    placeholder?: string;
+    /** Shown after a number (`ms`, `days`). */
+    unit?: string;
+    /** A sub-heading inside the section. */
+    group?: string;
+    /** Shown under a collapsed "Advanced" at the end. */
+    advanced?: boolean;
+    /** Shown only while a setting of the same section has a value; a hidden setting is not required and keeps its stored value. */
+    visibleWhen?: CliConfigVisibleWhen;
+    /** A `json` setting edited as rows. */
+    items?: CliConfigItems;
     /** The live value of a read-only setting (read on every `getSections`). */
     value?: () => CliConfigValue;
     /** A further rule on a new value (after the type and `validation`); the message, or undefined. */
@@ -355,12 +372,24 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         for (const section of this.sections) {
             for (const setting of section.settings) {
                 if (setting.required !== true && setting.validation?.required !== true) continue;
+                if (!this.isVisible(section, setting)) continue;
                 const value = this.value(section.id, setting.key);
                 const empty = value === null || value === undefined || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && value.length === 0);
                 if (empty) missing.push(`${section.id}.${setting.key}`);
             }
         }
         return missing;
+    }
+
+    /** False while the setting's `visibleWhen` condition on another setting of its section does not hold. */
+    private isVisible(section: CliConfigSectionDefinition, setting: CliConfigSettingDefinition): boolean {
+        const when = setting.visibleWhen;
+        if (!when) return true;
+        const value = this.value(section.id, when.key) ?? null;
+        if (when.equals !== undefined && JSON.stringify(value) !== JSON.stringify(when.equals)) return false;
+        if (when.in !== undefined && !when.in.some((v) => JSON.stringify(v) === JSON.stringify(value))) return false;
+        if (when.notEmpty === true && (value === null || value === '' || (Array.isArray(value) && value.length === 0))) return false;
+        return true;
     }
 
     async getSections(_context?: CliConfigContext): Promise<CliConfigSection[]> {
@@ -393,6 +422,14 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                     ...(setting.required ? { required: true } : {}),
                     ...(setting.editor ? { editor: setting.editor } : {}),
                     ...(reference !== undefined && !reference.startsWith('config:') ? { secretRef: reference } : {}),
+                    ...(setting.choices ? { choices: { ...setting.choices, ...(setting.choices.params ? { params: { ...setting.choices.params } } : {}) } } : {}),
+                    ...(setting.connection ? { connection: { ...setting.connection, ...(setting.connection.types ? { types: [...setting.connection.types] } : {}) } } : {}),
+                    ...(setting.placeholder !== undefined ? { placeholder: setting.placeholder } : {}),
+                    ...(setting.unit !== undefined ? { unit: setting.unit } : {}),
+                    ...(setting.group !== undefined ? { group: setting.group } : {}),
+                    ...(setting.advanced ? { advanced: true } : {}),
+                    ...(setting.visibleWhen ? { visibleWhen: cloneCliConfigValue(setting.visibleWhen as never) } : {}),
+                    ...(setting.items ? { items: itemsOf(setting.items) } : {}),
                 };
             });
             if (section.allowCustomKeys) {
@@ -505,6 +542,16 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         }
         return { applied, requiresRestart, version: String(stored.version) };
     }
+}
+
+/** The data of a setting definition (its functions left out), as the API and the manifest carry it. */
+export function cliConfigSettingData(setting: CliConfigSettingDefinition): Omit<CliConfigSettingDefinition, 'value' | 'validate' | 'apply'> {
+    const { value: _value, validate: _validate, apply: _apply, ...data } = setting;
+    return JSON.parse(JSON.stringify(data));
+}
+
+function itemsOf(items: CliConfigItems): CliConfigItems {
+    return { fields: items.fields.map((f) => cliConfigSettingData(f) as CliConfigSettingDefinition), ...(items.keyField ? { keyField: items.keyField } : {}) };
 }
 
 /**

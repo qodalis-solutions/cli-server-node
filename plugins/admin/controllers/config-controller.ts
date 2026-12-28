@@ -39,6 +39,7 @@ function sendError(res: Response, err: unknown): void {
  * The config API over the server's config providers (`builder.config`):
  *
  * - `GET /` — `{ defaultStore, providers: [...] }`: the store providers use unless they have their own, and the providers the caller may see (`config:read`), each stored one with its `store`
+ * - `GET /choices/:provider?q=&<params>` — `{ items, total }`: the options a choice provider offers the caller (at most 200 in `items`, `total` the matches); 404 `unknown_choice_provider`
  * - `GET /:provider` — one provider
  * - `PATCH /:provider/:section` — `{ changes, version? }` (`config:write`): 200 with the section,
  *   400 `{ error, errors }` per key, 403, 404, 409 `{ error, version }` when the version is stale
@@ -59,6 +60,30 @@ export function createConfigController(getService: () => ICliConfigService | und
             res.setHeader('Cache-Control', 'no-store');
             const providers = await s.list(configContextOf(req));
             res.json({ defaultStore: s.describeDefaultStore(), providers });
+        } catch (err) {
+            sendError(res, err);
+        }
+    });
+
+    // The options of a choice provider for the caller: ?q= filters, every other query parameter is a parameter of the provider
+    router.get('/choices/:provider', async (req: Request, res: Response) => {
+        const s = service(res);
+        if (!s) return;
+        if (!s.choices) {
+            res.status(404).json({ error: 'choice providers are not available on this server', code: 'unknown_choice_provider' });
+            return;
+        }
+        try {
+            res.setHeader('Cache-Control', 'no-store');
+            const params: Record<string, string> = {};
+            let q: string | undefined;
+            for (const [key, value] of Object.entries(req.query)) {
+                const text = Array.isArray(value) ? String(value[0] ?? '') : typeof value === 'string' ? value : undefined;
+                if (text === undefined) continue;
+                if (key === 'q') q = text;
+                else params[key] = text;
+            }
+            res.json(await s.choices(req.params.provider, { ...(q ? { q } : {}), params }, configContextOf(req)));
         } catch (err) {
             sendError(res, err);
         }

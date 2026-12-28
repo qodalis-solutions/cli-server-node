@@ -14,6 +14,8 @@ import {
     readInstalledPlugin,
     validateConsoleExtension,
     type AuditEntry,
+    type CliConfigChoiceProvider,
+    type CliConfigConnectionHook,
     type ICliAuditStore,
     type ICliConfigProvider,
     type ICliEventBus,
@@ -23,6 +25,7 @@ import {
 } from '@qodalis/cli-server-abstractions';
 import { CliConfigRegistry } from '../config/cli-config-registry';
 import { CliConfigService } from '../config/cli-config-service';
+import { CliConfigChoices } from '../config/cli-config-choices';
 import { RecoveryPing } from '../health-recovery';
 import { CliServerRestart } from '../restart/cli-server-restart';
 import { CliNotificationService } from '../notifications/cli-notification-service';
@@ -192,7 +195,21 @@ export class CliBuilder {
     /** The "needs attention" contributors (`GET /attention`, the `attention` command): `register(provider)`; the outside services are built in. */
     readonly attention = new CliAttentionService();
 
+    /**
+     * The choice providers of the settings (`choices: { provider }`; `GET /api/v1/qcli/config/choices/{provider}`): the core's and the ones
+     * added with {@link addChoiceProvider}.
+     */
+    readonly choices = new CliConfigChoices();
+
+    /**
+     * The connections service's part of the `connection` setting type (existence and kind checks, `resolved`); the core sets it once the
+     * connections service exists. Until then a `connection` setting is checked for syntax only.
+     */
+    connectionHook?: CliConfigConnectionHook;
+
     readonly config: CliConfigService = new CliConfigService(this.configRegistry, {
+        choices: () => this.choices,
+        connections: () => this.connectionHook,
         audit: () => this.auditSink,
         eventBus: () => this._configEventBus?.(),
         instanceId: () => this.instanceId || undefined,
@@ -457,6 +474,15 @@ export class CliBuilder {
      */
     addConfigProvider(provider: ICliConfigProvider): CliBuilder {
         this.configRegistry.add(provider);
+        return this;
+    }
+
+    /**
+     * Registers a choice provider: the options a setting with `choices: { provider: id }` picks its value from
+     * (`GET /api/v1/qcli/config/choices/{id}`; the provider answers for the caller, `request.caller`). Throws when the id is taken.
+     */
+    addChoiceProvider(id: string, provider: CliConfigChoiceProvider): CliBuilder {
+        this.choices.add(id, provider);
         return this;
     }
 
