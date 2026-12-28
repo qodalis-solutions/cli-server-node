@@ -10,7 +10,7 @@ import {
     type CliSecretSetOptions,
     type CliSecretVersionInfo,
 } from '@qodalis/cli-server-abstractions';
-import type { CliSecretExportItem, CliSecretPutPreview, CliSecretRotate, CliSecrets } from './cli-secrets';
+import type { CliSecretChange, CliSecretExportItem, CliSecretPutPreview, CliSecretRotate, CliSecrets } from './cli-secrets';
 import type { SecretPerson } from './secret-access';
 
 /**
@@ -81,6 +81,12 @@ export class CliSecretsView {
     async put(name: string, input: CliSecretPut): Promise<CliSecretInfo> {
         this.require(name, 'write');
         return this.vault.put(name, input);
+    }
+
+    /** {@link put} with what it did (created, value, metadata, both, none). */
+    async putWithChange(name: string, input: CliSecretPut): Promise<{ info: CliSecretInfo; change: CliSecretChange }> {
+        this.require(name, 'write');
+        return this.vault.putWithChange(name, input);
     }
 
     async set(name: string, value: string, options: CliSecretSetOptions = {}): Promise<CliSecretInfo> {

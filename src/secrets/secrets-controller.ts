@@ -600,10 +600,11 @@ export function createSecretsRouter(options: CliSecretsApiOptions): Router {
                     if (!input) return;
                     const existing = await view.describe(name);
                     if (existing?.managed) return bad(res, `${name} is managed by the server: change the setting or connection it belongs to`, 'managed', 409);
-                    const info = await view.put(name, input);
-                    if (!existing) audit(req, 'secrets.create', name);
-                    else if (info.version !== existing.version) audit(req, 'secrets.set', name);
-                    else if (info.updatedAt !== existing.updatedAt) audit(req, 'secrets.update', name);
+                    // What the service did decides the audit entry, never a comparison of timestamps
+                    const { info, change } = await view.putWithChange(name, input);
+                    if (change === 'created') audit(req, 'secrets.create', name);
+                    else if (change === 'value' || change === 'both') audit(req, 'secrets.set', name);
+                    else if (change === 'metadata') audit(req, 'secrets.update', name);
                     return void res.status(existing ? 200 : 201).json(listItem(info, []));
                 }
                 // DELETE
