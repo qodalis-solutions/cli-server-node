@@ -174,7 +174,7 @@ export interface CliServerPluginsHost {
             markUpgraded(id: string): Promise<void>;
         };
         /** The data explorer's builder once it exists: what a plugin adds to its registry is marked as the plugin's own. */
-        readonly dataExplorerBuilder?: { readonly registry: { names(): string[]; setOrigin(name: string, origin: 'plugin'): void } };
+        readonly dataExplorerBuilder?: { readonly registry: { names(): string[]; get(name: string): { options: { origin?: string } } | undefined; setOrigin(name: string, origin: 'plugin'): void } };
         readonly configRegistry: {
             readonly hasDefaultStore: boolean;
             readonly providerStores: ReadonlyMap<string, unknown>;
@@ -197,7 +197,7 @@ export interface CliServerPluginsHost {
     /** Mounts a plugin result (`mountPlugin`), its routes reachable even when added after the host's own. */
     mount(plugin: { prefix: string; router: unknown }): void;
     /** Wires what the plugins set on the builder at runtime (filesystem storage, data explorer sources). */
-    afterLoad(): void;
+    afterLoad(): void | Promise<void>;
     /** Called once, when the default settings store has settled (after the plugins of load order 20, before every other plugin): starts the secrets vault. */
     coreStoresSettled?(): Promise<void> | void;
 }
@@ -559,7 +559,7 @@ export class CliServerPlugins implements ICliServerPlugins {
         this.releaseAuth();
         await this.settleConfigStore(host);
         try {
-            host.afterLoad();
+            await host.afterLoad();
         } catch (err) {
             this.logger.error(`wiring the server plugins failed: ${(err as Error).message}`);
         }
@@ -850,7 +850,7 @@ export class CliServerPlugins implements ICliServerPlugins {
         try {
             const result = (await candidate.createPlugin(context)) as unknown;
             const sources = host.builder.dataExplorerBuilder?.registry;
-            for (const name of sources?.names() ?? []) if (!sourcesBefore.has(name)) sources!.setOrigin(name, 'plugin');
+            for (const name of sources?.names() ?? []) if (!sourcesBefore.has(name) && sources!.get(name)?.options.origin !== 'code') sources!.setOrigin(name, 'plugin');
             this.completeInfo(host, candidate, state, result);
             // A plugin waiting for its settings registers nothing, whatever it returned
             if (!missing) this.register(host, result);

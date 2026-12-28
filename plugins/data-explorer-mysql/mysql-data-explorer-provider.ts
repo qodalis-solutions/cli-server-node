@@ -113,6 +113,9 @@ export class MysqlDataExplorerProvider implements IDataExplorerProvider {
         this.connectionOptions = connectionOptions;
     }
 
+    /** Nothing is kept open between requests (each one opens its own connection and closes it), so there is nothing to close. */
+    async disposeAsync(): Promise<void> {}
+
     /** MySQL quotes names in backticks (double quotes are strings without `ANSI_QUOTES`). */
     quoteName(name: string): string {
         return quoteIdent(name);

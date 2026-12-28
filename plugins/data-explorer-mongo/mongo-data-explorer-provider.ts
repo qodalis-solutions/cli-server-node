@@ -80,6 +80,9 @@ export class MongoDataExplorerProvider implements IDataExplorerProvider {
         this.connectionOptions = connectionOptions;
     }
 
+    /** Nothing is kept open between requests (each one opens its own connection and closes it), so there is nothing to close. */
+    async disposeAsync(): Promise<void> {}
+
     async getSchemaAsync(options: DataExplorerProviderOptions): Promise<DataExplorerSchemaResult> {
         return this.scoped({ options }, async (scope) => {
             const collections = await scope.db.listCollections({}, scope.limits).toArray();

@@ -130,6 +130,8 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
             if (typeof current === 'string' && current !== '') mode = 'keep';
             else if (anyOf((k) => olds.stored(section, k))) mode = 'stored';
             else if (anyOf((k) => str(k ? args.codeOptions[k] : ''))) mode = 'code';
+            // The old plugin filled the value in itself (a SQLite file in its data folder) and something else of it is stored: that is its storage
+            else if (legacy.fieldDefaults && !nothingStored) mode = 'stored';
             else mode = 'empty';
             return { section, key: setting.key, legacy, kind: setting.connection, mode, oldKeys };
         });
@@ -190,6 +192,11 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
             for (const [oldKey, target] of Object.entries(item.legacy.extra ?? {})) {
                 const v = get(oldKey);
                 if (v) settings[target] = target === 'file' ? absoluteFile(v, args.dataDir) : v;
+            }
+            if (!fromCode) {
+                for (const [target, value] of Object.entries(item.legacy.fieldDefaults ?? {})) {
+                    if (settings[target] === undefined && descriptor.fields.some((f) => f.key === target)) settings[target] = target === 'file' ? absoluteFile(value, args.dataDir) : value;
+                }
             }
 
             const nameValue = get(item.legacy.nameFrom) || str(item.legacy.nameFrom && args.codeOptions[item.legacy.nameFrom]) || item.legacy.nameDefault || '';

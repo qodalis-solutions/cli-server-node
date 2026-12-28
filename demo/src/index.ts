@@ -186,6 +186,12 @@ const { app, registry, builder, executor, eventSocketManager, logSocketManager, 
         addDemoDataExplorerPlugin(builder);
 
         // -----------------------------------------------------------
+        // Data Explorer — a connection for stored sources: a provider plugin (e.g. data-explorer-sql, `addPlugin`) registers the
+        // source type, then `data sources add demo --connection demo-file` (or the Console) makes a source on it that holds no address
+        // -----------------------------------------------------------
+        builder.addConnection('demo-file', { type: 'sqlite', settings: { file: './demo.db' }, description: 'The demo SQLite file' });
+
+        // -----------------------------------------------------------
         // Data Explorer — SQL Provider
         // -----------------------------------------------------------
         builder.addDataExplorerProvider(

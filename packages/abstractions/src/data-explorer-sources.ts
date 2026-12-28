@@ -1,5 +1,6 @@
 /** Data explorer sources managed at run time: a source type (what a provider plugin brings), a source record (what a person or the upgrade step stores) and where the records are kept. */
 import type { CliConfigSettingDefinition } from './config/stored-config-provider';
+import type { CliPluginContext } from './plugin-entry';
 import type { CliConnectionTester, CliResolvedConnection } from './connections';
 import type { IDataExplorerProvider } from './data-explorer-provider';
 import type {
@@ -148,4 +149,40 @@ export function dataExplorerConnectionTester(type: DataExplorerSourceType): CliC
             }
         }
     };
+}
+
+/**
+ * Serves the one source an older version of a provider plugin described by code options (`builder.addPlugin(entry, { connectionString, name, readOnly })`):
+ * the upgrade step made the connection string a connection of origin `code`, and this registers the source on it under its old name, as the plugin did
+ * before (listed read-only, with a deprecation warning from the step). Does nothing without such options. Returns the source's name.
+ */
+export function registerCodeOptionsSource(context: CliPluginContext, type: DataExplorerSourceType, defaults: { name: string; description: string }): string | undefined {
+    const connections = context.connections;
+    if (!connections) return undefined;
+    // The description the upgrade step gives the code connection it makes from these options
+    const marker = `From the ${context.pluginId} plugin's code options`;
+    const found = type.connectionTypes.flatMap((t) => connections.list({ type: t }).items).find((c) => c.origin === 'code' && c.description === marker);
+    const resolved = found ? connections.resolve(found.name) : undefined;
+    if (!found || !resolved) return undefined;
+    const o = context.options as Record<string, unknown>;
+    const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+    const name = text(o.name) || defaults.name;
+    const now = new Date().toISOString();
+    const timeoutMs = Number(o.timeoutMs ?? 30000) || 30000;
+    const maxRows = Number(o.maxRows ?? 1000) || 1000;
+    const readOnly = o.readOnly !== false;
+    const provider = type.create(resolved, { name, type: type.type, connection: found.name, readOnly, timeoutMs, maxRows, origin: 'code', version: 1, createdAt: now, updatedAt: now });
+    context.builder.addDataExplorerProvider(provider, {
+        name,
+        origin: 'code',
+        description: text(o.description) || defaults.description,
+        language: type.language,
+        ...(type.dialect ? { dialect: type.dialect } : {}),
+        defaultOutputFormat: type.defaultOutputFormat,
+        ...(type.kind ? { kind: type.kind } : {}),
+        readOnly,
+        timeout: timeoutMs,
+        maxRows,
+    });
+    return name;
 }

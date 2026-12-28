@@ -9,12 +9,13 @@
  * sub-command per operation of the `data_*` MCP tools) over the `data-explorer.facade` service the server shares.
  */
 import { join } from 'path';
-import { scrubSecrets } from '@qodalis/cli-server-abstractions';
+import { DATA_EXPLORER_SOURCES_SERVICE, scrubSecrets } from '@qodalis/cli-server-abstractions';
 import { DefaultLibraryAuthor } from '@qodalis/cli-server-abstractions';
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult, ICliModule } from '@qodalis/cli-server-abstractions';
 import { DataCommandProcessor } from './data-command';
 import { DATA_EXPLORER_FACADE_SERVICE } from './data-explorer-facade';
 import type { DataExplorerFacade } from './data-explorer-facade';
+import type { DataExplorerSourceManager } from './sources/manager';
 import { JsonSavedQueryStore } from './saved-queries/json-store';
 import { MemorySavedQueryStore } from './saved-queries/memory-store';
 import type { DataExplorerSavedQueryStore, SavedQuery, SavedQueryFilter, SavedQueryInput, SavedQueryOwner, SavedQueryUpdate } from './saved-queries/store';
@@ -171,7 +172,10 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         description: 'The data explorer as a server command: data sources, schema, query, browse, export, saved queries',
         author: DefaultLibraryAuthor,
         icon: '🔍',
-        processors: [new DataCommandProcessor(() => context.services.get<DataExplorerFacade>(DATA_EXPLORER_FACADE_SERVICE))],
+        processors: [new DataCommandProcessor(
+                () => context.services.get<DataExplorerFacade>(DATA_EXPLORER_FACADE_SERVICE),
+                () => context.services.get<DataExplorerSourceManager>(DATA_EXPLORER_SOURCES_SERVICE),
+            )],
     };
     return module;
 }

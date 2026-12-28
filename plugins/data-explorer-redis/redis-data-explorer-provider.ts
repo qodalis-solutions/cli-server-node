@@ -118,6 +118,9 @@ export class RedisDataExplorerProvider implements IDataExplorerProvider {
         this.connectionOptions = connectionOptions;
     }
 
+    /** Nothing is kept open between requests (each one opens its own connection and closes it), so there is nothing to close. */
+    async disposeAsync(): Promise<void> {}
+
     async executeAsync(context: DataExplorerExecutionContext): Promise<DataExplorerResult> {
         const startTime = Date.now();
         const failure = (error: string): DataExplorerResult => ({

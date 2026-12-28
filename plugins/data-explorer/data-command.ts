@@ -23,6 +23,9 @@ import {
 import { DATA_EXPLORER_PARAMETER_TYPES, isParameterType } from '@qodalis/cli-server-abstractions';
 import type { DataAnswer, DataCall, DataExplorerFacade } from './data-explorer-facade';
 import { wire } from './data-explorer-facade';
+import { DataExplorerSourceError } from '@qodalis/cli-server-abstractions';
+import type { DataExplorerSourceInput, DataExplorerSourceManager } from './sources/manager';
+import { DATA_ADMIN_PERMISSION } from './sources/controller';
 
 /** The permission the command needs (the routes ask the same of a caller). */
 const QUERY_PERMISSION = 'data:query';
@@ -338,6 +341,7 @@ function writeConfirmation(out: ICliOutput, answer: DataAnswer, command: CliProc
 /** What every sub-command is given. */
 interface Env {
     facade: DataExplorerFacade;
+    sources: () => DataExplorerSourceManager | undefined;
     command: CliProcessCommand;
     out: ICliOutput;
     call: DataCall;
@@ -419,6 +423,7 @@ class DataLeaf extends CliCommandProcessor {
         private readonly spec: LeafSpec,
         private readonly facade: () => DataExplorerFacade | undefined,
         readonly path: string,
+        private readonly sources: () => DataExplorerSourceManager | undefined = () => undefined,
     ) {
         super();
         this.command = spec.command;
@@ -453,7 +458,7 @@ class DataLeaf extends CliCommandProcessor {
             const { unknown, args } = checkOptions(typed, declaredNames(this.parameters ?? []));
             if (unknown.length > 0) throw new UsageError(unknownMessage(unknown));
             command = { ...typed, args };
-            const env: Env = { facade, command, out, call: { caller: facade.currentCaller(), signal }, positionals: getPositionals(command), json };
+            const env: Env = { facade, sources: this.sources, command, out, call: { caller: facade.currentCaller(), signal }, positionals: getPositionals(command), json };
             return await this.spec.run(env);
         } catch (err) {
             if (err instanceof UsageError) return usage(err.message);
@@ -464,6 +469,170 @@ class DataLeaf extends CliCommandProcessor {
             return DATA_EXIT.failed;
         }
     }
+}
+
+// ── data sources add|set|rm ─────────────────────────────────────────
+
+/** Runs a sources administration call: needs `data:admin`; a refusal of the manager is its message (and the fields it names), exit code 1. */
+async function adminSources(env: Env, run: (manager: DataExplorerSourceManager) => Promise<unknown>, render: (data: any) => void): Promise<number> {
+    const check = env.call.caller?.hasPermission;
+    if (check && !check(DATA_ADMIN_PERMISSION)) return failAdmin(env, `forbidden: missing permission ${DATA_ADMIN_PERMISSION}`, 'forbidden');
+    const manager = env.sources();
+    if (!manager) return failAdmin(env, 'The data sources are not available on this server.', 'not_ready');
+    try {
+        const data = wire(await run(manager));
+        if (env.json) env.out.text(jsonText(data));
+        else render(data);
+        return DATA_EXIT.ok;
+    } catch (err) {
+        if (!(err instanceof DataExplorerSourceError)) throw err;
+        const fields = err.fields ? Object.entries(err.fields).map(([k, v]) => `${k}: ${v}`) : [];
+        return failAdmin(env, [err.message, ...fields].join('\n'), err.code, err.fields);
+    }
+}
+
+function failAdmin(env: Env, message: string, code: string, fields?: Record<string, string>): number {
+    if (env.json) env.out.text(jsonText({ error: message, code, ...(fields ? { fields } : {}) }));
+    else env.out.error(safeText(scrubSecrets(message)));
+    return DATA_EXIT.failed;
+}
+
+const sourceStateRow = (s: Record<string, any>): unknown[] => [s.name, s.type ?? null, s.origin ?? null, s.state ?? null, s.connection || null, s.readOnly !== false, s.maxRows ?? null, s.message ?? null];
+
+/** The options a source is made or changed with, as the input the admin API takes. */
+function sourceInputOf(env: Env): DataExplorerSourceInput {
+    const input: DataExplorerSourceInput = {};
+    const connection = text(env.command, 'connection');
+    if (connection !== undefined) input.connection = connection;
+    const type = text(env.command, 'type');
+    if (type !== undefined) input.type = type;
+    const description = text(env.command, 'description');
+    if (description !== undefined) input.description = description;
+    if (bool(env.command, 'read-write', 'readWrite')) input.readOnly = false;
+    if (bool(env.command, 'read-only', 'readOnly')) input.readOnly = true;
+    if (bool(env.command, 'read-write', 'readWrite') && bool(env.command, 'read-only', 'readOnly')) throw new UsageError('Give --read-write or --read-only, not both.');
+    const maxRows = whole(env.command, 'max-rows', 'maxRows');
+    if (maxRows !== undefined) input.maxRows = maxRows;
+    const timeout = whole(env.command, 'timeout', 'timeoutMs');
+    if (timeout !== undefined) input.timeoutMs = timeout;
+    return input;
+}
+
+const sourceOptions = [
+    new CliCommandParameterDescriptor('connection', 'The connection the source reads (a name from `connections list`)', false, 'string'),
+    new CliCommandParameterDescriptor('type', 'The source type (`data sources types`); optional when the connection fits one', false, 'string'),
+    new CliCommandParameterDescriptor('description', 'Shown next to the name', false, 'string'),
+    new CliCommandParameterDescriptor('read-write', 'Queries may change data (the default is read-only)', false, 'boolean'),
+    new CliCommandParameterDescriptor('read-only', 'Queries may only read', false, 'boolean'),
+    new CliCommandParameterDescriptor('max-rows', 'At most this many rows per query', false, 'number'),
+    new CliCommandParameterDescriptor('timeout', 'Query timeout in milliseconds', false, 'number'),
+];
+
+function sourcesAdminLeaves(make: (spec: LeafSpec, prefix?: string) => DataLeaf): DataLeaf[] {
+    const list = make(
+        {
+            command: 'list',
+            description: 'List every data source with its type, origin and state (needs data:admin)',
+            usage: '[--q <text>] [--page <n>] [--size <n>] [--json]',
+            parameters: [new CliCommandParameterDescriptor('q', 'Only sources whose name, description, type or connection contains this text', false, 'string'), pageParam, sizeParam],
+            examples: [{ command: 'data sources list', description: 'Every source, with the broken ones marked error' }],
+            run: (env) =>
+                adminSources(
+                    env,
+                    async (m) => m.list({ ...(whole(env.command, 'page') ? { page: whole(env.command, 'page') } : {}), ...(whole(env.command, 'size') ? { size: whole(env.command, 'size') } : {}), ...(text(env.command, 'q') ? { q: text(env.command, 'q') } : {}) }),
+                    (data) => {
+                        const items = (data.items ?? []) as Record<string, any>[];
+                        if (items.length === 0) return env.out.info('No data sources.');
+                        writeTable(env.out, ['Name', 'Type', 'Origin', 'State', 'Connection', 'Read-only', 'Row cap', 'Message'], items.map(sourceStateRow), ['text', 'text', 'text', 'text', 'text', 'bool', 'number', 'text']);
+                    },
+                ),
+        },
+        'sources ',
+    );
+    const types = make(
+        {
+            command: 'types',
+            description: 'The source types this server can open (needs data:admin)',
+            usage: '[--json]',
+            examples: [{ command: 'data sources types', description: 'The types and the connection types they read' }],
+            run: (env) =>
+                adminSources(
+                    env,
+                    async (m) => m.typeInfos(),
+                    (data) => {
+                        const rows = data as Record<string, any>[];
+                        if (rows.length === 0) return env.out.info('No source types: install a data explorer provider plugin.');
+                        writeTable(env.out, ['Type', 'Title', 'Connection types', 'Language'], rows.map((t) => [t.type, t.title, t.connectionTypes ?? [], t.dialect ? `${t.language} (${t.dialect})` : t.language]), ['text', 'text', 'tags', 'text']);
+                    },
+                ),
+        },
+        'sources ',
+    );
+    const add = make(
+        {
+            command: 'add',
+            description: 'Create a stored data source on a connection (needs data:admin)',
+            usage: '<name> --connection <name> [--type <type>] [--description <text>] [--read-write] [--max-rows <n>] [--timeout <ms>] [--json]',
+            documentation: 'A source holds no credential: it names a connection (`connections add`). It is read-only unless you give --read-write.',
+            parameters: sourceOptions,
+            examples: [{ command: 'data sources add main --connection app --max-rows 500', description: 'A read-only source on the connection app' }],
+            run: (env) => {
+                const [name] = need(env, 'name');
+                const input = sourceInputOf(env);
+                if (!input.connection) throw new UsageError('Give --connection <name>.');
+                return adminSources(env, (m) => m.create({ ...input, name }), (data) => env.out.success(`Created data source ${safeCell(String(data.name))} (${safeCell(String(data.state))}).${data.message ? ' ' + safeCell(String(data.message)) : ''}`));
+            },
+        },
+        'sources ',
+    );
+    const set = make(
+        {
+            command: 'set',
+            description: 'Change a stored data source: only the options you give change (needs data:admin)',
+            usage: '<name> [--connection <name>] [--type <type>] [--description <text>] [--read-write | --read-only] [--max-rows <n>] [--timeout <ms>] [--json]',
+            parameters: sourceOptions,
+            examples: [{ command: 'data sources set main --read-write', description: 'Lets queries change data' }],
+            run: (env) => {
+                const [name] = need(env, 'name');
+                const input = sourceInputOf(env);
+                if (Object.keys(input).length === 0) throw new UsageError('Give at least one option to change.');
+                return adminSources(
+                    env,
+                    async (m) => {
+                        const current = m.get(name);
+                        if (!current) throw new DataExplorerSourceError('not_found', `no data source named ${name}`);
+                        const { state, message, origin, createdAt, updatedAt, version, ...rest } = current as Record<string, any>;
+                        void state, message, origin, createdAt, updatedAt;
+                        return m.update(name, { ...(rest as DataExplorerSourceInput), ...input, name }, version as number);
+                    },
+                    (data) => env.out.success(`Updated data source ${safeCell(String(data.name))} (version ${data.version}).`),
+                );
+            },
+        },
+        'sources ',
+    );
+    const rm = make(
+        {
+            command: 'rm',
+            aliases: ['remove', 'delete'],
+            description: 'Delete a stored data source (needs data:admin)',
+            usage: '<name> [--json]',
+            examples: [{ command: 'data sources rm main', description: 'Removes the source (its connection stays)' }],
+            run: (env) => {
+                const [name] = need(env, 'name');
+                return adminSources(
+                    env,
+                    async (m) => {
+                        if (!(await m.delete(name))) throw new DataExplorerSourceError('not_found', `no data source named ${name}`);
+                        return { deleted: true };
+                    },
+                    () => env.out.success(`Deleted data source ${safeCell(name)}.`),
+                );
+            },
+        },
+        'sources ',
+    );
+    return [list, types, add, set, rm];
 }
 
 /** The arguments `data query`, `data saved run` and the like share for a run. */
@@ -482,8 +651,8 @@ function runArguments(env: Env): Record<string, unknown> {
     };
 }
 
-function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProcessor[] {
-    const make = (spec: LeafSpec, prefix = ''): DataLeaf => new DataLeaf(spec, facade, `${prefix}${spec.command}`);
+function leaves(facade: () => DataExplorerFacade | undefined, sourceManager: () => DataExplorerSourceManager | undefined = () => undefined): ICliCommandProcessor[] {
+    const make = (spec: LeafSpec, prefix = ''): DataLeaf => new DataLeaf(spec, facade, `${prefix}${spec.command}`, sourceManager);
 
     const sources = make({
         command: 'sources',
@@ -502,6 +671,8 @@ function leaves(facade: () => DataExplorerFacade | undefined): ICliCommandProces
                 );
             }),
     });
+
+    sources.processors = sourcesAdminLeaves(make);
 
     const schema = make({
         command: 'schema',
@@ -995,7 +1166,7 @@ export class DataCommandProcessor extends CliCommandProcessor {
     description = 'Work with the server\'s data sources: sources, schema, objects, query, browse, export, saved queries';
     documentation =
         'The data explorer from the server\'s command line: what scripts and agents that run server commands use (the browser-side data-explorer plugin runs in the browser and talks to the HTTP API). Every sub-command runs as you, with the permissions, row cap, allowed objects, masking and read-only rules of the REST API. Add --json for exactly the REST JSON. Exit codes: 0 done, 1 failed or refused, 2 a write needs confirmation (re-run with --confirm <token>) or the command line is wrong.\n\n' +
-        'Sub-commands: sources, schema, objects, describe, count, browse, query, explain, cancel, export, relations, access, saved list|show|create|update|delete|run.';
+        'Sub-commands: sources (and sources list|types|add|set|rm for those who hold data:admin), schema, objects, describe, count, browse, query, explain, cancel, export, relations, access, saved list|show|create|update|delete|run.';
     module = 'data';
     icon = '🔍';
     requiredPermissions = [QUERY_PERMISSION];
@@ -1005,9 +1176,9 @@ export class DataCommandProcessor extends CliCommandProcessor {
     ];
     processors: ICliCommandProcessor[];
 
-    constructor(facade: () => DataExplorerFacade | undefined) {
+    constructor(facade: () => DataExplorerFacade | undefined, sourceManager?: () => DataExplorerSourceManager | undefined) {
         super();
-        this.processors = leaves(facade);
+        this.processors = leaves(facade, sourceManager);
     }
 
     async handleOutputAsync(command: CliProcessCommand, out: ICliOutput): Promise<number> {

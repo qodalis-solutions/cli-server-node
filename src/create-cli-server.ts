@@ -1696,11 +1696,13 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
         },
         mount: (plugin) => mountInto(plugin as MountablePlugin, (path, handler) => lateRouter.use(path, handler)),
-        afterLoad: () => {
+        afterLoad: async () => {
             // Stored sources open once the provider plugins registered their source types (and again after a plugin installed later)
-            void sourceManager?.start().then(() => {
-                if (cliRoutes) wireDataExplorer();
-            }).catch((err) => createLogger('DataExplorer').warn(`the stored data sources were not opened: ${(err as Error).message}`));
+            try {
+                await sourceManager?.start();
+            } catch (err) {
+                createLogger('DataExplorer').warn(`the stored data sources were not opened: ${(err as Error).message}`);
+            }
             if (!cliRoutes) return;
             wireFilesystem(true);
             wireDataExplorer();

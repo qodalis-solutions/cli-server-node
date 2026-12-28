@@ -495,8 +495,9 @@ describe('package.json qodalis blocks', () => {
 
     it('needsConfiguration for plugins with a required setting without default (users-postgres, config-redis, data explorer sources)', () => {
         const flag = (name: string) => JSON.parse(readFileSync(join(ROOT, 'plugins', name, 'package.json'), 'utf8')).qodalis.config?.needsConfiguration === true;
-        for (const name of ['users-postgres', 'config-redis', 'data-explorer-postgres', 'filesystem-s3']) expect(flag(name), name).toBe(true);
-        for (const name of ['users', 'weather', 'docs', 'data-explorer', 'filesystem-sqlite', 'databases']) expect(flag(name), name).toBe(false);
+        for (const name of ['users-postgres', 'config-redis', 'filesystem-s3']) expect(flag(name), name).toBe(true);
+        // the data explorer provider plugins have no settings since Task A11 (a source names a connection)
+        for (const name of ['users', 'weather', 'docs', 'data-explorer', 'data-explorer-postgres', 'filesystem-sqlite', 'databases']) expect(flag(name), name).toBe(false);
         const pg = JSON.parse(readFileSync(join(ROOT, 'plugins', 'users-postgres', 'package.json'), 'utf8')).qodalis.config.entries[0];
         expect(pg).toEqual(expect.objectContaining({ key: 'connection', type: 'connection', default: null, required: true, connection: expect.objectContaining({ types: ['postgres'] }) }));
     });

@@ -158,6 +158,9 @@ export class MssqlDataExplorerProvider implements IDataExplorerProvider {
         this.connectionOptions = connectionOptions;
     }
 
+    /** Nothing is kept open between requests (each one opens its own connection and closes it), so there is nothing to close. */
+    async disposeAsync(): Promise<void> {}
+
     /** SQL Server quotes names in brackets: `[Users]`. */
     quoteName(name: string): string {
         return quoteIdent(name);
