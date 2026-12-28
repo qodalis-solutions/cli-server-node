@@ -53,6 +53,9 @@ describe('the secrets command', () => {
             'rules-set': ['secrets:write'],
             access: ['secrets:read'],
             envs: ['secrets:read'],
+            import: ['secrets:write'],
+            export: ['secrets:admin'],
+            'restore-file': ['secrets:admin'],
             migrate: ['secrets:admin'],
             rekey: ['secrets:admin'],
         });

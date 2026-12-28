@@ -10,7 +10,7 @@ import {
     type CliSecretSetOptions,
     type CliSecretVersionInfo,
 } from '@qodalis/cli-server-abstractions';
-import type { CliSecretRotate, CliSecrets } from './cli-secrets';
+import type { CliSecretExportItem, CliSecretPutPreview, CliSecretRotate, CliSecrets } from './cli-secrets';
 import type { SecretPerson } from './secret-access';
 
 /**
@@ -118,5 +118,22 @@ export class CliSecretsView {
     async deleteVersion(name: string, version: number): Promise<void> {
         this.require(name, 'write');
         return this.vault.deleteVersion(name, version);
+    }
+
+    /** What a write would do (the caller needs the right to write there; the answer holds no value). */
+    async previewPut(name: string, input: CliSecretPut): Promise<CliSecretPutPreview> {
+        this.require(name, 'write');
+        return this.vault.previewPut(name, input);
+    }
+
+    /** Several writes as one (all or nothing); every one needs the right to write there, checked before the first is written. */
+    async putMany(items: ReadonlyArray<{ key: string; input: CliSecretPut }>): Promise<CliSecretInfo[]> {
+        for (const item of items) this.require(item.key, 'write');
+        return this.vault.putMany(items);
+    }
+
+    /** The records an export holds: the ones this caller may read. */
+    exportItems(options: { paths?: string[]; history?: boolean } = {}): { items: CliSecretExportItem[]; skipped: number } {
+        return this.vault.exportItems({ ...options, visible: this.visible });
     }
 }

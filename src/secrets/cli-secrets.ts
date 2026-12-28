@@ -119,6 +119,31 @@ export interface CliSecretsOptions {
     environments?: () => string[];
 }
 
+/** What a put would do (see {@link CliSecrets.previewPut}); never a value. */
+export interface CliSecretPutPreview {
+    action: 'create' | 'update' | 'same';
+    type: CliSecretType;
+    fields: string[];
+}
+
+/** One record of an export file, with its plain value (it exists only between the vault and the sealing of the file). */
+export interface CliSecretExportItem {
+    name: string;
+    environment?: string;
+    type: CliSecretType;
+    fields: Record<string, unknown>;
+    description?: string;
+    owner: string | null;
+    expiresAt?: string;
+    rotateEveryDays?: number;
+    onExpiry?: 'warn' | 'block';
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    rotatedAt: string;
+    history?: Array<{ version: number; fields: Record<string, unknown>; createdAt: string; createdBy?: string; comment?: string }>;
+}
+
 /** What a rename of a folder rewrote and could not rewrite. */
 export interface CliSecretFolderRename {
     /** The records moved (a secret's environment values count each). */
@@ -682,6 +707,104 @@ export class CliSecrets implements ICliSecrets {
         return this.write(() => this.deleteNow(name));
     }
 
+    /**
+     * What a put would do, without doing it: `create`, `update` (a new version or a changed date) or `same`, with the type and the field
+     * names; throws what the put would throw. Never carries a value.
+     */
+    async previewPut(key: string, input: CliSecretPut): Promise<CliSecretPutPreview> {
+        return this.write(() => this.putNow(key, input, true));
+    }
+
+    /**
+     * Several puts as one: in order (a base before the environment values that need it); when one fails, the ones before it are put back as
+     * they were (records, values and the store) and the error is thrown.
+     */
+    async putMany(items: ReadonlyArray<{ key: string; input: CliSecretPut }>): Promise<CliSecretInfo[]> {
+        return this.write(async () => {
+            const done: Array<{ key: string; before?: CliSecretRecord; beforeValue?: string }> = [];
+            const out: CliSecretInfo[] = [];
+            try {
+                for (const { key, input } of items) {
+                    const before = this.records.get(key);
+                    const beforeValue = this.values.get(key);
+                    out.push(await this.putNow(key, input));
+                    done.push({ key, ...(before ? { before } : {}), ...(beforeValue !== undefined ? { beforeValue } : {}) });
+                }
+            } catch (err) {
+                for (const d of done.reverse()) await this.undoPut(d.key, d.before, d.beforeValue).catch((e) => this.options.logger.warn(`secrets: could not undo the write of ${d.key}: ${(e as Error).message}`));
+                throw err;
+            }
+            return out;
+        });
+    }
+
+    /** Puts a record back as it was before a write that is being undone (a new one is deleted). */
+    private async undoPut(key: string, before: CliSecretRecord | undefined, beforeValue: string | undefined): Promise<void> {
+        const { name } = splitSecretKey(key);
+        const now = this.records.get(key);
+        if (!before) {
+            await this.options.store.delete(key);
+            this.records.delete(key);
+            this.values.delete(key);
+        } else {
+            await this.options.store.put(before, now?.version ?? 0);
+            this.records.set(key, before);
+            if (beforeValue !== undefined) this.values.set(key, beforeValue);
+        }
+        this.fieldCache.delete(key);
+        this.reindex();
+        this.emit(name, before ? 'set' : 'deleted', before?.owner ?? now?.owner ?? null, before?.managed ?? now?.managed ?? false);
+        this.options.publish?.(name, before ? 'set' : 'deleted');
+    }
+
+    /**
+     * The records an export holds, with their values (the caller seals them at once and keeps nothing): managed secrets are left out,
+     * `paths` keep a secret that is one of them or below one, `visible` the ones a caller may read; a record this server cannot open is counted in `skipped`.
+     */
+    exportItems(options: { paths?: string[]; history?: boolean; visible?: (record: CliSecretRecord) => boolean } = {}): { items: CliSecretExportItem[]; skipped: number } {
+        const paths = (options.paths ?? []).map((p) => p.replace(/^\/+|\/+$/g, '')).filter(Boolean);
+        const wanted = (name: string): boolean => paths.length === 0 || paths.some((p) => name === p || name.startsWith(`${p}/`));
+        const items: CliSecretExportItem[] = [];
+        let skipped = 0;
+        const records = [...this.records.values()].filter((r) => !r.managed && wanted(r.name) && (options.visible?.(r) ?? true));
+        records.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : (a.environment ?? '') < (b.environment ?? '') ? -1 : 1));
+        for (const record of records) {
+            const sealed = this.values.get(keyOf(record));
+            const type = record.type ?? 'text';
+            const fields = sealed === undefined ? undefined : fieldsOfSealed(type, sealed);
+            if (!fields) {
+                skipped++;
+                continue;
+            }
+            const item: CliSecretExportItem = {
+                name: record.name,
+                ...(record.environment ? { environment: record.environment } : {}),
+                type,
+                fields,
+                ...(record.description ? { description: record.description } : {}),
+                owner: record.owner,
+                ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
+                ...(record.rotateEveryDays ? { rotateEveryDays: record.rotateEveryDays } : {}),
+                ...(record.onExpiry ? { onExpiry: record.onExpiry } : {}),
+                version: record.version,
+                createdAt: record.createdAt,
+                updatedAt: record.updatedAt,
+                rotatedAt: record.rotatedAt,
+            };
+            if (options.history && record.history?.length) {
+                const history: NonNullable<CliSecretExportItem['history']> = [];
+                for (const h of record.history) {
+                    const old = this.tryOpen(record, h);
+                    const oldFields = old === undefined ? undefined : fieldsOfSealed(type, old);
+                    if (oldFields) history.push({ version: h.version, fields: oldFields, createdAt: h.createdAt, ...(h.createdBy ? { createdBy: h.createdBy } : {}), ...(h.comment ? { comment: h.comment } : {}) });
+                }
+                if (history.length) item.history = history;
+            }
+            items.push(item);
+        }
+        return { items, skipped };
+    }
+
     /** Writes of this service run one after the other. */
     private write<T>(fn: () => Promise<T>): Promise<T> {
         const run = this.queue.then(fn, fn);
@@ -706,7 +829,9 @@ export class CliSecrets implements ICliSecrets {
         return key;
     }
 
-    private async putNow(key: string, input: CliSecretPut): Promise<CliSecretInfo> {
+    private async putNow(key: string, input: CliSecretPut, dry: true): Promise<CliSecretPutPreview>;
+    private async putNow(key: string, input: CliSecretPut): Promise<CliSecretInfo>;
+    private async putNow(key: string, input: CliSecretPut, dry?: boolean): Promise<CliSecretInfo | CliSecretPutPreview> {
         const { name, environment } = splitSecretKey(key);
         if (!isValidSecretName(name)) throw new SecretValueError(NAME_MESSAGE);
         let baseRecord: CliSecretRecord | undefined;
@@ -753,6 +878,12 @@ export class CliSecrets implements ICliSecrets {
             content = buildSecretContent(type, type === 'text' ? { value: input.value } : (input.fields as Record<string, unknown>), current);
         }
         const changed = !!content && (!existing || this.values.get(key) !== content.sealed);
+        if (dry) {
+            if (existing?.managed) throw new SecretValueError(`${name} is managed by the server`, 'managed');
+            const dates = this.datesOf(input, existing);
+            const metaSame = !!existing && (baseRecord || input.description === undefined || input.description === (existing.description ?? '')) && dates.expiresAt === existing.expiresAt && dates.rotateEveryDays === existing.rotateEveryDays && dates.onExpiry === existing.onExpiry;
+            return { action: !existing ? 'create' : changed || !metaSame ? 'update' : 'same', type, fields: content?.fieldNames ?? existing?.fields ?? [] };
+        }
         return this.commit(key, existing, type, managed, input, changed ? content : undefined, baseRecord);
     }
 

@@ -32,6 +32,8 @@ import { getCliCaller } from '../auth/cli-caller';
 import { commandPermissionRefusal } from '../auth/command-permission';
 import { SECRETS_ADMIN, SECRETS_READ, SECRETS_REVEAL, SECRETS_WRITE, secretAuditEntry, type CliSecretsApiOptions } from './secrets-controller';
 import type { SecretPerson } from './secret-access';
+import { SECRET_EXPORT_MIN_PASSPHRASE, SecretExportFileError, openExportFile, sealExportFile } from './secret-transfer';
+import { TransferRequestError, applyTransfer, buildImport, buildRestore, countRows, itemsOfExport, type TransferPlan, type TransferRow } from './secrets-transfer';
 
 const fail = (out: ICliOutput, message: string): number => {
     out.error(`Error: ${message}`);
@@ -908,6 +910,180 @@ class SecretsEnvsProcessor extends SecretsProcessor {
     }
 }
 
+const rowsTable = (out: ICliOutput, rows: readonly TransferRow[]): void => {
+    out.table(
+        rows.map((r) => [printable(r.name), r.environment ?? '', r.action, r.type, fieldsText(r.fields), printable(r.reason ?? '')]),
+        [col.code('Name'), col.text('Env'), col.text('Action'), col.text('Type'), col.text('Fields'), col.text('Reason')],
+    );
+    const c = countRows(rows);
+    out.info(`${c.create} to create, ${c.update} to change, ${c.same} unchanged, ${c.invalid} invalid`);
+};
+const namesArg = (command: CliProcessCommand): string[] | undefined => {
+    const raw = text(command, 'names');
+    return raw ? raw.split(',').map((n) => n.trim()).filter(Boolean) : undefined;
+};
+/** The passphrase of an export or a restore: from a file of the secrets-input folder or a prompt, never an argument. */
+async function passphraseOf(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<string | undefined> {
+    const file = text(command, 'passphrase-file');
+    if (file !== undefined) return readInputFile(options, file).toString('utf8').replace(/\r?\n$/, '');
+    if (!out.interactive) {
+        fail(out, 'this terminal cannot ask for the passphrase: pass --passphrase-file <name> (a file of the secrets-input folder); a passphrase is never taken from an argument');
+        return undefined;
+    }
+    const value = await out.password('Passphrase');
+    if (!value) {
+        fail(out, 'no passphrase given');
+        return undefined;
+    }
+    return value;
+}
+/** Takes a slot of a limit the router shares; false (after an error line) when there is none. */
+const slotOf = (out: ICliOutput, limit: { reserve(key: string): unknown; retryAfterMs(key: string): number } | undefined, what: string): boolean => {
+    if (!limit) return true;
+    const key = getCliCaller()?.userName ?? 'anonymous';
+    if (limit.reserve(key) !== undefined) return true;
+    fail(out, `too many ${what}: try again in ${Math.max(1, Math.ceil(limit.retryAfterMs(key) / 60_000))} minute(s)`);
+    return false;
+};
+
+class SecretsImportProcessor extends SecretsProcessor {
+    command = 'import';
+    description = 'Imports a .env or JSON file of the secrets-input folder: a preview of what would be created or changed, and with --apply the writing';
+    requiredPermissions = [SECRETS_WRITE];
+    acceptsValue = true;
+    parameters = [
+        new CliCommandParameterDescriptor('file', 'The file, a name inside the secrets-input folder of the data folder', true, 'string'),
+        new CliCommandParameterDescriptor('format', 'env or json (default: json for a .json file, else env)', false, 'string'),
+        new CliCommandParameterDescriptor('folder', 'Put the secrets in this folder', false, 'string'),
+        envParam,
+        new CliCommandParameterDescriptor('type', 'text (one secret per entry, default) or keyvalue (the whole file is one secret, named by --name)', false, 'string'),
+        new CliCommandParameterDescriptor('name', 'The name of the secret for --type keyvalue', false, 'string'),
+        new CliCommandParameterDescriptor('keep-names', 'Keep the keys as they are (default: lower case, _ becomes -)', false, 'boolean'),
+        new CliCommandParameterDescriptor('names', 'Only these rows (names, comma separated); default every row that is new or changed', false, 'string'),
+        new CliCommandParameterDescriptor('comment', 'Why (kept with the versions)', false, 'string'),
+        new CliCommandParameterDescriptor('apply', 'Write the rows; without it only the preview is shown', false, 'boolean'),
+        jsonParam,
+    ];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const file = text(command, 'file');
+        if (!file) return fail(out, 'usage: secrets import --file <name> [--format env|json] [--folder <path>] [--env <name>] [--apply]');
+        const env = envArg(command, out);
+        if (env === null) return 1;
+        try {
+            const content = readInputFile(options, file).toString('utf8');
+            const format = text(command, 'format') ?? (file.toLowerCase().endsWith('.json') ? 'json' : 'env');
+            const comment = text(command, 'comment');
+            const by = getCliCaller()?.userName ?? 'anonymous';
+            const plan = await buildImport(
+                view(options),
+                { format, content, ...(text(command, 'folder') ? { folder: text(command, 'folder') } : {}), ...(env ? { env } : {}), ...(text(command, 'type') ? { type: text(command, 'type') } : {}), ...(text(command, 'name') ? { name: text(command, 'name') } : {}), keepNames: flag(command, 'keep-names') },
+                by,
+                comment,
+            );
+            if (!flag(command, 'apply')) {
+                if (flag(command, 'json')) out.text(JSON.stringify({ rows: plan.rows, counts: countRows(plan.rows) }));
+                else rowsTable(out, plan.rows);
+                return 0;
+            }
+            const result = await applyTransfer(view(options), plan, namesArg(command));
+            audit(options, 'secrets.import', `${result.created} created, ${result.updated} updated, ${result.same} unchanged`);
+            if (flag(command, 'json')) out.text(JSON.stringify(result));
+            else out.success(`Imported: ${result.created} created, ${result.updated} changed, ${result.same} unchanged.`);
+            return 0;
+        } catch (err) {
+            if (err instanceof TransferRequestError) return fail(out, Object.entries(err.fields).map(([k, v]) => `${k}: ${v}`).join('; '));
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsExportProcessor extends SecretsProcessor {
+    command = 'export';
+    description = 'Exports secrets as a file encrypted with a passphrase (written to the secrets-input folder); there is no plain export';
+    requiredPermissions = [SECRETS_ADMIN];
+    parameters = [
+        new CliCommandParameterDescriptor('passphrase-file', 'A file of the secrets-input folder that holds the passphrase (at least 12 characters); without it you are asked', false, 'string'),
+        new CliCommandParameterDescriptor('paths', 'Only these secrets and folders (comma separated); default all', false, 'string'),
+        new CliCommandParameterDescriptor('history', 'Include the older versions', false, 'boolean'),
+        jsonParam,
+    ];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const dir = options.inputDir;
+        if (!dir) return fail(out, 'exporting to a file is not available on this server');
+        try {
+            const passphrase = await passphraseOf(command, out, options);
+            if (passphrase === undefined) return 1;
+            if (passphrase.length < SECRET_EXPORT_MIN_PASSPHRASE) return fail(out, `the passphrase needs at least ${SECRET_EXPORT_MIN_PASSPHRASE} characters`);
+            const paths = text(command, 'paths')?.split(',').map((p) => p.trim()).filter(Boolean);
+            if (paths?.some((p) => !isValidSecretName(p.replace(/^\/+|\/+$/g, '')))) return fail(out, 'paths are secret names or folders');
+            if (!slotOf(out, options.transferLimits?.exports, 'exports')) return 1;
+            const { items, skipped } = view(options).exportItems({ ...(paths?.length ? { paths } : {}), history: flag(command, 'history') });
+            if (!items.length) return fail(out, 'there is nothing to export');
+            const file = await sealExportFile(JSON.stringify({ format: 1, exportedAt: new Date().toISOString(), items }), passphrase);
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            const day = new Date().toISOString().slice(0, 10);
+            let name = `secrets-${day}.qcli`;
+            for (let i = 2; fs.existsSync(path.join(dir, name)); i++) name = `secrets-${day}-${i}.qcli`;
+            fs.writeFileSync(path.join(dir, name), file, { mode: 0o600, flag: 'wx' });
+            audit(options, 'secrets.export', `${items.length} secret(s)${skipped ? `, ${skipped} unreadable left out` : ''}${paths?.length ? `, paths ${paths.join(' ')}` : ''}${flag(command, 'history') ? ', with history' : ''}`);
+            if (flag(command, 'json')) out.text(JSON.stringify({ count: items.length, skipped, file: name }));
+            else out.success(`Exported ${items.length} secret(s) to ${name} in the secrets-input folder. Keep the passphrase: without it the file cannot be opened.`);
+            return 0;
+        } catch (err) {
+            return vaultError(out, err);
+        }
+    }
+}
+
+class SecretsRestoreFileProcessor extends SecretsProcessor {
+    command = 'restore-file';
+    description = 'Restores secrets from an export file of the secrets-input folder: a preview (what would be created or overwritten), and with --apply the writing, all or nothing';
+    requiredPermissions = [SECRETS_ADMIN];
+    parameters = [
+        new CliCommandParameterDescriptor('file', 'The export file, a name inside the secrets-input folder', true, 'string'),
+        new CliCommandParameterDescriptor('passphrase-file', 'A file of the secrets-input folder that holds the passphrase; without it you are asked', false, 'string'),
+        new CliCommandParameterDescriptor('names', 'Only these secrets (names, comma separated; their environments come along); default all', false, 'string'),
+        new CliCommandParameterDescriptor('comment', 'Why (kept with the versions)', false, 'string'),
+        new CliCommandParameterDescriptor('apply', 'Write the rows; without it only the preview is shown', false, 'boolean'),
+        jsonParam,
+    ];
+    async run(command: CliProcessCommand, out: ICliOutput, options: CliSecretsApiOptions): Promise<number> {
+        const file = text(command, 'file');
+        if (!file) return fail(out, 'usage: secrets restore-file --file <name> [--passphrase-file <name>] [--apply]');
+        try {
+            const content = readInputFile(options, file).toString('utf8');
+            const passphrase = await passphraseOf(command, out, options);
+            if (passphrase === undefined) return 1;
+            if (!slotOf(out, options.transferLimits?.openings, 'tries at opening a file')) return 1;
+            let plain: string;
+            try {
+                plain = await openExportFile(content, passphrase);
+            } catch (err) {
+                if (err instanceof SecretExportFileError) return fail(out, err.message);
+                throw err;
+            }
+            const plan: TransferPlan = await buildRestore(view(options), itemsOfExport(plain).items, getCliCaller()?.userName ?? 'anonymous', text(command, 'comment'));
+            if (!flag(command, 'apply')) {
+                const counts = countRows(plan.rows);
+                if (flag(command, 'json')) out.text(JSON.stringify({ rows: plan.rows, counts, overwrites: counts.update, total: plan.rows.length }));
+                else {
+                    rowsTable(out, plan.rows);
+                    if (counts.update) out.info(`${counts.update} existing secret(s) would be overwritten.`);
+                }
+                return 0;
+            }
+            const result = await applyTransfer(view(options), plan, namesArg(command));
+            audit(options, 'secrets.restore.file', `${result.created} created, ${result.updated} overwritten, ${result.same} unchanged`);
+            if (flag(command, 'json')) out.text(JSON.stringify(result));
+            else out.success(`Restored: ${result.created} created, ${result.updated} overwritten, ${result.same} unchanged.`);
+            return 0;
+        } catch (err) {
+            if (err instanceof TransferRequestError) return fail(out, Object.entries(err.fields).map(([k, v]) => `${k}: ${v}`).join('; '));
+            return vaultError(out, err);
+        }
+    }
+}
+
 export class CliSecretsCommandProcessor extends CliCommandProcessor {
     command = 'secrets';
     description = 'Encrypted secrets that settings and connections refer to (the secrets vault)';
@@ -939,6 +1115,9 @@ export class CliSecretsCommandProcessor extends CliCommandProcessor {
             new SecretsRulesSetProcessor(options),
             new SecretsAccessProcessor(options),
             new SecretsEnvsProcessor(options),
+            new SecretsImportProcessor(options),
+            new SecretsExportProcessor(options),
+            new SecretsRestoreFileProcessor(options),
             new SecretsMigrateProcessor(options),
             new SecretsRekeyProcessor(options),
         ];
