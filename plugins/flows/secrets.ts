@@ -5,22 +5,28 @@ export interface FlowSecretSources {
     /** The environment (default: `process.env`): the variable is `QCLI_FLOW_SECRET_<NAME>`. */
     env?: Record<string, string | undefined>;
     /** The plugin service `flows.secrets` another plugin provides (the secrets plugin), when there is one. */
-    service?: { get(name: string): string | null | undefined } | ((name: string) => string | null | undefined);
+    service?: { get(name: string, flow?: FlowSecretReader): string | null | undefined } | ((name: string, flow?: FlowSecretReader) => string | null | undefined);
 }
 
-export type FlowSecretResolver = (name: string) => string | null;
+/** The flow that reads a secret: the vault counts the use as `flow:<id>` and applies the rules of that flow. */
+export interface FlowSecretReader {
+    id: string;
+    name?: string;
+}
+
+export type FlowSecretResolver = (name: string, flow?: FlowSecretReader) => string | null;
 
 /** The first of host, environment and service that has the name; a missing secret is null. */
 export function createSecretResolver(sources: FlowSecretSources = {}): FlowSecretResolver {
     const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
-    return (name) => {
+    return (name, flow) => {
         const host = typeof sources.host === 'function' ? sources.host(name) : sources.host && Object.prototype.hasOwnProperty.call(sources.host, name) ? sources.host[name] : undefined;
         const fromHost = text(host);
         if (fromHost !== null) return fromHost;
         const env = text((sources.env ?? process.env)[`QCLI_FLOW_SECRET_${name.toUpperCase()}`]);
         if (env !== null) return env;
         const service = sources.service;
-        return text(typeof service === 'function' ? service(name) : service?.get(name));
+        return text(typeof service === 'function' ? service(name, flow) : service?.get(name, flow));
     };
 }
 
@@ -60,10 +66,10 @@ export class SecretMasker {
     }
 
     /** A view of `secrets` for expressions: reading a name resolves it and remembers its value for masking. */
-    reader(resolve: FlowSecretResolver | undefined): Record<string, unknown> {
+    reader(resolve: FlowSecretResolver | undefined, flow?: FlowSecretReader): Record<string, unknown> {
         const lookup = (key: string | symbol): string | undefined => {
             if (typeof key !== 'string' || !resolve) return undefined;
-            const value = resolve(key);
+            const value = flow ? resolve(key, flow) : resolve(key);
             if (value === null) return undefined;
             this.add(value);
             return value;

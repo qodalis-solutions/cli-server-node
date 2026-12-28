@@ -53,7 +53,7 @@ export { FlowsService, SYSTEM_CALLER, FlowsPermissions, triggerOf, type FlowsCal
 export { compileDefinition, CompiledCache, type CompiledGraph, type CompiledNode, type CompiledPolicy } from './compile';
 export { FlowEngine, retryDelayMs, REAL_TIMER, type FlowEngineOptions, type FlowStepExecutor, type FlowTimer } from './engine';
 export { FlowWorker, type FlowWorkerOptions } from './worker';
-export { createSecretResolver, SecretMasker, type FlowSecretResolver, type FlowSecretSources } from './secrets';
+export { createSecretResolver, SecretMasker, type FlowSecretReader, type FlowSecretResolver, type FlowSecretSources } from './secrets';
 export { CONTROL_EXECUTORS } from './steps/control';
 export { FlowTriggerIndex, FlowTriggers, scheduleJobId, MAX_TRIGGER_HOPS, type FlowsJobScheduler, type FlowTriggersOptions, type EventTriggerEntry } from './triggers';
 export { isValid, validateDefinition, type FlowValidationContext } from './validate';

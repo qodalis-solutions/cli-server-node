@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'http';
+import type { AuditEntry, AuditQueryOptions } from '@qodalis/cli-server-abstractions';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import {
     AuthService,
@@ -27,6 +28,8 @@ export const EXTERNAL_REQUEST: unique symbol = Symbol('qcli.users.externalReques
 export interface UsersServerAuthContext {
     userId: string;
     userName: string;
+    /** The groups of the user. */
+    groups?: string[];
     sessionId?: string;
     /** Set when the identity comes from an API token (no session). */
     tokenId?: string;
@@ -92,6 +95,7 @@ export class UsersServerAuth {
             ...(serverAccess !== undefined ? { serverAccess } : {}),
             userId: ctx.user.id,
             userName: ctx.user.name,
+            ...(ctx.user.groups?.length ? { groups: [...ctx.user.groups] } : {}),
             ...(ctx.session ? { sessionId: ctx.session.id } : {}),
             ...(ctx.apiToken ? { tokenId: ctx.apiToken.id } : {}),
             permissions: [...ctx.permissions],
@@ -240,6 +244,11 @@ export class UsersServerAuth {
             ...(entry.target !== undefined ? { target: entry.target } : {}),
             ...(entry.properties !== undefined ? { properties: entry.properties } : {}),
         });
+    }
+
+    /** Reads the audit log (the one the Audit page lists): newest first, filters as the audit API takes them. */
+    async readAudit(options: AuditQueryOptions): Promise<AuditEntry[]> {
+        return this.authService.readAudit(options);
     }
 
     /** Session lifecycle events (logout, expiry, revoke, user/group changes). */

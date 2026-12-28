@@ -153,7 +153,7 @@ export class CliFlowsBuilder {
     private executorFn: () => CliPluginCommandExecutor | undefined = () => undefined;
     private notificationsFn: () => ICliNotifications | undefined = () => undefined;
     private catalogFn: () => { find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined } | undefined = () => undefined;
-    private secretServiceFn: () => { get(name: string): string | null | undefined } | undefined = () => undefined;
+    private secretServiceFn: () => { get(name: string, flow?: { id: string; name?: string }): string | null | undefined } | undefined = () => undefined;
     private pluginStepsFn: () => Array<{ plugin: string; steps: FlowStepType[] }> = () => [];
     private pluginStepsExplicit = false;
     private pluginSourcesExplicit = false;
@@ -247,7 +247,7 @@ export class CliFlowsBuilder {
         return this;
     }
 
-    setSecretService(get: () => { get(name: string): string | null | undefined } | undefined): this {
+    setSecretService(get: () => { get(name: string, flow?: { id: string; name?: string }): string | null | undefined } | undefined): this {
         this.secretServiceFn = get;
         return this;
     }
@@ -418,7 +418,7 @@ export class CliFlowsBuilder {
 
         const compiled = new CompiledCache(registry);
         const unregisterCaches: Array<() => void> = [];
-        const secrets: FlowSecretResolver = createSecretResolver({ ...this.secretSources, service: (name) => this.secretServiceFn()?.get(name) });
+        const secrets: FlowSecretResolver = createSecretResolver({ ...this.secretSources, service: (name, flow) => this.secretServiceFn()?.get(name, flow) });
         let permissionCatalog: { all(): Array<{ name: string }> } | undefined;
         const holder: { worker?: FlowWorker; triggers?: FlowTriggers; tasks?: FlowTasksService; subflows?: SubflowService; waiters?: EventWaiters; count?: (flowId: string, outcome: 'started' | 'resumed' | 'failed') => void } = {};
         const runtime = {
