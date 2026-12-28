@@ -118,7 +118,7 @@ import {
 import { describeEventTransport, describeCacheStore } from './health/start-descriptions';
 import { HEALTH_SERVICE, describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
 import { CLI_CONNECTIONS_CHANGED_EVENT, CLI_CONNECTIONS_SERVICE, type ICliConnectionStore } from '@qodalis/cli-server-abstractions';
-import { CliConnections, ConfigStoreConnectionStore, JsonFileConnectionStore, createConnectionHook, settingsUsingConnection } from './connections';
+import { CliConnections, CliConnectionsCommandProcessor, ConfigStoreConnectionStore, JsonFileConnectionStore, createConnectionHook, createConnectionsRouter, settingsUsingConnection, type CliConnectionsApiOptions } from './connections';
 import { CLI_SECRETS_CHANGED_EVENT, CLI_SECRETS_SERVICE, registerSecretRedaction, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
@@ -417,7 +417,7 @@ export interface CliServerOptions {
      * Connections (named, typed ways to reach a database, Redis, a broker; one default per kind). Records go to `file` (`QCLI_CONNECTIONS_FILE`, default
      * `<dataDir>/connections.json`) or, when the default settings store is a shared one, into it; `store` is a host's own. Secret fields live in the vault.
      */
-    connections?: { store?: ICliConnectionStore; file?: string; testTimeoutMs?: number };
+    connections?: { store?: ICliConnectionStore; file?: string; testTimeoutMs?: number; rateLimit?: { max: number; windowMs: number } };
     /**
      * Server plugins installed at runtime from the marketplace (the admin plugin installs them): loaded at startup
      * from `<dataDir>/server-plugins` (`dir` to keep them elsewhere); `false` loads none.
@@ -658,6 +658,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     // The secrets vault starts when the default settings store has settled (plugins of load order 20 are done); its routes and command exist from now on
     let secretsApi: CliSecretsApiOptions | undefined;
     let secretsRouter: ReturnType<typeof createSecretsRouter> | undefined;
+    let connectionsApi: CliConnectionsApiOptions | undefined;
+    let connectionsRouter: ReturnType<typeof createConnectionsRouter> | undefined;
 
     // Notifications: set up before the host's code (configure) and the plugins publish; events once the bus exists
     let notificationBus: ICliEventBus | undefined;
@@ -1281,6 +1283,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         routePermissions.push({ path: '/api/v1/qcli/secrets', read: 'secrets:read' });
         app.use('/api/v1/qcli/secrets', (req, res, next) => (secretsRouter ? secretsRouter(req, res, next) : res.status(503).json({ error: 'the secrets vault is not started yet', code: 'not_ready' })));
 
+        // Connections: reads need connections:read, everything else connections:write (the gate); /choices checks its own any-of permissions
+        routePermissions.push({ path: '/api/v1/qcli/connections', read: 'connections:read', write: 'connections:write' });
+        app.use('/api/v1/qcli/connections', (req, res, next) => (connectionsRouter ? connectionsRouter(req, res, next) : res.status(503).json({ error: 'the connections service is not started yet', code: 'not_ready' })));
+
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);
         app.use('/api/v1/qcli', createCliController(registry, executor, { shellCapabilities, extraCapabilities, eventBus, prompts }));
@@ -1367,6 +1373,9 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
     }
     if (cliRoutes && !registry.findProcessor('secrets')) {
         builder.addProcessor(new CliSecretsCommandProcessor(() => secretsApi));
+    }
+    if (cliRoutes && !registry.findProcessor('connections')) {
+        builder.addProcessor(new CliConnectionsCommandProcessor(() => connectionsApi));
     }
     if (cliRoutes && !registry.findProcessor('events')) {
         builder.addProcessor(new CliEventsCommandProcessor(eventCatalog, () => eventBus, customEventTypes, () => eventSocketManager.getConnections(), () => eventSocketManager.revalidateCaller(), eventSubscribers, (event, details) => {
@@ -1760,6 +1769,15 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.connectionHook = createConnectionHook(connections);
             connections.addUsageProvider((name) => settingsUsingConnection(builder.configRegistry, connections, name));
             secrets.addUsageProvider((name) => connections.secretUsage(name));
+            connectionsApi = {
+                connections,
+                ...(options.connections?.rateLimit ? { rateLimit: options.connections.rateLimit } : {}),
+                audit: async (entry) => {
+                    await builder.auditSink?.({ ...entry, timestamp: entry.timestamp ?? Date.now() });
+                },
+                can: secretsApi.can,
+            };
+            connectionsRouter = createConnectionsRouter(connectionsApi);
         },
     });
     // Plugins that failed to load or need configuration, once this start loaded them (after the host's mounts)
