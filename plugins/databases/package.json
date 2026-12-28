@@ -56,42 +56,22 @@
         "config": {
             "entries": [
                 {
-                    "key": "name",
-                    "label": "Name",
-                    "description": "The database in the API, the terminal and the Console",
-                    "type": "string",
-                    "default": "main",
-                    "validation": {
-                        "required": true,
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
-                    },
-                    "required": true,
-                    "requiresRestart": true
-                },
-                {
-                    "key": "dialect",
-                    "label": "Dialect",
-                    "type": "enum",
-                    "default": "postgres",
-                    "validation": {
-                        "options": [
-                            "postgres",
-                            "mysql",
-                            "mssql",
-                            "sqlite"
-                        ]
-                    },
-                    "requiresRestart": true
-                },
-                {
-                    "key": "connectionString",
-                    "label": "Connection",
-                    "description": "A connection string (postgres://, mysql://, mssql: Server=...), or the SQLite file (relative: the plugin data folder); kept as a secret",
-                    "type": "secret",
+                    "key": "connection",
+                    "label": "Database",
+                    "description": "The database the migrations folder and \"apply on startup\" apply to; empty: the default SQL connection",
+                    "type": "connection",
                     "default": null,
-                    "required": true,
                     "requiresRestart": true,
-                    "sensitive": true
+                    "connection": {
+                        "kind": "sql",
+                        "legacy": {
+                            "from": "connectionString",
+                            "typeFrom": "dialect",
+                            "typeDefault": "postgres",
+                            "nameFrom": "name",
+                            "nameDefault": "main"
+                        }
+                    }
                 },
                 {
                     "key": "migrationsFolder",
@@ -112,8 +92,7 @@
                     "default": false,
                     "requiresRestart": true
                 }
-            ],
-            "needsConfiguration": true
+            ]
         }
     }
 }

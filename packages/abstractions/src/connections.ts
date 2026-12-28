@@ -122,7 +122,7 @@ export interface ICliConnections {
 }
 
 /** What a plugin gets: reads of the connections, and its own `connection` settings resolved. */
-export interface CliPluginConnections extends Pick<ICliConnections, 'resolve' | 'get' | 'defaultOf' | 'onChange'> {
+export interface CliPluginConnections extends Pick<ICliConnections, 'resolve' | 'get' | 'defaultOf' | 'onChange' | 'list' | 'registerExternal'> {
     /** The connection the plugin's `connection` setting names (the default of its kind when empty); undefined for none or an unknown setting. */
     forSetting(key: string, section?: string): CliResolvedConnection | undefined;
 }

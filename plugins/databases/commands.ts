@@ -19,8 +19,8 @@ const forceParam = new CliCommandParameterDescriptor('force', 'Run although migr
 const yesParam = new CliCommandParameterDescriptor('yes', 'Roll back without asking', false, 'boolean');
 
 function databaseOf(databases: CliDatabases, command: CliProcessCommand): string {
-    const name = getPositionalText(command) || (databases.databases.length === 1 ? databases.databases[0].name : '');
-    if (!name) throw new CliMigrationError(`name the database: ${databases.databases.map((d) => d.name).join(', ')}`, 400);
+    const name = getPositionalText(command) || databases.defaultName() || '';
+    if (!name) throw new CliMigrationError(`name the database: ${databases.sqlConnections().map((d) => d.name).join(', ')}`, 400);
     return name;
 }
 

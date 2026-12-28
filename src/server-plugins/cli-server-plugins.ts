@@ -909,6 +909,8 @@ function pluginConnections(
         resolve: (name, options) => connections.resolve(name, options),
         get: (name) => connections.get(name),
         defaultOf: (kind) => connections.defaultOf(kind),
+        list: (filter) => connections.list(filter),
+        registerExternal: (record) => connections.registerExternal(record),
         onChange: (listener) => connections.onChange(listener),
         forSetting(key, section) {
             for (const provider of providers) {

@@ -1,5 +1,5 @@
 export { CliDatabasesBuilder, CliDatabasesPluginResult, DATABASES_PREFIX, DATABASES_PERMISSION_ENTRIES } from './builder';
-export { CliDatabases, CliDatabaseSummary, MIGRATION_RUN_EVENT } from './databases';
+export { CliDatabases, CliDatabaseSummary, CliDatabasesConnections, CliDatabasesOpener, CliSqlConnectionListing, MIGRATION_RUN_EVENT } from './databases';
 export { CliEventOutbox, CliEventOutboxOptions, CliEventOutboxEnqueueOptions, OUTBOX_MIGRATION_SOURCE, outboxMigrations } from './outbox';
 export {
     CliMigrationRunner,
