@@ -262,7 +262,7 @@ export class DataExplorerExecutor {
             const limit = options.rateLimit!;
             return this.refuse(request, options, caller, `Too many queries: at most ${limit.maxQueries} per ${limit.windowSeconds} s`, 'rate_limited', run.origin);
         }
-        const ticket = this.running.start(request.requestId, caller, run.signal);
+        const ticket = this.running.start(request.requestId, caller, run.signal, request.source);
         if (ticket.error) return this.refuse(request, options, caller, ticket.error, 'duplicate_request', run.origin);
         try {
             return await this.executeStatements(request, entry, options, caller, run, ticket.signal, startTime);

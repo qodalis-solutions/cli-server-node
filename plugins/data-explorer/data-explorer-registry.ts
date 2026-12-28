@@ -4,6 +4,7 @@ import {
     DataExplorerProviderOptions,
     DataExplorerSchemaResult,
     DataExplorerSourceInfo,
+    DataExplorerSourceOrigin,
 } from '@qodalis/cli-server-abstractions';
 import { createHash } from 'crypto';
 import { CliRefreshGate, type ICliCache } from '@qodalis/cli-server-abstractions';
@@ -18,7 +19,16 @@ export const SCHEMA_CACHE_SECONDS = 600;
 export interface DataExplorerRegistryEntry {
     provider: IDataExplorerProvider;
     options: DataExplorerProviderOptions;
+    /** Where the source comes from (default `code`). */
+    origin?: DataExplorerSourceOrigin;
+    /** The source type that opens it, for a stored source or one of a provider plugin. */
+    type?: string;
+    /** The connection it reads, for a stored source. */
+    connection?: string;
 }
+
+/** What a registry entry says besides its provider and options. */
+export type DataExplorerRegistryMeta = Pick<DataExplorerRegistryEntry, 'origin' | 'type' | 'connection'>;
 
 /** Registry mapping data source names to their providers and configuration. */
 export class DataExplorerRegistry {
@@ -28,12 +38,50 @@ export class DataExplorerRegistry {
     private readonly refreshGate = new CliRefreshGate();
 
     /** Register a provider under the name specified in its options. */
-    register(provider: IDataExplorerProvider, options: DataExplorerProviderOptions): void {
+    register(provider: IDataExplorerProvider, options: DataExplorerProviderOptions, meta: DataExplorerRegistryMeta = {}): void {
         // A mode that is none of the three is a configuration error (it would silently run as `strict`)
         if (options.masking !== undefined && !(MASKING_MODES as readonly unknown[]).includes(options.masking)) {
             throw new Error(`Data explorer source '${options.name}': masking must be one of ${MASKING_MODES.join(', ')} (got ${JSON.stringify(options.masking)})`);
         }
-        this._providers.set(options.name, { provider, options });
+        this._providers.set(options.name, { provider, options, ...meta });
+    }
+
+    /** Adds a source at run time; throws when the name is taken. */
+    add(provider: IDataExplorerProvider, options: DataExplorerProviderOptions, meta: DataExplorerRegistryMeta = {}): void {
+        if (this._providers.has(options.name)) throw new Error(`Data explorer source '${options.name}' exists already`);
+        this.register(provider, options, meta);
+    }
+
+    /** Swaps the source of that name for a new provider and options (added when absent); the old entry is returned and the schema kept for the name is dropped. */
+    replace(provider: IDataExplorerProvider, options: DataExplorerProviderOptions, meta: DataExplorerRegistryMeta = {}): DataExplorerRegistryEntry | undefined {
+        const previous = this._providers.get(options.name);
+        this.register(provider, options, meta);
+        if (previous) this.dropSchema(options.name);
+        return previous;
+    }
+
+    /** Removes a source; returns its entry (the caller disposes the provider) or undefined. The schema kept for the name is dropped. */
+    remove(name: string): DataExplorerRegistryEntry | undefined {
+        const previous = this._providers.get(name);
+        if (!previous) return undefined;
+        this._providers.delete(name);
+        this.dropSchema(name);
+        return previous;
+    }
+
+    /** Says where a registered source comes from (a plugin that registered it from its own settings). */
+    setOrigin(name: string, origin: DataExplorerSourceOrigin): void {
+        const entry = this._providers.get(name);
+        if (entry) entry.origin = origin;
+    }
+
+    /** Every entry, in registration order. */
+    entries(): DataExplorerRegistryEntry[] {
+        return [...this._providers.values()];
+    }
+
+    private dropSchema(name: string): void {
+        void Promise.resolve(this.schemaCache?.deleteByPrefix(`schema:${encodeURIComponent(name)}:`)).catch(() => undefined);
     }
 
     /** The names of every registered source. */
@@ -76,7 +124,7 @@ export class DataExplorerRegistry {
     ): DataExplorerSourceInfo[] {
         return Array.from(this._providers.values())
             .filter(({ options }) => canUseSource(options, caller))
-            .map(({ provider, options }) => ({
+            .map(({ provider, options, type, origin }) => ({
             name: options.name,
             description: options.description,
             language: options.language,
@@ -92,6 +140,8 @@ export class DataExplorerRegistry {
             maxRows: rowLimitOf(options),
             // The mode that applies, only for a source that has rules
             ...(options.maskColumns?.length || options.dropColumns?.length ? { masking: maskingMode(options) } : {}),
+            ...(type ? { type } : {}),
+            origin: origin ?? 'code',
         }));
     }
 

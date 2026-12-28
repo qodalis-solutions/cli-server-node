@@ -31,6 +31,11 @@ export interface IDataExplorerProvider {
      */
     quoteName?(name: string): string;
     /**
+     * Closes what the provider holds open (pools, clients, worker threads). Called when the source is changed or removed
+     * and when the server shuts down; a later call may open them again.
+     */
+    disposeAsync?(): Promise<void>;
+    /**
      * Executes a query against the data source.
      * @param context - Execution context containing the query, parameters, and options.
      * @returns Query results including rows, columns, and execution metadata. A statement that answers several result

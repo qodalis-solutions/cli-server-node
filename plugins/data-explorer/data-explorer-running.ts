@@ -21,6 +21,8 @@ export function ownerOf(caller: DataExplorerCaller | undefined): string {
  */
 export class DataExplorerRunningRequests {
     private readonly entries = new Map<string, () => void>();
+    /** Every running request by the source it reads, with or without an id (a removed source stops them). */
+    private readonly bySource = new Map<string, Set<() => void>>();
 
     private key(requestId: string, caller: DataExplorerCaller | undefined): string {
         return `${ownerOf(caller)}\u0000${requestId}`;
@@ -33,7 +35,7 @@ export class DataExplorerRunningRequests {
      * @param caller - Who runs it.
      * @param signal - The caller's own signal; aborting it aborts the ticket's.
      */
-    start(requestId: string | undefined, caller: DataExplorerCaller | undefined, signal?: AbortSignal): DataExplorerRunningTicket {
+    start(requestId: string | undefined, caller: DataExplorerCaller | undefined, signal?: AbortSignal, source?: string): DataExplorerRunningTicket {
         const controller = new AbortController();
         const key = requestId ? this.key(requestId, caller) : undefined;
         if (key && this.entries.has(key)) {
@@ -43,11 +45,21 @@ export class DataExplorerRunningRequests {
         if (signal?.aborted) controller.abort();
         else signal?.addEventListener('abort', abort, { once: true });
         if (key) this.entries.set(key, abort);
+        if (source) {
+            const set = this.bySource.get(source) ?? new Set<() => void>();
+            set.add(abort);
+            this.bySource.set(source, set);
+        }
         return {
             signal: controller.signal,
             done: () => {
                 signal?.removeEventListener('abort', abort);
                 if (key && this.entries.get(key) === abort) this.entries.delete(key);
+                if (source) {
+                    const set = this.bySource.get(source);
+                    set?.delete(abort);
+                    if (set && set.size === 0) this.bySource.delete(source);
+                }
             },
         };
     }
@@ -61,5 +73,12 @@ export class DataExplorerRunningRequests {
         if (!abort) return false;
         abort();
         return true;
+    }
+
+    /** Aborts every running request that reads the source (it was changed or removed); returns how many. */
+    cancelSource(source: string): number {
+        const aborts = [...(this.bySource.get(source) ?? [])];
+        for (const abort of aborts) abort();
+        return aborts.length;
     }
 }

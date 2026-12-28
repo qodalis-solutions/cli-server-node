@@ -99,6 +99,11 @@ class Olds {
 export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void> {
     const { pluginId, provider, sections, connections, logger } = args;
     const decls = legacyConnectionSettings(sections);
+    // A provider plugin has no `connection` setting: its source names the connection, and the step writes the name under the key `connection`
+    const own = args.legacySource?.connection;
+    if (own && decls.length === 0 && sections[0]) {
+        decls.push({ section: sections[0].id, setting: { key: 'connection', type: 'connection', connection: { ...(own.types ? { types: own.types } : {}), legacy: own } }, legacy: own });
+    }
     if (decls.length === 0 && !args.legacySource) return;
     if (connections.upgraded().includes(pluginId)) {
         provider.setLegacyValues({});
@@ -221,10 +226,11 @@ export async function upgradePluginSettings(args: CliUpgradeArgs): Promise<void>
                 const v = val(oldKey);
                 if (v !== undefined && v !== '') sourceValues[field] = v;
             }
-            if (Object.keys(sourceValues).length > 0 || str(val(decl.nameFrom))) {
-                const wanted = str(val(decl.nameFrom));
+            const wanted = str(val(decl.nameFrom));
+            if (created.size > 0 || Object.keys(sourceValues).length > 0 || wanted) {
                 const connection = [...created.values()][0];
-                const name = connection ?? freeName(connections, wanted, pluginId);
+                // The source keeps the name it had (saved queries and permissions refer to it), whatever its connection is called
+                const name = wanted || decl.nameDefault || pluginId;
                 const description = str(val(decl.descriptionFrom));
                 await args.sources.createStored({ name, ...(connection ? { connection } : {}), ...(description ? { description } : {}), settings: sourceValues });
                 const sources = args.sources;

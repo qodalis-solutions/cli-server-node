@@ -338,6 +338,7 @@ export {
 export { PagingError, PageRequest, pagingOf, readPaging, pageOf, matchesText, sendPagingError } from './paging';
 export * from './secrets';
 export * from './connections';
+export * from './data-explorer-sources';
 export {
     CliAppInfo,
     CliAppOptions,

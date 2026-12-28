@@ -69,6 +69,7 @@ function routesOf(stack: any[], prefix = ''): string[] {
 const SQ = { name: 'n', query: 'SELECT 1', source: 'db', shared: false };
 const CASES: Record<string, { url: string; body?: object }> = {
     'GET /sources': { url: '/de/sources' },
+    'GET /source-types': { url: '/de/source-types' },
     'GET /schema': { url: '/de/schema?source=db' },
     'GET /objects': { url: '/de/objects?source=db' },
     'GET /objects/describe': { url: '/de/objects/describe?source=db&object=users' },
@@ -113,7 +114,8 @@ describe('every route of the data explorer scrubs its errors (V3)', () => {
         noLeak(JSON.stringify(res.headers), key);
     });
 
-    it.each(Object.keys(CASES))('%s: a caller lookup failing with a connection string (the route and router error handlers)', async (key) => {
+    // `/source-types` answers from the installed types and asks nobody who the caller is
+    it.each(Object.keys(CASES).filter((key) => key !== 'GET /source-types'))('%s: a caller lookup failing with a connection string (the route and router error handlers)', async (key) => {
         const { app } = world(true);
         const res = await send(app, key);
         noLeak(res.text ?? '', key);
