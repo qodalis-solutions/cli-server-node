@@ -21,7 +21,7 @@ async function rig(options: { revealLimit?: { max: number; windowMs: number } } 
     closers.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
     const cli = createCliServer({ dataDir, ...(options.revealLimit ? { secrets: { revealRateLimit: options.revealLimit } } : {}) } as never);
     const audit: Array<Record<string, any>> = [];
-    cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never) } as never);
+    cli.builder.setConfigAuditStore({ log: async (entry: unknown) => void audit.push(entry as never), getEntries: async () => [...audit].reverse() } as never);
     const { plugin, tokens } = await protect(cli, {
         reader: ['secrets:read', 'commands:execute'],
         writer: ['secrets:read', 'secrets:write', 'commands:execute'],
@@ -253,5 +253,120 @@ describe('versions', () => {
         expect(limited.body).toMatchObject({ code: 'rate_limited', retryAfterSeconds: expect.any(Number) });
         expect(limited.body.retryAfterSeconds).toBeGreaterThan(0);
         expect(JSON.stringify(limited.body)).not.toContain(PW);
+    });
+});
+
+
+describe('expiry, rotate, generate, activity and the overview (second round, part two)', () => {
+    it('GET /overview counts the page header: total, byType, byStatus, unreadable, neverUsed, plainTextSettings, mounts and the key', async () => {
+        const { cli, tokens, call } = await rig();
+        await call('put', '/prod/a', tokens.writer, { value: 'value-aaa-111' }).expect(201);
+        await call('put', '/prod/b', tokens.writer, { type: 'login', fields: { password: 'value-bbb-111' }, expiresAt: new Date(Date.now() - 86_400_000).toISOString() }).expect(201);
+        await call('put', '/prod/c', tokens.writer, { value: 'value-ccc-111', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }).expect(201);
+        cli.builder.secrets!.use('flow:x').getSync('prod/a');
+        const res = await call('get', '/overview', tokens.reader);
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({
+            total: 3,
+            byType: { text: 2, login: 1, keyvalue: 0, json: 0, certificate: 0, file: 0 },
+            byStatus: { ok: 1, due_soon: 1, overdue: 0, expired: 1 },
+            unreadable: 0,
+            neverUsed: 2,
+            plainTextSettings: expect.any(Number),
+            mounts: [],
+            key: { keySource: expect.any(String), needsRekey: 0 },
+        });
+        expect((await call('get', '/overview', tokens.reader)).headers['cache-control']).toBe('no-store');
+    });
+
+    it('PUT takes expiresAt, rotateEveryDays and onExpiry, answers them with rotationDueAt and status, null clears; the list filters by status', async () => {
+        const { tokens, call } = await rig();
+        const in3 = new Date(Date.now() + 3 * 86_400_000).toISOString();
+        const put = await call('put', '/k/one', tokens.writer, { value: 'value-one-1111', expiresAt: in3, rotateEveryDays: 30, onExpiry: 'block' });
+        expect(put.status).toBe(201);
+        expect(put.body).toMatchObject({ expiresAt: in3, rotateEveryDays: 30, onExpiry: 'block', status: 'due_soon', version: 1, rotationDueAt: expect.any(String) });
+        expect((await call('put', '/k/one', tokens.writer, { expiresAt: null, rotateEveryDays: null })).body).toMatchObject({ status: 'ok', version: 1 });
+        const bad = await call('put', '/k/one', tokens.writer, { rotateEveryDays: 0 });
+        expect(bad.status).toBe(400);
+        expect(bad.body).toMatchObject({ code: 'invalid', fields: { rotateEveryDays: expect.any(String) } });
+        await call('put', '/k/two', tokens.writer, { value: 'value-two-1111', expiresAt: in3 }).expect(201);
+        expect((await call('get', '?status=due_soon', tokens.reader)).body.items.map((i: any) => i.name)).toEqual(['k/two']);
+        expect((await call('get', '?status=nope', tokens.reader)).status).toBe(400);
+        expect((await call('get', '?sort=expiresAt', tokens.reader)).status).toBe(200);
+    });
+
+    it('POST /generate (secrets:write) answers { value, entropyBits } and stores and logs nothing; a bad option is 400 with the field', async () => {
+        const { tokens, call, audit } = await rig();
+        const res = await call('post', '/generate', tokens.writer, { kind: 'password', length: 20, symbols: false });
+        expect(res.status).toBe(200);
+        expect(res.body.value).toMatch(/^[A-Za-z0-9]{20}$/);
+        expect(res.body.entropyBits).toBeGreaterThan(100);
+        expect((await call('post', '/generate', tokens.writer, { kind: 'passphrase', words: 4 })).body.value.split('-')).toHaveLength(4);
+        expect((await call('post', '/generate', tokens.reader, { kind: 'hex' })).status).toBe(403);
+        const bad = await call('post', '/generate', tokens.writer, { kind: 'password', length: 2 });
+        expect(bad.status).toBe(400);
+        expect(bad.body).toMatchObject({ code: 'invalid', fields: { length: expect.any(String) } });
+        expect((await call('post', '/generate', tokens.writer, { kind: 'bogus' })).body.fields).toMatchObject({ kind: expect.any(String) });
+        expect((await call('post', '/generate', tokens.writer, {})).status).toBe(400);
+        expect(audit.filter((a) => String(a.event).startsWith('secrets.'))).toEqual([]);
+        expect((await call('get', '', tokens.reader)).body.total).toBe(0);
+    });
+
+    it('POST …/-/rotate makes a new version from a generated value (never answered), audits secrets.rotate, needs secrets:write, and refuses managed and unknown', async () => {
+        const { cli, tokens, call, audit } = await rig();
+        await call('put', '/prod/db', tokens.writer, { type: 'login', fields: { username: 'ann', password: PW } }).expect(201);
+        const res = await call('post', '/prod/db/-/rotate', tokens.writer, { generate: { kind: 'token' }, comment: 'quarterly' });
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ name: 'prod/db', version: 2 });
+        const now = cli.builder.secrets!.getSync('prod/db')!;
+        expect(JSON.stringify(res.body)).not.toContain(now);
+        expect(now).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(cli.builder.secrets!.getSync('prod/db', 'username')).toBe('ann');
+        expect(audit.find((a) => a.event === 'secrets.rotate')).toMatchObject({ details: 'prod/db' });
+        expect(JSON.stringify(audit)).not.toContain(now);
+        expect((await call('post', '/prod/db/-/rotate', tokens.reader, { generate: { kind: 'token' } })).status).toBe(403);
+        expect((await call('post', '/prod/none/-/rotate', tokens.writer, { generate: { kind: 'token' } })).body).toMatchObject({ code: 'not_found' });
+        expect((await call('post', '/prod/db/-/rotate', tokens.writer, {})).body).toMatchObject({ code: 'invalid' });
+        expect((await call('post', '/prod/db/-/rotate', tokens.writer, { value: 'by-hand-value-1', field: 'username' })).body).toMatchObject({ version: 3 });
+        expect(cli.builder.secrets!.getSync('prod/db', 'username')).toBe('by-hand-value-1');
+        const versions = await call('get', '/prod/db/-/versions', tokens.reader);
+        expect(versions.body.items[1]).toMatchObject({ version: 2, comment: 'quarterly' });
+    });
+
+    it('GET …/-/activity merges the audit entries of that secret with its usage per consumer, newest first, filtered by kind, paged, with no value', async () => {
+        const { cli, tokens, call } = await rig();
+        await call('put', '/prod/db', tokens.writer, { type: 'login', fields: { password: PW } }).expect(201);
+        await call('put', '/prod/other', tokens.writer, { value: 'other-value-111' }).expect(201);
+        await call('post', '/prod/db/-/reveal', tokens.revealer, { field: 'password' }).expect(200);
+        cli.builder.secrets!.use('flow:nightly').getSync('prod/db');
+        cli.builder.secrets!.use('flow:nightly').getSync('prod/db');
+        cli.builder.secrets!.use('connection:main').getSync('prod/db');
+        const res = await call('get', '/prod/db/-/activity', tokens.reader);
+        expect(res.status).toBe(200);
+        const usage = res.body.items.filter((i: any) => i.kind === 'usage');
+        expect(usage.map((i: any) => `${i.consumer}:${i.count}`).sort()).toEqual(['connection:main:1', 'flow:nightly:2']);
+        expect(usage[0]).toMatchObject({ at: expect.any(String), firstUsedAt: expect.any(String), lastUsedAt: expect.any(String) });
+        const audit = res.body.items.filter((i: any) => i.kind === 'audit');
+        expect(audit.map((i: any) => i.event).sort()).toEqual(['secrets.create', 'secrets.reveal']);
+        expect(audit[0]).toMatchObject({ at: expect.any(String), actor: expect.any(String) });
+        expect(res.body.total).toBe(4);
+        expect(JSON.stringify(res.body)).not.toContain(PW);
+        expect(JSON.stringify(res.body)).not.toContain('prod/other');
+        const onlyAudit = await call('get', '/prod/db/-/activity?kind=audit&size=1&page=2', tokens.reader);
+        expect(onlyAudit.body.items).toHaveLength(1);
+        expect(onlyAudit.body.total).toBe(2);
+        expect((await call('get', '/prod/db/-/activity?kind=nope', tokens.reader)).status).toBe(400);
+        expect((await call('get', '/prod/none/-/activity', tokens.reader)).status).toBe(404);
+    });
+
+    it('the list item and GET carry lastUsedAt after a use, and ?neverUsed=true leaves the used one out', async () => {
+        const { cli, tokens, call } = await rig();
+        await call('put', '/u/used', tokens.writer, { value: 'used-value-1111' }).expect(201);
+        await call('put', '/u/idle', tokens.writer, { value: 'idle-value-1111' }).expect(201);
+        cli.builder.secrets!.use('plugin:p').getSync('u/used');
+        const list = await call('get', '?neverUsed=true', tokens.reader);
+        expect(list.body.items.map((i: any) => i.name)).toEqual(['u/idle']);
+        expect((await call('get', '/u/used', tokens.reader)).body.lastUsedAt).toEqual(expect.any(String));
+        expect((await call('get', '?sort=lastUsedAt&dir=desc', tokens.reader)).body.items.map((i: any) => i.name)).toEqual(['u/used', 'u/idle']);
     });
 });

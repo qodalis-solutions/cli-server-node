@@ -97,7 +97,23 @@ export interface CliSecretInfo {
     certificate?: CliSecretCertificateInfo;
     /** A file's name, type and size in bytes. */
     file?: { fileName: string; contentType: string; size: number };
+    /** When the secret expires (a certificate's `notAfter` when it has none of its own is used for the status). */
+    expiresAt?: string;
+    /** The secret is meant to change at least this often (1 to 3650 days). */
+    rotateEveryDays?: number;
+    /** `rotatedAt` plus `rotateEveryDays`. */
+    rotationDueAt?: string;
+    /** What an expired secret does: `warn` still resolves, `block` leaves it unresolved. */
+    onExpiry: CliSecretOnExpiry;
+    /** Where it stands against its dates. */
+    status: CliSecretStatus;
+    /** The last time anything used it (from the usage counters, 90 days back). */
+    lastUsedAt?: string;
 }
+
+/** What an expired secret does. */
+export type CliSecretOnExpiry = 'warn' | 'block';
+export const CLI_SECRET_ON_EXPIRY: readonly CliSecretOnExpiry[] = ['warn', 'block'];
 
 /** The parsed public part of a certificate secret (kept in the record, unencrypted). */
 export interface CliSecretCertificateInfo {
@@ -121,7 +137,8 @@ export interface CliSecretHistoryEntry {
 }
 
 /** A secret as stored: the envelope, never the plain value. A record of the first round has none of the optional fields. */
-export interface CliSecretRecord extends Omit<CliSecretInfo, 'readable' | 'type' | 'fields'> {
+export interface CliSecretRecord extends Omit<CliSecretInfo, 'readable' | 'type' | 'fields' | 'onExpiry' | 'status' | 'rotationDueAt' | 'lastUsedAt'> {
+    onExpiry?: CliSecretOnExpiry;
     /** `base64(iv12 | ciphertext | tag16)` of the data key under the master key. */
     wrappedKey: string;
     /** `base64(iv12 | ciphertext | tag16)` of the value under the data key. */
@@ -184,6 +201,11 @@ export interface CliSecretSetOptions {
     /** Who makes the change and why: kept with the version. */
     by?: string;
     comment?: string;
+    /** When it expires; `null` removes the date. */
+    expiresAt?: string | null;
+    /** 1 to 3650; `null` removes it. */
+    rotateEveryDays?: number | null;
+    onExpiry?: CliSecretOnExpiry;
 }
 
 /** A write of a secret of any type: the value of a `text` secret, or the fields of the others (an update names the fields it changes, `null` removes one). */

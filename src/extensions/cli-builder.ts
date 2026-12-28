@@ -14,6 +14,7 @@ import {
     readInstalledPlugin,
     validateConsoleExtension,
     type AuditEntry,
+    type AuditQueryOptions,
     type CliChoiceProviderOptions,
     type CliConfigChoiceProvider,
     type CliConfigConnectionHook,
@@ -281,6 +282,12 @@ export class CliBuilder {
             return (entry) => store.log(entry);
         }
         return this._configAudit?.();
+    }
+
+    /** Reads the audit entries of the store set with `setConfigAuditStore` (undefined when there is none, or it cannot be read). */
+    get auditReader(): ((options: AuditQueryOptions) => Promise<AuditEntry[]>) | undefined {
+        const store = this._configAuditStore;
+        return store?.getEntries ? (options) => store.getEntries(options) : undefined;
     }
 
     constructor(registry: CliCommandRegistry) {

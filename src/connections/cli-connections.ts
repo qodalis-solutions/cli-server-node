@@ -353,11 +353,11 @@ export class CliConnections implements ICliConnections {
         if (rec) {
             const own = rec.secrets[key];
             if (!own) return undefined;
-            return vault.getSync(own.secretRef ?? connectionSecretName(name, key)) ?? '';
+            return vault.use(`connection:${name}`).getSync(own.secretRef ?? connectionSecretName(name, key)) ?? '';
         }
         const value = this.externals.get(name)?.secrets[key];
         if (value === undefined) return undefined;
-        return typeof value === 'string' ? value : (vault.getSync(value.secretRef) ?? '');
+        return typeof value === 'string' ? value : (vault.use(`connection:${name}`).getSync(value.secretRef) ?? '');
     }
 
     private resolveRecord(name: string): CliResolvedConnection | undefined {

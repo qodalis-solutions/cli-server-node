@@ -61,7 +61,7 @@ describe('config MCP tools (open server)', () => {
         expect(res.result.isError).toBe(false);
         expect(res.result.structuredContent.defaultStore).toEqual({ kind: 'memory', title: 'In memory', detail: '', persistent: false });
         const providers = res.result.structuredContent.providers;
-        expect(providers.map((p: any) => p.id)).toEqual(['server', 'host', 'cors', 'mcp', 'app', 'custom']);
+        expect(providers.map((p: any) => p.id)).toEqual(['server', 'host', 'cors', 'secrets', 'mcp', 'app', 'custom']);
         expect(providers.find((p: any) => p.id === 'app')).toEqual({
             id: 'app',
             title: 'App',

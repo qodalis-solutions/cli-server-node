@@ -74,7 +74,7 @@ describe('config API on an open server (static admin)', () => {
         const res = await request(app).get(`${V1}/config`).set(bearer(token)).expect(200);
         expect(res.headers['cache-control']).toBe('no-store');
         const ids = res.body.providers.map((p: any) => p.id);
-        expect(ids).toEqual(['server', 'auth', 'host', 'cors', 'mcp', 'jobs', 'logs', 'console', 'console-plugins', 'billing', 'custom']);
+        expect(ids).toEqual(['server', 'auth', 'host', 'cors', 'secrets', 'mcp', 'jobs', 'logs', 'console', 'console-plugins', 'billing', 'custom']);
         const billingView = res.body.providers.find((p: any) => p.id === 'billing');
         expect(Object.keys(res.body).sort()).toEqual(['defaultStore', 'providers']);
         expect(res.body.defaultStore).toEqual({ kind: 'memory', title: 'In memory', detail: '', persistent: false });

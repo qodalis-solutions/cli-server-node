@@ -33,8 +33,10 @@ export function managedSettingSecretName(provider: string, section: string, key:
  * value (a shared settings store without a master key) the literal is stored as it always was.
  */
 export function createConfigSecretResolver(secrets: CliSecrets): CliConfigSecretResolver {
+    // A setting's read of a secret is counted as the consumer `setting`
+    const settingsView = secrets.use('setting');
     return {
-        resolve: (stored) => secrets.resolveSync(stored),
+        resolve: (stored) => settingsView.resolveSync(stored),
         check(reference) {
             // A setting may point at one field of a typed secret: `prod/db#password`
             const name = reference.includes('#') ? reference.slice(0, reference.indexOf('#')) : reference;
