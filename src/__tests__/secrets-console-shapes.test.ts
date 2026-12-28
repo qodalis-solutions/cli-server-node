@@ -91,4 +91,59 @@ describe('the shapes the Console reads', () => {
         expect(JSON.stringify(t.body)).not.toMatch(/qcli_pat_/);
         expect(t.body.items).toMatchObject([{ label: 'ci' }]);
     });
+
+    it('restore says the history of a file is not restored (historyRestored: false) in the preview and the result', async () => {
+        const { tokens, call } = await rig();
+        await call('put', '/db', tokens.admin, { value: 'db-secret-value-1' });
+        await call('put', '/db', tokens.admin, { value: 'db-secret-value-2' });
+        const exported = await call('post', '/export', tokens.admin, { passphrase: 'correct horse battery staple', history: true });
+        const content = typeof exported.body === 'string' ? exported.body : exported.text;
+        await call('delete', '/db', tokens.admin);
+        const body = { content, passphrase: 'correct horse battery staple', names: ['db'] };
+        expect((await call('post', '/restore/preview', tokens.admin, body)).body.historyRestored).toBe(false);
+        const done = await call('post', '/restore', tokens.admin, body);
+        expect(done.body).toMatchObject({ created: 1, historyRestored: false });
+        expect((await call('get', '/db/-/versions', tokens.admin)).body.total).toBe(1);
+    });
+
+    it('resolved=true lists what an environment resolves: its own value (environment) or the base (fallback), with paging and access rules', async () => {
+        const { tokens, call } = await rig();
+        await call('put', '/a', tokens.admin, { value: 'a-base-value-1' });
+        await call('put', '/b', tokens.admin, { value: 'b-base-value-1' });
+        await call('put', '/b?env=prod', tokens.admin, { value: 'b-prod-value-1' });
+        await call('put', '/c?env=prod', tokens.admin, { value: 'c-prod-value-1' }); // no base: not listed as a secret
+        const own = await call('get', '/?env=prod', tokens.admin);
+        expect(own.body.items.map((i: { name: string }) => i.name)).toEqual(['b']);
+        const all = await call('get', '/?env=prod&resolved=true', tokens.admin);
+        expect(all.body.total).toBe(2);
+        expect(all.body.items).toMatchObject([{ name: 'a', fallback: true }, { name: 'b', environment: 'prod' }]);
+        expect(all.body.items[1].fallback).toBeUndefined();
+        expect((await call('get', '/?env=prod&resolved=true&size=1&page=2', tokens.admin)).body).toMatchObject({ total: 2, items: [{ name: 'b' }] });
+        expect((await call('get', '/a?env=prod', tokens.admin)).status).toBe(404);
+        expect((await call('get', '/a?env=prod&resolved=true', tokens.admin)).body).toMatchObject({ name: 'a', fallback: true });
+        expect((await call('get', '/b?env=prod&resolved=true', tokens.admin)).body).toMatchObject({ name: 'b', environment: 'prod' });
+    });
+
+    it('rule subjects carry a read-only label where it can be resolved, in access, folders and the check; never stored', async () => {
+        const { cli, tokens, call } = await rig();
+        const users = (await request(cli.app).get(`${V1}/users`).set(bearer(tokens.root))).body;
+        const admin = (Array.isArray(users) ? users : users.items).find((u: { name: string }) => u.name === 'admin');
+        await call('put', '/db', tokens.admin, { value: 'db-secret-value-1' });
+        const rules = [
+            { subject: { kind: 'user', id: admin.id, label: 'ignored' }, actions: ['read'] },
+            { subject: { kind: 'group', id: 'admins' }, actions: ['use'] },
+            { subject: { kind: 'user', id: 'ghost' }, actions: ['use'] },
+        ];
+        const put = await call('put', '/db/-/rules', tokens.admin, { rules });
+        expect(put.status).toBe(200);
+        expect(put.body.access.rules[0].subject).toEqual({ kind: 'user', id: admin.id, label: 'admin' });
+        expect(put.body.access.rules[2].subject).toEqual({ kind: 'user', id: 'ghost' });
+        const access = await call('get', '/db/-/access', tokens.admin);
+        expect(access.body.rules.map((r: { subject: object }) => r.subject)).toEqual([{ kind: 'user', id: admin.id, label: 'admin' }, { kind: 'group', id: 'admins' }, { kind: 'user', id: 'ghost' }]);
+        await call('put', '/folders/prod', tokens.admin, { rules: [rules[0]] });
+        expect((await call('get', '/folders/prod', tokens.admin)).body.rules[0].subject.label).toBe('admin');
+        const check = await call('get', `/-/access/check?name=db&subject=user:${admin.id}&action=read`, tokens.admin);
+        expect(check.body.subject).toEqual({ kind: 'user', id: admin.id, label: 'admin' });
+        expect(JSON.stringify(cli.builder.secrets!.explainAccess('db'))).not.toContain('label');
+    });
 });

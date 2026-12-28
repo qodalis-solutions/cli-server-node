@@ -20,6 +20,13 @@ export class CliConfigChoices {
         this.providers.set(id, { provider, permissions });
     }
 
+    /** The options of a provider for no caller in particular, unfiltered by permission and not capped: to name ids (labels), never to show a list. Empty for an unknown id. */
+    async lookup(id: string, q?: string): Promise<CliConfigChoice[]> {
+        const entry = this.providers.get(id);
+        if (!entry) return [];
+        return (await entry.provider({ params: {}, ...(q ? { q } : {}) })) ?? [];
+    }
+
     /** The permissions of which the caller needs any one (empty: a signed-in caller is enough). */
     permissionsOf(id: string): string[] {
         return [...(this.providers.get(id)?.permissions ?? [])];

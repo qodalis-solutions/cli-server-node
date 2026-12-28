@@ -1065,7 +1065,7 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
             const plan: TransferPlan = await buildRestore(view(options), itemsOfExport(plain).items, getCliCaller()?.userName ?? 'anonymous', text(command, 'comment'));
             if (!flag(command, 'apply')) {
                 const counts = countRows(plan.rows);
-                if (flag(command, 'json')) out.text(JSON.stringify({ items: plan.rows, counts, overwrites: counts.update, total: plan.rows.length }));
+                if (flag(command, 'json')) out.text(JSON.stringify({ items: plan.rows, counts, overwrites: counts.update, total: plan.rows.length, historyRestored: false }));
                 else {
                     rowsTable(out, plan.rows);
                     if (counts.update) out.info(`${counts.update} existing secret(s) would be overwritten.`);
@@ -1074,8 +1074,8 @@ class SecretsRestoreFileProcessor extends SecretsProcessor {
             }
             const result = await applyTransfer(view(options), plan, namesArg(command));
             audit(options, 'secrets.restore.file', `${result.created} created, ${result.updated} overwritten, ${result.same} unchanged`);
-            if (flag(command, 'json')) out.text(JSON.stringify(result));
-            else out.success(`Restored: ${result.created} created, ${result.updated} overwritten, ${result.same} unchanged.`);
+            if (flag(command, 'json')) out.text(JSON.stringify({ ...result, historyRestored: false }));
+            else out.success(`Restored: ${result.created} created, ${result.updated} overwritten, ${result.same} unchanged. The older versions in the file are not restored.`);
             return 0;
         } catch (err) {
             if (err instanceof TransferRequestError) return fail(out, Object.entries(err.fields).map(([k, v]) => `${k}: ${v}`).join('; '));
