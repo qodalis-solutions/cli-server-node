@@ -401,6 +401,22 @@ export class MessagingService implements ICliMessaging {
     }
 
 
+    /** The template keys (defaults and stored), one per key with the channels it has: what a form picks from (the caller's permission is checked by the choice provider). */
+    async templateChoices(): Promise<Array<{ key: string; channels: string[] }>> {
+        const out = new Map<string, Set<string>>();
+        for (const d of this.defaults.values()) (out.get(d.key) ?? out.set(d.key, new Set()).get(d.key)!).add(d.channel);
+        for (const o of await this.store.listTemplates()) (out.get(o.key) ?? out.set(o.key, new Set()).get(o.key)!).add(o.channel);
+        return [...out.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, channels]) => ({ key, channels: [...channels].sort() }));
+    }
+
+    /** The channels and the providers that send on them (enabled ones only). */
+    channelChoices(): Array<{ channel: string; providers: string[] }> {
+        return CHANNELS.map((channel) => ({
+            channel,
+            providers: [...this.providers.entries()].filter(([, e]) => (e.record ? e.record.enabled : true) && (e.provider.channels as readonly string[]).includes(channel)).map(([id]) => id).sort(),
+        }));
+    }
+
     async listTemplates(caller: MessagingCaller, query: Record<string, unknown> = {}) {
         this.require(caller, MessagingPermissions.Manage);
         const { skip, size } = pageParams(query);

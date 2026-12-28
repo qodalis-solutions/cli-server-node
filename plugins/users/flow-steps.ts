@@ -25,7 +25,11 @@ export function createUsersFlowSteps(userStore: () => ICliUserStore, groupStore:
                         type: 'object',
                         title: 'Who',
                         description: 'users (ids or names), groups and permission',
-                        properties: { users: { type: 'array', items: { type: 'string' } }, groups: { type: 'array', items: { type: 'string' } }, permission: { type: 'string', format: 'permission' } },
+                        properties: {
+                            users: { type: 'array', items: { type: 'string' }, choices: { provider: 'users', allowCustom: true } },
+                            groups: { type: 'array', items: { type: 'string' }, choices: { provider: 'groups' } },
+                            permission: { type: 'string', format: 'permission', choices: { provider: 'permissions', allowCustom: true } },
+                        },
                     },
                     title: { type: 'string', title: 'Title' },
                     message: { type: 'string', title: 'Message', format: 'multiline' },

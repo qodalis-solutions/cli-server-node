@@ -202,20 +202,21 @@ export function createDatabasesFlowSteps(databases: () => CliDatabases): FlowSte
             configSchema: {
                 type: 'object',
                 properties: {
-                    connection: { type: 'string', title: 'Database', description: 'The database (its name)', format: 'database-connection' },
+                    connection: { type: 'string', title: 'Database', description: 'The database (its name); empty: the default SQL connection', format: 'database-connection', choices: { provider: 'connections', params: { kind: 'sql' } } },
                     sql: { type: 'string', title: 'SQL', format: 'multiline', verbatim: true, description: 'One statement; @name marks a parameter. Not a template: values go in `parameters`, never into the text' },
                     parameters: { type: 'object', title: 'Parameters', description: 'Values by name, bound to @name (templates are rendered first)' },
                     maxRows: { type: 'integer', title: 'Most rows', description: `Rows kept (default ${DEFAULT_MAX_ROWS}, at most ${MAX_ROWS})`, default: DEFAULT_MAX_ROWS },
                     write: { type: 'boolean', title: 'Allow writing', description: 'Run a statement that changes data; needs databases:migrate', default: false },
                 },
-                required: ['connection', 'sql'],
+                required: ['sql'],
             },
             outputSchema: { type: 'object', properties: { rows: { type: 'array' }, rowCount: { type: 'integer' }, truncated: { type: 'boolean' } } },
             async execute(ctx) {
                 const c = ctx.config;
-                const name = String(c.connection ?? '');
-                const db = databases().database(name);
-                if (!db) throw new FlowStepError('config_error', `unknown database: ${name}`);
+                const name = String(c.connection ?? '').trim();
+                // An empty name is the default SQL connection
+                const db = databases().database(name || undefined);
+                if (!db) throw new FlowStepError('config_error', name ? `unknown database: ${name}` : 'unknown database: no default SQL connection');
                 const write = c.write === true;
                 const can = (p: string) => hasCliPermission(ctx.caller.permissions, p);
                 if (write && !can('databases:migrate')) throw new FlowStepError('permission_denied', 'writing needs databases:migrate');

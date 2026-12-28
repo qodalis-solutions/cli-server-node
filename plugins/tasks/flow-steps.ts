@@ -84,13 +84,13 @@ const requireText = (config: Record<string, unknown>, field: string): string => 
     return value;
 };
 
-const PROJECT = { type: 'string', title: 'Project', description: 'The key of the project (the flow must be a member of it)', format: 'task-project' };
-const REF = { type: 'string', title: 'Task', description: 'The task, such as RB-42 (usually a template like {{ trigger.input.task.ref }})', format: 'task-ref' };
+const PROJECT = { type: 'string', title: 'Project', description: 'The key of the project (the flow must be a member of it)', format: 'task-project', choices: { provider: 'tasks.projects' } };
+const REF = { type: 'string', title: 'Task', description: 'The task, such as RB-42 (usually a template like {{ trigger.input.task.ref }})', format: 'task-ref', choices: { provider: 'tasks.tasks', paramsFrom: { project: 'project' }, allowCustom: true } };
 const DUE = { type: 'string', title: 'Due', description: 'A day (2026-12-30) or a word: today, tomorrow, a weekday, +3d, +2w', format: 'task-due' };
 const START = { type: 'string', title: 'Start', description: 'A day or a word, as the due day', format: 'task-due' };
 const PRIORITY = { type: 'string', title: 'Priority', enum: [...PRIORITIES] };
-const PEOPLE = (title: string) => ({ type: 'array', title, items: { type: 'string' }, description: 'Names or ids of accounts that can see the project', format: 'task-people' });
-const LABELS = (title: string) => ({ type: 'array', title, items: { type: 'string' }, description: 'Names of labels of the project', format: 'task-labels' });
+const PEOPLE = (title: string) => ({ type: 'array', title, items: { type: 'string' }, description: 'Names or ids of accounts that can see the project', format: 'task-people', choices: { provider: 'tasks.people', paramsFrom: { project: 'project' }, allowCustom: true } });
+const LABELS = (title: string) => ({ type: 'array', title, items: { type: 'string' }, description: 'Names of labels of the project', format: 'task-labels', choices: { provider: 'tasks.labels', paramsFrom: { project: 'project' }, allowCustom: true } });
 const TASK_OUTPUT = {
     type: 'object',
     properties: {
@@ -139,7 +139,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
                 project: PROJECT,
                 title: { type: 'string', title: 'Title', description: 'At most 300 characters; a template is rendered' },
                 description: { type: 'string', title: 'Description', description: 'Markdown; a template is rendered' },
-                status: { type: 'string', title: 'Status', description: 'The name of a status of the project (default: the first todo status)', format: 'task-status' },
+                status: { type: 'string', title: 'Status', description: 'The name of a status of the project (default: the first todo status)', format: 'task-status', choices: { provider: 'tasks.statuses', paramsFrom: { project: 'project' }, allowCustom: true } },
                 priority: PRIORITY,
                 assignees: PEOPLE('Assignees'),
                 labels: LABELS('Labels'),
@@ -233,7 +233,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
         ports: ['out'],
         configSchema: {
             type: 'object',
-            properties: { ref: REF, status: { type: 'string', title: 'Status', description: 'The name of a status of the task\'s project, matched ignoring case, spaces, dashes and underscores', format: 'task-status' } },
+            properties: { ref: REF, status: { type: 'string', title: 'Status', description: 'The name of a status of the task\'s project, matched ignoring case, spaces, dashes and underscores', format: 'task-status', choices: { provider: 'tasks.statuses', paramsFrom: { project: 'project' }, allowCustom: true } } },
             required: ['ref', 'status'],
         },
         outputSchema: TASK_OUTPUT,
@@ -284,7 +284,7 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
             type: 'object',
             properties: {
                 ref: REF,
-                status: { type: 'string', title: 'Until the status', description: 'A status name of the task\'s project; or leave it and choose a category', format: 'task-status' },
+                status: { type: 'string', title: 'Until the status', description: 'A status name of the task\'s project; or leave it and choose a category', format: 'task-status', choices: { provider: 'tasks.statuses', paramsFrom: { project: 'project' }, allowCustom: true } },
                 category: { type: 'string', title: 'Or until the category', enum: [...CATEGORIES], default: 'done' },
                 timeout: { type: 'string', title: 'Give up after', description: 'A duration such as 30m, 2d (at most 30 days, by default 7); then the step leaves by timeout', format: 'duration' },
             },
@@ -368,8 +368,8 @@ export function createTasksFlowSteps(service: TasksService, actions: TasksAction
             type: 'object',
             properties: {
                 on: { type: 'array', title: 'On', items: { type: 'string', enum: ['created', 'moved', 'commented'] }, description: 'created, moved (a status change) and commented (a comment was added)' },
-                project: { type: 'string', title: 'Project', description: 'The key of the project; the flow must be a member of it', format: 'task-project' },
-                toStatus: { type: 'string', title: 'Moved to the status', description: 'For moved: a status name (ignoring case, spaces, dashes and underscores)', format: 'task-status' },
+                project: { type: 'string', title: 'Project', description: 'The key of the project; the flow must be a member of it', format: 'task-project', choices: { provider: 'tasks.projects' } },
+                toStatus: { type: 'string', title: 'Moved to the status', description: 'For moved: a status name (ignoring case, spaces, dashes and underscores)', format: 'task-status', choices: { provider: 'tasks.statuses', paramsFrom: { project: 'project' }, allowCustom: true } },
                 toCategory: { type: 'string', title: 'Or to the category', enum: [...CATEGORIES] },
             },
             required: ['on', 'project'],

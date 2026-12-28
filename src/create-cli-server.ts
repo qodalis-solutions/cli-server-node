@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { CustomEventTypes } from './events/custom-event-types';
+import { createChoicesRouter } from './config/choices-controller';
 import express, { Express, NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import cors from 'cors';
 import type { CliSocketLimits } from './services/cli-event-socket-manager';
@@ -1030,11 +1031,25 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         (await collectMcpTools([...mcpFeatureProviders, ...builder.mcpToolProviders, commandsMcpProvider])).map((t) => ({ value: t.name, ...(t.description ? { description: t.description } : {}) })),
     );
     builder.choices.add('cache-namespaces', async () => (await cache.statistics()).namespaces.map((n) => ({ value: n.name })));
-    builder.choices.add('time-zones', () => (typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : ['UTC']).map((value) => ({ value })));
+    // `UTC` is not always in the runtime's list
+    builder.choices.add('time-zones', () => {
+        const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+        return (zones.includes('UTC') ? zones : ['UTC', ...zones]).map((value) => ({ value }));
+    });
+    // The event types a trigger, a publish step or a subscriber names: the catalog and the custom types, but not the internal ones; a type only holders of its permission see is left out for the rest
+    builder.choices.add('event-types', ({ caller }) =>
+        eventCatalog
+            .all()
+            .filter((e) => e.audience !== 'internal' && !(typeof e.audience === 'object' && e.audience && 'permission' in e.audience && e.audience.permission && caller && !caller.hasPermission(e.audience.permission)))
+            .map((e) => ({ value: e.type, ...(e.description ? { description: e.description } : {}), group: e.source, ...(e.custom ? { badge: 'custom' } : {}) })),
+    );
     // The connections a `connection` setting or a picker offers: `kind` and `types` (comma separated) narrow the list
-    builder.choices.add('connections', ({ params }) => {
+    // Any one of connections:read, config:read or data:admin sees them all; a caller who may run SQL (databases:query) sees the SQL ones (`kind=sql`), for a step that queries
+    builder.choices.add('connections', ({ params, caller }) => {
         const connections = builder.connections;
         if (!connections) return [];
+        const sees = !caller || ['connections:read', 'config:read', 'data:admin'].some((p) => caller.hasPermission(p)) || (params.kind === 'sql' && caller.hasPermission('databases:query'));
+        if (!sees) return [];
         const types = params.types ? params.types.split(',').map((t) => t.trim()).filter(Boolean) : undefined;
         return connections
             .list({ ...(params.kind ? { kind: params.kind } : {}) })
@@ -1301,6 +1316,19 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
         // Connections: reads need connections:read, everything else connections:write (the gate); /choices checks its own any-of permissions
         routePermissions.push({ path: '/api/v1/qcli/connections', read: 'connections:read', write: 'connections:write' });
         app.use('/api/v1/qcli/connections', (req, res, next) => (connectionsRouter ? connectionsRouter(req, res, next) : res.status(503).json({ error: 'the connections service is not started yet', code: 'not_ready' })));
+
+        // Choices for forms and filters: any signed-in caller; a provider with a permission answers an empty list without it
+        app.use(
+            '/api/v1/qcli/choices',
+            createChoicesRouter({
+                choices: () => builder.choices,
+                caller: (req) => {
+                    const ctx = req.qcliServerAuth;
+                    const hasPermission = (permission: string): boolean => (ctx && serverAuth ? authHasPermission(serverAuth, ctx, permission) : !anonymousRefusal([permission]));
+                    return { ...(ctx ? { caller: { userId: ctx.userId, userName: ctx.userName, permissions: [] } } : {}), via: 'api', hasPermission };
+                },
+            }),
+        );
 
         // API v1 routes (one set of interactive streams for both mounts)
         const prompts = new CliPromptStreams(options.promptTimeoutSeconds);

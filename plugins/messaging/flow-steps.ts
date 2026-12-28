@@ -24,7 +24,7 @@ export function createMessagingFlowSteps(service: Pick<MessagingService, 'send'>
                     to: { type: 'string', title: 'To', description: 'The address, device token or chat id (a comma separated list for several)' },
                     subject: { type: 'string', title: 'Subject' },
                     body: { type: 'string', title: 'Body', description: 'The text of the message', format: 'multiline' },
-                    template: { type: 'string', title: 'Template', description: 'A template key of the messaging plugin (with data)' },
+                    template: { type: 'string', title: 'Template', description: 'A template key of the messaging plugin (with data)', choices: { provider: 'messaging.templates', allowCustom: true } },
                     data: { type: 'object', title: 'Data', description: 'The values of the template' },
                 },
                 required: ['channel', 'to'],

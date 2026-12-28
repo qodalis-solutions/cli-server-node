@@ -31,9 +31,9 @@ export function createReportsFlowSteps(service: () => ReportsFlowService): FlowS
             configSchema: {
                 type: 'object',
                 properties: {
-                    report: { type: 'string', title: 'Report', description: 'The report id', format: 'report' },
+                    report: { type: 'string', title: 'Report', description: 'The report id', format: 'report', choices: { provider: 'reports' } },
                     parameters: { type: 'object', title: 'Parameters', description: "The report's parameters (a date range as { from, to } or a preset); templates are rendered" },
-                    format: { type: 'string', title: 'Format', description: 'csv, xlsx or pdf, as the server offers; leave empty for the run only' },
+                    format: { type: 'string', title: 'Format', description: 'csv, xlsx or pdf, as the server offers; leave empty for the run only', choices: { provider: 'reports.formats' } },
                     wait: { type: 'boolean', title: 'Wait', description: 'Wait for the run (reports run to completion in the step); false is the same here and is kept for later', default: true },
                 },
                 required: ['report'],

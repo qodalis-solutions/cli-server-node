@@ -1,3 +1,5 @@
+import type { CliChoiceRegistration } from '@qodalis/cli-server-abstractions';
+import { createMessagingChoices } from './choices';
 import type { Router } from 'express';
 import type { AuditEntry, FlowStepType, CliConsoleModulePage, CliInstalledPlugin, ICliEventBus, ICliJob, ICliModule, CliJobOptions } from '@qodalis/cli-server-abstractions';
 import type { CliDatabases, CliMigrationSource, CliSqlConnection } from '@qodalis/cli-server-plugin-databases';
@@ -26,6 +28,8 @@ export interface MessagingJobScheduler {
 export const CLEANUP_JOB_ID = 'messaging-cleanup';
 
 export interface CliMessagingPluginResult {
+    /** The choice providers of the plugin, registered by `mountPlugin`. */
+    choices: CliChoiceRegistration[];
     /** The admin API (`/api/v1/qcli/messaging`). */
     prefix: typeof MESSAGING_PREFIX;
     router: Router;
@@ -282,6 +286,7 @@ export class CliMessagingBuilder {
             consolePages: page ? [page] : [],
             mcpProviders: [new MessagingMcpToolProvider(service)],
             flowSteps: { plugin: 'messaging', steps: createMessagingFlowSteps(service) },
+            choices: createMessagingChoices(() => service),
             service,
             store,
             ready,
