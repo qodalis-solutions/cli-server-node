@@ -39,6 +39,8 @@ describe('the secrets command', () => {
             set: ['secrets:write'],
             rm: ['secrets:write'],
             reveal: ['secrets:reveal'],
+            versions: ['secrets:read'],
+            restore: ['secrets:write'],
             migrate: ['secrets:admin'],
             rekey: ['secrets:admin'],
         });

@@ -8,15 +8,62 @@ export const CLI_SECRET_REFERENCE_PREFIX = 'secret://';
 export const CLI_SECRET_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
 /** The longest value, in UTF-8 bytes. */
 export const CLI_SECRET_MAX_VALUE_BYTES = 65536;
+/** The longest sealed content of a certificate or a file secret, in UTF-8 bytes. */
+export const CLI_SECRET_MAX_LARGE_BYTES = 262144;
+/** What a name may hold between the `/`s of a path. */
+export const CLI_SECRET_SEGMENT_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+/** At most this many segments and characters in a path name. */
+export const CLI_SECRET_MAX_SEGMENTS = 8;
+export const CLI_SECRET_MAX_PATH_LENGTH = 200;
+/** One-segment names the vault does not create: they are routes of the API (`GET /secrets/status`). */
+export const CLI_SECRET_RESERVED_NAMES: readonly string[] = ['status', 'folders', 'overview', 'generate', 'migrate', 'rekey', 'import', 'export', 'restore'];
+
+/**
+ * Whether a string is a secret name: a first-round name ({@link CLI_SECRET_NAME_PATTERN}, `:` allowed, no `/`) or a path of 1 to 8
+ * segments of `[A-Za-z0-9._-]` (1 to 64 characters, never `-`, `.` or `..`), at most 200 characters.
+ */
+export function isValidSecretName(name: unknown): name is string {
+    if (typeof name !== 'string' || name === '') return false;
+    if (CLI_SECRET_NAME_PATTERN.test(name)) return true;
+    if (name.length > CLI_SECRET_MAX_PATH_LENGTH) return false;
+    const segments = name.split('/');
+    if (segments.length > CLI_SECRET_MAX_SEGMENTS) return false;
+    return segments.every((s) => CLI_SECRET_SEGMENT_PATTERN.test(s) && s !== '-' && s !== '.' && s !== '..');
+}
+
+/** The folder of a name: everything before its last `/`, empty for a name without one. */
+export function secretFolderOf(name: string): string {
+    const at = name.lastIndexOf('/');
+    return at < 0 ? '' : name.slice(0, at);
+}
+
+/** The last segment of a name. */
+export function secretLeafOf(name: string): string {
+    return name.slice(name.lastIndexOf('/') + 1);
+}
+
+/** What a secret holds: one text, or fields (`login`, `keyvalue`, `certificate`, `file`), or a JSON document. */
+export type CliSecretType = 'text' | 'login' | 'keyvalue' | 'json' | 'certificate' | 'file';
+export const CLI_SECRET_TYPES: readonly CliSecretType[] = ['text', 'login', 'keyvalue', 'json', 'certificate', 'file'];
 
 /** True for a string that starts with `secret://`. */
 export function isSecretReference(value: unknown): value is string {
     return typeof value === 'string' && value.startsWith(CLI_SECRET_REFERENCE_PREFIX);
 }
 
-/** The name in a reference: `secret://a:b` gives `a:b`. */
+/** The name in a reference: `secret://a:b` gives `a:b` (`secret://a/b#field` gives `a/b`). */
 export function secretReferenceName(reference: string): string {
-    return reference.slice(CLI_SECRET_REFERENCE_PREFIX.length);
+    const rest = reference.slice(CLI_SECRET_REFERENCE_PREFIX.length);
+    const at = rest.indexOf('#');
+    return at < 0 ? rest : rest.slice(0, at);
+}
+
+/** A reference taken apart: the name before the first `#` and, when there is one, the field after it (possibly empty). Undefined for text that is no reference. */
+export function parseSecretReference(text: unknown): { name: string; field?: string } | undefined {
+    if (!isSecretReference(text)) return undefined;
+    const rest = (text as string).slice(CLI_SECRET_REFERENCE_PREFIX.length);
+    const at = rest.indexOf('#');
+    return at < 0 ? { name: rest } : { name: rest.slice(0, at), field: rest.slice(at + 1) };
 }
 
 /** The reference to a secret: `a:b` gives `secret://a:b`. */
@@ -42,14 +89,65 @@ export interface CliSecretInfo {
     kid: string;
     /** False when the record cannot be opened (its key is unknown or it failed authentication). */
     readable: boolean;
+    /** What it holds (first-round records are `text`). */
+    type: CliSecretType;
+    /** The names of its fields (a `json` secret: the top-level keys of an object); `text` has none. */
+    fields: string[];
+    /** A certificate's public part, parsed when it was stored. */
+    certificate?: CliSecretCertificateInfo;
+    /** A file's name, type and size in bytes. */
+    file?: { fileName: string; contentType: string; size: number };
 }
 
-/** A secret as stored: the envelope, never the plain value. */
-export interface CliSecretRecord extends Omit<CliSecretInfo, 'readable'> {
+/** The parsed public part of a certificate secret (kept in the record, unencrypted). */
+export interface CliSecretCertificateInfo {
+    subject: string;
+    issuer: string;
+    notBefore: string;
+    notAfter: string;
+    fingerprint256: string;
+}
+
+/** A replaced version of a secret: its envelope as it was, who made it and what it held. */
+export interface CliSecretHistoryEntry {
+    version: number;
+    kid: string;
+    wrappedKey: string;
+    value: string;
+    createdAt: string;
+    createdBy?: string;
+    comment?: string;
+    fields: string[];
+}
+
+/** A secret as stored: the envelope, never the plain value. A record of the first round has none of the optional fields. */
+export interface CliSecretRecord extends Omit<CliSecretInfo, 'readable' | 'type' | 'fields'> {
     /** `base64(iv12 | ciphertext | tag16)` of the data key under the master key. */
     wrappedKey: string;
     /** `base64(iv12 | ciphertext | tag16)` of the value under the data key. */
     value: string;
+    /** 2 once the record was written by the second round. */
+    format?: number;
+    type?: CliSecretType;
+    fields?: string[];
+    /** Who made the current version, and the comment they gave. */
+    versionBy?: string;
+    versionComment?: string;
+    /** The replaced versions, newest first. */
+    history?: CliSecretHistoryEntry[];
+}
+
+/** One entry of a secret's version list: never a value. */
+export interface CliSecretVersionInfo {
+    version: number;
+    createdAt: string;
+    createdBy?: string;
+    comment?: string;
+    current: boolean;
+    fields: string[];
+    /** The names of the fields whose value differs from the version before it. */
+    changedFields: string[];
+    readable: boolean;
 }
 
 export interface CliSecretFilter {
@@ -60,25 +158,65 @@ export interface CliSecretFilter {
     /** `null`: shared secrets only; a plugin id: that plugin's. */
     owner?: string | null;
     managed?: boolean;
+    /** The folder and everything below it (a path as `GET /secrets/folders` gives it; `''` is the root; `$settings` and `$connections` the managed ones). */
+    folder?: string;
+    /** With `folder`: only the secrets directly in it. */
+    direct?: boolean;
+    type?: CliSecretType;
+    /** Only the secrets that cannot be read (`false`) or that can (`true`). */
+    readable?: boolean;
+    /** Only the secrets in this state (see `status` of a secret). */
+    status?: CliSecretStatus;
+    /** Only the secrets nothing used in the last 90 days. */
+    neverUsed?: boolean;
+    sort?: 'name' | 'updatedAt' | 'lastUsedAt' | 'expiresAt';
+    dir?: 'asc' | 'desc';
 }
+
+/** Where a secret stands against its expiry and rotation dates. */
+export type CliSecretStatus = 'ok' | 'due_soon' | 'overdue' | 'expired';
+export const CLI_SECRET_STATUSES: readonly CliSecretStatus[] = ['ok', 'due_soon', 'overdue', 'expired'];
 
 export interface CliSecretSetOptions {
     description?: string;
     owner?: string | null;
     managed?: boolean;
+    /** Who makes the change and why: kept with the version. */
+    by?: string;
+    comment?: string;
+}
+
+/** A write of a secret of any type: the value of a `text` secret, or the fields of the others (an update names the fields it changes, `null` removes one). */
+export interface CliSecretPut extends CliSecretSetOptions {
+    type?: CliSecretType;
+    value?: string;
+    fields?: Record<string, unknown>;
+    /** The version the writer saw; another one is a {@link SecretVersionConflictError}. */
+    expectedVersion?: number;
 }
 
 /** The vault. The sync members read the in-memory map the vault keeps current. */
 export interface ICliSecrets {
-    get(name: string): Promise<string | undefined>;
-    getSync(name: string): string | undefined;
+    /** The value; `field` reads one field of a typed secret (without it: the text, a login's password, else the JSON text). */
+    get(name: string, field?: string): Promise<string | undefined>;
+    getSync(name: string, field?: string): string | undefined;
     /** `secret://name` gives the value, anything else gives itself. */
     resolve(valueOrReference: string): Promise<string | undefined>;
     resolveSync(valueOrReference: string): string | undefined;
     describe(name: string): Promise<CliSecretInfo | undefined>;
     list(filter?: CliSecretFilter): Promise<{ items: CliSecretInfo[]; total: number }>;
     set(name: string, value: string, options?: CliSecretSetOptions): Promise<CliSecretInfo>;
+    /** Creates or changes a secret of any type; a metadata-only write (no value, no fields) makes no version. */
+    put(name: string, input: CliSecretPut): Promise<CliSecretInfo>;
     delete(name: string): Promise<boolean>;
+    /** The versions, newest first (the current one first), paged. */
+    versions(name: string, paging?: { page?: number; size?: number }): Promise<{ items: CliSecretVersionInfo[]; total: number }>;
+    /** The value (or one field) of a version. */
+    revealVersion(name: string, version: number, field?: string): Promise<string>;
+    /** Makes a new version with the value of an old one. */
+    restore(name: string, version: number, options?: CliSecretSetOptions): Promise<CliSecretInfo>;
+    /** Removes a version from the history (not the current one). */
+    deleteVersion(name: string, version: number): Promise<void>;
     onChange(listener: (name: string, change: 'set' | 'deleted') => void): () => void;
 }
 
@@ -140,8 +278,43 @@ export class SecretConflictError extends CliSecretError {
 
 /** A name or value the vault refuses (code `invalid`). */
 export class SecretValueError extends CliSecretError {
+    constructor(message: string, code = 'invalid') {
+        super(code, message);
+    }
+}
+
+/** Fields the vault refuses, by field name (`fields` never holds a value; the key `fields` is the set as a whole, `$` a json document). */
+export class SecretFieldsError extends SecretValueError {
+    constructor(readonly fields: Record<string, string>) {
+        super(Object.entries(fields).map(([k, v]) => `${k}: ${v}`).join('; ') || 'the fields are not valid');
+    }
+}
+
+/** The content is over the limit of its type (code `too_large`). */
+export class SecretTooLargeError extends SecretValueError {
     constructor(message: string) {
-        super('invalid', message);
+        super(message, 'too_large');
+    }
+}
+
+/** A secret's type cannot change (code `type_change`). */
+export class SecretTypeChangeError extends CliSecretError {
+    constructor(name: string, from: string, to: string) {
+        super('type_change', `the secret ${name} is a ${from} secret and cannot become a ${to} secret`);
+    }
+}
+
+/** The writer saw another version than the current one (code `version_conflict`). */
+export class SecretVersionConflictError extends CliSecretError {
+    constructor(name: string, expected: number, actual: number) {
+        super('version_conflict', `the secret ${name} is at version ${actual}, not ${expected}`);
+    }
+}
+
+/** A secret, a version or a field that does not exist (code `not_found`). */
+export class SecretNotFoundError extends CliSecretError {
+    constructor(message: string) {
+        super('not_found', message);
     }
 }
 

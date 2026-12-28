@@ -1,24 +1,36 @@
 import {
-    CLI_SECRET_MAX_VALUE_BYTES,
-    CLI_SECRET_NAME_PATTERN,
+    CLI_SECRET_RESERVED_NAMES,
+    CLI_SECRET_TYPES,
+    SecretFieldsError,
     SecretNoKeyError,
+    SecretNotFoundError,
     SecretScopeError,
+    SecretTypeChangeError,
     SecretUnreadableError,
     SecretValueError,
+    SecretVersionConflictError,
     isSecretReference,
+    isValidSecretName,
     matchesText,
     pageOf,
-    secretReferenceName,
+    parseSecretReference,
+    secretFolderOf,
     type CliPluginLogger,
     type CliSecretFilter,
+    type CliSecretHistoryEntry,
     type CliSecretInfo,
+    type CliSecretPut,
     type CliSecretRecord,
     type CliSecretSetOptions,
+    type CliSecretStatus,
+    type CliSecretType,
+    type CliSecretVersionInfo,
     type ICliSecretStore,
     type ICliSecrets,
 } from '@qodalis/cli-server-abstractions';
 import { openSecret, rewrapSecret, sealSecret, secretKid } from './secret-crypto';
 import type { CliSecretKeySource, CliSecretKeys } from './secret-key';
+import { buildSecretContent, canonicalJson, fieldsOfSealed, readSecretField, type SecretContent } from './secret-types';
 
 export { SecretNoKeyError, SecretScopeError };
 
@@ -41,6 +53,8 @@ export interface CliPlainTextSetting {
 /** Values shorter than this are not passed to `redact` (they would mask ordinary text). */
 const REDACT_MIN_LENGTH = 8;
 const RESERVED_PREFIXES = ['config:', 'connection:'];
+const DEFAULT_KEEP_VERSIONS = 10;
+const NAME_MESSAGE = 'a secret name is a path of 1 to 8 segments of letters, digits and _ . - (at most 64 characters each, 200 in all), or a first-round name with letters, digits and _ . : -';
 
 type Change = 'set' | 'deleted';
 type Listener = (name: string, change: Change) => void;
@@ -57,6 +71,8 @@ export interface CliSecretsOptions {
     redact?: (value: string) => void;
     /** Creates the master key on the first write of a vault that has none (file store only); its result replaces `keys`. */
     generateKey?: () => CliSecretKeys;
+    /** How many replaced versions a secret keeps (the setting `secrets.keepVersions`; default 10, clamped to 0 to 50). */
+    keepVersions?: () => number;
 }
 
 export interface CliSecretsStatus {
@@ -82,6 +98,7 @@ export class CliSecrets implements ICliSecrets {
     private readonly redacted = new Set<string>();
     private keys: CliSecretKeys;
     private readonly usageProviders: Array<(name: string) => CliSecretUse[]> = [];
+    private readonly fieldCache = new Map<string, { sealed: string; fields: Record<string, unknown> | undefined }>();
 
     constructor(private readonly options: CliSecretsOptions) {
         this.keys = options.keys;
@@ -154,7 +171,8 @@ export class CliSecrets implements ICliSecrets {
         const before = this.records;
         this.records = records;
         this.values = values;
-        for (const value of values.values()) this.redact(value);
+        this.fieldCache.clear();
+        for (const [name, value] of values) this.redactSealed(records.get(name)?.type ?? 'text', value);
         if (!notify) return;
         const same = (a?: CliSecretRecord, b?: CliSecretRecord): boolean => !!a && !!b && a.version === b.version && a.kid === b.kid && a.value === b.value && a.wrappedKey === b.wrappedKey;
         for (const [name, record] of records) if (!same(before.get(name), record)) this.emit(name, 'set', record.owner, record.managed);
@@ -179,18 +197,33 @@ export class CliSecrets implements ICliSecrets {
     }
 
     private info(record: CliSecretRecord): CliSecretInfo {
-        const { wrappedKey: _wrapped, value: _value, ...info } = record;
-        return { ...info, readable: this.values.has(record.name) };
+        const { wrappedKey: _wrapped, value: _value, history: _history, format: _format, versionBy: _by, versionComment: _comment, ...info } = record;
+        return { ...info, type: record.type ?? 'text', fields: record.fields ?? [], readable: this.values.has(record.name) };
+    }
+
+    /** The values a record's text holds that must never be printed: the text, or every string inside the fields. */
+    private redactSealed(type: CliSecretType, sealed: string): void {
+        if (type === 'text') return this.redact(sealed);
+        const fields = fieldsOfSealed(type, sealed);
+        const walk = (v: unknown): void => {
+            if (typeof v === 'string') this.redact(v);
+            else if (Array.isArray(v)) v.forEach(walk);
+            else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+        };
+        walk(type === 'json' ? fields?.$ : fields);
     }
 
     // ICliSecrets
 
-    async get(name: string): Promise<string | undefined> {
-        return this.getSync(name);
+    async get(name: string, field?: string): Promise<string | undefined> {
+        return this.getSync(name, field);
     }
 
-    getSync(name: string): string | undefined {
-        return this.values.get(name);
+    getSync(name: string, field?: string): string | undefined {
+        const sealed = this.values.get(name);
+        if (sealed === undefined) return undefined;
+        const type = this.records.get(name)?.type ?? 'text';
+        return type === 'text' ? (field === undefined ? sealed : undefined) : readSecretField(type, sealed, field);
     }
 
     async resolve(valueOrReference: string): Promise<string | undefined> {
@@ -198,7 +231,8 @@ export class CliSecrets implements ICliSecrets {
     }
 
     resolveSync(valueOrReference: string): string | undefined {
-        return isSecretReference(valueOrReference) ? this.getSync(secretReferenceName(valueOrReference)) : valueOrReference;
+        const ref = parseSecretReference(valueOrReference);
+        return ref ? this.getSync(ref.name, ref.field) : valueOrReference;
     }
 
     /** {@link describe} without waiting (the records are in memory). */
@@ -227,13 +261,60 @@ export class CliSecrets implements ICliSecrets {
         return this.listWhere(filter, () => true);
     }
 
+    /** The key a list is sorted on (a text, so dates sort as they read); undefined sorts last. */
+    protected sortKey(record: CliSecretRecord, key: NonNullable<CliSecretFilter['sort']>): string | undefined {
+        if (key === 'updatedAt') return record.updatedAt;
+        if (key === 'name') return record.name;
+        return undefined;
+    }
+
+    /** Where the secret stands against its dates (expiry arrives with the second round's next task: every secret is `ok` until then). */
+    protected statusOf(_record: CliSecretRecord): CliSecretStatus {
+        return 'ok';
+    }
+
+    /** When the secret was last used (usage is counted from the next task on). */
+    protected lastUsed(_name: string): string | undefined {
+        return undefined;
+    }
+
+    private passes(record: CliSecretRecord, filter: CliSecretFilter): boolean {
+        if (filter.status !== undefined && this.statusOf(record) !== filter.status) return false;
+        if (filter.neverUsed === true && this.lastUsed(record.name) !== undefined) return false;
+        return true;
+    }
+
+    private inFolder(record: CliSecretRecord, folder: string, direct: boolean): boolean {
+        if (folder.startsWith('$')) {
+            const prefix = folder === '$settings' ? 'config:' : folder === '$connections' ? 'connection:' : undefined;
+            return !!prefix && record.name.startsWith(prefix);
+        }
+        const own = secretFolderOf(record.name);
+        if (direct) return own === folder;
+        return folder === '' || own === folder || own.startsWith(`${folder}/`);
+    }
+
     private listWhere(filter: CliSecretFilter, visible: (record: CliSecretRecord) => boolean): { items: CliSecretInfo[]; total: number } {
+        const sort = filter.sort ?? 'name';
+        const sign = filter.dir === 'desc' ? -1 : 1;
         const all = [...this.records.values()]
             .filter(visible)
             .filter((r) => matchesText(filter.q, r.name, r.description))
             .filter((r) => filter.owner === undefined || r.owner === filter.owner)
             .filter((r) => filter.managed === undefined || r.managed === filter.managed)
-            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+            .filter((r) => filter.type === undefined || (r.type ?? 'text') === filter.type)
+            .filter((r) => filter.readable === undefined || this.values.has(r.name) === filter.readable)
+            .filter((r) => filter.folder === undefined || this.inFolder(r, filter.folder, filter.direct === true))
+            .filter((r) => this.passes(r, filter))
+            .sort((a, b) => {
+                const ka = this.sortKey(a, sort);
+                const kb = this.sortKey(b, sort);
+                // What has no value sorts last, whichever way; ties by name
+                if (ka === undefined && kb !== undefined) return 1;
+                if (ka !== undefined && kb === undefined) return -1;
+                if (ka !== undefined && kb !== undefined && ka !== kb) return (ka < kb ? -1 : 1) * sign;
+                return (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) * (sort === 'name' ? sign : 1);
+            })
             .map((r) => this.info(r));
         if (filter.page === undefined && filter.size === undefined) return { items: all, total: all.length };
         const size = filter.size ?? 20;
@@ -241,8 +322,38 @@ export class CliSecrets implements ICliSecrets {
         return pageOf(all, { page, size, skip: (page - 1) * size });
     }
 
+    /** The folders the secrets live in (every prefix of a name, with how many secrets are below it), the managed ones left out. */
+    folders(): Array<{ path: string; count: number }> {
+        const counts = new Map<string, number>();
+        for (const record of this.records.values()) {
+            if (record.managed) continue;
+            const parts = secretFolderOf(record.name).split('/').filter(Boolean);
+            for (let i = 1; i <= parts.length; i++) {
+                const path = parts.slice(0, i).join('/');
+                counts.set(path, (counts.get(path) ?? 0) + 1);
+            }
+        }
+        return [...counts].map(([path, count]) => ({ path, count })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    }
+
+    /** How many managed secrets the two built-in folders hold. */
+    managedCounts(): { settings: number; connections: number } {
+        let settings = 0;
+        let connections = 0;
+        for (const record of this.records.values()) {
+            if (record.name.startsWith('config:')) settings++;
+            else if (record.name.startsWith('connection:')) connections++;
+        }
+        return { settings, connections };
+    }
+
     async set(name: string, value: string, options: CliSecretSetOptions = {}): Promise<CliSecretInfo> {
-        return this.write(() => this.setNow(name, value, options));
+        if (typeof value !== 'string') throw new SecretValueError('a secret value is a string');
+        return this.put(name, { ...options, value });
+    }
+
+    async put(name: string, input: CliSecretPut): Promise<CliSecretInfo> {
+        return this.write(() => this.putNow(name, input));
     }
 
     async delete(name: string): Promise<boolean> {
@@ -256,17 +367,13 @@ export class CliSecrets implements ICliSecrets {
         return run;
     }
 
-    private async setNow(name: string, value: string, options: CliSecretSetOptions): Promise<CliSecretInfo> {
-        if (typeof name !== 'string' || !CLI_SECRET_NAME_PATTERN.test(name)) {
-            throw new SecretValueError('a secret name starts with a letter or digit and holds letters, digits and _ . : - (at most 160 characters)');
-        }
-        if (typeof value !== 'string') throw new SecretValueError('a secret value is a string');
-        if (Buffer.byteLength(value, 'utf8') > CLI_SECRET_MAX_VALUE_BYTES) throw new SecretValueError('a secret value is at most 64 KiB');
-        const existing = this.records.get(name);
-        const managed = options.managed ?? existing?.managed ?? false;
-        if (!managed && RESERVED_PREFIXES.some((p) => name.startsWith(p))) {
-            throw new SecretValueError(`names starting with ${RESERVED_PREFIXES.join(' or ')} are reserved for managed secrets`);
-        }
+    private keepVersions(): number {
+        const n = Number(this.options.keepVersions?.() ?? DEFAULT_KEEP_VERSIONS);
+        return Number.isFinite(n) ? Math.min(50, Math.max(0, Math.trunc(n))) : DEFAULT_KEEP_VERSIONS;
+    }
+
+    /** A write needs the master key (made now for a file store that has none) and a vault that may write. */
+    private sealingKey(): Buffer {
         if (!this.current && !this.options.store.shared && this.options.generateKey) {
             this.keys = this.options.generateKey();
             this.warnGenerated();
@@ -274,26 +381,110 @@ export class CliSecrets implements ICliSecrets {
         const key = this.current;
         if (!key) throw new SecretNoKeyError();
         if (!this.writable) throw new SecretNoKeyError('the secrets vault is read-only: the master key was generated on this copy; set QCLI_SECRETS_KEY (the same on every copy)');
+        return key;
+    }
+
+    private async putNow(name: string, input: CliSecretPut): Promise<CliSecretInfo> {
+        if (!isValidSecretName(name)) throw new SecretValueError(NAME_MESSAGE);
+        const existing = this.records.get(name);
+        const managed = input.managed ?? existing?.managed ?? false;
+        if (!managed && RESERVED_PREFIXES.some((p) => name.startsWith(p))) {
+            throw new SecretValueError(`names starting with ${RESERVED_PREFIXES.join(' or ')} are reserved for managed secrets`);
+        }
+        if (!existing && CLI_SECRET_RESERVED_NAMES.includes(name)) throw new SecretValueError(`${name} is the name of a route of the API: choose another name`);
+        if (input.value !== undefined && typeof input.value !== 'string') throw new SecretValueError('a secret value is a string');
+        if (input.fields !== undefined && (typeof input.fields !== 'object' || input.fields === null || Array.isArray(input.fields))) throw new SecretFieldsError({ fields: 'must be an object' });
+        if (input.type !== undefined && !CLI_SECRET_TYPES.includes(input.type)) throw new SecretFieldsError({ type: `must be one of ${CLI_SECRET_TYPES.join(', ')}` });
+        const existingType: CliSecretType | undefined = existing ? (existing.type ?? 'text') : undefined;
+        const writesContent = input.value !== undefined || input.fields !== undefined;
+        const type: CliSecretType = input.type ?? existingType ?? 'text';
+        if (!existing && input.type === undefined && input.fields !== undefined && input.value === undefined) throw new SecretFieldsError({ type: 'a type is required to create a secret from fields' });
+        if (existing && existingType !== type) throw new SecretTypeChangeError(name, existingType!, type);
+        if (existing && input.value !== undefined && type !== 'text') throw new SecretTypeChangeError(name, type, 'text');
+        if (input.expectedVersion !== undefined && input.expectedVersion !== (existing?.version ?? 0)) {
+            throw new SecretVersionConflictError(name, input.expectedVersion, existing?.version ?? 0);
+        }
+        if (!existing && !writesContent) throw new SecretValueError('value is required to create a secret');
+        if (!existing && input.type !== undefined && input.type !== 'text' && input.fields === undefined) throw new SecretFieldsError({ fields: 'fields are required to create a secret of this type' });
+        if (type === 'text' && input.fields !== undefined) throw new SecretFieldsError({ fields: 'a text secret takes a value, not fields' });
+        if (type !== 'text' && input.value !== undefined) throw new SecretFieldsError({ value: `a ${type} secret takes fields, not a value` });
+
+        let content: SecretContent | undefined;
+        if (writesContent) {
+            let current: Record<string, unknown> | undefined;
+            if (type !== 'text' && existing) {
+                const sealed = this.values.get(name);
+                if (sealed === undefined) throw new SecretUnreadableError('unknown_key', existing.kid);
+                current = this.fieldsOf(name, type, sealed);
+            }
+            content = buildSecretContent(type, type === 'text' ? { value: input.value } : (input.fields as Record<string, unknown>), current);
+        }
+        const changed = !!content && (!existing || this.values.get(name) !== content.sealed);
+        return this.commit(name, existing, type, managed, input, changed ? content : undefined);
+    }
+
+    /** The fields of a record's sealed text, parsed once. */
+    private fieldsOf(name: string, type: CliSecretType, sealed: string): Record<string, unknown> | undefined {
+        const hit = this.fieldCache.get(name);
+        if (hit && hit.sealed === sealed) return hit.fields;
+        const fields = fieldsOfSealed(type, sealed);
+        this.fieldCache.set(name, { sealed, fields });
+        return fields;
+    }
+
+    /** Stores the record: a new version when `content` is given (the replaced envelope goes to the history), else only its metadata, and only when that changed. */
+    private async commit(name: string, existing: CliSecretRecord | undefined, type: CliSecretType, managed: boolean, input: CliSecretSetOptions, content: SecretContent | undefined): Promise<CliSecretInfo> {
+        const description = input.description !== undefined ? input.description || undefined : existing?.description;
+        const owner = input.owner !== undefined ? input.owner : (existing?.owner ?? null);
+        if (existing && !content && description === existing.description && owner === existing.owner && managed === existing.managed) return this.info(existing);
+        const key = this.sealingKey();
         const now = new Date().toISOString();
-        const version = (existing?.version ?? 0) + 1;
-        const record: CliSecretRecord = {
-            name,
-            ...(options.description !== undefined ? { description: options.description } : existing?.description !== undefined ? { description: existing.description } : {}),
-            owner: options.owner !== undefined ? options.owner : (existing?.owner ?? null),
-            managed,
-            version,
-            createdAt: existing?.createdAt ?? now,
-            updatedAt: now,
-            rotatedAt: existing && this.values.get(name) === value ? existing.rotatedAt : now,
-            ...sealSecret(name, version, value, key),
-        };
+        const base: CliSecretRecord = { ...(existing ?? ({} as CliSecretRecord)), name, owner, managed, createdAt: existing?.createdAt ?? now, updatedAt: now, format: 2, type };
+        if (description !== undefined) base.description = description;
+        else delete base.description;
+        let record: CliSecretRecord;
+        if (content) {
+            const version = (existing?.version ?? 0) + 1;
+            record = { ...base, version, rotatedAt: now, ...sealSecret(name, version, content.sealed, key), fields: content.fieldNames };
+            if (content.certificate) record.certificate = content.certificate;
+            else delete record.certificate;
+            if (content.file) record.file = content.file;
+            else delete record.file;
+            if (input.by) record.versionBy = input.by;
+            else delete record.versionBy;
+            if (input.comment) record.versionComment = input.comment;
+            else delete record.versionComment;
+            const keep = this.keepVersions();
+            const history = existing ? [this.historyEntryOf(existing), ...(existing.history ?? [])].slice(0, keep) : [];
+            if (history.length) record.history = history;
+            else delete record.history;
+        } else {
+            record = { ...base, version: existing!.version, rotatedAt: existing!.rotatedAt, fields: existing!.fields ?? [] };
+        }
         await this.options.store.put(record, existing?.version ?? 0);
         this.records.set(name, record);
-        this.values.set(name, value);
-        this.redact(value);
+        if (content) {
+            this.values.set(name, content.sealed);
+            this.fieldCache.delete(name);
+            this.redactSealed(type, content.sealed);
+        }
         this.emit(name, 'set', record.owner, record.managed);
         this.options.publish?.(name, 'set');
         return this.info(record);
+    }
+
+    /** The envelope of the current version as a history entry. */
+    private historyEntryOf(record: CliSecretRecord): CliSecretHistoryEntry {
+        return {
+            version: record.version,
+            kid: record.kid,
+            wrappedKey: record.wrappedKey,
+            value: record.value,
+            createdAt: record.rotatedAt,
+            ...(record.versionBy ? { createdBy: record.versionBy } : {}),
+            ...(record.versionComment ? { comment: record.versionComment } : {}),
+            fields: record.fields ?? [],
+        };
     }
 
     private async deleteNow(name: string): Promise<boolean> {
@@ -301,11 +492,117 @@ export class CliSecrets implements ICliSecrets {
         const deleted = await this.options.store.delete(name);
         this.records.delete(name);
         this.values.delete(name);
+        this.fieldCache.delete(name);
         if (deleted || existing) {
             this.emit(name, 'deleted', existing?.owner ?? null, existing?.managed ?? false);
             this.options.publish?.(name, 'deleted');
         }
         return deleted || !!existing;
+    }
+
+    // Versions
+
+    /** The sealed text of a version (the current one from memory, an old one opened from the history); throws {@link SecretNotFoundError} or {@link SecretUnreadableError}. */
+    private openVersion(name: string, version: number): { record: CliSecretRecord; sealed: string } {
+        const record = this.records.get(name);
+        if (!record) throw new SecretNotFoundError(`no secret ${name}`);
+        if (version === record.version) {
+            const sealed = this.values.get(name);
+            if (sealed === undefined) throw new SecretUnreadableError('unknown_key', record.kid);
+            return { record, sealed };
+        }
+        const entry = record.history?.find((h) => h.version === version);
+        if (!entry) throw new SecretNotFoundError(`${name} has no version ${version}`);
+        return { record, sealed: openSecret({ name, ...entry }, this.keys.keys) };
+    }
+
+    private tryOpen(name: string, entry: CliSecretHistoryEntry): string | undefined {
+        try {
+            return openSecret({ name, ...entry }, this.keys.keys);
+        } catch (err) {
+            if (err instanceof SecretUnreadableError) return undefined;
+            throw err;
+        }
+    }
+
+    /** The fields whose value differs between two sealed texts of a type, in the order of the newer one, the removed ones last. */
+    private changedBetween(type: CliSecretType, newer: string, older: string): string[] {
+        if (newer === older) return [];
+        if (type === 'text') return ['value'];
+        const a = fieldsOfSealed(type, newer);
+        const b = fieldsOfSealed(type, older);
+        if (!a || !b) return [];
+        if (type === 'json') {
+            if (!a.$ || !b.$ || typeof a.$ !== 'object' || typeof b.$ !== 'object' || Array.isArray(a.$) || Array.isArray(b.$)) return ['$'];
+            return this.changedBetween('keyvalue', canonicalJson(a.$), canonicalJson(b.$));
+        }
+        const out: string[] = [];
+        for (const key of Object.keys(a)) if (canonicalJson(a[key]) !== canonicalJson(b[key])) out.push(key);
+        for (const key of Object.keys(b)) if (!(key in a)) out.push(key);
+        return out;
+    }
+
+    async versions(name: string, paging: { page?: number; size?: number } = {}): Promise<{ items: CliSecretVersionInfo[]; total: number }> {
+        const record = this.records.get(name);
+        if (!record) throw new SecretNotFoundError(`no secret ${name}`);
+        const type = record.type ?? 'text';
+        const chain: Array<{ entry: CliSecretHistoryEntry; sealed: string | undefined; current: boolean }> = [
+            { entry: this.historyEntryOf(record), sealed: this.values.get(name), current: true },
+            ...(record.history ?? []).map((entry) => ({ entry, sealed: this.tryOpen(name, entry), current: false })),
+        ];
+        const all: CliSecretVersionInfo[] = chain.map((c, i) => {
+            const before = chain[i + 1];
+            let changedFields: string[] = [];
+            if (c.sealed !== undefined && before?.sealed !== undefined) changedFields = this.changedBetween(type, c.sealed, before.sealed);
+            else if (!before && c.entry.version === 1) changedFields = type === 'text' ? ['value'] : [...c.entry.fields];
+            return {
+                version: c.entry.version,
+                createdAt: c.entry.createdAt,
+                ...(c.entry.createdBy ? { createdBy: c.entry.createdBy } : {}),
+                ...(c.entry.comment ? { comment: c.entry.comment } : {}),
+                current: c.current,
+                fields: [...c.entry.fields],
+                changedFields,
+                readable: c.sealed !== undefined,
+            };
+        });
+        const size = paging.size ?? all.length;
+        const page = paging.page ?? 1;
+        return paging.page === undefined && paging.size === undefined ? { items: all, total: all.length } : pageOf(all, { page, size, skip: (page - 1) * size });
+    }
+
+    async revealVersion(name: string, version: number, field?: string): Promise<string> {
+        const { record, sealed } = this.openVersion(name, version);
+        const type = record.type ?? 'text';
+        const value = type === 'text' ? (field === undefined ? sealed : undefined) : readSecretField(type, sealed, field);
+        if (value === undefined) throw new SecretNotFoundError(`${name} has no field ${field}`);
+        return value;
+    }
+
+    async restore(name: string, version: number, options: CliSecretSetOptions = {}): Promise<CliSecretInfo> {
+        return this.write(async () => {
+            const { record, sealed } = this.openVersion(name, version);
+            const type = record.type ?? 'text';
+            const fields = fieldsOfSealed(type, sealed);
+            if (!fields) throw new SecretValueError(`version ${version} of ${name} cannot be read as a ${type} secret`);
+            const content = buildSecretContent(type, fields);
+            if (this.values.get(name) === content.sealed) return this.info(record);
+            return this.commit(name, record, type, record.managed, { ...options, comment: options.comment ?? `restored from v${version}` }, content);
+        });
+    }
+
+    async deleteVersion(name: string, version: number): Promise<void> {
+        return this.write(async () => {
+            const record = this.records.get(name);
+            if (!record) throw new SecretNotFoundError(`no secret ${name}`);
+            if (version === record.version) throw new SecretValueError('the current version cannot be deleted');
+            const history = (record.history ?? []).filter((h) => h.version !== version);
+            if (history.length === (record.history ?? []).length) throw new SecretNotFoundError(`${name} has no version ${version}`);
+            const next: CliSecretRecord = { ...record, format: 2, history };
+            if (!history.length) delete next.history;
+            await this.options.store.put(next, record.version);
+            this.records.set(name, next);
+        });
     }
 
     onChange(listener: Listener): () => void {
@@ -321,7 +618,7 @@ export class CliSecrets implements ICliSecrets {
         let needsRekey = 0;
         for (const record of this.records.values()) {
             if (!this.values.has(record.name)) unreadable++;
-            else if (kid !== undefined && record.kid !== kid) needsRekey++;
+            else if (kid !== undefined && (record.kid !== kid || (record.history ?? []).some((h) => h.kid !== kid && this.keys.keys.has(h.kid)))) needsRekey++;
         }
         return {
             keySource: this.keys.source,
@@ -333,7 +630,7 @@ export class CliSecrets implements ICliSecrets {
         };
     }
 
-    /** Wraps the data key of every readable record that sits under a previous master key under the current one; values are not re-encrypted. */
+    /** Wraps the data key of every readable record (and of each version in its history) that sits under a previous master key under the current one; values are not re-encrypted. */
     async rekey(): Promise<{ rewrapped: number; unreadable: number }> {
         return this.write(async () => {
             const key = this.current;
@@ -346,8 +643,21 @@ export class CliSecrets implements ICliSecrets {
                     unreadable++;
                     continue;
                 }
-                if (record.kid === kid) continue;
-                const next = rewrapSecret(record, this.keys.keys, key);
+                const wraps = (e: { name: string; version: number; kid: string; wrappedKey: string; value: string }): ReturnType<typeof rewrapSecret> => rewrapSecret(e as CliSecretRecord, this.keys.keys, key);
+                let next = record;
+                if (record.kid !== kid) next = { ...next, ...pickWrap(wraps(record)) };
+                const history = (record.history ?? []).map((h) => {
+                    if (h.kid === kid || !this.keys.keys.has(h.kid)) return h;
+                    try {
+                        return { ...h, ...pickWrap(wraps({ name: record.name, ...h })) };
+                    } catch (err) {
+                        if (err instanceof SecretUnreadableError) return h;
+                        throw err;
+                    }
+                });
+                const historyChanged = history.some((h, i) => h !== record.history![i]);
+                if (next === record && !historyChanged) continue;
+                if (historyChanged) next = { ...next, history };
                 await this.options.store.put(next, record.version);
                 this.records.set(record.name, next);
                 rewrapped++;
@@ -360,21 +670,33 @@ export class CliSecrets implements ICliSecrets {
     scoped(pluginId: string): ICliSecrets {
         const mine = (record: CliSecretRecord | undefined): record is CliSecretRecord =>
             !!record && (record.owner === pluginId || (record.owner === null && !record.managed));
+        const own = (name: string): CliSecretRecord | undefined => {
+            const record = this.records.get(name);
+            return mine(record) ? record : undefined;
+        };
+        const mustOwn = (name: string): void => {
+            const existing = this.records.get(name);
+            if (existing && (existing.owner !== pluginId || existing.managed)) throw new SecretScopeError(name);
+        };
         return {
-            get: async (name) => (mine(this.records.get(name)) ? this.getSync(name) : undefined),
-            getSync: (name) => (mine(this.records.get(name)) ? this.getSync(name) : undefined),
-            resolve: async (v) => (isSecretReference(v) ? (mine(this.records.get(secretReferenceName(v))) ? this.getSync(secretReferenceName(v)) : undefined) : v),
-            resolveSync: (v) => (isSecretReference(v) ? (mine(this.records.get(secretReferenceName(v))) ? this.getSync(secretReferenceName(v)) : undefined) : v),
+            get: async (name, field) => (own(name) ? this.getSync(name, field) : undefined),
+            getSync: (name, field) => (own(name) ? this.getSync(name, field) : undefined),
+            resolve: async (v) => this.scopedResolve(v, own),
+            resolveSync: (v) => this.scopedResolve(v, own),
             describe: async (name) => {
-                const record = this.records.get(name);
-                return mine(record) ? this.info(record) : undefined;
+                const record = own(name);
+                return record ? this.info(record) : undefined;
             },
             list: async (filter = {}) => this.listWhere(filter, (r) => mine(r)),
             set: (name, value, options = {}) =>
                 this.write(async () => {
-                    const existing = this.records.get(name);
-                    if (existing && (existing.owner !== pluginId || existing.managed)) throw new SecretScopeError(name);
-                    return this.setNow(name, value, { ...options, owner: pluginId, managed: false });
+                    mustOwn(name);
+                    return this.putNow(name, { ...options, value, owner: pluginId, managed: false });
+                }),
+            put: (name, input) =>
+                this.write(async () => {
+                    mustOwn(name);
+                    return this.putNow(name, { ...input, owner: pluginId, managed: false });
                 }),
             delete: (name) =>
                 this.write(async () => {
@@ -383,6 +705,24 @@ export class CliSecrets implements ICliSecrets {
                     if (existing.owner !== pluginId || existing.managed) throw new SecretScopeError(name);
                     return this.deleteNow(name);
                 }),
+            versions: async (name, paging) => {
+                if (!own(name)) throw new SecretNotFoundError(`no secret ${name}`);
+                return this.versions(name, paging);
+            },
+            revealVersion: async (name, version, field) => {
+                if (!own(name)) throw new SecretNotFoundError(`no secret ${name}`);
+                return this.revealVersion(name, version, field);
+            },
+            restore: async (name, version, options) => {
+                if (!own(name)) throw new SecretNotFoundError(`no secret ${name}`);
+                mustOwn(name);
+                return this.restore(name, version, options);
+            },
+            deleteVersion: async (name, version) => {
+                if (!own(name)) throw new SecretNotFoundError(`no secret ${name}`);
+                mustOwn(name);
+                return this.deleteVersion(name, version);
+            },
             onChange: (listener) => {
                 const wrapped = (name: string, change: Change, owner: string | null, managed: boolean): void => {
                     if (owner === pluginId || (owner === null && !managed)) listener(name, change);
@@ -392,4 +732,15 @@ export class CliSecrets implements ICliSecrets {
             },
         };
     }
+
+    private scopedResolve(value: string, own: (name: string) => CliSecretRecord | undefined): string | undefined {
+        const ref = parseSecretReference(value);
+        if (!ref) return value;
+        return own(ref.name) ? this.getSync(ref.name, ref.field) : undefined;
+    }
+}
+
+/** The part of a re-wrapped record that changed. */
+function pickWrap(r: { kid: string; wrappedKey: string }): { kid: string; wrappedKey: string } {
+    return { kid: r.kid, wrappedKey: r.wrappedKey };
 }

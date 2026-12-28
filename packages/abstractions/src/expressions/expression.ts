@@ -591,9 +591,12 @@ function run(node: FlowExpressionNode, context: unknown, options: FlowEvalOption
         case 'name':
             return member(context, node.name);
         case 'member':
-            return member(run(node.object, context, options), node.key);
-        case 'index':
-            return member(run(node.object, context, options), run(node.key, context, options));
+        case 'index': {
+            // A field of a secret is read from the secrets view as `name#field`
+            const field = secretFieldOf(node);
+            if (field) return member(member(context, 'secrets'), `${field.name}#${field.field}`);
+            return node.k === 'member' ? member(run(node.object, context, options), node.key) : member(run(node.object, context, options), run(node.key, context, options));
+        }
         case 'call':
             return call(
                 node.fn,
@@ -635,12 +638,32 @@ function run(node: FlowExpressionNode, context: unknown, options: FlowEvalOption
 }
 
 /**
- * Whether an expression is exactly `secrets.<name>` or `secrets["<name>"]`: the one way to read a secret (contract section 22.2). A secret
- * never goes through a function, an operator, a filter or an index, so a value derived from it cannot slip past the masking.
+ * Whether an expression is exactly `secrets.<name>` or `secrets["<name>"]`, or one field of it (`secrets["a/b"].password`): the one way to
+ * read a secret (contract section 22.2). A secret never goes through a function, an operator, a filter or an index, so a value derived from
+ * it cannot slip past the masking.
  */
 export function isBareSecretReference(node: FlowExpressionNode): boolean {
-    if (node.k === 'member') return node.object.k === 'name' && node.object.name === 'secrets';
-    return node.k === 'index' && node.object.k === 'name' && node.object.name === 'secrets' && node.key.k === 'lit' && typeof node.key.value === 'string';
+    return secretNameOf(node) !== undefined || secretFieldOf(node) !== undefined;
+}
+
+/** `secrets.NAME` or `secrets["NAME"]`: the name. */
+function secretNameOf(node: FlowExpressionNode): string | undefined {
+    if (node.k === 'member') return node.object.k === 'name' && node.object.name === 'secrets' ? node.key : undefined;
+    if (node.k === 'index' && node.object.k === 'name' && node.object.name === 'secrets' && node.key.k === 'lit' && typeof node.key.value === 'string') return node.key.value;
+    return undefined;
+}
+
+/** `secrets["a/b"].field` or `secrets["a/b"]["field"]`: the secret's name and the field (the lookup key of the secrets view is `name#field`). */
+function secretFieldOf(node: FlowExpressionNode): { name: string; field: string } | undefined {
+    if (node.k === 'member') {
+        const name = secretNameOf(node.object);
+        return name === undefined ? undefined : { name, field: node.key };
+    }
+    if (node.k === 'index' && node.key.k === 'lit' && typeof node.key.value === 'string') {
+        const name = secretNameOf(node.object);
+        return name === undefined ? undefined : { name, field: node.key.value };
+    }
+    return undefined;
 }
 
 /** Whether an expression reads the root `secrets` at all. */

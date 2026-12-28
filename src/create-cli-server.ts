@@ -417,7 +417,7 @@ export interface CliServerOptions {
      * older keys that still open records until `secrets rekey`. Records go to `file` (`QCLI_SECRETS_FILE`, default `<dataDir>/secrets.json`),
      * or into the default settings store when that one is shared (Redis, database), or into the host's `store`.
      */
-    secrets?: { key?: string | Buffer; previousKeys?: Array<string | Buffer>; store?: ICliSecretStore; file?: string };
+    secrets?: { key?: string | Buffer; previousKeys?: Array<string | Buffer>; store?: ICliSecretStore; file?: string; revealRateLimit?: { max: number; windowMs: number } };
     /**
      * Connections (named, typed ways to reach a database, Redis, a broker; one default per kind). Records go to `file` (`QCLI_CONNECTIONS_FILE`, default
      * `<dataDir>/connections.json`) or, when the default settings store is a shared one, into it; `store` is a host's own. Secret fields live in the vault.
@@ -1769,7 +1769,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.setSecrets(secrets);
             builder.pluginServices.set(CLI_SECRETS_SERVICE, secrets);
             // `{{ secrets.NAME }}` in flows resolves from the vault after the host's map and QCLI_FLOW_SECRET_<NAME> (unless a host set the service)
-            if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string) => secrets.getSync(name) ?? null });
+            if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string) => secrets.resolveSync(`secret://${name}`) ?? null });
             // Secret settings: stored providers keep them in the vault as references (those registered before the vault get the resolver now)
             builder.configRegistry.setSecretResolver(createConfigSecretResolver(secrets));
             secrets.addUsageProvider((name) => settingsUsing(builder.configRegistry, name));
@@ -1788,6 +1788,8 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     return !anonymousRefusal([permission]);
                 },
                 allowAnonymous: (permission) => !anonymousRefusal([permission]),
+                ...(options.secrets?.revealRateLimit ? { revealRateLimit: options.secrets.revealRateLimit } : {}),
+                inputDir: join(dataDir, 'secrets-input'),
             };
             secretsRouter = createSecretsRouter(secretsApi);
 
