@@ -122,7 +122,7 @@ import { describeEventTransport, describeCacheStore } from './health/start-descr
 import { HEALTH_SERVICE, describeCliConfigStore, describeCliConfigStoreName } from '@qodalis/cli-server-abstractions';
 import { CLI_CONNECTIONS_CHANGED_EVENT, CLI_CONNECTIONS_SERVICE, type ICliConnectionStore } from '@qodalis/cli-server-abstractions';
 import { CliConnections, CliConnectionsCommandProcessor, ConfigStoreConnectionStore, JsonFileConnectionStore, createConnectionHook, createConnectionsRouter, settingsUsingConnection, type CliConnectionsApiOptions } from './connections';
-import { CLI_SECRETS_CHANGED_EVENT, CLI_SECRETS_SERVICE, registerSecretRedaction, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
+import { CLI_SECRETS_CHANGED_EVENT, CLI_SECRETS_SERVICE, registerSecretRedaction, type AuditEntry, type ICliSecretStore } from '@qodalis/cli-server-abstractions';
 import type { CliAppOptions, CliEventRelay, CliEventSubscribersRegistrar, FlowStepType, ICliAttentionProvider, ICliNotifications } from '@qodalis/cli-server-abstractions';
 import { resolveAppInfo } from './health/app-info';
 import type { CliServiceHealth } from './health/service-health';
@@ -1400,6 +1400,10 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                     ...(entry.properties !== undefined ? { properties: entry.properties } : {}),
                 });
         },
+        auditRead: () => {
+            const auth = serverAuth;
+            return auth?.readAudit ? (options) => auth.readAudit!(options) : undefined;
+        },
         eventBus: () => eventBus,
     });
     builder.configRegistry.start();
@@ -1805,7 +1809,7 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
             builder.setSecrets(secrets);
             builder.pluginServices.set(CLI_SECRETS_SERVICE, secrets);
             // `{{ secrets.NAME }}` in flows resolves from the vault after the host's map and QCLI_FLOW_SECRET_<NAME> (unless a host set the service)
-            if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string) => secrets.use('flow').resolveSync(`secret://${name}`) ?? null });
+            if (!builder.pluginServices.has('flows.secrets')) builder.pluginServices.set('flows.secrets', { get: (name: string, flow?: { id: string }) => secrets.use(flow?.id ? `flow:${flow.id}` : 'flow').resolveSync(`secret://${name}`) ?? null });
             // Secret settings: stored providers keep them in the vault as references (those registered before the vault get the resolver now)
             builder.configRegistry.setSecretResolver(createConfigSecretResolver(secrets));
             secrets.addUsageProvider((name) => settingsUsing(builder.configRegistry, name));
@@ -1826,7 +1830,18 @@ export function createCliServer(options: CliServerOptions = {}): CliServerResult
                 allowAnonymous: (permission) => !anonymousRefusal([permission]),
                 ...(options.secrets?.revealRateLimit ? { revealRateLimit: options.secrets.revealRateLimit } : {}),
                 inputDir: join(dataDir, 'secrets-input'),
-                auditEntries: async (name) => (await builder.auditReader?.({ q: name, limit: 500 })) ?? [],
+                auditEntries: async (name) => {
+                    // The filter goes to the store (`q`), a bounded page at a time: never the whole log
+                    const read = builder.auditReader;
+                    if (!read) return [];
+                    const out: AuditEntry[] = [];
+                    for (let offset = 0; offset < 2000; offset += 200) {
+                        const chunk = await read({ q: name, limit: 200, offset });
+                        out.push(...chunk);
+                        if (chunk.length < 200) break;
+                    }
+                    return out;
+                },
             };
             secretsRouter = createSecretsRouter(secretsApi);
 

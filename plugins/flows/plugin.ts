@@ -110,7 +110,7 @@ export async function createPlugin(context: CliPluginContext): Promise<CliPlugin
         .setExecutor(() => context.services.get<CliPluginCommandExecutor>(COMMANDS_EXECUTOR_SERVICE))
         .setEventCatalog(() => context.services.get<{ find(type: string): (CliNormalizedDeclaration & { source: string }) | undefined }>('events.catalog'))
         .setNotifications(() => context.notifications as ICliNotifications | undefined)
-        .setSecretService(() => context.services.get<{ get(name: string): string | null | undefined }>('flows.secrets'))
+        .setSecretService(() => context.services.get<{ get(name: string, flow?: { id: string; name?: string }): string | null | undefined }>('flows.secrets'))
         .setScheduler(context.services.get<FlowsPluginScheduler>('jobs.scheduler'))
         .setAudit((entry) => context.audit(entry))
         .setLogger(context.logger)

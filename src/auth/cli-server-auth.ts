@@ -1,12 +1,14 @@
 import type { IncomingMessage } from 'http';
 import type { Request } from 'express';
-import { equivalentCliPermissions, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { equivalentCliPermissions, type AuditEntry, type AuditQueryOptions, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import type { CliPermissionCatalog } from '../permissions/cli-permission-catalog';
 
 /** Identity of an authenticated caller (HTTP request or WebSocket). */
 export interface CliServerAuthContext {
     userId: string;
     userName: string;
+    /** The groups the user belongs to (the users plugin sets it; rules of the secrets vault name groups). */
+    groups?: string[];
     /** Absent for host-authenticated (adapter) callers. */
     sessionId?: string;
     /** Set when the caller authenticated with an API token (no session). */
@@ -120,6 +122,8 @@ export interface ICliServerAuth {
     touch?(ctx: CliServerAuthContext): Promise<void>;
     /** Writes an audit entry (never include secrets, command text or stdin). */
     audit?(entry: CliServerAuditEntry): Promise<void>;
+    /** Reads the audit entries (newest first; the filters of the audit log API, `q` among them) the way the Audit page does; undefined when the provider cannot. */
+    readAudit?(options: AuditQueryOptions): Promise<AuditEntry[]>;
     /** Subscribes to session lifecycle events; returns an unsubscribe function. */
     onSessionEvent?(listener: (event: CliServerSessionEvent) => void): () => void;
 }

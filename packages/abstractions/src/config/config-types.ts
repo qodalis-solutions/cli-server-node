@@ -144,13 +144,25 @@ export interface CliConfigSecretRefValue {
     secretRef: string;
 }
 
+/** The setting that reads a secret; `probe` asks only whether the reference resolves (a status check, not a use). */
+export interface CliConfigSecretContext {
+    provider: string;
+    section: string;
+    key: string;
+    probe?: boolean;
+}
+
 /**
  * How a stored provider keeps its `secret` settings in the vault (the server sets it once the vault exists, see
  * `CliStoredConfigProvider.setSecretResolver`): the config store holds `secret://<name>`, never the value.
  */
 export interface CliConfigSecretResolver {
-    /** The value a stored string stands for: a reference gives the secret's value (undefined when missing or unreadable), anything else itself. */
-    resolve(stored: string): string | undefined;
+    /**
+     * The value a stored string stands for: a reference gives the secret's value (undefined when missing or unreadable), anything else itself.
+     * `setting` says which setting reads it, so the vault counts the use as `setting:<provider>/<section>/<key>` and applies access rules to it;
+     * a resolver written for the old signature ignores it.
+     */
+    resolve(stored: string, setting?: CliConfigSecretContext): string | undefined;
     /**
      * What the config store keeps for a write: a literal goes into the vault as the managed secret `config:<provider>:<section>:<key>` (the
      * reference to it is returned; the literal itself where the vault cannot take it), `{ secretRef }` gives the reference to that shared

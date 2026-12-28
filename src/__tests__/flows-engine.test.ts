@@ -103,6 +103,8 @@ interface EnvOptions {
     maxRunSteps?: number;
     maxParallelRuns?: number;
     secrets?: Record<string, string>;
+    /** The plugin service `flows.secrets` (the vault): called with the flow that reads. */
+    secretService?: { get(name: string, flow?: { id: string; name?: string }): string | null | undefined };
     executors?: Record<string, FlowStepExecutor>;
     store?: FlowsStore;
     onRunEnd?: (run: FlowRunRecord, flags: { task: boolean; subflow: boolean }) => Promise<void> | void;
@@ -133,7 +135,7 @@ function env(options: EnvOptions = {}) {
         clock: time.now,
         eventBus: bus,
         settings: { maxRunSeconds: options.maxRunSeconds ?? 86_400, maxRunDays: options.maxRunDays, maxRunSteps: options.maxRunSteps, workerIntervalMs: 2000 },
-        secrets: options.secrets ? createSecretResolver({ host: options.secrets, env: {} }) : undefined,
+        secrets: options.secrets || options.secretService ? createSecretResolver({ host: options.secrets, env: {}, service: options.secretService }) : undefined,
         executors,
         timer: time.timer,
         wake: (ms) => worker.wake(ms),
@@ -981,6 +983,20 @@ describe('flows engine: configs, errors and sizes', () => {
         // anything but a bare reference is secret_expression, here and at run time
         const wrapped: FlowDefinition = { ...definition, nodes: definition.nodes.map((n) => (n.id === 'c' ? { ...n, config: { condition: "upper(secrets.TOKEN) == 'XYZ12'" } } : n)) };
         expect(validateDefinition(wrapped, e.registry, { hasPermission: () => true }).map((i) => i.code)).toEqual(['secret_expression']);
+    });
+
+    it('the flow that reads a secret is handed to the secrets service (its id and name), so the vault counts the use as flow:<id>', async () => {
+        const seen: Array<{ name: string; flow?: { id: string; name?: string } }> = [];
+        const e = env({ secretService: { get: (name, flow) => (seen.push({ name, flow }), name === 'API_KEY' ? 'sekret-value-123' : null) } });
+        e.executors.a = async (ctx) => {
+            expect(ctx.config.command).toBe('curl sekret-value-123');
+            return { output: {} } as never;
+        };
+        const flow = await e.addFlow(chain([['a', 'action.command', { command: 'curl {{ secrets.API_KEY }}' }]], { permissions: ['commands:execute'] }));
+        const run = await e.addRun(flow);
+        await e.runToEnd(run.id);
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.every((s) => s.flow?.id === flow.id && s.flow?.name === flow.name)).toBe(true);
     });
 
     it('secrets are rendered into the config and masked as *** in step rows and run errors; a 3-character secret is not masked', async () => {

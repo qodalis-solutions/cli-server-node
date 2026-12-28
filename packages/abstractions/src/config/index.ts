@@ -29,6 +29,7 @@ export {
     CLI_CONFIG_KEY,
     CliConfigSecretRefValue,
     CliConfigSecretResolver,
+    CliConfigSecretContext,
     CliConfigEntryView,
     CliConfigSectionView,
     CliConfigProviderView,

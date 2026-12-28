@@ -207,7 +207,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                 this.cache.set(section.id, stored);
                 for (const setting of section.settings) {
                     if (setting.mutable !== false && Object.prototype.hasOwnProperty.call(stored.values, setting.key)) {
-                        setting.apply?.(setting.type === 'secret' ? this.readSecret(stored.values[setting.key]) : cloneCliConfigValue(stored.values[setting.key]));
+                        setting.apply?.(setting.type === 'secret' ? this.readSecret(stored.values[setting.key], section.id, setting.key) : cloneCliConfigValue(stored.values[setting.key]));
                     }
                 }
             }
@@ -229,7 +229,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                     for (const setting of section.settings) {
                         if (setting.type !== 'secret' || setting.mutable === false || !values || !isSecretReference(values[setting.key])) continue;
                         try {
-                            setting.apply?.(this.readSecret(values[setting.key]));
+                            setting.apply?.(this.readSecret(values[setting.key], section.id, setting.key));
                         } catch {
                             // a setting that cannot take the resolved value keeps what it had
                         }
@@ -241,9 +241,9 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
     }
 
     /** What a stored value of a secret setting stands for: a reference gives the secret's value, or `null` when it is missing or unreadable (or no vault yet). */
-    private readSecret(stored: CliConfigValue | undefined): CliConfigValue {
+    private readSecret(stored: CliConfigValue | undefined, section: string, key: string, probe = false): CliConfigValue {
         if (typeof stored !== 'string' || !isSecretReference(stored)) return cloneCliConfigValue(stored ?? null);
-        return this.secretResolver?.resolve(stored) ?? null;
+        return this.secretResolver?.resolve(stored, { provider: this.id, section, key, ...(probe ? { probe: true } : {}) }) ?? null;
     }
 
     /** The secret settings that hold a string in the store (a reference or a literal), for the vault's usage list and its plain-text scan. */
@@ -331,7 +331,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         const stored = this.cache.get(sectionId)?.values;
         if (setting) {
             if (setting.mutable === false) return setting.value ? setting.value() : (setting.default ?? null);
-            if (stored && Object.prototype.hasOwnProperty.call(stored, key)) return setting.type === 'secret' ? this.readSecret(stored[key]) : cloneCliConfigValue(stored[key]);
+            if (stored && Object.prototype.hasOwnProperty.call(stored, key)) return setting.type === 'secret' ? this.readSecret(stored[key], sectionId, key) : cloneCliConfigValue(stored[key]);
             return cloneCliConfigValue(setting.default ?? null);
         }
         if (section?.allowCustomKeys && stored && Object.prototype.hasOwnProperty.call(stored, key)) return cloneCliConfigValue(stored[key]);
@@ -377,7 +377,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
         const effective = (values: Record<string, CliConfigValue> | undefined, setting: CliConfigSettingDefinition): CliConfigValue =>
             values && Object.prototype.hasOwnProperty.call(values, setting.key)
                 ? setting.type === 'secret'
-                    ? this.readSecret(values[setting.key])
+                    ? this.readSecret(values[setting.key], section.id, setting.key)
                     : cloneCliConfigValue(values[setting.key])
                 : cloneCliConfigValue(setting.default ?? null);
         const changed = section.settings.filter((s) => s.mutable !== false && JSON.stringify(effective(old?.values, s)) !== JSON.stringify(effective(fresh.values, s)));
@@ -439,7 +439,7 @@ export class CliStoredConfigProvider implements ICliConfigProvider, ICliConfigWr
                 const sensitive = setting.sensitive === true || setting.type === 'secret';
                 // A secret setting kept in the vault: set when its reference resolves; a shared secret's name is shown, a managed one's is not
                 const reference = setting.type === 'secret' && typeof value === 'string' && isSecretReference(value) ? secretReferenceName(value) : undefined;
-                const isSet = reference !== undefined ? this.readSecret(value as string) !== null : value !== null && value !== undefined && value !== '';
+                const isSet = reference !== undefined ? this.readSecret(value as string, section.id, setting.key, true) !== null : value !== null && value !== undefined && value !== '';
                 return {
                     key: setting.key,
                     ...(setting.label !== undefined ? { label: setting.label } : {}),

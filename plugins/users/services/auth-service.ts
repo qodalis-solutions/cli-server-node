@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'http';
 import type { Request } from 'express';
-import { withCliPermissionAliases, type CliEventAudience, type ICliCache, type ICliEventBus } from '@qodalis/cli-server-abstractions';
+import { withCliPermissionAliases, type AuditQueryOptions, type CliEventAudience, type ICliCache, type ICliEventBus } from '@qodalis/cli-server-abstractions';
 import { randomBytes, randomUUID } from 'crypto';
 import {
     ICliUserStore,
@@ -426,6 +426,11 @@ export class AuthService {
     }
 
     // ---------------------------------------------------------------- audit
+
+    /** The entries of the audit log, newest first (what the Audit page lists). */
+    async readAudit(options: AuditQueryOptions): Promise<AuditEntry[]> {
+        return this.auditStore.getEntries(options);
+    }
 
     /** Logs an audit entry; string fields are stripped of control characters. */
     async audit(entry: Omit<AuditEntry, 'timestamp'> & { timestamp?: number }): Promise<void> {

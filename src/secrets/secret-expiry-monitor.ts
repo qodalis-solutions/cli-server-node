@@ -71,7 +71,7 @@ export class SecretExpiryMonitor {
                 severity: text.severity,
                 title: text.title,
                 message: text.message(info.name),
-                link: '/system?tab=secrets',
+                link: `/system/secrets?status=${info.status}`,
                 requiredPermission: 'secrets:admin',
                 data: { name: info.name, status: info.status },
             };

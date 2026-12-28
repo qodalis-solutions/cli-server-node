@@ -146,6 +146,7 @@ export class CliBuilder {
     readonly configRegistry = new CliConfigRegistry();
     private _configAuditStore?: ICliAuditStore;
     private _configAudit?: () => ((entry: AuditEntry) => Promise<void>) | undefined;
+    private _configAuditRead?: () => ((options: AuditQueryOptions) => Promise<AuditEntry[]>) | undefined;
     private _configEventBus?: () => ICliEventBus | undefined;
 
     /**
@@ -284,10 +285,11 @@ export class CliBuilder {
         return this._configAudit?.();
     }
 
-    /** Reads the audit entries of the store set with `setConfigAuditStore` (undefined when there is none, or it cannot be read). */
+    /** Reads the audit entries of the store set with `setConfigAuditStore`, else of the auth provider's log (the users plugin's, the one the Audit page lists); undefined when there is neither or it cannot be read. */
     get auditReader(): ((options: AuditQueryOptions) => Promise<AuditEntry[]>) | undefined {
         const store = this._configAuditStore;
-        return store?.getEntries ? (options) => store.getEntries(options) : undefined;
+        if (store) return store.getEntries ? (options) => store.getEntries(options) : undefined;
+        return this._configAuditRead?.();
     }
 
     constructor(registry: CliCommandRegistry) {
@@ -602,9 +604,11 @@ export class CliBuilder {
     /** Used by `createCliServer`: the default audit sink (the auth provider's) and the event bus. */
     attachConfigServices(services: {
         audit: () => ((entry: AuditEntry) => Promise<void>) | undefined;
+        auditRead?: () => ((options: AuditQueryOptions) => Promise<AuditEntry[]>) | undefined;
         eventBus: () => ICliEventBus | undefined;
     }): void {
         this._configAudit = services.audit;
+        this._configAuditRead = services.auditRead;
         this._configEventBus = services.eventBus;
     }
 

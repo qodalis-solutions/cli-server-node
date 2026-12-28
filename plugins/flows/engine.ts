@@ -388,7 +388,7 @@ export class FlowEngine {
             failure = { code: 'permission_denied', message: `the flow does not grant ${missing.join(', ')}, which ${node.type} needs` };
         } else {
             try {
-                rendered = node.render({ ...this.context(w), ...(step.secrets ? { secrets: w.masker.reader(this.options.secrets) } : {}) }, { now: () => this.now() }) as Record<string, unknown>;
+                rendered = node.render({ ...this.context(w), ...(step.secrets ? { secrets: w.masker.reader(this.options.secrets, { id: w.run.flowId, name: w.run.flowName }) } : {}) }, { now: () => this.now() }) as Record<string, unknown>;
                 const problems = node.schema ? checkRenderedConfig(node.schema, rendered).filter((i) => i.severity === 'error') : [];
                 if (problems.length) failure = { code: 'config_error', message: problems.map((p) => p.message).join('; ') };
             } catch (err) {
@@ -465,7 +465,7 @@ export class FlowEngine {
             nodeId: node.id,
             visit: w.state.visits[node.id],
             ...(node.body ? { fromBody: this.fromBody(w, node) } : {}),
-            secrets: w.masker.reader(this.options.secrets),
+            secrets: w.masker.reader(this.options.secrets, { id: w.run.flowId, name: w.run.flowName }),
             ...(w.run.debug ? { debug: true } : {}),
             ...(this.options.eventWaits && this.options.registry.get(node.type)?.parksOnEvents
                 ? { events: this.options.eventWaits({ runId: w.run.id, nodeId: node.id, visit: w.state.visits[node.id], stepType: node.type, flow: { id: w.run.flowId, name: w.run.flowName }, permissions: w.graph.permissions, now: () => this.now() }) }
