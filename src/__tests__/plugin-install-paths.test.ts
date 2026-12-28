@@ -498,7 +498,7 @@ describe('package.json qodalis blocks', () => {
         for (const name of ['users-postgres', 'config-redis', 'data-explorer-postgres', 'filesystem-s3']) expect(flag(name), name).toBe(true);
         for (const name of ['users', 'weather', 'docs', 'data-explorer', 'filesystem-sqlite', 'databases']) expect(flag(name), name).toBe(false);
         const pg = JSON.parse(readFileSync(join(ROOT, 'plugins', 'users-postgres', 'package.json'), 'utf8')).qodalis.config.entries[0];
-        expect(pg).toEqual(expect.objectContaining({ key: 'connectionString', type: 'secret', default: null, required: true, sensitive: true }));
+        expect(pg).toEqual(expect.objectContaining({ key: 'connection', type: 'connection', default: null, required: true, connection: expect.objectContaining({ types: ['postgres'] }) }));
     });
 
     it('the admin plugin is still refused when installed at runtime', async () => {

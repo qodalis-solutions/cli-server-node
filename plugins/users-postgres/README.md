@@ -92,7 +92,7 @@ Its entry (`qodalis.entry`, `dist/plugin.js`) brings the users plugin's stores i
 
 | Setting | Type | Default | | |
 |---|---|---|---|---|
-| `connectionString` | secret | — | required | postgres://user:password@host:5432/database (kept as a secret, never returned) |
+| `connection` | connection | — | required | a PostgreSQL connection (empty: the default SQL connection when it is PostgreSQL). The old `connectionString` is moved into a connection named `users-postgres` by the upgrade step. This plugin loads before the connections service exists (it sits before the users plugin), so on a server it still reads `connectionString` (a secret: postgres://user:password@host:5432/database, never returned); the `connection` setting applies to a host that starts the connections service first |
 | `schema` | string | — |  | The schema of the tables; empty: the search path |
 | `tablePrefix` | string | `Qcli` |  | Prepended to the table names (default Qcli) |
 

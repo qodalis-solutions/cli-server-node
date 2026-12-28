@@ -2,7 +2,7 @@
  * The entry point of the users-postgres plugin (`qodalis.entry`, `builder.addPlugin`): the users plugin's stores
  * (users, groups, passwords, sessions, API tokens, audit log) in PostgreSQL. It loads before the users plugin
  * (`CLI_PLUGIN_LOAD_ORDER.AUTH - 5`), applies the schema migrations and shares the stores as the `users.stores`
- * service, which the users entry takes. Without a connection string (or a `pool` in code) it is
+ * service, which the users entry takes. Without a connection (or a `pool` in code) it is
  * `needs-configuration` and the users plugin keeps its stores in memory.
  */
 import type { CliConfigSettingDefinition, CliPluginContext, CliPluginEntryInfo, CliPluginEntryResult } from '@qodalis/cli-server-abstractions';
@@ -31,16 +31,37 @@ export const IDENTITY_STORE_SERVICE = 'identity.store';
 
 /** Its settings (code options of the same keys are their defaults; `pool`, a pg Pool, is read from code only). */
 export const settings: CliConfigSettingDefinition[] = [
-    { key: 'connectionString', label: 'Connection string', description: 'postgres://user:password@host:5432/database (kept as a secret, never returned)', type: 'secret', required: true, requiresRestart: true },
+    {
+        key: 'connection',
+        label: 'Database',
+        description: 'The PostgreSQL connection that keeps the users; empty: the default SQL connection when it is a PostgreSQL one',
+        type: 'connection',
+        connection: { types: ['postgres'], legacy: { from: 'connectionString', type: 'postgres' } },
+        required: true,
+        requiresRestart: true,
+    },
     { key: 'schema', label: 'Schema', description: 'The schema of the tables; empty: the search path', type: 'string', default: '', requiresRestart: true, validation: { pattern: '^([A-Za-z_][A-Za-z0-9_]*)?$' } },
     { key: 'tablePrefix', label: 'Table prefix', description: 'Prepended to the table names (default Qcli)', type: 'string', default: 'Qcli', requiresRestart: true, validation: { pattern: '^[A-Za-z_][A-Za-z0-9_]*$' } },
 ];
 
+/** The settings of a server without connections (a host that loads the plugin before the connections service exists): the database is a secret connection string. */
+export const legacySettings: CliConfigSettingDefinition[] = [
+    { key: 'connectionString', label: 'Connection string', description: 'postgres://user:password@host:5432/database (kept as a secret, never returned)', type: 'secret', required: true, requiresRestart: true },
+    ...settings.slice(1),
+];
+
 export async function createPlugin(context: CliPluginContext): Promise<CliPluginEntryResult> {
-    const provider = await context.settings({ title: 'Users on PostgreSQL', description: "The users plugin's stores in PostgreSQL", settings });
+    const connections = context.connections;
+    const provider = await context.settings({ title: 'Users on PostgreSQL', description: "The users plugin's stores in PostgreSQL", settings: connections ? settings : legacySettings });
     const pool = context.options.pool as Pool | undefined;
-    const connectionString = String(provider.value('settings', 'connectionString') ?? '').trim();
-    if (!pool && !connectionString) return context.needsConfiguration(provider.missingRequired());
+    // The connection the setting names (empty: the default one when it is PostgreSQL), else what an upgrade that failed left under the old key; a server without connections reads the old setting
+    const connectionString = connections
+        ? (connections.forSetting('connection')?.connectionString ?? String(provider.legacyValue('connectionString') ?? '')).trim()
+        : String(provider.value('settings', 'connectionString') ?? '').trim();
+    if (!pool && !connectionString) {
+        const missing = provider.missingRequired();
+        return context.needsConfiguration(missing.length ? missing : [connections ? 'connection' : 'connectionString']);
+    }
     // The users plugin set up already (mounted in code, as the marketplace's own server does) never reads the stores:
     // refused (failed, with why) instead of loaded and unused
     if (context.builder.installedPlugins.some((p) => p.id === '@qodalis/cli-server-plugin-users')) {
